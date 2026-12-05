@@ -16,7 +16,7 @@ name = "secs2r-host"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
+clap = { version = "4.6.7", features = ["derive"] }
 
 # The service exists only on Windows; elsewhere main is a stub that parses
 # its arguments and refuses.

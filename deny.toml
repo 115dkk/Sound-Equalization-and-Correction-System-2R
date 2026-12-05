@@ -67,6 +67,13 @@ ignore = true
 # bindings that RustSec lists as unmaintained).
 unmaintained = "workspace"
 yanked = "deny"
+ignore = [
+    # pin-project-lite 0.2.17 and 0.2.18 were yanked; 0.2.19, the fixed release,
+    # came out on 2026-12-03 and is younger than .cargo/config.toml's seven-day
+    # global-min-publish-age. This entry goes when 0.2.19 is old enough, from
+    # 2026-12-10, together with `cargo update -p pin-project-lite`.
+    { crate = "pin-project-lite@0.2.17", reason = "yanked; the fixed 0.2.19 is younger than the seven-day publish age" },
+]
 
 [bans]
 multiple-versions = "warn"
