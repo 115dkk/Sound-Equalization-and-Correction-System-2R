@@ -943,6 +943,16 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             review._retry_delay(far, 0)
 
+    def test_a_server_error_with_requests_left_is_retried(self):
+        # GitHub sends the window's reset time with nearly every answer; only
+        # a spent window waits for it.
+        far = str(int(review.time.time()) + 600)
+        error = http_error(503, headers={"x-ratelimit-remaining": "100", "x-ratelimit-reset": far})
+        self.assertEqual(review._retry_delay(error, 2), 4.0)
+        error = http_error(403, headers={"x-ratelimit-remaining": "100", "x-ratelimit-reset": far,
+                                         "Retry-After": "1"})
+        self.assertEqual(review._retry_delay(error, 0), 1.0)
+
     def test_truncation_cap_and_dropped_blocking_prevent_approval(self):
         many = [finding(priority=index % 4, title="t" * 100, evidence="e" * 1600) for index in range(35)]
         processed = review.validate_result(result(many), metadata())
