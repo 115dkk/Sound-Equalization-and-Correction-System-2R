@@ -39,6 +39,11 @@ redundant_homepage = "deny"
 unknown_lints = "deny"
 
 [workspace.dependencies]
+# A dependency no crate of the Python sdist uses is declared in the member that
+# uses it (clap in the two apps, jiff and sysinfo in secs-sys). The sdist keeps
+# only secs-py's crates and this workspace table, and Cargo 1.100 denies an
+# unused entry (unused_workspace_dependencies above), so pip could not build
+# secs2r from the sdist.
 secs-types = { path = "crates/secs-types", version = "=0.26.0" }
 secs-dsp = { path = "crates/secs-dsp", version = "=0.26.0" }
 secs-compute = { path = "crates/secs-compute", version = "=0.26.0" }
@@ -68,15 +73,12 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 ureq = { version = "3.4.2", default-features = false }
 base64 = "0.22.1"
 toml = "1.1.8"
-jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 ts-rs = { version = "12.0.1", features = ["serde-compat", "no-serde-warnings"] }
-clap = { version = "4.6.7", features = ["derive"] }
 strum = { version = "0.28.0", features = ["derive"] }
 sha2 = "0.11.1"
 rustfft = "6.4"
 realfft = "3.5"
 rayon = "1.11"
-sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 # faer without `std`: its `std` pulls private-gemm-x86, whose assembly leaves
 # the AVX upper state dirty (secs-policy:
 # no_assembly_kernels_that_leave_avx_state_dirty). pulp, gemm and faer-traits

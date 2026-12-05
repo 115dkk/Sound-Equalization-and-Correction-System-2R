@@ -30,8 +30,8 @@ secs-rew.workspace = true
 secs-compute.workspace = true
 secs-service.workspace = true
 secs-types.workspace = true
-sysinfo.workspace = true
-jiff.workspace = true
+sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
+jiff = { version = "0.2.43", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 raw-window-handle = "0.6"
 thiserror.workspace = true
 serde.workspace = true
