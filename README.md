@@ -53,6 +53,13 @@ Windows 설치본에는 코드 서명 인증서가 아직 없습니다. '알 수
 
 macOS 앱은 0.54.0부터 프로젝트가 스스로 발급한 인증서 `SECS 2R (self-signed)`로 서명합니다(docs/adr/0041). Apple이 공증한 앱은 아니어서, 처음 열면 Apple이 악성 코드 여부를 확인할 수 없다는 경고가 뜹니다. 경고 창을 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르고 암호를 넣으세요. macOS 14 이하에서는 앱을 Control 키를 누른 채 클릭하고 **열기**를 골라도 됩니다. 처음 측정할 때 마이크 사용 허락 창이 열립니다. macOS는 이 허락을 서명 인증서와 함께 기억하므로, 0.54.0으로 올릴 때 한 번 더 허락한 뒤로는 판을 올려도 허락 창이 다시 열리지 않습니다. 0.53.0까지는 임시 서명(ad-hoc)이라 판마다 다시 열렸고, 0.27.1까지는 서명이 없어 위 방법으로도 열리지 않으니 새 판을 받으세요. 서명이 프로젝트의 인증서로 된 것인지는 이름이 아니라 지문으로 확인하세요. 같은 이름의 인증서는 누구나 만들 수 있기 때문입니다. 터미널에서 `codesign --verify -R '=certificate root = H"c202de54a24d45771d563d048eb14372157c817c"' "/Applications/SECS 2R.app"`을 실행해 보세요. 출력 없이 끝나면 프로젝트의 인증서로 서명된 앱이고, 다른 인증서로 서명된 앱이면 오류가 납니다. 인증서의 공개 절반은 `apps/secs2r/macos/codesign.pem`에 있습니다.
 
+엔진을 다른 프로그램에서 부르는 라이브러리는 패키지 저장소에서 받습니다. Rust는 crates.io의 `sound-equalization-and-correction-system-rust-api`, .NET은 NuGet의 `Secs2R`입니다. Python 패키지 `secs2r`는 PyPI와 conda-forge에 있습니다.
+
+```sh
+python -m pip install secs2r            # Python 3.9 이상
+conda install -c conda-forge secs2r     # Python 3.11 이상
+```
+
 ## 책임의 한계
 
 SECS 2R은 GPL v3에 따라 **있는 그대로(AS IS)** 제공되며 어떤 보증도 하지 않습니다(`LICENSE` 15, 16조). 스피커와 앰프 같은 장비 손상, 청력 손상, 데이터 손실, 측정과 보정 결과의 오류를 포함해, 쓰거나 쓰지 못해 생긴 문제에 대해 개발자와 기여자는 책임지지 않습니다.
@@ -92,4 +99,4 @@ SECS 2는 한국 오디오 커뮤니티 스피커 갤러리의 Sound Equalizatio
 
 SECS 2R is a fork of [SECS 2](https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2), a room correction designer, rewritten with a Rust core and a Tauri user interface. It designs room correction (RC), bass alignment (BA) and MIMO bass-decay correction from speaker measurements and exports CamillaDSP and Equalizer APO configurations, filter values as text, and REW mdat files.
 
-It is under development: milestones M0 to M5 are done. The 0.x prereleases carry the SECS 2 correction engine (levels and delays, BA, XO, RC, MIMO, scorecard), native and REW measurement, mdat import, Dirac Live project (`.liveproject`) import, the exports, the new screens and the tutorial; checking the whole path on real hardware (M6) is still ahead. Every upstream feature is being ported; the upstream Python tree stays untouched in this repository as the reference the port is checked against, and deliberate differences are listed in [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md). Pull requests and issues are welcome. License: the app is GPL-3.0-only; the 16 crates published to crates.io, the PyPI package and the NuGet package are AGPL-3.0-only, relicensed with the upstream author's permission (docs/adr/0023).
+It is under development: milestones M0 to M5 are done. The 0.x prereleases carry the SECS 2 correction engine (levels and delays, BA, XO, RC, MIMO, scorecard), native and REW measurement, mdat import, Dirac Live project (`.liveproject`) import, the exports, the new screens and the tutorial; checking the whole path on real hardware (M6) is still ahead. Every upstream feature is being ported; the upstream Python tree stays untouched in this repository as the reference the port is checked against, and deliberate differences are listed in [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md). Pull requests and issues are welcome. License: the app is GPL-3.0-only; the 16 crates published to crates.io, the PyPI package and the NuGet package are AGPL-3.0-only, relicensed with the upstream author's permission (docs/adr/0023). The Python package installs with `python -m pip install secs2r` or `conda install -c conda-forge secs2r` (conda-forge builds need Python 3.11 or newer).
