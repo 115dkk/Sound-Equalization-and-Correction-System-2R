@@ -2,7 +2,20 @@
 
 SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모두 사전 출시판이며 정식 출시는 1.0.0부터입니다(docs/adr/0006). 각 절의 내용이 그 버전의 릴리스 본문이 됩니다. 업스트림 SECS 2의 변경 기록은 [`docs/upstream/CHANGELOG.md`](docs/upstream/CHANGELOG.md)에 있습니다.
 
-## 0.61.1 - 미정
+## 0.61.2 - 미정
+
+보안 권고가 나온 serde_json을 고쳐진 판으로 올리고, 0.61.1에서 고친 sdist를 PyPI에 내는 판입니다. 보정 계산과 내보내는 파일은 0.61.1과 같습니다.
+
+### 고친 것
+
+- `serde_json`을 1.0.157로 올렸습니다(RUSTSEC-2026-0649). `serde_json::Map`에서 `RawValue`를 역직렬화하면 JSON 값 하나가 아닌 내용(쉼표나 줄바꿈이 섞인 것)이 `RawValue`에 들어갈 수 있었습니다. SECS 2R의 코드는 `RawValue`를 쓰지 않습니다. serde_json은 axum과 Tauri를 거쳐서도 들어오는데, 그 안에서 이 조건이 생기는지는 확인하지 못했습니다. 1.0.157은 저장소의 7일 게시 유예보다 새 판이라 `.cargo/config.toml`에 적은 보안 수정 절차대로 이 크레이트만 유예를 넘겨 올렸습니다.
+
+### 바뀐 것
+
+- 공개 API가 0.26.1로 오르면서 0.61.1에서 고친 sdist가 PyPI에 올라갑니다. PyPI의 secs2r 0.26.0 sdist는 Rust 1.100 이상에서 빌드되지 않습니다.
+- Python 패키지 `secs2r`를 conda-forge에서도 받을 수 있습니다(`conda install -c conda-forge secs2r`, Python 3.11 이상). README와 PyPI 패키지 설명에 설치 명령을 적었습니다.
+
+## 0.61.1 - 2026-12-05
 
 보안 권고가 나온 의존 크레이트 둘을 고쳐진 판으로 올리고, PyPI의 소스 배포본(sdist)을 빌드하지 못하던 원인을 고친 판입니다. 보정 계산과 내보내는 파일은 0.61.0과 같습니다.
 
@@ -11,7 +24,7 @@ SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모
 - 휠이 없는 환경에서 `pip install secs2r`가 sdist를 빌드하다 실패하던 원인을 고쳤습니다. Rust 1.100 이상의 Cargo가 워크스페이스의 `unused_workspace_dependencies = "deny"`를 적용하면서, sdist에 들어가지 않는 크레이트만 쓰는 워크스페이스 의존성(clap, jiff, sysinfo)을 오류로 잡았습니다. 이 셋을 쓰는 크레이트에서 직접 선언합니다. 고친 sdist는 다음 공개 API 판부터 PyPI에 올라갑니다. 지금 PyPI에 있는 secs2r 0.26.0의 sdist는 같은 조건이라 Rust 1.100 이상에서 빌드되지 않습니다. Rust 1.100.0으로 0.61.0의 sdist가 같은 오류로 실패하고 고친 sdist가 빌드되는 것을 확인했습니다.
 - `cookie`를 0.18.3으로, `url`을 2.5.9로 올렸습니다(RUSTSEC-2026-0594, RUSTSEC-2026-0592). 두 크레이트는 Tauri를 거쳐 들어옵니다. `cookie`의 결함은 프로세스를 fork한 뒤 암호화한 쿠키를 만들 때만, `url`의 결함은 겹친 `blob:` URL의 출처를 물을 때만 나타납니다. SECS 2R의 코드에는 그런 호출이 없고, Tauri 안에서 그 조건이 생기는지는 확인하지 못했습니다.
 
-## 0.61.0 - 미정
+## 0.61.0 - 2026-11-19
 
 ### 새 기능
 
