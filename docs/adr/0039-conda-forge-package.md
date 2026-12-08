@@ -22,9 +22,11 @@ conda-forge는 우리 CI가 패키지를 올리는 곳이 아닙니다. 레시�
 
 ### feedstock
 
-- 기본 대상은 conda-forge의 기본값(`linux-64`, `osx-64`, `win-64`)입니다. `osx-arm64`는 feedstock이 생긴 뒤 `conda-forge.yml`의 `build_platform`으로 교차 빌드를 추가합니다. 레시피에는 교차 빌드에 드는 `cross-python_${{ target_platform }}`와 빌드 환경의 `python`, `maturin`을 미리 두었습니다.
+- 대상은 conda-forge의 기본값(`linux-64`, `osx-64`, `win-64`)과 `osx-arm64`입니다. `osx-arm64`는 `conda-forge.yml`의 `build_platform: osx_arm64: osx_64`로 osx-64 러너에서 교차 빌드합니다(0.26.1부터). 레시피는 교차 빌드일 때 `cross-python_${{ target_platform }}`와 빌드 환경의 `python`, `maturin`을 받습니다.
+- 교차 빌드한 arm64 패키지는 x86_64 러너에서 실행할 수 없으므로 `conda-forge.yml`에 `test: native_and_emulated`를 두어 그 시험을 건너뜁니다. 이 줄이 없으면 시험 단계가 'Bad CPU type in executable'로 실패합니다.
+- abi3 변형에 `python` 키가 없으면 빌드 환경의 Python이 최신 판으로 정해져 `cross-python`이 호스트의 `python_min`과 맞지 않습니다. 그때는 빌드 환경의 `python`과 `cross-python`을 `python_min`에 고정해야 합니다(vst-audio feedstock이 이렇게 고쳤습니다). secs2r의 변형에는 `python` 3.11이 들어 있어 이 고정이 필요 없습니다.
 - feedstock의 `conda-forge.yml`에 `bot: automerge: true`를 둡니다. 봇이 연 판 갱신 PR은 검사가 모두 통과하면 사람 없이 머지됩니다. 검사가 실패한 PR은 머지되지 않으므로, 새 판에서 빌드가 깨지면 유지보수자(와 그 AI)가 feedstock을 고칩니다.
-- 레시피의 원본은 feedstock입니다. 이 저장소에는 사본을 두지 않습니다. 사본을 두면 둘이 어긋나기 때문입니다. 이 ADR이 feedstock 주소와 규칙을 적고, 첫 빌드가 채널에 오르면 README에 `conda install -c conda-forge secs2r` 줄을 추가합니다.
+- 레시피의 원본은 feedstock입니다. 이 저장소에는 사본을 두지 않습니다. 사본을 두면 둘이 어긋나기 때문입니다. 이 ADR에는 feedstock 주소와 규칙만 있고, 설치 명령(`conda install -c conda-forge secs2r`)은 0.61.2부터 README의 '받는 법'에 있습니다.
 
 ### 우리 저장소가 지킬 것
 
