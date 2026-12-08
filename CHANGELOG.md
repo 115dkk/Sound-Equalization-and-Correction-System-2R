@@ -2,13 +2,15 @@
 
 SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모두 사전 출시판이며 정식 출시는 1.0.0부터입니다(docs/adr/0006). 각 절의 내용이 그 버전의 릴리스 본문이 됩니다. 업스트림 SECS 2의 변경 기록은 [`docs/upstream/CHANGELOG.md`](docs/upstream/CHANGELOG.md)에 있습니다.
 
-## 0.61.2 - 미정
+## 0.61.2 - 2026-12-08
 
 보안 권고가 나온 serde_json을 고쳐진 판으로 올리고, 0.61.1에서 고친 sdist를 PyPI에 내는 판입니다. 보정 계산과 내보내는 파일은 0.61.1과 같습니다.
 
 ### 고친 것
 
-- `serde_json`을 1.0.157로 올렸습니다(RUSTSEC-2026-0649). `serde_json::Map`에서 `RawValue`를 역직렬화하면 JSON 값 하나가 아닌 내용(쉼표나 줄바꿈이 섞인 것)이 `RawValue`에 들어갈 수 있었습니다. SECS 2R의 코드는 `RawValue`를 쓰지 않습니다. serde_json은 axum과 Tauri를 거쳐서도 들어오는데, 그 안에서 이 조건이 생기는지는 확인하지 못했습니다. 1.0.157은 저장소의 7일 게시 유예보다 새 판이라 `.cargo/config.toml`에 적은 보안 수정 절차대로 이 크레이트만 유예를 넘겨 올렸습니다.
+- `serde_json`을 1.0.157로 올려 보안 권고 두 건을 고쳤습니다. 1.0.157은 저장소의 7일 게시 유예보다 새 판이라 `.cargo/config.toml`에 적은 보안 수정 절차대로 이 크레이트만 유예를 넘겨 올렸습니다.
+  - RUSTSEC-2026-0649. `serde_json::Map`에서 `RawValue`를 역직렬화하면 JSON 값 하나가 아닌 내용(쉼표나 줄바꿈이 섞인 것)이 `RawValue`에 들어갈 수 있었습니다. SECS 2R의 코드는 `RawValue`를 쓰지 않습니다. serde_json은 axum과 Tauri를 거쳐서도 들어오는데, 그 안에서 이 조건이 생기는지는 확인하지 못했습니다.
+  - RUSTSEC-2026-0650. serde_json은 중첩 깊이를 128로 제한해 스택이 넘치지 않게 막는데, `raw_value` 기능이 켜져 있으면 `$serde_json::private::RawValue` 키로 감싼 입력이 이 제한을 건너뛰어 `Value`를 읽다가 스택이 넘칠 수 있었습니다. 이 저장소에서는 axum과 Tauri, serialize-to-javascript가 이 기능을 켭니다. #228에는 0649만 적었지만, 같은 판이 두 권고를 함께 고칩니다.
 
 ### 바뀐 것
 
