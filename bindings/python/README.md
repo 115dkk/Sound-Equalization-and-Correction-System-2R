@@ -10,6 +10,12 @@ python -m pip install secs2r
 
 Python 3.9 or newer is required.
 
+The package is also on conda-forge, built for Python 3.11 or newer:
+
+```console
+conda install -c conda-forge secs2r
+```
+
 ## Embedded engine
 
 ```python
