@@ -126,3 +126,23 @@ impl ResultBook {
 - 내보낸 바이트는 바뀌지 않으므로 편차 항목은 없습니다.
 - 위험: 작성기로 옮기는 동안 커밋 시점이 뒤로 가므로(리샘플링 뒤) 취소 시험이 반드시 있어야 하고, `apply.rs`가 `design_id`를 작성기의 사후 조건으로 믿으므로 필터 작성기 셋의 시험이 `design_id.is_some()`을 단언해야 합니다.
 - 다음 감사는 `make_config_observed`(`secs-camilla`, 약 780줄)를 나누라고 다시 제안하지 않아야 합니다. 그 함수는 바이트 단위 골든이 고정하는 YAML 한 장이고, 이 ADR은 그 앞에 adapter를 둘 뿐 안을 나누지 않습니다(ADR 0045가 도우미만 옮깁니다).
+
+## 보충: 작성기는 준비와 설치 한 쌍이고 묶음 설치는 한 곳입니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A34를 처리하며 정했습니다. 위 구현 메모가 공통 trait과 `install_bundle`을 두지 않기로 한 결정은 그대로 둡니다. 이 보충은 trait을 만들지 않고, 작성기 크레이트 안쪽의 모양과 설치 의미를 하나로 맞춥니다.
+
+배경은 이렇습니다.
+
+- Equalizer APO 내보내기 하나에 공개 진입점이 일곱이고(`export_eqapo`부터 `export_eqapo_reported`까지와 `write_eqapo` 둘), 필터 텍스트와 컨볼루션, `secs-camilla`도 같은 모양의 변형을 가집니다. 생산 호출자는 `secs-service`의 `*_reported` 변형뿐이고 나머지는 자기 크레이트의 시험이 부릅니다.
+- `secs-filters`의 `write_bundle_observed_reported`는 `secs_graph::files::write_bundle_reported`의 사본이고, `Installed` 구조체도 두 크레이트에 같은 정의로 있습니다.
+- 서비스의 작성기 가운데 Equalizer APO와 필터 텍스트는 준비 단계에서 `.이름.prepare-<job>` 폴더에 한 번에 쓰고 설치 때 폴더를 통째로 바꿉니다(`PreparedFolder`). CamillaDSP와 컨볼루션은 메모리에서 준비하고 파일 단위로 설치합니다. 그래서 설계 이름 없이 이미 있는 폴더를 고르면, 앞의 둘은 그 폴더의 무관한 파일을 backup으로 옮겼다가 지우고 뒤의 둘은 남깁니다.
+- ADR 0047은 `secs-filters`의 진행 클로저를 `ctx.stage`로 바꾸기로 했는데, v0.58의 내보내기 진행 작업이 `&dyn Fn(u64, u64)` 모양을 네 크레이트에 다시 넣었습니다.
+
+정한 것은 다음과 같습니다.
+
+- 작성기 종류마다 공개하는 것은 '메모리에서 준비한 파일 목록'과 '그것을 설치하기' 한 쌍입니다. 취소와 진행은 `secs_compute::Context`로 받습니다(ADR 0047의 결정으로 되돌아갑니다). 한 번에 쓰는 편의 함수와 `_with_options`, `_observed`, `_named` 변형은 지우거나 시험 도우미로 옮깁니다.
+- 묶음 설치(staging, backup, 시험 hook, 진행)는 `secs-graph`의 `files` 하나가 가집니다. `secs-filters`의 사본과 둘째 `Installed`는 지웁니다.
+- Equalizer APO와 필터 텍스트도 메모리에서 준비해 파일 단위로 설치합니다. 이 경로에서 `PreparedFolder`와 폴더 통째 교체는 없어집니다.
+- 그 결과 이름 없이 고른 기존 폴더의 무관한 파일은 네 종류 모두에서 남습니다. 동작이 바뀌므로 그 경우의 시험을 먼저 쓰고 변경 기록에 적습니다.
+- ADR 0047이 남긴 시험 hook 둘(`after_stage_write`, `boundary`)은 그대로 둡니다.
+- 내보낸 파일의 바이트는 바뀌지 않습니다. `secs-filters`와 `secs-camilla`의 골든은 준비된 바이트를 파일 시스템 없이 비교하고, 설치 시험은 `secs-graph`에 한 벌을 둡니다.
