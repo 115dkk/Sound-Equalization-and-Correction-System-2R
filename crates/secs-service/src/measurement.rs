@@ -519,8 +519,6 @@ impl Service {
                     }
                 }
                 drop(store);
-                // Each record is written to disk as it is made.
-                open.mark_saved();
                 Ok((session::info(open), false))
             })?;
             Ok(JobResult::Measurement(info))
@@ -615,8 +613,6 @@ impl Service {
                                     .map_err(|e| measure_error(e.into(), "record", share))
                             };
                             outcome?;
-                            // Each record is written to disk as it is made.
-                            open.mark_saved();
                             Ok(((), false))
                         };
                         // An atomic method's position becomes non-cancellable
@@ -704,7 +700,6 @@ impl Service {
         }
         drop(store);
         let token = session::push_position_undo(open, removed);
-        open.mark_saved();
         Ok(UndoResult {
             token,
             project: session::info(open),
@@ -739,7 +734,6 @@ impl Service {
                     ));
                 }
                 drop(store);
-                open.mark_saved();
             }
             session::UndoPayload::Measurements(measurements) => {
                 if !measurement_entries(open.project()).is_empty() {
@@ -1066,8 +1060,6 @@ impl Service {
                             measurement_file::record(store, prepared, &plan.roles)
                         })
                         .map_err(path_error)?;
-                    // The import writes its records to disk.
-                    open.mark_saved();
                     Ok(((count, session::info(open)), false))
                 },
             )?;

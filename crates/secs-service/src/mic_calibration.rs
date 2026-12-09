@@ -9,7 +9,7 @@ use secs_types::ipc::{
 };
 
 use crate::measure::store_devices;
-use crate::{Service, lock, session};
+use crate::{Service, lock};
 
 const MAX_CALIBRATION_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -111,7 +111,7 @@ fn file_status(selected: &SelectedCalibration) -> MicCalibrationFile {
 }
 
 fn status(
-    store: &mut session::StoreEdit<'_>,
+    store: &secs_project::MeasurementStore,
     selected: Option<&SelectedCalibration>,
 ) -> MicCalibrationStatus {
     let mut attached = 0_u32;
@@ -280,10 +280,10 @@ fn remove_selected_file(project: &mut Project) {
 
 impl Service {
     pub(crate) fn mic_calibration_get(&self) -> Result<MicCalibrationStatus, IpcError> {
-        let mut session = lock(&self.session);
-        let open = session.require_mut()?;
+        let session = lock(&self.session);
+        let open = session.require()?;
         let selected = selected_calibration(open.project())?;
-        Ok(status(&mut open.store_mut(), selected.as_ref()))
+        Ok(status(open.store(), selected.as_ref()))
     }
 
     pub(crate) fn mic_calibration_set(
@@ -313,7 +313,7 @@ impl Service {
                     ],
                 );
             });
-            Ok(status(&mut open.store_mut(), Some(&selected)))
+            Ok(status(open.store(), Some(&selected)))
         })
     }
 
@@ -322,7 +322,7 @@ impl Service {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(remove_selected_file);
-        Ok(status(&mut open.store_mut(), None))
+        Ok(status(open.store(), None))
     }
 
     pub(crate) fn mic_calibration_attach(&self) -> Result<MicCalibrationStatus, IpcError> {
@@ -365,7 +365,6 @@ impl Service {
                 )
             })?;
 
-        let was_dirty = open.is_dirty();
         let mut store = open.store_mut();
         let mut candidates = Vec::new();
         for record in store.records() {
@@ -400,12 +399,8 @@ impl Service {
                 .map_err(crate::ServiceError::from)
                 .map_err(IpcError::from)?;
         }
-        let status = status(&mut store, Some(&selected));
         drop(store);
-        if !was_dirty {
-            open.mark_saved();
-        }
-        Ok(status)
+        Ok(status(open.store(), Some(&selected)))
     }
 }
 
