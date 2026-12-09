@@ -1469,19 +1469,37 @@ pub fn channel(
     fitter: &mut Fitter<'_>,
     ctx: &secs_compute::Context,
 ) -> Result<ChannelRc, EngineError> {
-    channel_progress(input, fitter, ctx, &|| {})
+    channel_progress(input, fitter, ctx, &ChannelWork::new(input.config), None)
 }
 
-/// Preparation, each requested phase realization, and final protection/cuts.
-pub(crate) fn channel_steps(config: &EngineConfig) -> u64 {
-    3 + u64::from(config.phase_frac > 6.0)
+/// Phase candidates in their evaluation order, shared with progress admission.
+pub(crate) struct ChannelWork {
+    phases: Vec<f64>,
+}
+
+const PREPARATION_STEPS: u64 = 1;
+const PROTECTION_STEPS: u64 = 1;
+
+impl ChannelWork {
+    pub(crate) fn new(config: &EngineConfig) -> Self {
+        let mut phases = vec![config.phase_frac];
+        if config.phase_frac > 6.0 {
+            phases.push(6.0);
+        }
+        Self { phases }
+    }
+
+    pub(crate) fn steps(&self) -> u64 {
+        PREPARATION_STEPS + self.phases.len() as u64 + PROTECTION_STEPS
+    }
 }
 
 pub(crate) fn channel_progress(
     input: &RcInput<'_>,
     fitter: &mut Fitter<'_>,
     ctx: &secs_compute::Context,
-    advance: &dyn Fn(),
+    work: &ChannelWork,
+    progress: Option<&secs_compute::StageProgress<'_>>,
 ) -> Result<ChannelRc, EngineError> {
     let bands = band_set(input.setup.rc_lo, input.setup.rc_hi, &input.setup.rc_bands);
     channel_with_cuts_progress(
@@ -1495,7 +1513,8 @@ pub(crate) fn channel_progress(
             }
         },
         ctx,
-        advance,
+        work,
+        progress,
     )
 }
 type GdFitter<'a> = dyn FnMut(&[C], f64, f64) -> Vec<Peq> + 'a;
@@ -1507,7 +1526,14 @@ pub(crate) fn channel_with_cuts(
     cuts: &mut GdFitter<'_>,
     ctx: &secs_compute::Context,
 ) -> Result<ChannelRc, EngineError> {
-    channel_with_cuts_progress(input, fitter, cuts, ctx, &|| {})
+    channel_with_cuts_progress(
+        input,
+        fitter,
+        cuts,
+        ctx,
+        &ChannelWork::new(input.config),
+        None,
+    )
 }
 
 fn channel_with_cuts_progress(
@@ -1515,11 +1541,14 @@ fn channel_with_cuts_progress(
     fitter: &mut Fitter<'_>,
     cuts: &mut GdFitter<'_>,
     ctx: &secs_compute::Context,
-    advance: &dyn Fn(),
+    work: &ChannelWork,
+    progress: Option<&secs_compute::StageProgress<'_>>,
 ) -> Result<ChannelRc, EngineError> {
-    let requested = input.config.phase_frac;
+    let (&requested, alternatives) = work.phases.split_first().expect("requested phase");
     let prepared = prepare_correction(input, fitter, &mut Trace::default(), ctx)?;
-    advance();
+    if let Some(progress) = progress {
+        progress.advance(PREPARATION_STEPS);
+    }
     let mut out = finish_correction(
         input,
         requested,
@@ -1528,16 +1557,20 @@ fn channel_with_cuts_progress(
         &mut Trace::default(),
         ctx,
     )?;
-    advance();
+    if let Some(progress) = progress {
+        progress.advance(1);
+    }
     let mut used = None;
-    if requested > 6.0 {
-        let other = finish_correction(input, 6.0, &prepared, fitter, &mut Trace::default(), ctx)?;
-        advance();
+    for &phase in alternatives {
+        let other = finish_correction(input, phase, &prepared, fitter, &mut Trace::default(), ctx)?;
+        if let Some(progress) = progress {
+            progress.advance(1);
+        }
         let mut notes = out.notes.clone();
         notes.extend(other.notes.clone());
         if phase_score(input, &other) < phase_score(input, &out) {
             out = other;
-            used = Some(6.0);
+            used = Some(phase);
         } else {
             used = Some(requested);
         }
@@ -1648,7 +1681,9 @@ fn channel_with_cuts_progress(
             &response::peq_response(design_freqs(), &gd_cuts),
         )
     };
-    advance();
+    if let Some(progress) = progress {
+        progress.advance(PROTECTION_STEPS);
+    }
     Ok(ChannelRc {
         out,
         phase_frac_used: used,

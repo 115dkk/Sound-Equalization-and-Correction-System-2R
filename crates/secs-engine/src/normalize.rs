@@ -28,9 +28,9 @@ pub fn normalize_measurements(
     let mut output_bytes = 0_u64;
     let mut largest_output = 0_u64;
     let mut largest_kernel = 0_u64;
-    let mut count = 0_u64;
-    for (position, roles) in &irs.positions {
-        for (role, measurement) in roles {
+    let mut work = Vec::new();
+    for (position_index, (position, roles)) in irs.positions.iter().enumerate() {
+        for (role_index, (role, measurement)) in roles.iter().enumerate() {
             check(ctx)?;
             if measurement.sample_rate == SR {
                 continue;
@@ -66,7 +66,7 @@ pub fn normalize_measurements(
             })?;
             largest_output = largest_output.max(bytes);
             largest_kernel = largest_kernel.max(plan.kernel_bytes() as u64);
-            count += 1;
+            work.push((position_index, role_index, plan));
         }
     }
     if output_bytes == 0 {
@@ -83,21 +83,16 @@ pub fn normalize_measurements(
             MemoryError::Cancelled => EngineError::Cancelled,
             MemoryError::TooLarge { requested, total } => EngineError::Memory { requested, total },
         })?;
-    let progress = ctx.stage("engine.resample", count);
+    let progress = ctx.stage("engine.resample", work.len() as u64);
     let mut normalized = irs.clone();
-    for (_, roles) in &mut normalized.positions {
-        for (_, measurement) in roles {
-            check(ctx)?;
-            if measurement.sample_rate == SR {
-                continue;
-            }
-            let plan = IrResamplePlan::new(measurement.samples.len(), measurement.sample_rate, SR)?;
-            let samples = plan.process(|n| measurement.samples.at(n), || check(ctx))?;
-            measurement.t0 -= plan.leading_output_samples() as f64 / f64::from(SR);
-            measurement.sample_rate = SR;
-            measurement.samples = Samples::F64(samples.into());
-            progress.advance(1);
-        }
+    for (position, role, plan) in work {
+        check(ctx)?;
+        let measurement = &mut normalized.positions[position].1[role].1;
+        let samples = plan.process(|n| measurement.samples.at(n), || check(ctx))?;
+        measurement.t0 -= plan.leading_output_samples() as f64 / f64::from(SR);
+        measurement.sample_rate = SR;
+        measurement.samples = Samples::F64(samples.into());
+        progress.advance(1);
     }
     Ok(normalized)
 }

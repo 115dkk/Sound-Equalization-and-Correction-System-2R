@@ -345,7 +345,16 @@ pub(crate) fn normal_equations_mapped(
     early_samples: usize,
     ctx: &Context,
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
-    normal_equations_progress(xs, paths, taps, early_weight, early_samples, ctx, None)
+    normal_equations_progress(
+        xs,
+        paths,
+        taps,
+        early_weight,
+        early_samples,
+        &block_pairs(paths[0].len()),
+        ctx,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -355,6 +364,7 @@ fn normal_equations_progress(
     taps: usize,
     early_weight: f64,
     early_samples: usize,
+    pairs: &[(usize, usize)],
     ctx: &Context,
     progress: Option<&StageProgress<'_>>,
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
@@ -364,7 +374,7 @@ fn normal_equations_progress(
     let (mut ata, mut atb) = (vec![0.0; dim * dim], vec![0.0; dim]);
     // Retain at most eight completed blocks alongside AᵀA. Each block keeps
     // its original position/time sums; placement only copies disjoint entries.
-    for pairs in block_pairs(candidates).chunks(8) {
+    for pairs in pairs.chunks(8) {
         let blocks = ctx
             .map(pairs.to_vec(), |pair| {
                 (
@@ -1030,6 +1040,38 @@ pub(crate) fn rank_score_direct(
     decay::energy(&residual)
 }
 
+const INPUT_COMPLETION_STEPS: usize = 1;
+
+/// Candidate membership, selection size and ordered normal-equation blocks are
+/// retained from admission through execution. Ranking only assigns roles to the
+/// selected slots; it does not change the block work list.
+struct InputWork {
+    candidates: Vec<String>,
+    selected: usize,
+    pairs: Vec<(usize, usize)>,
+}
+
+impl InputWork {
+    fn new(candidates: Vec<String>, req: &MimoRequest) -> Self {
+        let selected = req
+            .max_supports
+            .filter(|cap| *cap > 0)
+            .map_or(candidates.len(), |cap| cap.min(candidates.len()));
+        Self {
+            candidates,
+            selected,
+            pairs: block_pairs(selected),
+        }
+    }
+
+    fn steps(&self, positions: &[u32]) -> usize {
+        positions.len()
+            + self.pairs.len()
+            + super::acceleration::SWEEP_EVALUATIONS
+            + INPUT_COMPLETION_STEPS
+    }
+}
+
 /// The low-rate stage boundary used by the oracle: paths have lower-edge
 /// protection and arrival alignment, but not the common low-pass FIR yet.
 #[cfg(any(test, feature = "test-support"))]
@@ -1057,7 +1099,15 @@ pub(crate) fn design_input_observed(
     observe: &dyn Fn(&str, std::time::Duration),
 ) -> Result<InputResult, EngineError> {
     design_input_accelerated(
-        xs, raw_paths, direct, candidates, req, ctx, observe, None, None,
+        xs,
+        raw_paths,
+        direct,
+        &InputWork::new(candidates.to_vec(), req),
+        req,
+        ctx,
+        observe,
+        None,
+        None,
     )
 }
 
@@ -1066,13 +1116,14 @@ fn design_input_accelerated(
     xs: &[Vec<f64>],
     raw_paths: &[Vec<Vec<f64>>],
     direct: &[f64],
-    candidates: &[String],
+    work: &InputWork,
     req: &MimoRequest,
     ctx: &Context,
     observe: &dyn Fn(&str, std::time::Duration),
     acceleration: Option<&super::acceleration::RunAcceleration<'_>>,
     progress: Option<&StageProgress<'_>>,
 ) -> Result<InputResult, EngineError> {
+    let candidates = &work.candidates;
     let started = std::time::Instant::now();
     let taps = req.taps_low;
     let lp = lowpass_fir(req.fsiso, 31)?;
@@ -1091,10 +1142,7 @@ fn design_input_accelerated(
         .collect();
     observe("path_building", started.elapsed());
     let started = std::time::Instant::now();
-    let ranking = if req
-        .max_supports
-        .is_some_and(|cap| cap > 0 && candidates.len() > cap)
-    {
+    let ranking = if candidates.len() > work.selected {
         rank_supports(
             candidates,
             xs,
@@ -1112,7 +1160,7 @@ fn design_input_accelerated(
     } else {
         ranking
             .iter()
-            .take(req.max_supports.unwrap())
+            .take(work.selected)
             .map(|(r, _)| r.clone())
             .collect()
     };
@@ -1133,6 +1181,7 @@ fn design_input_accelerated(
         &select(&all_paths),
         &selected,
         &ranking,
+        &work.pairs,
         req,
         ctx,
         observe,
@@ -1149,6 +1198,7 @@ fn design_selected(
     paths: &[Vec<Vec<f64>>],
     candidates: &[String],
     ranking: &[(String, f64)],
+    pairs: &[(usize, usize)],
     req: &MimoRequest,
     ctx: &Context,
     observe: &dyn Fn(&str, std::time::Duration),
@@ -1165,6 +1215,7 @@ fn design_selected(
         taps,
         10.0,
         early_samples(req.mimo_early_ms),
+        pairs,
         ctx,
         progress,
     )?;
@@ -1190,11 +1241,7 @@ fn design_selected(
         },
         ctx.cancel(),
         acceleration,
-        &|| {
-            if let Some(progress) = progress {
-                progress.advance(1);
-            }
-        },
+        progress,
     )?;
     let (u, ratio, hi, trajectory) = (result.u, result.ratio, result.log_lambda, result.trajectory);
     observe("sweep", started.elapsed());
@@ -1427,10 +1474,18 @@ pub(crate) fn design_mimo_prepared_accelerated(
         .mains
         .iter()
         .filter(|m| input.is_none_or(|r| r == m.role))
+        .map(|main| {
+            let candidates = usable
+                .iter()
+                .filter(|role| **role != main.role)
+                .cloned()
+                .collect();
+            (main, InputWork::new(candidates, req))
+        })
         .collect();
     let roles: Vec<_> = usable
         .iter()
-        .filter(|r| mains.iter().any(|m| m.role != **r))
+        .filter(|r| mains.iter().any(|(m, _)| m.role != **r))
         .collect();
     let pairs: Vec<_> = positions
         .iter()
@@ -1442,13 +1497,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
     let scratch_bytes = (32 * design_freqs().len() * 8) as u64;
     let largest_input = mains
         .iter()
-        .map(|m| {
-            input_bytes(
-                positions.len(),
-                usable.iter().filter(|r| **r != m.role).count(),
-                req.taps_low,
-            ) as u64
-        })
+        .map(|(_, work)| input_bytes(positions.len(), work.candidates.len(), req.taps_low) as u64)
         .max()
         .unwrap_or(0);
     // A retained reservation must not leave a worker waiting for bytes that
@@ -1486,33 +1535,16 @@ pub(crate) fn design_mimo_prepared_accelerated(
     let started = std::time::Instant::now();
     let total = mains
         .iter()
-        .map(|main| {
-            let count = usable.iter().filter(|r| **r != main.role).count();
-            let selected = req
-                .max_supports
-                .filter(|cap| *cap > 0)
-                .map_or(count, |cap| cap.min(count));
-            positions.len() + selected * (selected + 1) / 2 + 19 + 1
-        })
+        .map(|(_, work)| work.steps(positions))
         .sum::<usize>();
     let progress = (total > 0).then(|| ctx.stage("engine.mimo", total as u64));
     let results = crate::memory::try_map(
         ctx,
         mains,
         retained,
-        |main| {
-            input_bytes(
-                positions.len(),
-                usable.iter().filter(|r| **r != main.role).count(),
-                req.taps_low,
-            ) as u64
-        },
-        |main| {
-            let candidates: Vec<_> = usable
-                .iter()
-                .filter(|r| **r != main.role)
-                .cloned()
-                .collect();
+        |(_, work)| input_bytes(positions.len(), work.candidates.len(), req.taps_low) as u64,
+        |(main, work)| {
+            let candidates = &work.candidates;
             let started = std::time::Instant::now();
             let mut xs = Vec::new();
             let mut paths = Vec::new();
@@ -1545,7 +1577,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
                 &xs,
                 &paths,
                 &direct,
-                &candidates,
+                &work,
                 req,
                 ctx,
                 observe,
@@ -1553,7 +1585,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
                 progress.as_ref(),
             )?;
             if let Some(progress) = &progress {
-                progress.advance(1);
+                progress.advance(INPUT_COMPLETION_STEPS as u64);
             }
             Ok((main.role.clone(), result))
         },
@@ -1720,4 +1752,31 @@ pub(crate) fn design_mimo_before(
         traces.push((role, result.trace));
     }
     Ok((out, traces))
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    #[test]
+    fn support_caps_keep_the_counted_normal_equation_pairs() {
+        for (cap, selected) in [
+            (None, 3),
+            (Some(0), 3),
+            (Some(1), 1),
+            (Some(2), 2),
+            (Some(4), 3),
+        ] {
+            let req = MimoRequest {
+                max_supports: cap,
+                ..MimoRequest::default()
+            };
+            let candidates = vec!["L".into(), "SW1".into(), "SW2".into()];
+            let work = InputWork::new(candidates.clone(), &req);
+            assert_eq!(work.candidates, candidates);
+            assert_eq!(work.selected, selected);
+            assert_eq!(work.pairs, block_pairs(selected));
+            assert_eq!(work.steps(&[1, 2, 3]), 3 + work.pairs.len() + 19 + 1);
+        }
+    }
 }

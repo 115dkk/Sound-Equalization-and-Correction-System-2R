@@ -271,15 +271,6 @@ pub fn late_energy(design: &Design) -> Result<Vec<RoleLateEnergy>, EngineError> 
     late_energy_until(design, &Context::serial())
 }
 
-struct ProgressItem<'a>(Option<&'a StageProgress<'a>>);
-impl Drop for ProgressItem<'_> {
-    fn drop(&mut self) {
-        if let Some(progress) = self.0 {
-            progress.advance(1);
-        }
-    }
-}
-
 fn late_energy_until(design: &Design, ctx: &Context) -> Result<Vec<RoleLateEnergy>, EngineError> {
     let view = design.replay.export_view_until(design, ctx)?;
     let total = design.spectra.positions.len() * design.chain.mains.len();
@@ -288,33 +279,38 @@ fn late_energy_until(design: &Design, ctx: &Context) -> Result<Vec<RoleLateEnerg
     for &position in &design.spectra.positions {
         for channel in &design.chain.mains {
             ctx.cancel().check()?;
-            // Count each requested role/position, including an absent response.
-            // This guard advances only after that item's work has returned.
-            let _item = ProgressItem(progress.as_ref());
-            let (before_db, after_db) = if position == design.spectra.main_position
-                && design.chain.input_hp_hz.is_none()
-            {
-                let Some(main) = design.mains.iter().find(|main| main.role == channel.role) else {
-                    continue;
+            let energy =
+                if position == design.spectra.main_position && design.chain.input_hp_hz.is_none() {
+                    design
+                        .mains
+                        .iter()
+                        .find(|main| main.role == channel.role)
+                        .map(|main| {
+                            (
+                                crate::decay::late_db_20_150(&main.before),
+                                crate::decay::late_db_20_150(&main.after),
+                            )
+                        })
+                } else {
+                    view.spectra
+                        .get(position, &channel.role)
+                        .and_then(|before| {
+                            design
+                                .stage_in(&view, &channel.role, position)
+                                .map(|stages| {
+                                    (
+                                        crate::decay::late_db_20_150(before),
+                                        crate::decay::late_db_20_150(&stages.output),
+                                    )
+                                })
+                        })
                 };
-                (
-                    crate::decay::late_db_20_150(&main.before),
-                    crate::decay::late_db_20_150(&main.after),
-                )
-            } else {
-                let Some(before) = view.spectra.get(position, &channel.role) else {
-                    continue;
-                };
-                let Some(after) =
-                    crate::stage_responses(design, &channel.role, &view.spectra, position)
-                        .map(|stages| stages.output)
-                else {
-                    continue;
-                };
-                (
-                    crate::decay::late_db_20_150(before),
-                    crate::decay::late_db_20_150(&after),
-                )
+            // Absent responses are completed requests too, but produce no row.
+            if let Some(progress) = progress.as_ref() {
+                progress.advance(1);
+            }
+            let Some((before_db, after_db)) = energy else {
+                continue;
             };
             rows.push(RoleLateEnergy {
                 role: channel.role.clone(),
@@ -598,6 +594,7 @@ pub(crate) fn design_observed(
             channel: bytes.channel,
         },
         schroeder,
+        &DesignWork::new(req.config, req.tuning, &prepared, req.subs_only),
         None,
     )
 }
@@ -636,6 +633,7 @@ pub(crate) fn design_prepared(
             channel: bytes.channel,
         },
         schroeder,
+        &DesignWork::new(req.config, req.tuning, prepared, req.subs_only),
         None,
     )
 }
@@ -644,13 +642,15 @@ pub(crate) fn design_prepared(
 /// not the final report plots. A normal design always includes those reports.
 /// The caller reserves the whole design (`DesignBytes` with one channel) for
 /// this serial context, so the channel maps below reserve nothing more.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn design_prepared_for_xo(
     req: &DesignRequest<'_>,
     ctx: &Context,
     fitters: &FitterFactory<'_>,
     prepared: &measurement::Prepared,
     schroeder: levels::Schroeder,
-    progress: &StageProgress<'_>,
+    work: &DesignWork,
+    progress: Option<&StageProgress<'_>>,
 ) -> Result<Design, EngineError> {
     design_prepared_scored(
         req,
@@ -661,7 +661,8 @@ pub(crate) fn design_prepared_for_xo(
         false,
         ChannelBytes::RESERVED,
         schroeder,
-        Some(progress),
+        work,
+        progress,
     )
 }
 
@@ -691,57 +692,47 @@ fn design_prepared_scored(
     include_scores: bool,
     reserve: ChannelBytes,
     schroeder: levels::Schroeder,
+    work: &DesignWork,
     progress: Option<&StageProgress<'_>>,
 ) -> Result<Design, EngineError> {
-    if req.config.rc_range.1.is_none() && req.config.rc_hi_basis == RcHiBasis::Agreement {
-        let count = agreement_positions(req.measurements, req.config);
-        if count < 3 {
-            return Err(EngineError::Input(format!(
-                "RC agreement requires at least 3 measured positions; found {count}"
-            )));
-        }
-        let (probe, limits) = design_pass(PassContext {
+    let mut limit = None;
+    for pass_work in &work.passes {
+        let pass = match pass_work.kind {
+            PlannedPass::Normal => RcPass::Normal,
+            PlannedPass::Probe => {
+                let count = agreement_positions(req.measurements, req.config);
+                if count < 3 {
+                    return Err(EngineError::Input(format!(
+                        "RC agreement requires at least 3 measured positions; found {count}"
+                    )));
+                }
+                RcPass::Probe
+            }
+            PlannedPass::Final => RcPass::Final(limit.expect("agreement probe completed")),
+        };
+        let (design, limits) = design_pass(PassContext {
             req,
             ctx,
             fitters,
             prepared,
             observed,
-            include_scores: false,
+            include_scores: include_scores && !matches!(pass, RcPass::Probe),
             reserve,
             schroeder,
-            pass: RcPass::Probe,
+            pass,
+            work,
+            pass_work,
             progress,
         })?;
-        let limit = levels::median(limits).clamp(100.0, 2000.0);
-        drop(probe);
-        ctx.cancel().check()?;
-        return design_pass(PassContext {
-            req,
-            ctx,
-            fitters,
-            prepared,
-            observed,
-            include_scores,
-            reserve,
-            schroeder,
-            pass: RcPass::Final(limit),
-            progress,
-        })
-        .map(|(design, _)| design);
+        if matches!(pass, RcPass::Probe) {
+            limit = Some(levels::median(limits).clamp(100.0, 2000.0));
+            drop(design);
+            ctx.cancel().check()?;
+        } else {
+            return Ok(design);
+        }
     }
-    design_pass(PassContext {
-        req,
-        ctx,
-        fitters,
-        prepared,
-        observed,
-        include_scores,
-        reserve,
-        schroeder,
-        pass: RcPass::Normal,
-        progress,
-    })
-    .map(|(design, _)| design)
+    unreachable!("design work includes a final pass")
 }
 
 pub(crate) fn agreement_positions(set: &MeasurementSet, config: &EngineConfig) -> usize {
@@ -772,6 +763,8 @@ struct PassContext<'a, 'req, 'fit> {
     reserve: ChannelBytes,
     schroeder: levels::Schroeder,
     pass: RcPass,
+    work: &'a DesignWork,
+    pass_work: &'a PassWork,
     progress: Option<&'a StageProgress<'a>>,
 }
 
@@ -918,21 +911,7 @@ fn levels_stage(
         });
         bands
     };
-    let xo_of: Vec<_> = config
-        .groups
-        .iter()
-        .filter(|(group, _)| group != "sub")
-        .flat_map(|(group, roles)| {
-            roles.iter().filter_map(move |role| {
-                (!config.subs.is_empty())
-                    .then(|| RoleMap::get_from(&config.xo, group))
-                    .flatten()
-                    .copied()
-                    .filter(|xo| *xo != 0.0)
-                    .map(|xo| (role.clone(), xo))
-            })
-        })
-        .collect();
+    let xo_of = pass.work.xo_of.clone();
     let weights = levels::weights(&positions, config.main_position);
     let channel_levels: Vec<_> = config
         .mains
@@ -969,53 +948,117 @@ fn levels_stage(
     })
 }
 
-/// The same eligibility check as the top-PEQ loop, without fitting anything.
-fn top_work(config: &EngineConfig, tuning: &Tuning) -> u64 {
-    if config.subs.is_empty() || !tuning.xo_stage || !config.xo_peq_on {
-        return 0;
-    }
-    config
-        .groups
-        .iter()
-        .filter(|(group, _)| group != "sub")
-        .map(|(group, roles)| {
-            let Some(xo) = RoleMap::get_from(&config.xo, group)
-                .copied()
-                .filter(|xo| *xo != 0.0)
-            else {
-                return 0;
-            };
-            let lo = if config.xo_peq_lo_hz == 0.0 {
-                xo / 2.0
-            } else {
-                config.xo_peq_lo_hz
-            };
-            let hi = if config.xo_peq_hi_hz == 0.0 {
-                xo * 4.0
-            } else {
-                config.xo_peq_hi_hz
-            };
-            if hi > lo { roles.len() as u64 } else { 0 }
-        })
-        .sum()
+pub(crate) const RECOMMENDATION_SCORE_STEPS: u64 = 1;
+
+/// Work shared by the progress total and every pass of a design. XO candidates
+/// retain this plan from admission through execution; no eligibility is recounted.
+pub(crate) struct DesignWork {
+    xo_of: Vec<(String, f64)>,
+    top: Vec<TopWork>,
+    phases: rc::ChannelWork,
+    passes: Vec<PassWork>,
 }
 
-pub(crate) fn recommendation_work(
-    config: &EngineConfig,
-    tuning: &Tuning,
-    prepared: &measurement::Prepared,
-) -> u64 {
-    let passes = if config.rc_range.1.is_none() && config.rc_hi_basis == RcHiBasis::Agreement {
-        2
-    } else {
-        1
-    };
-    let mains = config
-        .mains
-        .iter()
-        .filter(|role| prepared.h0.get(config.main_position, role).is_some())
-        .count() as u64;
-    passes * (top_work(config, tuning) + mains * rc::channel_steps(config)) + 1
+struct TopWork {
+    role: String,
+    lo: f64,
+    hi: f64,
+}
+
+#[derive(Clone, Copy)]
+enum PlannedPass {
+    Normal,
+    Probe,
+    Final,
+}
+
+struct PassWork {
+    kind: PlannedPass,
+    roles: Vec<String>,
+}
+
+impl DesignWork {
+    pub(crate) fn new(
+        config: &EngineConfig,
+        tuning: &Tuning,
+        prepared: &measurement::Prepared,
+        subs_only: bool,
+    ) -> Self {
+        let xo_of: Vec<_> = config
+            .groups
+            .iter()
+            .filter(|(group, _)| group != "sub")
+            .flat_map(|(group, roles)| {
+                roles.iter().filter_map(move |role| {
+                    (!config.subs.is_empty())
+                        .then(|| RoleMap::get_from(&config.xo, group))
+                        .flatten()
+                        .copied()
+                        .filter(|xo| *xo != 0.0)
+                        .map(|xo| (role.clone(), xo))
+                })
+            })
+            .collect();
+        let top = xo_of
+            .iter()
+            .filter_map(|(role, xo)| {
+                if !tuning.xo_stage || !config.xo_peq_on {
+                    return None;
+                }
+                let lo = if config.xo_peq_lo_hz == 0.0 {
+                    xo / 2.0
+                } else {
+                    config.xo_peq_lo_hz
+                };
+                let hi = if config.xo_peq_hi_hz == 0.0 {
+                    xo * 4.0
+                } else {
+                    config.xo_peq_hi_hz
+                };
+                (hi > lo).then(|| TopWork {
+                    role: role.clone(),
+                    lo,
+                    hi,
+                })
+            })
+            .collect();
+        let roles: Vec<_> = config
+            .mains
+            .iter()
+            .filter(|role| prepared.h0.get(config.main_position, role).is_some())
+            .cloned()
+            .collect();
+        let kinds = if config.rc_range.1.is_none() && config.rc_hi_basis == RcHiBasis::Agreement {
+            vec![PlannedPass::Probe, PlannedPass::Final]
+        } else {
+            vec![PlannedPass::Normal]
+        };
+        let passes = kinds
+            .into_iter()
+            .map(|kind| PassWork {
+                kind,
+                roles: if subs_only && !matches!(kind, PlannedPass::Probe) {
+                    Vec::new()
+                } else {
+                    roles.clone()
+                },
+            })
+            .collect();
+        Self {
+            xo_of,
+            top,
+            phases: rc::ChannelWork::new(config),
+            passes,
+        }
+    }
+
+    pub(crate) fn recommendation_steps(&self) -> u64 {
+        self.passes
+            .iter()
+            .map(|pass| self.top.len() as u64 + pass.roles.len() as u64 * self.phases.steps())
+            .sum::<u64>()
+            + RECOMMENDATION_SCORE_STEPS
+    }
 }
 
 fn ba_stage(
@@ -1065,7 +1108,7 @@ fn ba_stage(
     let top_started = std::time::Instant::now();
     let mut top_peq = Vec::new();
     let mut top_responses = Vec::new();
-    let total = top_work(config, pass.req.tuning);
+    let total = pass.work.top.len() as u64;
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
             if matches!(pass.pass, RcPass::Probe) {
@@ -1077,77 +1120,61 @@ fn ba_stage(
         )
     });
     let progress = pass.progress.or(owned.as_ref());
-    if !config.subs.is_empty() && pass.req.tuning.xo_stage {
-        for (role, xo) in &level.xo_of {
-            pass.ctx.cancel().check()?;
-            let lo = if config.xo_peq_lo_hz == 0.0 {
-                xo / 2.0
-            } else {
-                config.xo_peq_lo_hz
-            };
-            let hi = if config.xo_peq_hi_hz == 0.0 {
-                xo * 4.0
-            } else {
-                config.xo_peq_hi_hz
-            };
-            if !config.xo_peq_on || hi <= lo {
-                continue;
-            }
-            let channel_level = *RoleMap::get_from(&level.levels, role).ok_or_else(|| {
-                EngineError::Input(format!("XO role {role} missing at reference"))
-            })?;
-            let gain = C::new(10f64.powf((level.ref_level - channel_level) / 20.0), 0.0);
-            let by_pos: Vec<_> = level
-                .positions
-                .iter()
-                .zip(&level.weights)
-                .filter_map(|(&position, &weight)| {
-                    used.get(position, role).map(|response| {
-                        (
-                            weight,
-                            response
-                                .iter()
-                                .map(|value| value * gain)
-                                .collect::<Vec<_>>(),
-                        )
-                    })
-                })
-                .collect();
-            let weighted: Vec<_> = by_pos
-                .iter()
-                .map(|(weight, response)| (*weight, response.as_slice()))
-                .collect();
-            let peq = fit::xo_target_peq(
-                &weighted,
-                &config.target,
-                level.ref_level,
-                lo,
-                hi,
-                6,
-                config.max_boost_db.min(6.0),
-                Some(hi),
-                &mut *(pass.fitters)(FitStage::Top(role)),
-            );
-            pass.ctx.cancel().check()?;
-            let response: Arc<[C]> = response::peq_response(design_freqs(), &peq).into();
-            for &position in &level.positions {
-                if let Some(measured) = used.get(position, role) {
-                    used.set(
-                        position,
-                        role,
-                        measured
+    for TopWork { role, lo, hi } in &pass.work.top {
+        pass.ctx.cancel().check()?;
+        let channel_level = *RoleMap::get_from(&level.levels, role)
+            .ok_or_else(|| EngineError::Input(format!("XO role {role} missing at reference")))?;
+        let gain = C::new(10f64.powf((level.ref_level - channel_level) / 20.0), 0.0);
+        let by_pos: Vec<_> = level
+            .positions
+            .iter()
+            .zip(&level.weights)
+            .filter_map(|(&position, &weight)| {
+                used.get(position, role).map(|response| {
+                    (
+                        weight,
+                        response
                             .iter()
-                            .zip(response.iter())
-                            .map(|(measured, correction)| measured * correction)
-                            .collect(),
-                    );
-                }
+                            .map(|value| value * gain)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            })
+            .collect();
+        let weighted: Vec<_> = by_pos
+            .iter()
+            .map(|(weight, response)| (*weight, response.as_slice()))
+            .collect();
+        let peq = fit::xo_target_peq(
+            &weighted,
+            &config.target,
+            level.ref_level,
+            *lo,
+            *hi,
+            6,
+            config.max_boost_db.min(6.0),
+            Some(*hi),
+            &mut *(pass.fitters)(FitStage::Top(role)),
+        );
+        pass.ctx.cancel().check()?;
+        let response: Arc<[C]> = response::peq_response(design_freqs(), &peq).into();
+        for &position in &level.positions {
+            if let Some(measured) = used.get(position, role) {
+                used.set(
+                    position,
+                    role,
+                    measured
+                        .iter()
+                        .zip(response.iter())
+                        .map(|(measured, correction)| measured * correction)
+                        .collect(),
+                );
             }
-            top_responses.push((role.clone(), response));
-            top_peq.push((role.clone(), peq));
-            if let Some(progress) = progress {
-                progress.advance(1);
-            }
+        }
+        top_responses.push((role.clone(), response));
+        top_peq.push((role.clone(), peq));
+        if let Some(progress) = progress {
+            progress.advance(1);
         }
     }
     #[cfg(test)]
@@ -1241,16 +1268,8 @@ fn rc_stage(
     notes: &mut Vec<Note>,
 ) -> Result<RcStage, EngineError> {
     let config = pass.req.config;
-    let roles = if pass.req.subs_only && !matches!(pass.pass, RcPass::Probe) {
-        vec![]
-    } else {
-        config
-            .mains
-            .iter()
-            .filter(|role| pass.prepared.h0.get(config.main_position, role).is_some())
-            .collect()
-    };
-    let total = roles.len() as u64 * rc::channel_steps(config);
+    let roles: Vec<_> = pass.pass_work.roles.iter().collect();
+    let total = roles.len() as u64 * pass.work.phases.steps();
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
             if matches!(pass.pass, RcPass::Probe) {
@@ -1324,11 +1343,13 @@ fn rc_stage(
                     None
                 },
             };
-            let result = rc::channel_progress(&rc_input, &mut *fitter, pass.ctx, &|| {
-                if let Some(progress) = progress {
-                    progress.advance(1);
-                }
-            })?;
+            let result = rc::channel_progress(
+                &rc_input,
+                &mut *fitter,
+                pass.ctx,
+                &pass.work.phases,
+                progress,
+            )?;
             pass.ctx.cancel().check()?;
             let agreement = matches!(pass.pass, RcPass::Probe)
                 .then(|| rc::agreement_limit(&rc_input, &result.response));
@@ -1739,4 +1760,88 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     };
     pair_phase_stage(&stage, run_final_checks, &mut design)?;
     Ok((design, rc.agreement_limits))
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    #[test]
+    fn design_work_retains_eligible_top_roles_and_pass_channels() {
+        let case = crate::tests::cases::load(&crate::tests::Oracle, "room_dba");
+        let prepared =
+            measurement::prepare(&case.measurements, &case.config, &Setup::new(&case.config))
+                .unwrap();
+        let mut config = case.config.clone();
+        config.groups = vec![
+            ("front".into(), vec!["L".into(), "R".into()]),
+            ("off".into(), vec!["C".into()]),
+            ("unset".into(), vec!["Ls".into()]),
+            ("sub".into(), vec!["SW1".into()]),
+        ];
+        config.xo = vec![
+            ("front".into(), 80.0),
+            ("off".into(), 0.0),
+            ("sub".into(), 80.0),
+        ];
+        config.xo_peq_on = true;
+        config.xo_peq_lo_hz = 0.0;
+        config.xo_peq_hi_hz = 0.0;
+        config.mains = vec!["L".into(), "R".into(), "unmeasured".into()];
+        let mut tuning = case.tuning;
+        tuning.xo_stage = true;
+        for phase in [6.0, 12.0] {
+            for agreement in [false, true] {
+                for subs_only in [false, true] {
+                    config.phase_frac = phase;
+                    config.rc_range.1 = if agreement { None } else { Some(500.0) };
+                    config.rc_hi_basis = RcHiBasis::Agreement;
+                    let work = DesignWork::new(&config, &tuning, &prepared, subs_only);
+                    assert_eq!(
+                        work.top
+                            .iter()
+                            .map(|item| item.role.as_str())
+                            .collect::<Vec<_>>(),
+                        ["L", "R"]
+                    );
+                    assert!(
+                        work.top
+                            .iter()
+                            .all(|item| item.lo == 40.0 && item.hi == 320.0)
+                    );
+                    assert_eq!(work.passes.len(), if agreement { 2 } else { 1 });
+                    assert_eq!(work.phases.steps(), if phase == 6.0 { 3 } else { 4 });
+                    for pass in &work.passes {
+                        if subs_only && !matches!(pass.kind, PlannedPass::Probe) {
+                            assert!(pass.roles.is_empty());
+                        } else {
+                            assert_eq!(pass.roles, ["L", "R"]);
+                        }
+                    }
+                }
+            }
+        }
+        for disabled in 0..5 {
+            let mut config = config.clone();
+            let mut tuning = tuning.clone();
+            match disabled {
+                0 => config.subs.clear(),
+                1 => tuning.xo_stage = false,
+                2 => config.xo_peq_on = false,
+                3 => {
+                    config.xo_peq_lo_hz = 80.0;
+                    config.xo_peq_hi_hz = 80.0;
+                }
+                _ => {
+                    config.xo_peq_lo_hz = 100.0;
+                    config.xo_peq_hi_hz = 80.0;
+                }
+            }
+            assert!(
+                DesignWork::new(&config, &tuning, &prepared, false)
+                    .top
+                    .is_empty()
+            );
+        }
+    }
 }

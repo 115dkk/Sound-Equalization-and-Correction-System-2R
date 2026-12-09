@@ -565,7 +565,8 @@ fn design_parallel_progress_counts_completed_rc_tasks() {
         .iter()
         .filter(|p| p.stage == "engine.design")
         .collect::<Vec<_>>();
-    let expected = parallel.chain.mains.len() as u64 * crate::rc::channel_steps(parallel.config());
+    let expected =
+        parallel.chain.mains.len() as u64 * crate::rc::ChannelWork::new(parallel.config()).steps();
     assert_eq!(design.last().unwrap().done, expected);
     assert!(design.iter().all(|p| p.total == expected));
 }

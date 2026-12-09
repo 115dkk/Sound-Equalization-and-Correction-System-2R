@@ -361,18 +361,18 @@ pub fn recommend_xo(
             let mut config = inputs.config.clone();
             let selected: Vec<_> = groups.iter().map(|g| (g.clone(), fc)).collect();
             config.xo = resolve_xo(&config.groups, &selected, view.project_xo);
-            config
+            let work = crate::design::DesignWork::new(
+                &config,
+                tuning,
+                prepared.as_ref().expect("nonempty candidates"),
+                false,
+            );
+            (config, work)
         })
         .collect();
     let total = configs
         .iter()
-        .map(|config| {
-            crate::design::recommendation_work(
-                config,
-                tuning,
-                prepared.as_ref().expect("nonempty candidates"),
-            )
-        })
+        .map(|(_, work)| work.recommendation_steps())
         .sum();
     let progress = (total > 0).then(|| ctx.stage("engine.xo_recommendation", total));
     let trials = crate::memory::try_map(
@@ -380,8 +380,8 @@ pub fn recommend_xo(
         configs,
         shared,
         |_| candidate,
-        |config| {
-            let progress = progress.as_ref().expect("nonempty candidates");
+        |(config, work)| {
+            let progress = progress.as_ref();
             let prepared = prepared.as_ref().expect("nonempty candidates");
             let inner = ctx.child_serial();
             let result = design_prepared_for_xo(
@@ -396,6 +396,7 @@ pub fn recommend_xo(
                 &*production_fitters_with(&inner, peq_derivatives),
                 prepared,
                 schroeder,
+                &work,
                 progress,
             )?;
             // Only the unfiltered windows are shared. The final multiplication
@@ -408,7 +409,9 @@ pub fn recommend_xo(
                 windows.as_ref(),
             );
             ctx.cancel().check()?;
-            progress.advance(1);
+            if let Some(progress) = progress {
+                progress.advance(crate::design::RECOMMENDATION_SCORE_STEPS);
+            }
             Ok(scores)
         },
     )?;
