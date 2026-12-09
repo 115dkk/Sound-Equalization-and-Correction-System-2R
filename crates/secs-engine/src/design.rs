@@ -176,10 +176,16 @@ impl Design {
             .map(|main| main.fir.as_slice())
     }
 
-    pub fn stage(&self, role: &str, position: u32) -> Result<crate::StageResponses, EngineError> {
-        let view = self.export_view()?;
+    /// The stage responses of `role` at `position`, read from `view` (built
+    /// once with [`Design::export_view`]). `None` when this design has no
+    /// response for that role and position. The view must belong to this design.
+    pub fn stage_in(
+        &self,
+        view: &crate::ExportView,
+        role: &str,
+        position: u32,
+    ) -> Option<crate::StageResponses> {
         crate::chain::stage_responses(self, role, &view.spectra, position)
-            .ok_or_else(|| EngineError::Input(format!("missing stage response {position}/{role}")))
     }
 
     pub fn export_ir(&self, spectrum: &[C], axis: crate::ExportAxis) -> (Vec<f32>, f64) {

@@ -391,13 +391,15 @@ fn item(
     }
 }
 
-fn stages(design: &Design, role: &str, position: u32) -> Result<StageResponses, ExportError> {
-    design.stage(role, position).map_err(|error| match error {
-        EngineError::Input(reason) if reason.starts_with("missing stage response ") => {
-            ExportError::MissingResponse(role.into())
-        }
-        error => ExportError::Engine(error),
-    })
+fn stages(
+    design: &Design,
+    view: &secs_engine::ExportView,
+    role: &str,
+    position: u32,
+) -> Result<StageResponses, ExportError> {
+    design
+        .stage_in(view, role, position)
+        .ok_or_else(|| ExportError::MissingResponse(role.into()))
 }
 
 fn stage_items_with_mimo(
@@ -420,7 +422,7 @@ fn stage_items_with_mimo(
             .spectra
             .get(position, &main.role)
             .ok_or_else(|| ExportError::MissingResponse(main.role.clone()))?;
-        let stages = stages(run.design, &main.role, position)?;
+        let stages = stages(run.design, &view, &main.role, position)?;
         let prefix = format!("SECS 보정 설계 · {label} · 청취 위치 {position} · 계산값 — ");
         items.push(item(
             run.design,
@@ -597,6 +599,7 @@ fn before_after_items_with_mimo(
     sources: Option<&Sources>,
     originals: Option<&[Original]>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
+    let view = run.design.export_view()?;
     let position = run.design.main_position();
     let label = run.settings.label();
     let source_env = sources.and_then(|sources| sources.get(&position));
@@ -615,7 +618,7 @@ fn before_after_items_with_mimo(
                 originals,
             ));
         }
-        let final_response = stages(run.design, &main.role, position)?.output;
+        let final_response = stages(run.design, &view, &main.role, position)?.output;
         let fir_taps = run.design.fir(&main.role).map_or(0, <[f64]>::len);
         let fir = if fir_taps > 1 {
             format!("FIR {}탭", grouped(fir_taps))

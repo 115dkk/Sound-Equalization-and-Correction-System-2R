@@ -83,6 +83,7 @@ pub use calibration::{Calibration, CalibrationRequest, ProjectView, calibrate};
 pub use chain::StageResponses;
 pub use design::{Design, RoleLateEnergy, late_energy};
 pub use error::EngineError;
+pub use export_view::ExportView;
 pub use input::{EngineConfig, Measurement, MeasurementSet, Samples, Tuning};
 pub use mimo::cap_text as mimo_cap_text;
 pub use mimo::{
@@ -106,7 +107,6 @@ pub(crate) use ba::LayoutInfo;
 pub(crate) use chain::{input_response, stage_responses};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use design::production_fitters;
-pub(crate) use export_view::ExportView;
 pub(crate) use fit::PeqDerivatives;
 pub(crate) use measurement::Spectra;
 pub(crate) use replay::DesignReplay;

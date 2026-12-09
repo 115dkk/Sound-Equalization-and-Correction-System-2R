@@ -183,6 +183,43 @@ fn spectrum_bits(actual: &[C], expected: &[C]) {
     }
 }
 
+#[test]
+fn stage_in_reuses_one_export_view_and_preserves_response_bits() {
+    for name in ["dolby", "room_dba", "room_manual", "room_filters"] {
+        let case = testkit::replay_case(&crate::tests::Oracle, name);
+        let design = &case.design;
+        let fresh = design.export_view().unwrap();
+        let builds = measurement::SPECTRA_BUILT.with(|count| count.get());
+        let view = design.export_view().unwrap();
+        for position in design.positions() {
+            for role in design.main_roles() {
+                let expected = crate::stage_responses(design, role, &fresh.spectra, position)
+                    .expect("recorded main response");
+                let actual = design.stage_in(&view, role, position).unwrap();
+                spectrum_bits(&actual.top_xo, &expected.top_xo);
+                match (&actual.sub_xo, &expected.sub_xo) {
+                    (Some(actual), Some(expected)) => spectrum_bits(actual, expected),
+                    (None, None) => {}
+                    _ => panic!("sub response presence changed"),
+                }
+                spectrum_bits(&actual.combined, &expected.combined);
+                spectrum_bits(&actual.output, &expected.output);
+            }
+        }
+        assert!(
+            design
+                .stage_in(&view, "missing", design.main_position())
+                .is_none()
+        );
+        assert!(design.stage_in(&view, "L", u32::MAX).is_none());
+        assert_eq!(
+            measurement::SPECTRA_BUILT.with(|count| count.get()) - builds,
+            1,
+            "all stage reads share the caller's single export-view build"
+        );
+    }
+}
+
 fn spectra_bits(actual: &Spectra, expected: &Spectra) {
     assert_eq!(actual.positions(), expected.positions());
     for &position in expected.positions() {
