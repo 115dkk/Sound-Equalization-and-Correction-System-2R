@@ -87,10 +87,18 @@ fn main() {
             );
         }
         "mdat_staged" => {
-            black_box(secs_export::export_mdat(&run, &folder, None, 0).unwrap());
+            let items = secs_export::stage_items(&run, None).unwrap();
+            let mut uuid = || Ok(1);
+            black_box(
+                secs_export::mdat_items_to_bytes(&items, None, 0, &mut uuid, &|_, _| {}).unwrap(),
+            );
         }
         "mdat_before_after" => {
-            black_box(secs_export::export_before_after_mdat(&run, &folder, None, None, 0).unwrap());
+            let items = secs_export::before_after_items(&run, None).unwrap();
+            let mut uuid = || Ok(1);
+            black_box(
+                secs_export::mdat_items_to_bytes(&items, None, 0, &mut uuid, &|_, _| {}).unwrap(),
+            );
         }
         _ => panic!("unknown export"),
     };

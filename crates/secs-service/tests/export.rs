@@ -1516,39 +1516,48 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 compare_snapshot(&folder, &snapshot, &direct_files);
             }
             ExportKind::StagedMdat | ExportKind::BeforeAfterMdat => {
-                let direct_folder = root.join(format!("direct-{kind:?}"));
+                let bytes = fs::read(&export.files[0]).unwrap();
                 let run = secs_export::ExportRun {
                     design: &direct.design,
                     settings: &settings,
                 };
-                let mut uuid = || Ok(0x1234_5678_9abc_def0);
-                let direct_file = match kind {
-                    ExportKind::StagedMdat => secs_export::export_mdat_with_mimo_using(
-                        &run,
-                        &direct_folder,
-                        None,
-                        None,
-                        FIXED_MS,
-                        &mut uuid,
-                    ),
+                let items = match kind {
+                    ExportKind::StagedMdat => {
+                        secs_export::stage_items(&run, Some(&settings.label())).unwrap()
+                    }
                     ExportKind::BeforeAfterMdat => {
-                        secs_export::export_before_after_mdat_with_mimo_using(
-                            &run,
-                            &direct_folder,
-                            None,
-                            None,
-                            None,
-                            FIXED_MS,
-                            &mut uuid,
-                        )
+                        secs_export::before_after_items(&run, None).unwrap()
                     }
                     _ => unreachable!(),
+                };
+                let mut uuid = || Ok(0x1234_5678_9abc_def0);
+                let expected =
+                    secs_export::mdat_items_to_bytes(&items, None, FIXED_MS, &mut uuid, &|_, _| {})
+                        .unwrap();
+                assert_eq!(&bytes, &expected);
+
+                #[cfg(target_os = "windows")]
+                {
+                    let (expected_len, expected_sha256) = match kind {
+                        ExportKind::StagedMdat => (
+                            40_210_131,
+                            "6842b2f827b2a75cffc7c3ff3b50f160780aa753e6b4e468940808bd84061fb0",
+                        ),
+                        ExportKind::BeforeAfterMdat => (
+                            13_626_567,
+                            "59fcafd406a5a467c550a7fb4d8b16647061540a73083b9de248c28c56bacbe8",
+                        ),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(bytes.len(), expected_len);
+                    assert_eq!(
+                        Sha256::digest(&bytes)
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>(),
+                        expected_sha256
+                    );
                 }
-                .unwrap();
-                assert_eq!(
-                    fs::read(&export.files[0]).unwrap(),
-                    fs::read(direct_file).unwrap()
-                );
             }
             ExportKind::EqualizerApo => {
                 let snapshot = snapshot_relative_files(&folder, &export.files);

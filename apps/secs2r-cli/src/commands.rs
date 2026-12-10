@@ -420,14 +420,7 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
     let has_mimo = results.as_ref().is_some_and(|results| {
         results.mimo_export == secs_types::ipc::MimoExportDecision::Included
     });
-    for (kind, folder) in [
-        (ExportKind::CamillaDsp, "camilla-dsp"),
-        (ExportKind::StagedMdat, "staged-mdat"),
-        (ExportKind::BeforeAfterMdat, "before-after-mdat"),
-        (ExportKind::FilterText, "filter-text"),
-        (ExportKind::EqualizerApo, "equalizer-apo"),
-        (ExportKind::Convolution, "convolution"),
-    ] {
+    for (kind, cli_name) in secs_service::export_folder::export_kinds() {
         let stale_cache = results
             .as_ref()
             .and_then(|results| results.calibration.as_ref())
@@ -436,7 +429,7 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
             print_json(&serde_json::json!({"reply": {
                 "ok": true,
                 "data": {
-                    "skipped": export_kind_name(kind),
+                    "skipped": cli_name,
                     "reason": block.name(),
                 },
             }}));
@@ -444,23 +437,12 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
         }
         runner.export(
             kind,
-            &out.join("export").join(folder),
+            &out.join("export").join(cli_name),
             None,
             None,
             None,
             Vec::new(),
         );
-    }
-}
-
-fn export_kind_name(kind: ExportKind) -> &'static str {
-    match kind {
-        ExportKind::CamillaDsp => "camilla-dsp",
-        ExportKind::StagedMdat => "staged-mdat",
-        ExportKind::BeforeAfterMdat => "before-after-mdat",
-        ExportKind::FilterText => "filter-text",
-        ExportKind::EqualizerApo => "equalizer-apo",
-        ExportKind::Convolution => "convolution",
     }
 }
 

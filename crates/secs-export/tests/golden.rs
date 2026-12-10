@@ -1,20 +1,14 @@
 #![forbid(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-
 use secs_engine_testkit::replay_case;
 use secs_export::{
     ExportError, ExportRun, MdatScope, MimoKind, MimoResponses, Original, Sources,
-    before_after_items, before_after_items_mimo, export_before_after_mdat, export_mdat,
-    layout_lines, rc_pieces, rew_mdat_filename, rew_mdat_items, stage_items, stage_items_mimo,
+    before_after_items, before_after_items_mimo, layout_lines, mdat_items_to_bytes, rc_pieces,
+    rew_mdat_filename, rew_mdat_items, stage_items, stage_items_mimo, staged_mdat_filename,
     sub_values_text,
 };
-use secs_mdat::{CalInfo, MdatError, MeasurementInput, SourceInfo, TEMPLATE};
+use secs_mdat::{CalInfo, MeasurementInput, SourceInfo};
 use secs_oracle::{Fixture, number};
 use secs_types::{
     calibration::CalibrationSettings,
@@ -24,17 +18,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const CASES: [&str; 4] = ["dolby", "room_dba", "room_manual", "room_filters"];
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn temp_folder() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "secs-export-golden-{}-{}",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&path).unwrap();
-    path
-}
 
 fn digest_f32(samples: &[f64]) -> String {
     let mut hasher = Sha256::new();
@@ -629,50 +612,14 @@ fn measurement_scope_needs_measurements_not_a_result() {
 }
 
 #[test]
-fn public_exports_use_oracle_filenames_and_replace_existing_files() {
-    let case = replay_case("room_filters");
-    let settings: CalibrationSettings = serde_json::from_value(case.settings).unwrap();
-    let run = ExportRun {
-        design: &case.design,
-        settings: &settings,
-    };
+fn staged_mdat_filename_matches_the_oracle() {
     let fixture = Fixture::load("export_mdat", "room_filters");
     let output = fixture.outputs();
-    let folder = temp_folder();
-    let staged = folder.join(output["staged_filename"].as_str().unwrap());
-    let before_after = folder.join(output["before_after_filename"].as_str().unwrap());
-    fs::write(&staged, b"old").unwrap();
-    fs::write(&before_after, b"old").unwrap();
-
-    assert_eq!(export_mdat(&run, &folder, None, 0).unwrap(), staged);
+    let label = output["label"].as_str().unwrap();
     assert_eq!(
-        export_before_after_mdat(&run, &folder, None, None, 0).unwrap(),
-        before_after
+        staged_mdat_filename(label),
+        output["staged_filename"].as_str().unwrap()
     );
-    assert!(fs::metadata(&staged).unwrap().len() > 1_000_000);
-    assert!(fs::metadata(&before_after).unwrap().len() > 1_000_000);
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn invalid_build_does_not_create_destination_folder() {
-    let mut case = replay_case("room_filters");
-    case.design.signal_chain_mut().mains.clear();
-    let settings: CalibrationSettings = serde_json::from_value(case.settings).unwrap();
-    let run = ExportRun {
-        design: &case.design,
-        settings: &settings,
-    };
-    let root = temp_folder();
-    let folder = root.join("missing");
-
-    assert!(matches!(
-        export_mdat(&run, &folder, None, 0),
-        Err(secs_export::ExportError::Mdat(MdatError::Input(_)))
-    ));
-    assert!(!folder.exists());
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -694,16 +641,16 @@ fn built_projects_match_oracle_structure_and_size() {
             ),
         ] {
             let mut next = 1_u128;
-            let bytes = secs_mdat::build(
+            let bytes = mdat_items_to_bytes(
                 &items,
-                TEMPLATE,
                 None,
                 fixture.inputs()["now_ms"].as_i64().unwrap(),
                 &mut || {
                     let value = next;
                     next += 1;
-                    value
+                    Ok(value)
                 },
+                &|_, _| {},
             )
             .unwrap();
             check(

@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use secs_graph::{ExportGraph, LfeChoice};
-use secs_types::chain::{MimoFilter, MimoPaths, SignalChain};
+use secs_types::chain::MimoFilter;
+#[cfg(test)]
+use secs_types::chain::SignalChain;
 use secs_types::ipc::ExportKind;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -46,8 +48,7 @@ pub(crate) struct DesignMetadata {
     pub latency_ms: f64,
     pub output_rate: u32,
     pub output_rate_auto: bool,
-    pub chain: SignalChain,
-    pub mimo: Option<MimoPaths>,
+    pub graph: ExportGraph,
     pub bypass_config: Option<String>,
 }
 
@@ -168,19 +169,12 @@ pub(crate) fn created_utc(unix_ms: i64) -> Result<String, DesignExportError> {
     crate::clock::utc_rfc3339_millis(unix_ms).ok_or(DesignExportError::Timestamp)
 }
 
-pub(crate) fn kind_name(kind: ExportKind) -> &'static str {
-    match kind {
-        ExportKind::CamillaDsp => "camilla_dsp",
-        ExportKind::StagedMdat => "staged_mdat",
-        ExportKind::BeforeAfterMdat => "before_after_mdat",
-        ExportKind::FilterText => "filter_text",
-        ExportKind::EqualizerApo => "equalizer_apo",
-        ExportKind::Convolution => "convolution",
-    }
-}
-
 pub(crate) fn named_folder(base: &Path, kind: ExportKind, name: &str) -> PathBuf {
-    base.join(format!("SECS_{}_{}", kind_name(kind), name))
+    base.join(format!(
+        "SECS_{}_{}",
+        crate::export_folder::kind_facts(kind).kind_name,
+        name
+    ))
 }
 
 pub(crate) fn staging_folder(destination: &Path) -> PathBuf {
@@ -280,11 +274,10 @@ pub(crate) fn write_manifest_reported(
     metadata: &DesignMetadata,
     hashed: &dyn Fn(u64, u64),
 ) -> Result<(PathBuf, String), DesignExportError> {
-    let graph = ExportGraph::build(&metadata.chain, metadata.mimo.as_ref(), LfeChoice::DOLBY)?;
-    let design_id =
-        secs_graph::design::design_id(&metadata.chain, metadata.mimo.as_ref(), LfeChoice::DOLBY)?;
+    let graph = &metadata.graph;
+    let design_id = secs_graph::design::design_id(graph.chain(), graph.mimo(), LfeChoice::DOLBY)?;
     let headroom_db = (secs_graph::headroom_db(graph.plan())? * 2.0).ceil() / 2.0;
-    let mimo = match metadata.mimo.as_ref() {
+    let mimo = match graph.mimo() {
         None => "none",
         Some(paths) if paths.paths.is_empty() => "none",
         Some(paths)
@@ -300,14 +293,14 @@ pub(crate) fn write_manifest_reported(
         Some(_) => "iir",
     };
     let stages = Stages {
-        rc: metadata
-            .chain
+        rc: graph
+            .chain()
             .mains
             .iter()
             .any(|main| !main.input_peq.is_empty() || main.fir.as_slice() != [1.0]),
-        ba: !metadata.chain.subs.is_empty(),
-        xo: metadata
-            .chain
+        ba: !graph.chain().subs.is_empty(),
+        xo: graph
+            .chain()
             .mains
             .iter()
             .any(|main| main.xo_hz.is_some_and(|hz| hz != 0.0)),
@@ -330,7 +323,7 @@ pub(crate) fn write_manifest_reported(
             commit: &source.commit,
         },
         created_utc: &metadata.created_utc,
-        export_kind: kind_name(metadata.export_kind),
+        export_kind: crate::export_folder::kind_facts(metadata.export_kind).kind_name,
         mode: &metadata.mode,
         latency_ms: metadata.latency_ms,
         stages,
@@ -766,8 +759,7 @@ mod tests {
             latency_ms: 1.0,
             output_rate: 48_000,
             output_rate_auto: false,
-            chain: chain(),
-            mimo: None,
+            graph: ExportGraph::build(&chain(), None, LfeChoice::DOLBY).unwrap(),
             bypass_config: None,
         }
     }
