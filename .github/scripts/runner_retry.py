@@ -11,7 +11,10 @@ decides again, until the jobs get runners or GitHub's limit of 50 re-runs per
 run is used up.
 
 It re-runs only when every job that did not succeed was cancelled with that
-annotation. It leaves the run alone when any job failed for another reason,
+annotation, or is a gate job that failed only because a job it needs did not
+run: ci.yml's Python wheels and NuGet package check the results of the jobs
+they need and fail with "... jobs ended with abandoned" (or "cancelled") after
+a capacity loss. It leaves the run alone when any job failed for another reason,
 when a newer run of the same workflow exists for the same branch and event
 (the newer run supersedes it), and when the run's pull request is closed; it
 checks these again after each wait. It stops following a run that waits for a
@@ -31,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -40,6 +44,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 NOT_ACQUIRED = "was not acquired by Runner of type hosted"
+# A gate job's error annotation, "<what> ended with <result>", where the result
+# is that of the jobs it needs. GitHub reported a needed job that lost its
+# runner as "abandoned" (CI run 48509189988, 10 December 2026); a cancelled one
+# reads "cancelled".
+GATE_RESULT = re.compile(r"\bended with ([a-z_]+)$")
+NOT_RUN_RESULTS = frozenset({"abandoned", "cancelled"})
 # The first attempt plus GitHub's 50 re-runs. A re-run is asked for only while
 # the latest attempt is below this number, so the last attempt is the 51st.
 MAX_ATTEMPT = 51
@@ -108,6 +118,18 @@ def is_capacity_loss(job: dict, messages: list[str]) -> bool:
     )
 
 
+def is_gate_follow_on(job: dict, messages: list[str]) -> bool:
+    """True when a failed gate job reports only needed jobs that did not run.
+
+    Whether those jobs lost their runners is judged on the jobs themselves:
+    each of them is among the jobs that did not succeed.
+    """
+    if job.get("conclusion") != "failure":
+        return False
+    results = [m.group(1) for m in map(GATE_RESULT.search, messages) if m]
+    return bool(results) and all(r in NOT_RUN_RESULTS for r in results)
+
+
 def decide(
     run: dict,
     jobs: list[dict],
@@ -130,8 +152,16 @@ def decide(
             "leave",
             f"the run's conclusion is {run.get('conclusion')} but no job failed",
         )
+    lost = [
+        j for j in bad if is_capacity_loss(j, annotations.get(check_run_id(j), []))
+    ]
+    # A gate counts only beside a capacity loss: without one, nothing says why
+    # the jobs it needs did not run.
     other = [
-        j for j in bad if not is_capacity_loss(j, annotations.get(check_run_id(j), []))
+        j
+        for j in bad
+        if j not in lost
+        and not (lost and is_gate_follow_on(j, annotations.get(check_run_id(j), [])))
     ]
     if other:
         return Decision(
@@ -154,9 +184,10 @@ def decide(
             f"GitHub allows {MAX_ATTEMPT - 1} re-runs and they are used up",
             names,
         )
-    return Decision(
-        "retry", "every job that did not succeed was never given a hosted runner", names
-    )
+    reason = "every job that did not succeed was never given a hosted runner"
+    if len(lost) < len(bad):
+        reason += ", or is a gate that failed because such a job did not run"
+    return Decision("retry", reason, names)
 
 
 class ApiError(RuntimeError):
