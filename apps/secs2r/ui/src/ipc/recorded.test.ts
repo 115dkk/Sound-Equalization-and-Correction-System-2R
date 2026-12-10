@@ -192,6 +192,21 @@ describe("recorded DSP edits", () => {
     expect(await mock.invoke("secs_call", { request: { method: "dsp_set", params: { preset: null, fields } } })).toEqual(entry.data.answer);
     if (entry.data.answer.ok) expect((await mock.request({ method: "results" })).calibration?.stale).toBe(entry.data.stale);
   }));
+
+  it("derives the window and resolution from the FIR taps and rate it returns", () => withMock(async (mock) => {
+    // Sol review on PR #233: a custom profile that keeps 65,536 taps answered
+    // with the custom preset's 2,048-tap window when it was saved unchanged.
+    await mock.request(created(false));
+    const camilla = await mock.request({ method: "dsp_set", params: { preset: "camilla", fields: null } });
+    const fields = { ...camilla.fields, fir_taps: camilla.fields.fir_taps + 1 };
+    const custom = await mock.request({ method: "dsp_set", params: { preset: null, fields } });
+    const again = await mock.request({ method: "dsp_set", params: { preset: null, fields: custom.fields } });
+    for (const answer of [custom, again]) {
+      const rate = answer.fields.output_rate === "auto" ? 48000 : answer.fields.output_rate.fixed;
+      expect(answer.window_ms).toBeCloseTo((answer.fields.fir_taps / rate) * 1000, 9);
+      expect(answer.resolution_hz).toBeCloseTo(rate / answer.fields.fir_taps, 9);
+    }
+  }));
 });
 
 it("uses the generated projection for unrecorded boolean edits without formatting engine keys", () => {

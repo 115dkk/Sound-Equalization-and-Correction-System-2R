@@ -8,7 +8,7 @@
 // a result is still current, the folder written to). recorded.test.ts
 // replays every file against the mock. Service output: never edit these by
 // hand, rerun `SECS_RECORD=1 cargo test -p secs-service --test recorded`.
-import { ENGINE_KEY_FIELDS, MANUAL_KEY_FIELDS } from "./bindings/rules";
+import { DESIGN_RATE, ENGINE_KEY_FIELDS, MANUAL_KEY_FIELDS } from "./bindings/rules";
 import type { DspResult } from "./bindings/DspResult";
 import type { DspFields } from "./bindings/DspFields";
 import type { JobResult } from "./bindings/JobResult";
@@ -140,7 +140,14 @@ export function recordedDspEdit(current: DspResult, fields: DspFields) {
   const { answer, stale } = structuredClone(entry.data);
   if (!answer.ok) return { error: answer.error };
   const data = answer.data.data;
-  return { data: { ...data, fields: { ...fields, output_rate_editable: data.fields.output_rate_editable } }, stale };
+  const returned = { ...fields, output_rate_editable: data.fields.output_rate_editable };
+  // The recording was made with its own tap count, so the window and the
+  // resolution follow the returned fields: secs-service project_edit.rs
+  // `dsp_result` divides the taps by the output rate, `auto` being DESIGN_RATE.
+  const rate = returned.output_rate === "auto" ? DESIGN_RATE : returned.output_rate.fixed;
+  const window_ms = (returned.fir_taps / rate) * 1000;
+  const resolution_hz = rate / Math.max(returned.fir_taps, 1);
+  return { data: { ...data, fields: returned, window_ms, resolution_hz }, stale };
 }
 
 /**

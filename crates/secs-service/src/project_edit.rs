@@ -145,7 +145,7 @@ fn dsp_result(project: &Project) -> DspResult {
     let fields = dsp_fields(&project.dsp);
     let taps = project.dsp.fir_taps;
     let output_rate = match project.dsp.output_rate {
-        OutputRateChoice::Auto => 48_000,
+        OutputRateChoice::Auto => secs_types::rules::DESIGN_RATE,
         OutputRateChoice::Fixed(rate) => rate,
     };
     DspResult {
