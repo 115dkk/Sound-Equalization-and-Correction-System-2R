@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 secs-jos.workspace = true
 secs-dsp.workspace = true
+secs-compute.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

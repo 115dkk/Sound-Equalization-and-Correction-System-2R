@@ -15,7 +15,7 @@ mod models;
 pub mod source_info;
 
 pub use budget::AllocationBudget;
-pub use builder::{MeasurementInput, build, build_reported};
+pub use builder::{MeasurementInput, build};
 pub use ir::{LoadedMdatProject, MdatIRProvider, MeasurementInfo, extract_ir, load_mdat_project};
 pub use models::*;
 pub use source_info::{Boxed, CalFile, CalInfo, SourceDate, SourceInfo, from_rew_measurement};
@@ -62,7 +62,17 @@ mod tests {
     #[test]
     fn invalid_build_inputs_do_not_consume_uuid() {
         let mut uuid = || panic!("invalid input must not consume UUID");
-        assert!(build(&[], &[], None, 0, &mut uuid).is_err());
+        assert!(
+            build(
+                &[],
+                &[],
+                None,
+                0,
+                &mut uuid,
+                &secs_compute::Context::serial(),
+            )
+            .is_err()
+        );
         let item = MeasurementInput {
             title: "invalid".into(),
             notes: String::new(),
@@ -73,6 +83,16 @@ mod tests {
             source_info: None,
             computed: false,
         };
-        assert!(build(&[item], &[], None, 0, &mut uuid).is_err());
+        assert!(
+            build(
+                &[item],
+                &[],
+                None,
+                0,
+                &mut uuid,
+                &secs_compute::Context::serial(),
+            )
+            .is_err()
+        );
     }
 }

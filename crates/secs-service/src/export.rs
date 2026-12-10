@@ -64,55 +64,20 @@ struct ExportFinish {
 }
 
 struct FinishDeps<'a> {
-    job: &'a crate::jobs::JobContext,
+    ctx: &'a secs_compute::Context,
     session: &'a Arc<std::sync::Mutex<crate::Session>>,
     clock: &'a Arc<dyn Fn() -> crate::LocalTime + Send + Sync>,
     clock_offset_seconds: &'a Arc<dyn Fn() -> i32 + Send + Sync>,
     log: &'a crate::LogSink,
 }
 
-struct PreparedFolder {
-    prepared: std::path::PathBuf,
-    destination: std::path::PathBuf,
-    relative_files: Vec<std::path::PathBuf>,
-    moved: bool,
-}
-
-impl PreparedFolder {
-    fn path_for(destination: &Path, job: secs_types::ipc::JobId) -> std::path::PathBuf {
-        let name = destination
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "export".into());
-        destination.with_file_name(format!(".{name}.prepare-{}", job.0))
-    }
-
-    fn write(mut self, log: &crate::LogSink) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        crate::design_export::replace_folder_with_log(&self.prepared, &self.destination, log)
-            .map_err(export_error)?;
-        self.moved = true;
-        Ok(self
-            .relative_files
-            .iter()
-            .map(|relative| self.destination.join(relative))
-            .collect())
-    }
-}
-
-impl Drop for PreparedFolder {
-    fn drop(&mut self) {
-        if !self.moved {
-            let _ = std::fs::remove_dir_all(&self.prepared);
-        }
-    }
-}
-
 struct ConvolutionWriter {
-    prepared: Option<secs_filters::PreparedConvolution>,
+    prepared: Option<secs_graph::files::PreparedBundle>,
 }
 
 impl ConvolutionWriter {
     fn prepare(
+        graph: &secs_graph::ExportGraph,
         run: &secs_filters::FilterRun<'_>,
         options: &secs_filters::Options,
         design_name: Option<&str>,
@@ -120,13 +85,8 @@ impl ConvolutionWriter {
     ) -> Result<Self, IpcError> {
         Ok(Self {
             prepared: Some(
-                secs_filters::prepare_convolution_named_with_options(
-                    run,
-                    options,
-                    design_name,
-                    ctx,
-                )
-                .map_err(filter_error)?,
+                secs_filters::prepare_convolution(graph, run, options, design_name, ctx)
+                    .map_err(filter_error)?,
             ),
         })
     }
@@ -135,123 +95,84 @@ impl ConvolutionWriter {
         mut self,
         folder: &Path,
         log: &crate::LogSink,
-        job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        let installed = self
-            .prepared
-            .take()
-            .expect("convolution writer was prepared")
-            .install_reported(
-                folder,
-                &|done, total| job.report_progress("export.write", done, total),
-                &|done, total| job.report_progress("export.install", done, total),
-            )
-            .map_err(filter_error)?;
-        log_leftover_backup(log, installed.leftover_backup);
-        Ok(installed.files)
+        install_writer_bundle(
+            self.prepared
+                .take()
+                .expect("convolution writer was prepared"),
+            folder,
+            log,
+            ctx,
+        )
     }
 }
 
 struct EqapoWriter {
-    prepared: PreparedFolder,
+    prepared: secs_graph::files::PreparedBundle,
 }
 
 impl EqapoWriter {
     fn prepare(
+        graph: &secs_graph::ExportGraph,
         run: &secs_filters::FilterRun<'_>,
-        destination: &Path,
         options: &secs_filters::Options,
         outputs: Option<&[(String, usize)]>,
-        job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
-        let prepared = PreparedFolder::path_for(destination, job.id());
-        match std::fs::remove_dir_all(&prepared) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(export_error(error)),
-        }
-        let installed = secs_filters::export_eqapo_reported(
-            run,
-            &prepared,
-            options,
-            outputs,
-            &|done, total| job.report_progress("export.prepare", done, total),
-            &|done, total| job.report_progress("export.write", done, total),
-            &|done, total| job.report_progress("export.install", done, total),
-        )
-        .map_err(filter_error)?;
-        let relative_files = installed
-            .files
-            .iter()
-            .map(|path| {
-                path.strip_prefix(&prepared)
-                    .expect("prepared Equalizer APO files stay below their folder")
-                    .to_owned()
-            })
-            .collect();
         Ok(Self {
-            prepared: PreparedFolder {
-                prepared,
-                destination: destination.to_owned(),
-                relative_files,
-                moved: false,
-            },
+            prepared: secs_filters::prepare_eqapo(graph, run, options, outputs, ctx)
+                .map_err(filter_error)?,
         })
     }
 
-    fn write(self, log: &crate::LogSink) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        self.prepared.write(log)
+    fn write(
+        self,
+        folder: &Path,
+        log: &crate::LogSink,
+        ctx: &secs_compute::Context,
+    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
+        install_writer_bundle(self.prepared, folder, log, ctx)
     }
 }
 
 struct FilterTextWriter {
-    prepared: PreparedFolder,
+    prepared: secs_graph::files::PreparedBundle,
 }
 
 impl FilterTextWriter {
     fn prepare(
+        graph: &secs_graph::ExportGraph,
         run: &secs_filters::FilterRun<'_>,
-        destination: &Path,
         options: &secs_filters::Options,
-        job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
-        let prepared = PreparedFolder::path_for(destination, job.id());
-        match std::fs::remove_dir_all(&prepared) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(export_error(error)),
-        }
-        let installed = secs_filters::export_filter_text_reported(
-            run,
-            &prepared,
-            options,
-            &|done, total| job.report_progress("export.prepare", done, total),
-            &|done, total| job.report_progress("export.write", done, total),
-            &|done, total| job.report_progress("export.install", done, total),
-        )
-        .map_err(filter_error)?;
-        let relative_files = installed
-            .files
-            .iter()
-            .map(|path| {
-                path.strip_prefix(&prepared)
-                    .expect("prepared filter text stays below its folder")
-                    .to_owned()
-            })
-            .collect();
         Ok(Self {
-            prepared: PreparedFolder {
-                prepared,
-                destination: destination.to_owned(),
-                relative_files,
-                moved: false,
-            },
+            prepared: secs_filters::prepare_filter_text(graph, run, options, ctx)
+                .map_err(filter_error)?,
         })
     }
 
-    fn write(self, log: &crate::LogSink) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        self.prepared.write(log)
+    fn write(
+        self,
+        folder: &Path,
+        log: &crate::LogSink,
+        ctx: &secs_compute::Context,
+    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
+        install_writer_bundle(self.prepared, folder, log, ctx)
     }
+}
+
+fn install_writer_bundle(
+    prepared: secs_graph::files::PreparedBundle,
+    folder: &Path,
+    log: &crate::LogSink,
+    ctx: &secs_compute::Context,
+) -> Result<Vec<std::path::PathBuf>, IpcError> {
+    let installed = secs_graph::files::install_bundle(folder, prepared, ctx, &|_, _| Ok(()))
+        .map_err(export_error)?;
+    log_leftover_backup(log, installed.leftover_backup);
+    Ok(installed.files)
 }
 
 struct BeforeAfterMdatWriter {
@@ -272,6 +193,7 @@ impl BeforeAfterMdatWriter {
         now_ms: i64,
         uuid: &crate::UuidSource,
         job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
         if run.is_some() {
             job.report_progress("export.responses", 0, 0);
@@ -279,25 +201,20 @@ impl BeforeAfterMdatWriter {
         let items = secs_export::rew_mdat_items(run, scope, originals, mimo, sources)
             .map_err(rew_export_error)?;
         let label = run.map(|run| run.settings.label()).unwrap_or_default();
-        let bytes = secs_export::mdat_items_to_bytes(
-            &items,
-            spl_offset,
-            now_ms,
-            lock(uuid).as_mut(),
-            &|done, total| job.report_progress("export.prepare", done, total),
-        )
-        .map_err(rew_export_error)?;
+        let bytes =
+            secs_export::mdat_items_to_bytes(&items, spl_offset, now_ms, lock(uuid).as_mut(), ctx)
+                .map_err(rew_export_error)?;
         Ok(Self {
             destination: folder.join(secs_export::rew_mdat_filename(scope, &label)),
             bytes,
         })
     }
 
-    fn write(self, job: &crate::jobs::JobContext) -> Result<std::path::PathBuf, IpcError> {
+    fn write(self, ctx: &secs_compute::Context) -> Result<std::path::PathBuf, IpcError> {
         if let Some(parent) = self.destination.parent() {
             std::fs::create_dir_all(parent).map_err(export_error)?;
         }
-        write_mdat_reported(&self.destination, &self.bytes, job)?;
+        write_mdat(&self.destination, &self.bytes, ctx)?;
         Ok(self.destination)
     }
 }
@@ -308,6 +225,7 @@ struct StagedMdatWriter {
 }
 
 impl StagedMdatWriter {
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         run: &ExportRun<'_>,
         folder: &Path,
@@ -316,6 +234,7 @@ impl StagedMdatWriter {
         now_ms: i64,
         uuid: &crate::UuidSource,
         job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
         let label = run.settings.label();
         job.report_progress("export.responses", 0, 0);
@@ -324,25 +243,20 @@ impl StagedMdatWriter {
             None => secs_export::stage_items(run, Some(&label)),
         }
         .map_err(export_error)?;
-        let bytes = secs_export::mdat_items_to_bytes(
-            &items,
-            spl_offset,
-            now_ms,
-            lock(uuid).as_mut(),
-            &|done, total| job.report_progress("export.prepare", done, total),
-        )
-        .map_err(rew_export_error)?;
+        let bytes =
+            secs_export::mdat_items_to_bytes(&items, spl_offset, now_ms, lock(uuid).as_mut(), ctx)
+                .map_err(rew_export_error)?;
         Ok(Self {
             destination: folder.join(secs_export::staged_mdat_filename(&label)),
             bytes,
         })
     }
 
-    fn write(self, job: &crate::jobs::JobContext) -> Result<std::path::PathBuf, IpcError> {
+    fn write(self, ctx: &secs_compute::Context) -> Result<std::path::PathBuf, IpcError> {
         if let Some(parent) = self.destination.parent() {
             std::fs::create_dir_all(parent).map_err(export_error)?;
         }
-        write_mdat_reported(&self.destination, &self.bytes, job)?;
+        write_mdat(&self.destination, &self.bytes, ctx)?;
         Ok(self.destination)
     }
 }
@@ -351,10 +265,10 @@ impl StagedMdatWriter {
 /// The count is the bytes handed to the file: `write_atomic` syncs once after
 /// the last chunk and renames, as it did for the whole buffer (a sync per
 /// chunk would only slow the save).
-fn write_mdat_reported(
+fn write_mdat(
     destination: &Path,
     bytes: &[u8],
-    job: &crate::jobs::JobContext,
+    ctx: &secs_compute::Context,
 ) -> Result<(), IpcError> {
     const CHUNK_BYTES: usize = 1024 * 1024;
 
@@ -362,7 +276,7 @@ fn write_mdat_reported(
     if total == 0 {
         return secs_types::fs::write_atomic(destination, |_| Ok(())).map_err(export_error);
     }
-    job.report_progress("export.write", 0, total);
+    let progress = ctx.stage("export.write", total);
     secs_types::fs::write_atomic(destination, |file| {
         use std::io::Write as _;
 
@@ -372,7 +286,7 @@ fn write_mdat_reported(
             done = done
                 .checked_add(u64::try_from(chunk.len()).expect("one mdat chunk length fits in u64"))
                 .expect("written mdat bytes do not exceed the total");
-            job.report_progress("export.write", done, total);
+            progress.set(done);
         }
         Ok(())
     })
@@ -393,7 +307,7 @@ struct CamillaWriter<'a> {
 }
 
 impl CamillaWriter<'_> {
-    fn prepare(&mut self, job: &crate::jobs::JobContext) -> Result<(), IpcError> {
+    fn prepare(&mut self, ctx: &secs_compute::Context) -> Result<(), IpcError> {
         let (capture, playback) = camilla_options(
             self.devices,
             self.graph.chain().mains.len() + usize::from(!self.graph.chain().subs.is_empty()),
@@ -419,14 +333,17 @@ impl CamillaWriter<'_> {
         options.mode = self.labels.mode.clone();
         let name = format!("secs_{}", options.mode);
         self.main_config = self.folder.join("configs").join(format!("{name}.yml"));
+        let config_dir = self.folder.join("configs");
         self.prepared = Some(
-            secs_camilla::prepare_config_reported(
-                self.graph.chain(),
+            secs_camilla::prepare_config(
+                self.graph,
                 self.folder,
+                &config_dir,
                 &name,
+                &format!("{name}_"),
                 &options,
-                self.graph.mimo(),
-                &|done, total| job.report_progress("export.prepare", done, total),
+                ctx,
+                &|_| {},
             )
             .map_err(export_error)?,
         );
@@ -436,17 +353,17 @@ impl CamillaWriter<'_> {
     fn write(
         self,
         log: &crate::LogSink,
-        job: &crate::jobs::JobContext,
+        ctx: &secs_compute::Context,
     ) -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), IpcError> {
-        let installed = secs_camilla::install_prepared_reported(
+        let files = install_writer_bundle(
+            self.prepared
+                .expect("CamillaDSP writer was prepared")
+                .into_bundle(),
             self.folder,
-            self.prepared.expect("CamillaDSP writer was prepared"),
-            &|done, total| job.report_progress("export.write", done, total),
-            &|done, total| job.report_progress("export.install", done, total),
-        )
-        .map_err(export_error)?;
-        log_leftover_backup(log, installed.leftover_backup);
-        Ok((installed.files, self.main_config))
+            log,
+            ctx,
+        )?;
+        Ok((files, self.main_config))
     }
 }
 
@@ -464,12 +381,9 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
     }
     let mut written_design_id = None;
     if let Some(metadata) = finish.manifest.as_ref() {
-        let (manifest_path, design_id) = crate::design_export::write_manifest_reported(
-            &finish.staging,
-            metadata,
-            &|done, total| deps.job.report_progress("export.manifest", done, total),
-        )
-        .map_err(export_error)?;
+        let (manifest_path, design_id) =
+            crate::design_export::write_manifest(&finish.staging, metadata, deps.ctx)
+                .map_err(export_error)?;
         finish.paths.push(manifest_path);
         written_design_id = Some(design_id);
     }
@@ -1051,6 +965,7 @@ impl Service {
                     now_ms,
                     &uuid,
                     &job,
+                    &ctx,
                 )?;
                 let result = finish_export(
                     ExportFinish {
@@ -1060,7 +975,7 @@ impl Service {
                         index_root: destination.index_root,
                         explicit_unnamed: destination.explicit_unnamed,
                         replace_named: false,
-                        paths: vec![commit_write(&job, || writer.write(&job))?],
+                        paths: vec![commit_write(&job, || writer.write(&ctx))?],
                         output_rate: 48_000,
                         notes: Vec::new(),
                         stale: false,
@@ -1071,7 +986,7 @@ impl Service {
                         includes_mimo: false,
                     },
                     FinishDeps {
-                        job: &job,
+                        ctx: &ctx,
                         session: &session_for_design,
                         clock: &completion_clock,
                         clock_offset_seconds: &completion_offset,
@@ -1188,8 +1103,8 @@ impl Service {
                         prepared: None,
                         main_config: std::path::PathBuf::new(),
                     };
-                    writer.prepare(&job)?;
-                    let (files, config) = commit_write(&job, || writer.write(&log, &job))?;
+                    writer.prepare(&ctx)?;
+                    let (files, config) = commit_write(&job, || writer.write(&log, &ctx))?;
                     main_config = Some(config);
                     files
                 }
@@ -1205,27 +1120,28 @@ impl Service {
                     };
                     match kind {
                         ExportKind::FilterText => {
-                            let writer = FilterTextWriter::prepare(&run, folder, &options, &job)?;
-                            commit_write(&job, || writer.write(&log))?
+                            let writer = FilterTextWriter::prepare(graph, &run, &options, &ctx)?;
+                            commit_write(&job, || writer.write(folder, &log, &ctx))?
                         }
                         ExportKind::EqualizerApo => {
                             let writer = EqapoWriter::prepare(
+                                graph,
                                 &run,
-                                folder,
                                 &options,
                                 eqapo_outputs.as_deref(),
-                                &job,
+                                &ctx,
                             )?;
-                            commit_write(&job, || writer.write(&log))?
+                            commit_write(&job, || writer.write(folder, &log, &ctx))?
                         }
                         ExportKind::Convolution => {
                             let writer = ConvolutionWriter::prepare(
+                                graph,
                                 &run,
                                 &options,
                                 requested_design_name.as_deref(),
                                 &ctx,
                             )?;
-                            commit_write(&job, || writer.write(folder, &log, &job))?
+                            commit_write(&job, || writer.write(folder, &log, &ctx))?
                         }
                         _ => unreachable!(),
                     }
@@ -1319,8 +1235,9 @@ impl Service {
                             now_ms,
                             &uuid,
                             &job,
+                            &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&job))?]
+                        vec![commit_write(&job, || writer.write(&ctx))?]
                     } else {
                         let writer = BeforeAfterMdatWriter::prepare(
                             Some(&run),
@@ -1333,8 +1250,9 @@ impl Service {
                             now_ms,
                             &uuid,
                             &job,
+                            &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&job))?]
+                        vec![commit_write(&job, || writer.write(&ctx))?]
                     }
                 }
             };
@@ -1376,7 +1294,7 @@ impl Service {
                     includes_mimo: folder_includes_mimo,
                 },
                 FinishDeps {
-                    job: &job,
+                    ctx: &ctx,
                     session: &session_for_design,
                     clock: &completion_clock,
                     clock_offset_seconds: &completion_offset,

@@ -650,7 +650,7 @@ fn built_projects_match_oracle_structure_and_size() {
                     next += 1;
                     Ok(value)
                 },
-                &|_, _| {},
+                &secs_compute::Context::serial(),
             )
             .unwrap();
             check(

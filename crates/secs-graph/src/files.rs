@@ -5,7 +5,6 @@
 //! from the CamillaDSP writer (#92 C11).
 
 use crate::GraphError;
-use std::cell::Cell;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -151,25 +150,83 @@ fn reject_linked_parents(root: &Path, destination: &Path) -> Result<(), std::io:
     Ok(())
 }
 
+/// A complete export bundle held in memory until installation starts.
+#[derive(Debug)]
+pub struct PreparedBundle {
+    files: Vec<(PathBuf, Vec<u8>)>,
+    entry: PathBuf,
+    reported_files: Vec<PathBuf>,
+}
+
+impl PreparedBundle {
+    /// Creates a bundle. `entry` is installed last, and `reported_files` keeps
+    /// the writer's public result order (it may omit helper files such as input placeholders).
+    #[must_use]
+    pub fn new(
+        files: Vec<(PathBuf, Vec<u8>)>,
+        entry: PathBuf,
+        reported_files: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            files,
+            entry,
+            reported_files,
+        }
+    }
+
+    /// Returns every relative path and its complete bytes in bundle order.
+    #[must_use]
+    pub fn files(&self) -> &[(PathBuf, Vec<u8>)] {
+        &self.files
+    }
+
+    /// Returns the relative entry path, which installation switches last.
+    #[must_use]
+    pub fn entry(&self) -> &Path {
+        &self.entry
+    }
+}
+
 /// Outcome of installing one staged file bundle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleInstall {
+    /// Writer-selected installed paths in their stable public result order.
+    pub files: Vec<PathBuf>,
     /// A backup folder that could not be removed after a successful install.
     pub leftover_backup: Option<(PathBuf, String)>,
 }
 
-/// Stage a complete bundle beside its destination, then install its entry file last.
-#[doc(hidden)]
-pub fn write_bundle_observed(
+/// Stages a complete in-memory bundle beside `root`, then installs its entry
+/// file last. The hook runs after each staged file has been synced and is kept
+/// for failure-injection tests (ADR 0047).
+pub fn install_bundle(
     root: &Path,
-    files: &[(PathBuf, Vec<u8>)],
-    entry: &Path,
+    bundle: PreparedBundle,
+    ctx: &secs_compute::Context,
+    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+) -> Result<BundleInstall, std::io::Error> {
+    install_bundle_using(root, bundle, ctx, after_stage_write, &|_, _| Ok(()))
+}
+
+fn install_bundle_using(
+    root: &Path,
+    bundle: PreparedBundle,
+    ctx: &secs_compute::Context,
     after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
     before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
 ) -> Result<BundleInstall, std::io::Error> {
-    if !safe_bundle_path(entry)
-        || !files.iter().any(|(path, _)| path == entry)
+    let PreparedBundle {
+        files,
+        entry,
+        reported_files,
+    } = bundle;
+    if !safe_bundle_path(&entry)
+        || !files.iter().any(|(path, _)| path == &entry)
         || files.iter().any(|(path, _)| !safe_bundle_path(path))
+        || reported_files.iter().any(|path| !safe_bundle_path(path))
+        || reported_files
+            .iter()
+            .any(|reported| !files.iter().any(|(path, _)| path == reported))
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -196,8 +253,16 @@ pub fn write_bundle_observed(
             "could not create export staging directory",
         ));
     };
+
+    let write_total = files.iter().fold(0_u64, |total, (_, bytes)| {
+        total
+            .checked_add(u64::try_from(bytes.len()).expect("one file length fits in u64"))
+            .expect("resident bundle bytes fit in u64")
+    });
+    let write_progress = (write_total != 0).then(|| ctx.stage("export.write", write_total));
     let stage_result = (|| {
         use std::io::Write as _;
+        let mut done = 0_u64;
         for (index, (relative, bytes)) in files.iter().enumerate() {
             let path = staging.join(relative);
             if let Some(parent) = path.parent() {
@@ -210,6 +275,12 @@ pub fn write_bundle_observed(
             file.write_all(bytes)?;
             file.sync_all()?;
             after_stage_write(index, &path)?;
+            done = done
+                .checked_add(u64::try_from(bytes.len()).expect("one file length fits in u64"))
+                .expect("staged bundle bytes do not exceed the total");
+            if let Some(progress) = &write_progress {
+                progress.set(done);
+            }
         }
         Ok::<(), std::io::Error>(())
     })();
@@ -222,7 +293,7 @@ pub fn write_bundle_observed(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    for (relative, _) in files {
+    for (relative, _) in &files {
         let destination = root.join(relative);
         if let Err(error) = reject_linked_parents(root, &destination) {
             let _ = fs::remove_dir_all(&staging);
@@ -270,12 +341,14 @@ pub fn write_bundle_observed(
         ));
     };
 
+    let install_total = u64::try_from(files.len()).expect("bundle file count fits in u64");
+    let install_progress = (install_total != 0).then(|| ctx.stage("export.install", install_total));
     let mut moved = Vec::<(PathBuf, bool, bool)>::new();
     let install_order = files
         .iter()
-        .filter(|(path, _)| path != entry)
+        .filter(|(path, _)| path != &entry)
         .map(|(path, _)| path.as_path())
-        .chain(std::iter::once(entry));
+        .chain(std::iter::once(entry.as_path()));
     let result = (|| {
         for (index, relative) in install_order.enumerate() {
             let destination = root.join(relative);
@@ -295,6 +368,9 @@ pub fn write_bundle_observed(
             before_install(index, &destination)?;
             fs::rename(staging.join(relative), &destination)?;
             moved.last_mut().expect("just pushed").2 = true;
+            if let Some(progress) = &install_progress {
+                progress.set(u64::try_from(index + 1).expect("installed file count fits in u64"));
+            }
         }
         Ok::<(), std::io::Error>(())
     })();
@@ -339,61 +415,35 @@ pub fn write_bundle_observed(
         Ok(()) => None,
         Err(error) => Some((backup, error.to_string())),
     };
-    Ok(BundleInstall { leftover_backup })
+    Ok(BundleInstall {
+        files: reported_files
+            .into_iter()
+            .map(|relative| root.join(relative))
+            .collect(),
+        leftover_backup,
+    })
 }
 
-/// Stages and installs a bundle like [`write_bundle_observed`], calling
-/// `written(done, total)` in bytes while staging and `installed(done, total)`
-/// in files while moving the staged files into place.
-pub fn write_bundle_reported(
+#[cfg(test)]
+fn write_bundle_observed(
     root: &Path,
     files: &[(PathBuf, Vec<u8>)],
     entry: &Path,
-    written: &dyn Fn(u64, u64),
-    installed: &dyn Fn(u64, u64),
+    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+    before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
 ) -> Result<BundleInstall, std::io::Error> {
-    let total = files.iter().fold(0_u64, |total, (_, bytes)| {
-        total
-            .checked_add(u64::try_from(bytes.len()).expect("one file length fits in u64"))
-            .expect("resident bundle bytes fit in u64")
-    });
-    if total != 0 {
-        written(0, total);
-    }
-    let done = Cell::new(0_u64);
-    let install_total =
-        u64::try_from(files.len()).expect("the resident bundle file count fits in u64");
-    let installation = write_bundle_observed(
+    let bundle = PreparedBundle::new(
+        files.to_vec(),
+        entry.to_owned(),
+        files.iter().map(|(path, _)| path.clone()).collect(),
+    );
+    install_bundle_using(
         root,
-        files,
-        entry,
-        &|index, _| {
-            if total != 0 {
-                let next = done
-                    .get()
-                    .checked_add(
-                        u64::try_from(files[index].1.len()).expect("one file length fits in u64"),
-                    )
-                    .expect("staged bundle bytes do not exceed the total");
-                done.set(next);
-                written(next, total);
-            }
-            Ok(())
-        },
-        &|index, _| {
-            if install_total != 0 {
-                installed(
-                    u64::try_from(index).expect("the installed file count fits in u64"),
-                    install_total,
-                );
-            }
-            Ok(())
-        },
-    )?;
-    if install_total != 0 {
-        installed(install_total, install_total);
-    }
-    Ok(installation)
+        bundle,
+        &secs_compute::Context::serial(),
+        after_stage_write,
+        before_install,
+    )
 }
 
 #[cfg(test)]

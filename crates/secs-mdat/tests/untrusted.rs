@@ -113,7 +113,17 @@ fn unsupported_template_sentinel_is_a_build_error_not_a_panic() {
         source_info: None,
         computed: false,
     };
-    assert!(secs_mdat::build(&[input], &bytes, None, 0, &mut || 0).is_err());
+    assert!(
+        secs_mdat::build(
+            &[input],
+            &bytes,
+            None,
+            0,
+            &mut || 0,
+            &secs_compute::Context::serial(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -150,7 +160,14 @@ fn source_info_allocation_is_bounded() {
         computed: false,
     };
     assert!(matches!(
-        secs_mdat::build(&[input], TEMPLATE, None, 0, &mut || 0),
+        secs_mdat::build(
+            &[input],
+            TEMPLATE,
+            None,
+            0,
+            &mut || 0,
+            &secs_compute::Context::serial(),
+        ),
         Err(MdatError::Input(ref message)) if message == "IR samples exceed allocation limit"
     ));
 }

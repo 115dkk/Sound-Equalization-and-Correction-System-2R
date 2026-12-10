@@ -307,7 +307,22 @@ fn filter_text_export_matches_direct_and_reopened_bytes_without_redesign() {
         rc_pieces: &rc_pieces,
         stamp: "2024-01-02 03:04",
     };
-    let direct_files = secs_filters::export_filter_text(&direct_run, &folder).unwrap();
+    let graph = secs_graph::ExportGraph::build(&chain, None, secs_graph::LfeChoice::DOLBY).unwrap();
+    let prepared = secs_filters::prepare_filter_text(
+        &graph,
+        &direct_run,
+        &secs_filters::Options::default(),
+        &secs_compute::Context::serial(),
+    )
+    .unwrap();
+    let direct_files = secs_graph::files::install_bundle(
+        &folder,
+        prepared,
+        &secs_compute::Context::serial(),
+        &|_, _| Ok(()),
+    )
+    .unwrap()
+    .files;
     compare_snapshot(&folder, &live_snapshot, &direct_files);
 
     let reopened = deterministic_service();

@@ -4305,6 +4305,7 @@ name = "secs-camilla"
 version = "0.26.1"
 dependencies = [
  "secs-apply",
+ "secs-compute",
  "secs-dsp",
  "secs-filters",
  "secs-graph",
@@ -4394,6 +4395,7 @@ version = "0.26.1"
 dependencies = [
  "getrandom 0.3.4",
  "secs-camilla",
+ "secs-compute",
  "secs-dsp",
  "secs-engine",
  "secs-engine-testkit",
@@ -4441,6 +4443,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "ryu",
+ "secs-compute",
  "secs-dsp",
  "secs-types",
  "serde",
@@ -4476,6 +4479,7 @@ dependencies = [
 name = "secs-mdat"
 version = "0.26.1"
 dependencies = [
+ "secs-compute",
  "secs-dsp",
  "secs-jos",
  "secs-oracle",

@@ -822,7 +822,7 @@ pub fn staged_mdat_filename(label: &str) -> String {
 /// Builds one REW mdat from prepared items without writing a file.
 ///
 /// UUIDs are obtained before serialization so an injected source cannot fail
-/// after the builder has started. `progress` reports the mdat builder's work.
+/// after the builder has started. The context reports the mdat builder's work.
 /// `spl_offset_db` is the project's median REW SPL offset
 /// (`secs_project::project_spl_offset`).
 pub fn mdat_items_to_bytes(
@@ -830,13 +830,13 @@ pub fn mdat_items_to_bytes(
     spl_offset_db: Option<f64>,
     now_ms: i64,
     uuid: &mut dyn FnMut() -> Result<u128, ExportError>,
-    progress: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
 ) -> Result<Vec<u8>, ExportError> {
     let uuids = (0..items.len())
         .map(|_| uuid())
         .collect::<Result<Vec<_>, _>>()?;
     let mut uuids = uuids.into_iter();
-    Ok(secs_mdat::build_reported(
+    Ok(secs_mdat::build(
         items,
         TEMPLATE,
         spl_offset_db,
@@ -846,7 +846,7 @@ pub fn mdat_items_to_bytes(
                 .next()
                 .expect("one pre-generated UUID per validated measurement")
         },
-        progress,
+        ctx,
     )?)
 }
 

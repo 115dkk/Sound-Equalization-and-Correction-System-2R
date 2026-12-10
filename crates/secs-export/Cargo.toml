@@ -18,6 +18,7 @@ workspace = true
 getrandom = "0.3"
 secs-dsp.workspace = true
 secs-engine.workspace = true
+secs-compute.workspace = true
 secs-graph.workspace = true
 secs-mdat.workspace = true
 secs-types.workspace = true

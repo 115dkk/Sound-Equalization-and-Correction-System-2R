@@ -16,21 +16,18 @@ pub mod pyfmt;
 
 use pyfmt::{format_fixed, format_g, format_i3, format_s30, repr_f64, round_ndigits};
 use secs_graph::emit::guard;
-use secs_graph::files::write_bundle_reported;
+use secs_graph::files::PreparedBundle;
 use secs_graph::{ExportGraph, FilterPlan, GraphError, LfeChoice, Op};
-use secs_types::chain::{
-    BandFamily, BandType, MimoFilter, MimoPath, MimoPaths, SignalChain, SubChannel,
-};
+use secs_types::chain::{BandFamily, BandType, MimoFilter, MimoPath, SignalChain, SubChannel};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 // The export graph owns the rate, the LFE defaults, the delay rounding and
 // the file helpers every writer shares; they stay reachable here under their
 // old names.
-pub use secs_graph::files::{safe_name, wav_bytes, write_bundle_observed};
+pub use secs_graph::files::{safe_name, wav_bytes};
 pub use secs_graph::{LFE_GAIN_DB, LFE_LP_HZ, SAMPLE_RATE, is_negative_delay, round_ties_even_i64};
 
-const CONFIG_DIR: &str = "configs";
 const COEFF_DIR: &str = "coeffs";
 
 /// A device map as CamillaDSP takes it, keys in insertion order.
@@ -984,79 +981,26 @@ fn serialize(parts: SerializeParts<'_>) -> Config {
     }
 }
 
-/// Build a CamillaDSP v4 configuration without writing anything.
-pub fn make_config(
-    chain: &SignalChain,
-    out: &Path,
-    config_dir: &Path,
-    fir_prefix: &str,
-    options: &Options,
-    mimo: Option<&MimoPaths>,
-) -> Result<Config, CamillaError> {
-    make_config_observed_reported(
-        chain,
-        out,
-        config_dir,
-        fir_prefix,
-        options,
-        mimo,
-        &|_| {},
-        &|_, _| {},
-    )
-}
-
-/// Audit-only stage boundaries; callbacks run after construction and serialization.
-#[doc(hidden)]
-pub fn make_config_observed(
-    chain: &SignalChain,
-    out: &Path,
-    config_dir: &Path,
-    fir_prefix: &str,
-    options: &Options,
-    mimo: Option<&MimoPaths>,
-    boundary: &dyn Fn(&str),
-) -> Result<Config, CamillaError> {
-    make_config_observed_reported(
-        chain,
-        out,
-        config_dir,
-        fir_prefix,
-        options,
-        mimo,
-        boundary,
-        &|_, _| {},
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn make_config_observed_reported(
-    chain: &SignalChain,
+fn make_config_with_boundary(
+    graph: &ExportGraph,
     out: &Path,
     config_dir: &Path,
     fir_prefix: &str,
     options: &Options,
-    mimo: Option<&MimoPaths>,
+    ctx: &secs_compute::Context,
     boundary: &dyn Fn(&str),
-    made: &dyn Fn(u64, u64),
 ) -> Result<Config, CamillaError> {
     validate_options(options)?;
-    let lfe_choice = options
-        .lfe_gain_db
-        .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
-            gain_db,
-            lp_hz: options.lfe_lp_hz,
-        });
-    let graph = ExportGraph::build(chain, mimo, lfe_choice)?;
     if !fir_prefix.is_empty() {
         guard::identifier("coefficient filename prefix", fir_prefix, b"_-")?;
     }
     let coeff_dir = out.join(COEFF_DIR);
-    let coeffs =
-        secs_graph::emit::fir_files_reported(graph.plan(), fir_prefix, options.output_rate, made)
-            .map_err(|error| fir_error(error, graph.plan()))?
-            .into_iter()
-            .map(|(name, bytes)| (coeff_dir.join(name), bytes))
-            .collect::<Vec<_>>();
+    let coeffs = secs_graph::emit::fir_files(graph.plan(), fir_prefix, options.output_rate, ctx)
+        .map_err(|error| fir_error(error, graph.plan()))?
+        .into_iter()
+        .map(|(name, bytes)| (coeff_dir.join(name), bytes))
+        .collect::<Vec<_>>();
     let chain = graph.chain();
     let mimo = graph.mimo();
     let mains = &chain.mains;
@@ -1356,7 +1300,7 @@ fn make_config_observed_reported(
     }
 
     let (groups, path_groups, path_delays) =
-        support_groups_for_camilla(&graph, paths, options.output_rate);
+        support_groups_for_camilla(graph, paths, options.output_rate);
     for (index, path) in paths.iter().enumerate() {
         let tag = path_tag(path);
         let mut names = Vec::new();
@@ -1601,67 +1545,79 @@ fn without_correction(chain: &SignalChain) -> SignalChain {
 /// A CamillaDSP configuration whose validation and byte construction are complete.
 #[derive(Debug)]
 pub struct PreparedConfig {
-    bundle: Vec<(PathBuf, Vec<u8>)>,
-    entry: PathBuf,
-    write_input: bool,
+    config: Config,
+    bundle: PreparedBundle,
+}
+
+impl PreparedConfig {
+    /// Returns the primary configuration and coefficient bytes for golden tests.
+    #[must_use]
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Returns the complete bundle for the shared installer.
+    #[must_use]
+    pub fn into_bundle(self) -> PreparedBundle {
+        self.bundle
+    }
 }
 
 /// Validates and constructs every byte of a CamillaDSP configuration before installation.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_config(
-    chain: &SignalChain,
+    graph: &ExportGraph,
     out: &Path,
+    config_dir: &Path,
     name: &str,
+    fir_prefix: &str,
     options: &Options,
-    mimo: Option<&MimoPaths>,
-) -> Result<PreparedConfig, CamillaError> {
-    prepare_config_reported(chain, out, name, options, mimo, &|_, _| {})
-}
-
-/// [`prepare_config`], reporting each FIR coefficient file after it is materialized.
-pub fn prepare_config_reported(
-    chain: &SignalChain,
-    out: &Path,
-    name: &str,
-    options: &Options,
-    mimo: Option<&MimoPaths>,
-    made: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
+    boundary: &dyn Fn(&str),
 ) -> Result<PreparedConfig, CamillaError> {
     let safe = guard::safe_component(name)?;
-    let config_dir = out.join(CONFIG_DIR);
-    let config = make_config_observed_reported(
-        chain,
-        out,
-        &config_dir,
-        &format!("{safe}_"),
-        options,
-        mimo,
-        &|_| {},
-        made,
-    )?;
+    let config =
+        make_config_with_boundary(graph, out, config_dir, fir_prefix, options, ctx, boundary)?;
     let bypass = if options.bypass {
-        let bypass_chain = without_correction(chain);
+        let bypass_chain = without_correction(graph.chain());
         let mut bypass_options = options.clone();
         bypass_options.bypass = false;
         if let Some(design) = &mut bypass_options.design {
             design.bypass = true;
         }
-        Some(make_config(
-            &bypass_chain,
+        let lfe = bypass_options
+            .lfe_gain_db
+            .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
+                gain_db,
+                lp_hz: bypass_options.lfe_lp_hz,
+            });
+        let bypass_graph = ExportGraph::build(&bypass_chain, None, lfe)?;
+        Some(make_config_with_boundary(
+            &bypass_graph,
             out,
-            &config_dir,
-            &format!("{safe}_"),
+            config_dir,
+            fir_prefix,
             &bypass_options,
-            None,
+            ctx,
+            &|_| {},
         )?)
     } else {
         None
     };
-    let entry = PathBuf::from(CONFIG_DIR).join(format!("{safe}.yml"));
-    let bypass_relative = PathBuf::from(CONFIG_DIR).join(format!("{safe}_bypass.yml"));
+    let entry = config_dir
+        .join(format!("{safe}.yml"))
+        .strip_prefix(out)
+        .map_err(|_| CamillaError::Invalid("configuration path escapes export folder".into()))?
+        .to_path_buf();
+    let bypass_relative = config_dir
+        .join(format!("{safe}_bypass.yml"))
+        .strip_prefix(out)
+        .map_err(|_| CamillaError::Invalid("bypass path escapes export folder".into()))?
+        .to_path_buf();
     let write_input = options.capture.is_none() && !out.join("in.raw").exists();
-    let mut bundle = Vec::new();
+    let mut files = Vec::new();
     if write_input {
-        bundle.push((PathBuf::from("in.raw"), vec![0_u8; 1024 * config.n_in * 4]));
+        files.push((PathBuf::from("in.raw"), vec![0_u8; 1024 * config.n_in * 4]));
     }
     for (path, bytes) in &config.coeffs {
         let relative = path.strip_prefix(out).map_err(|_| {
@@ -1670,7 +1626,7 @@ pub fn prepare_config_reported(
                 path.display()
             ))
         })?;
-        bundle.push((relative.to_path_buf(), bytes.clone()));
+        files.push((relative.to_path_buf(), bytes.clone()));
     }
     if let Some(bypass) = &bypass {
         if !bypass.coeffs.is_empty() {
@@ -1678,168 +1634,29 @@ pub fn prepare_config_reported(
                 "bypass configuration unexpectedly needs FIR coefficients".into(),
             ));
         }
-        bundle.push((bypass_relative, bypass.yaml.as_bytes().to_vec()));
+        files.push((bypass_relative.clone(), bypass.yaml.as_bytes().to_vec()));
     }
-    bundle.push((entry.clone(), config.yaml.into_bytes()));
-    Ok(PreparedConfig {
-        bundle,
-        entry,
-        write_input,
-    })
-}
+    files.push((entry.clone(), config.yaml.as_bytes().to_vec()));
 
-/// Files installed by an observed writer and any backup it could not remove.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Installed {
-    pub files: Vec<PathBuf>,
-    pub leftover_backup: Option<(PathBuf, String)>,
-}
-
-/// Installs a configuration returned by [`prepare_config`].
-pub fn install_prepared(
-    out: &Path,
-    prepared: PreparedConfig,
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-    before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-) -> Result<Installed, CamillaError> {
-    let PreparedConfig {
-        bundle,
-        entry,
-        write_input,
-    } = prepared;
-    let installed = write_bundle_observed(out, &bundle, &entry, after_stage_write, before_install)?;
-    Ok(finish_install(
-        out,
-        bundle,
-        entry,
-        write_input,
-        installed.leftover_backup,
-    ))
-}
-
-/// Installs a configuration returned by [`prepare_config`], reporting staged
-/// bytes and files moved into place.
-pub fn install_prepared_reported(
-    out: &Path,
-    prepared: PreparedConfig,
-    written: &dyn Fn(u64, u64),
-    installed: &dyn Fn(u64, u64),
-) -> Result<Installed, CamillaError> {
-    let PreparedConfig {
-        bundle,
-        entry,
-        write_input,
-    } = prepared;
-    let installed = write_bundle_reported(out, &bundle, &entry, written, installed)?;
-    Ok(finish_install(
-        out,
-        bundle,
-        entry,
-        write_input,
-        installed.leftover_backup,
-    ))
-}
-
-fn finish_install(
-    out: &Path,
-    bundle: Vec<(PathBuf, Vec<u8>)>,
-    entry: PathBuf,
-    write_input: bool,
-    leftover_backup: Option<(PathBuf, String)>,
-) -> Installed {
-    let bypass = bundle
+    let mut reported = vec![entry.clone()];
+    if bypass.is_some() {
+        reported.push(bypass_relative);
+    }
+    let mut coefficients = config
+        .coeffs
         .iter()
-        .map(|(path, _)| path)
-        .find(|path| **path != entry && path.extension().is_some_and(|value| value == "yml"))
-        .cloned();
-    let mut written = vec![out.join(&entry)];
-    if let Some(bypass) = &bypass {
-        written.push(out.join(bypass));
-    }
-    let mut coefficient_paths = bundle
-        .into_iter()
-        .map(|(path, _)| path)
-        .filter(|path| {
-            path != &entry
-                && bypass.as_ref() != Some(path)
-                && !(write_input && path == Path::new("in.raw"))
+        .map(|(path, _)| {
+            path.strip_prefix(out)
+                .expect("validated coefficient path")
+                .to_path_buf()
         })
-        .map(|path| out.join(path))
         .collect::<Vec<_>>();
-    coefficient_paths.sort();
-    written.extend(coefficient_paths);
-    Installed {
-        files: written,
-        leftover_backup,
-    }
-}
-
-/// Write `configs/<name>.yml`, coefficient WAVs, and a placeholder `in.raw` when needed.
-///
-/// This plain variant returns the files and discards a leftover-backup warning.
-pub fn write_config(
-    chain: &SignalChain,
-    out: &Path,
-    name: &str,
-    options: &Options,
-    mimo: Option<&MimoPaths>,
-) -> Result<Vec<PathBuf>, CamillaError> {
-    Ok(
-        write_config_observed(chain, out, name, options, mimo, &|_, _| Ok(()), &|_, _| {
-            Ok(())
-        })?
-        .files,
-    )
-}
-
-/// Audit-only staging seam invoked after each complete staged file.
-#[doc(hidden)]
-pub fn write_config_observed(
-    chain: &SignalChain,
-    out: &Path,
-    name: &str,
-    options: &Options,
-    mimo: Option<&MimoPaths>,
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-    before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-) -> Result<Installed, CamillaError> {
-    install_prepared(
-        out,
-        prepare_config(chain, out, name, options, mimo)?,
-        after_stage_write,
-        before_install,
-    )
-}
-
-/// Calibration-level export wrapper.
-pub fn export(
-    chain: &SignalChain,
-    folder: &Path,
-    labels: &RunLabels,
-    mimo: Option<&MimoPaths>,
-) -> Result<Vec<PathBuf>, CamillaError> {
-    export_with_options(chain, folder, labels, mimo, Options::default())
-}
-
-/// Calibration-level export with service-selected devices and metadata.
-pub fn export_with_options(
-    chain: &SignalChain,
-    folder: &Path,
-    labels: &RunLabels,
-    mimo: Option<&MimoPaths>,
-    mut options: Options,
-) -> Result<Vec<PathBuf>, CamillaError> {
-    guard::finite("labels.latency_ms", labels.latency_ms)?;
-    options.note = labels.note.clone();
-    options.latency_ms = Some(labels.latency_ms);
-    options.mode = labels.mode.clone();
-    write_config(
-        chain,
-        folder,
-        &format!("secs_{}", labels.mode),
-        &options,
-        mimo,
-    )
+    coefficients.sort();
+    reported.extend(coefficients);
+    Ok(PreparedConfig {
+        config,
+        bundle: PreparedBundle::new(files, entry, reported),
+    })
 }
 
 #[cfg(test)]

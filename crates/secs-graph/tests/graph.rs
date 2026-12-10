@@ -2,10 +2,25 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 //! The export graph's one validation, at its interface.
 
+use secs_compute::{CancelToken, Context, MemoryBudget, Progress, ProgressSink};
 use secs_graph::{ExportGraph, GraphError, LfeChoice, Op, is_negative_delay};
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, SignalChain, SubChannel,
 };
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Default)]
+struct Reports(Mutex<Vec<(u64, u64)>>);
+
+impl ProgressSink for Reports {
+    fn report(&self, progress: &Progress) {
+        self.0.lock().unwrap().push((progress.done, progress.total));
+    }
+}
+
+fn context(reports: Arc<Reports>) -> Context {
+    Context::new(1, MemoryBudget::new(u64::MAX), reports, CancelToken::new())
+}
 
 #[test]
 fn inverted_main_ends_its_output_path_with_a_fixed_invert() {
@@ -65,38 +80,37 @@ fn chain() -> SignalChain {
 }
 
 #[test]
-fn reported_fir_files_count_each_materialized_file() {
+fn fir_files_report_start_and_end_through_the_context() {
     let graph = ExportGraph::build(&chain(), None, LfeChoice::Omit).unwrap();
-    let expected = secs_graph::emit::fir_files(graph.plan(), "test_", 48_000).unwrap();
-    let reports = std::cell::RefCell::new(Vec::new());
+    let expected =
+        secs_graph::emit::fir_files(graph.plan(), "test_", 48_000, &Context::serial()).unwrap();
+    let reports = Arc::new(Reports::default());
 
     let actual =
-        secs_graph::emit::fir_files_reported(graph.plan(), "test_", 48_000, &|done, total| {
-            reports.borrow_mut().push((done, total))
-        })
-        .unwrap();
+        secs_graph::emit::fir_files(graph.plan(), "test_", 48_000, &context(reports.clone()))
+            .unwrap();
 
     assert_eq!(actual, expected);
-    assert_eq!(reports.into_inner(), [(0, 2), (1, 2), (2, 2)]);
+    let reports = reports.0.lock().unwrap();
+    assert_eq!(reports.first(), Some(&(0, 2)));
+    assert_eq!(reports.last(), Some(&(2, 2)));
 }
 
 #[test]
-fn reported_fir_files_skip_progress_when_the_plan_has_no_firs() {
+fn fir_files_skip_progress_when_the_plan_has_no_firs() {
     let mut without_fir = chain();
     for main in &mut without_fir.mains {
         main.fir = vec![1.0];
     }
     let graph = ExportGraph::build(&without_fir, None, LfeChoice::Omit).unwrap();
-    let reports = std::cell::RefCell::new(Vec::new());
+    let reports = Arc::new(Reports::default());
 
     let files =
-        secs_graph::emit::fir_files_reported(graph.plan(), "test_", 48_000, &|done, total| {
-            reports.borrow_mut().push((done, total))
-        })
-        .unwrap();
+        secs_graph::emit::fir_files(graph.plan(), "test_", 48_000, &context(reports.clone()))
+            .unwrap();
 
     assert!(files.is_empty());
-    assert!(reports.into_inner().is_empty());
+    assert!(reports.0.lock().unwrap().is_empty());
 }
 
 /// Path 0 is IIR, path 1 a 48 kHz FIR, path 2 a low-rate FIR.

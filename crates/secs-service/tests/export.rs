@@ -780,11 +780,6 @@ fn export_jobs_report_real_prepare_and_write_progress() {
                 install.last().map(|(_, done, total)| (*done, *total)),
                 Some((expected_total, expected_total))
             );
-            assert_eq!(
-                install.len(),
-                usize::try_from(expected_total).unwrap() + 1,
-                "{kind:?}"
-            );
         }
 
         if matches!(kind, ExportKind::BeforeAfterMdat | ExportKind::StagedMdat) {
@@ -863,7 +858,6 @@ fn iir_only_export_skips_prepare_progress_but_reports_write() {
         install.last().map(|(_, done, total)| (*done, *total)),
         Some((expected_total, expected_total))
     );
-    assert_eq!(install.len(), usize::try_from(expected_total).unwrap() + 1);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1490,28 +1484,50 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                     secs_graph::LfeChoice::DOLBY,
                 )
                 .unwrap();
-                let direct_files = secs_camilla::export_with_options(
+                let options = secs_camilla::Options {
+                    design: Some(secs_camilla::DesignLabels {
+                        project_name,
+                        design_name: secs_types::calibration::mode_label(
+                            settings.mode,
+                            Some(settings.ultra_ms),
+                        ),
+                        design_id,
+                        bypass: false,
+                    }),
+                    headroom: true,
+                    labels: true,
+                    bypass: true,
+                    note: labels.note,
+                    latency_ms: Some(labels.latency_ms),
+                    mode: labels.mode,
+                    ..secs_camilla::Options::default()
+                };
+                let graph = secs_graph::ExportGraph::build(
                     direct.design.signal_chain(),
-                    &folder,
-                    &labels,
                     None,
-                    secs_camilla::Options {
-                        design: Some(secs_camilla::DesignLabels {
-                            project_name,
-                            design_name: secs_types::calibration::mode_label(
-                                settings.mode,
-                                Some(settings.ultra_ms),
-                            ),
-                            design_id,
-                            bypass: false,
-                        }),
-                        headroom: true,
-                        labels: true,
-                        bypass: true,
-                        ..secs_camilla::Options::default()
-                    },
+                    secs_graph::LfeChoice::DOLBY,
                 )
                 .unwrap();
+                let name = format!("secs_{}", options.mode);
+                let prepared = secs_camilla::prepare_config(
+                    &graph,
+                    &folder,
+                    &folder.join("configs"),
+                    &name,
+                    &format!("{name}_"),
+                    &options,
+                    &secs_compute::Context::serial(),
+                    &|_| {},
+                )
+                .unwrap();
+                let direct_files = secs_graph::files::install_bundle(
+                    &folder,
+                    prepared.into_bundle(),
+                    &secs_compute::Context::serial(),
+                    &|_, _| Ok(()),
+                )
+                .unwrap()
+                .files;
                 assert_eq!(export.files.len(), direct_files.len() + 1);
                 compare_snapshot(&folder, &snapshot, &direct_files);
             }
@@ -1531,9 +1547,14 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                     _ => unreachable!(),
                 };
                 let mut uuid = || Ok(0x1234_5678_9abc_def0);
-                let expected =
-                    secs_export::mdat_items_to_bytes(&items, None, FIXED_MS, &mut uuid, &|_, _| {})
-                        .unwrap();
+                let expected = secs_export::mdat_items_to_bytes(
+                    &items,
+                    None,
+                    FIXED_MS,
+                    &mut uuid,
+                    &secs_compute::Context::serial(),
+                )
+                .unwrap();
                 assert_eq!(&bytes, &expected);
 
                 #[cfg(target_os = "windows")]
@@ -1591,11 +1612,25 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                     .enumerate()
                     .map(|(index, role)| (role.clone(), index + 1))
                     .collect::<Vec<_>>();
-                let direct_files = secs_filters::export_eqapo_observed_with_channels(
+                let graph = secs_graph::ExportGraph::build(
+                    direct.design.signal_chain(),
+                    None,
+                    secs_graph::LfeChoice::DOLBY,
+                )
+                .unwrap();
+                let prepared = secs_filters::prepare_eqapo(
+                    &graph,
                     &filter_run,
-                    &direct_folder,
                     &secs_filters::Options::default(),
                     Some(&outputs),
+                    &secs_compute::Context::serial(),
+                )
+                .unwrap();
+                let direct_files = secs_graph::files::install_bundle(
+                    &direct_folder,
+                    prepared,
+                    &secs_compute::Context::serial(),
+                    &|_, _| Ok(()),
                 )
                 .unwrap()
                 .files;

@@ -90,9 +90,26 @@ impl Events {
 }
 
 fn calibrated(root: &Path) -> Service {
+    calibrated_with(root, false)
+}
+
+fn calibrated_without_subs(root: &Path) -> Service {
+    calibrated_with(root, true)
+}
+
+fn calibrated_with(root: &Path, without_subs: bool) -> Service {
     let mut dependencies = deps(root.join("home"));
     dependencies.unix_ms = Arc::new(|| 1_704_164_645_000);
     let (project, settings) = case_project::write(root, "room");
+    if without_subs {
+        let mut store = secs_project::MeasurementStore::open(&project).unwrap();
+        store
+            .project_mut()
+            .config
+            .speakers
+            .retain(|speaker| speaker.size != "sub");
+        store.save().unwrap();
+    }
     let service = Service::new(dependencies);
     call(
         &service,
@@ -307,6 +324,67 @@ fn cancelled_convolution_compute_installs_no_files() {
     installed.sort();
     assert_eq!(installed, ["existing.txt"]);
     assert_eq!(fs::read(destination.join("existing.txt")).unwrap(), b"keep");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unnamed_filter_exports_preserve_unrelated_files_in_existing_folders() {
+    let root = root();
+    let service = calibrated_without_subs(&root);
+    let mut removed = Vec::new();
+
+    for kind in [
+        ExportKind::CamillaDsp,
+        ExportKind::Convolution,
+        ExportKind::EqualizerApo,
+        ExportKind::FilterText,
+    ] {
+        let destination = root.join(format!("existing-{kind:?}"));
+        fs::create_dir_all(&destination).unwrap();
+        let unrelated = destination.join("notes.bin");
+        fs::write(&unrelated, b"unrelated bytes").unwrap();
+        let events = Arc::new(Events::default());
+        let response = service.call(
+            Request::Export(ExportParams {
+                kind,
+                folder: destination.to_string_lossy().into_owned(),
+                mdat_scope: None,
+                design_name: None,
+                camilla_devices: None,
+                extra_rates: Vec::new(),
+            }),
+            events.clone(),
+        );
+        let Envelope::Ok(response) = response else {
+            panic!("{kind:?} export must start: {response:?}")
+        };
+        let Response::Export(started) = *response else {
+            panic!("{kind:?} export response is wrong")
+        };
+        let JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            result: Some(result),
+            ..
+        } = events.wait(started.job)
+        else {
+            panic!("{kind:?} export must succeed")
+        };
+        let JobResult::Export(result) = *result else {
+            panic!("{kind:?} export result is wrong")
+        };
+        assert!(!result.files.is_empty(), "{kind:?} wrote no export files");
+        for path in &result.files {
+            assert!(Path::new(path).is_file(), "{kind:?} did not write {path}");
+        }
+        if !matches!(fs::read(&unrelated), Ok(bytes) if bytes == b"unrelated bytes") {
+            removed.push(kind);
+        }
+    }
+
+    assert!(
+        removed.is_empty(),
+        "exports removed an unrelated file: {removed:?}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! Optional Lua checks live outside src: only integration tests spawn tools.
 
-use secs_filters::{FilterRun, export_convolution_named};
+use secs_compute::Context;
+use secs_filters::{FilterRun, Options, prepare_convolution};
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::Fixture;
 use secs_types::chain::SignalChain;
 use serde_json::Value;
@@ -51,7 +53,17 @@ fn bundle(temp: &TempDir, name: &str) -> (PathBuf, Value) {
         stamp: "fixed",
     };
     let folder = temp.0.join("bundle");
-    export_convolution_named(&run, &folder, Some(name)).unwrap();
+    let graph = ExportGraph::build(&chain, None, LfeChoice::DOLBY).unwrap();
+    let prepared = prepare_convolution(
+        &graph,
+        &run,
+        &Options::default(),
+        Some(name),
+        &Context::serial(),
+    )
+    .unwrap();
+    secs_graph::files::install_bundle(&folder, prepared, &Context::serial(), &|_, _| Ok(()))
+        .unwrap();
     let routing: Value =
         serde_json::from_slice(&fs::read(folder.join("routing.json")).unwrap()).unwrap();
     // Two mains plus the LFE input; both input and output counts round up.

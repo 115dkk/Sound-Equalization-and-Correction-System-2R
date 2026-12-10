@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
+use secs_compute::Context;
 use secs_dsp::Complex64;
 use secs_dsp::fft::{irfft, rfft};
 use secs_filters::{
-    FilterPlan, FilterRun, Op, export_eqapo, make_plan, plan_responses, windows_channels,
+    FilterPlan, FilterRun, FiltersError, Op, Options, make_plan, plan_responses, prepare_eqapo,
+    windows_channels,
 };
 use secs_graph::emit::pyfmt::format_fixed;
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::Fixture;
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, SignalChain, SubChannel,
@@ -74,6 +77,15 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn export_eqapo(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
+    let graph = ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?;
+    let prepared = prepare_eqapo(&graph, run, &Options::default(), None, &Context::serial())?;
+    Ok(
+        secs_graph::files::install_bundle(folder, prepared, &Context::serial(), &|_, _| Ok(()))?
+            .files,
+    )
 }
 
 fn number(value: &Value) -> f64 {

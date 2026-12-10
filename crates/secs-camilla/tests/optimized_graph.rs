@@ -5,14 +5,84 @@
 mod support;
 
 use secs_camilla::{
-    DesignLabels, Device, DeviceValue, Options, make_config, pyfmt::round_ndigits,
-    round_ties_even_i64, write_config,
+    CamillaError, Config, DesignLabels, Device, DeviceValue, Options,
+    prepare_config as prepare_config_with_graph, pyfmt::round_ndigits, round_ties_even_i64,
 };
+use secs_compute::Context;
 use secs_dsp::Complex64 as C;
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, Peq, SignalChain, SubChannel,
 };
-use std::{f64::consts::PI, path::Path};
+use std::{
+    f64::consts::PI,
+    path::{Path, PathBuf},
+};
+
+fn export_graph(
+    chain: &SignalChain,
+    mimo: Option<&MimoPaths>,
+    options: &Options,
+) -> Result<ExportGraph, CamillaError> {
+    let lfe = options
+        .lfe_gain_db
+        .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
+            gain_db,
+            lp_hz: options.lfe_lp_hz,
+        });
+    Ok(ExportGraph::build(chain, mimo, lfe)?)
+}
+
+fn make_config(
+    chain: &SignalChain,
+    out: &Path,
+    config_dir: &Path,
+    fir_prefix: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<Config, CamillaError> {
+    let graph = export_graph(chain, mimo, options)?;
+    Ok(prepare_config_with_graph(
+        &graph,
+        out,
+        config_dir,
+        "test",
+        fir_prefix,
+        options,
+        &Context::serial(),
+        &|_| {},
+    )?
+    .config()
+    .clone())
+}
+
+fn write_config(
+    chain: &SignalChain,
+    out: &Path,
+    name: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<Vec<PathBuf>, CamillaError> {
+    let safe = secs_graph::emit::guard::safe_component(name)?;
+    let graph = export_graph(chain, mimo, options)?;
+    let prepared = prepare_config_with_graph(
+        &graph,
+        out,
+        &out.join("configs"),
+        name,
+        &format!("{safe}_"),
+        options,
+        &Context::serial(),
+        &|_| {},
+    )?;
+    Ok(secs_graph::files::install_bundle(
+        out,
+        prepared.into_bundle(),
+        &Context::serial(),
+        &|_, _| Ok(()),
+    )?
+    .files)
+}
 
 fn biquad(b: [f64; 3], a: [f64; 3], f: f64) -> C {
     let z = C::from_polar(1.0, -2.0 * PI * f / 48_000.0);

@@ -1188,9 +1188,14 @@ fn write_side_mdat_entry(
         let mut uuids = uuids.into_iter();
         // `secs_mdat::build` consumes exactly one UUID for each validated input.
         Some(
-            secs_mdat::build(&inputs, secs_mdat::TEMPLATE, None, work.now_ms, &mut || {
-                uuids.next().unwrap_or_default()
-            })
+            secs_mdat::build(
+                &inputs,
+                secs_mdat::TEMPLATE,
+                None,
+                work.now_ms,
+                &mut || uuids.next().unwrap_or_default(),
+                &context,
+            )
             .map_err(|error| side_mdat_error(&work.destination, error))?,
         )
     };

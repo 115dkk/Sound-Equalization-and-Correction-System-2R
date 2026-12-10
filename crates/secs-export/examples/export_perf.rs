@@ -50,13 +50,20 @@ fn main() {
                 mode: labels.mode.clone(),
                 ..camilla::Options::default()
             };
-            let config = camilla::make_config_observed(
+            let graph = secs_graph::ExportGraph::build(
                 case.design.signal_chain(),
+                None,
+                secs_graph::LfeChoice::DOLBY,
+            )
+            .unwrap();
+            let prepared = camilla::prepare_config(
+                &graph,
                 &folder,
                 &folder.join("configs"),
+                "secs_mixed",
                 "secs_mixed_",
                 &options,
-                None,
+                &secs_compute::Context::serial(),
                 &|name| {
                     let now = Instant::now();
                     stages.borrow_mut().push((
@@ -66,6 +73,7 @@ fn main() {
                 },
             )
             .unwrap();
+            let config = prepared.config();
             let construct = start.elapsed().as_secs_f64();
             let start = Instant::now();
             std::fs::create_dir_all(folder.join("coeffs")).unwrap();
@@ -82,22 +90,67 @@ fn main() {
             );
         }
         "camilla" => {
+            let options = camilla::Options {
+                note: labels.note.clone(),
+                latency_ms: Some(labels.latency_ms),
+                mode: labels.mode.clone(),
+                ..camilla::Options::default()
+            };
+            let graph = secs_graph::ExportGraph::build(
+                case.design.signal_chain(),
+                None,
+                secs_graph::LfeChoice::DOLBY,
+            )
+            .unwrap();
+            let name = format!("secs_{}", labels.mode);
+            let prepared = camilla::prepare_config(
+                &graph,
+                &folder,
+                &folder.join("configs"),
+                &name,
+                &format!("{name}_"),
+                &options,
+                &secs_compute::Context::serial(),
+                &|_| {},
+            )
+            .unwrap();
             black_box(
-                secs_camilla::export(case.design.signal_chain(), &folder, &labels, None).unwrap(),
+                secs_graph::files::install_bundle(
+                    &folder,
+                    prepared.into_bundle(),
+                    &secs_compute::Context::serial(),
+                    &|_, _| Ok(()),
+                )
+                .unwrap()
+                .files,
             );
         }
         "mdat_staged" => {
             let items = secs_export::stage_items(&run, None).unwrap();
             let mut uuid = || Ok(1);
             black_box(
-                secs_export::mdat_items_to_bytes(&items, None, 0, &mut uuid, &|_, _| {}).unwrap(),
+                secs_export::mdat_items_to_bytes(
+                    &items,
+                    None,
+                    0,
+                    &mut uuid,
+                    &secs_compute::Context::serial(),
+                )
+                .unwrap(),
             );
         }
         "mdat_before_after" => {
             let items = secs_export::before_after_items(&run, None).unwrap();
             let mut uuid = || Ok(1);
             black_box(
-                secs_export::mdat_items_to_bytes(&items, None, 0, &mut uuid, &|_, _| {}).unwrap(),
+                secs_export::mdat_items_to_bytes(
+                    &items,
+                    None,
+                    0,
+                    &mut uuid,
+                    &secs_compute::Context::serial(),
+                )
+                .unwrap(),
             );
         }
         _ => panic!("unknown export"),

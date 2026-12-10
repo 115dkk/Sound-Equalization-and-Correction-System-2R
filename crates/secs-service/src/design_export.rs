@@ -308,23 +308,13 @@ where
     Ok(())
 }
 
-#[cfg(test)]
+/// Writes the design manifest. Reading every exported file back is where this
+/// step's time goes, so non-empty work is reported as `export.manifest` through
+/// the compute context.
 pub(crate) fn write_manifest(
     folder: &Path,
     metadata: &DesignMetadata,
-) -> Result<(PathBuf, String), DesignExportError> {
-    write_manifest_reported(folder, metadata, &|_, _| {})
-}
-
-/// Writes the design manifest, calling `hashed(done, total)` in files:
-/// `(0, total)` before the first exported file is read and after each one
-/// has been read and hashed. Reading every file back is where this step's
-/// time goes (a bundle of hundreds of files takes seconds), so that is what
-/// the export job counts.
-pub(crate) fn write_manifest_reported(
-    folder: &Path,
-    metadata: &DesignMetadata,
-    hashed: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
 ) -> Result<(PathBuf, String), DesignExportError> {
     let graph = &metadata.graph;
     let design_id = design_id(graph.chain(), graph.mimo())?;
@@ -358,7 +348,7 @@ pub(crate) fn write_manifest_reported(
             .any(|main| main.xo_hz.is_some_and(|hz| hz != 0.0)),
         mimo,
     };
-    let mut files = collect_files(folder, hashed)?;
+    let mut files = collect_files(folder, ctx)?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let source = crate::upstream();
     let manifest = Manifest {
@@ -397,7 +387,7 @@ pub(crate) fn write_manifest_reported(
 
 fn collect_files(
     folder: &Path,
-    hashed: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
 ) -> Result<Vec<FileRecord>, DesignExportError> {
     // The names first, so the count is known before the first file is read.
     fn visit(at: &Path, out: &mut Vec<PathBuf>) -> Result<(), DesignExportError> {
@@ -413,10 +403,8 @@ fn collect_files(
     }
     let mut paths = Vec::new();
     visit(folder, &mut paths)?;
-    let total = paths.len() as u64;
-    if total != 0 {
-        hashed(0, total);
-    }
+    let total = u64::try_from(paths.len()).expect("manifest file count fits in u64");
+    let progress = (total != 0).then(|| ctx.stage("export.manifest", total));
     let mut out = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let bytes = fs::read(path)?;
@@ -432,7 +420,9 @@ fn collect_files(
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
         });
-        hashed(index as u64 + 1, total);
+        if let Some(progress) = &progress {
+            progress.set(u64::try_from(index + 1).expect("manifest file index fits in u64"));
+        }
     }
     Ok(out)
 }
@@ -965,7 +955,8 @@ mod tests {
         let first = staging_folder(&destination);
         fs::create_dir_all(first.join("nested")).unwrap();
         fs::write(first.join("nested/a.txt"), b"first").unwrap();
-        let (_, first_id) = write_manifest(&first, &metadata()).unwrap();
+        let (_, first_id) =
+            write_manifest(&first, &metadata(), &secs_compute::Context::serial()).unwrap();
         replace_folder(&first, &destination).unwrap();
         fs::write(base.join(INDEX_NAME), b"corrupt").unwrap();
         rebuild_index(&base).unwrap();
@@ -984,7 +975,8 @@ mod tests {
         let second = staging_folder(&destination);
         fs::create_dir_all(&second).unwrap();
         fs::write(second.join("new.txt"), b"second").unwrap();
-        let (_, second_id) = write_manifest(&second, &metadata()).unwrap();
+        let (_, second_id) =
+            write_manifest(&second, &metadata(), &secs_compute::Context::serial()).unwrap();
         assert_eq!(first_id, second_id);
         replace_folder(&second, &destination).unwrap();
         rebuild_index(&base).unwrap();

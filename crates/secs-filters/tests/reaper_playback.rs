@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 //! Real REAPER playback. Only the ignored test starts an external engine.
 
-use secs_filters::{FilterRun, export_convolution_named};
+use secs_compute::Context;
+use secs_filters::{FilterRun, Options, prepare_convolution};
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::Fixture;
 use secs_types::chain::{MimoFilter, MimoPaths, SignalChain};
 use serde::Deserialize;
@@ -208,7 +210,17 @@ fn prepare(root: &Path, name: &str) -> Routing {
         stamp: "fixed",
     };
     let bundle = root.join("bundle");
-    export_convolution_named(&run, &bundle, Some("CI 보정")).unwrap();
+    let graph = ExportGraph::build(&chain, mimo.as_ref(), LfeChoice::DOLBY).unwrap();
+    let prepared = prepare_convolution(
+        &graph,
+        &run,
+        &Options::default(),
+        Some("CI 보정"),
+        &Context::serial(),
+    )
+    .unwrap();
+    secs_graph::files::install_bundle(&bundle, prepared, &Context::serial(), &|_, _| Ok(()))
+        .unwrap();
     let routing: Routing =
         serde_json::from_slice(&fs::read(bundle.join("routing.json")).unwrap()).unwrap();
     assert_eq!(routing.sample_rate, RATE);

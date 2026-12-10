@@ -6,7 +6,7 @@ pub mod guard;
 pub mod note;
 pub mod pyfmt;
 
-pub use fir::{fir_files, fir_files_reported};
+pub use fir::fir_files;
 
 /// Format an unsigned integer with ASCII thousands separators.
 pub fn grouped(value: usize) -> String {
