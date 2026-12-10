@@ -12,6 +12,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn sidecar_folder(destination: &Path, purpose: &str) -> PathBuf {
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let folder = destination
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(
+        ".{folder}.{purpose}-{}-{serial}",
+        std::process::id()
+    ))
+}
+
+/// Return a fresh staging-folder name beside `destination`.
+#[must_use]
+pub fn staging_folder(destination: &Path) -> PathBuf {
+    sidecar_folder(destination, "stage")
+}
+
+/// Return a fresh backup-folder name beside `destination`.
+#[must_use]
+pub fn backup_folder(destination: &Path) -> PathBuf {
+    sidecar_folder(destination, "backup")
+}
+
+/// Return whether metadata names a symbolic link or Windows reparse point.
+#[must_use]
+pub fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink() || is_reparse_point(metadata)
+}
+
 /// Return the byte length of one float32 WAV data chunk.
 pub fn wav_data_len(samples: usize) -> Result<u32, GraphError> {
     let bytes = samples
@@ -75,10 +106,6 @@ fn safe_bundle_path(path: &Path) -> bool {
         && path
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
-}
-
-fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
-    metadata.file_type().is_symlink() || is_reparse_point(metadata)
 }
 
 #[cfg(windows)]
@@ -151,14 +178,9 @@ pub fn write_bundle_observed(
     }
     let parent = root.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let folder = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("export");
     let mut staging = None;
     for _ in 0..100 {
-        let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{folder}.stage-{}-{serial}", std::process::id()));
+        let candidate = staging_folder(root);
         match fs::create_dir(&candidate) {
             Ok(()) => {
                 staging = Some(candidate);
@@ -227,8 +249,7 @@ pub fn write_bundle_observed(
     }
     let mut backup = None;
     for _ in 0..100 {
-        let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{folder}.backup-{}-{serial}", std::process::id()));
+        let candidate = backup_folder(root);
         match fs::create_dir(&candidate) {
             Ok(()) => {
                 backup = Some(candidate);

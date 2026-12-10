@@ -894,10 +894,9 @@ impl Service {
                 .transpose()?;
             let design_id = facts.writes_manifest
                 .then(|| {
-                    secs_graph::design::design_id(
+                    crate::design_export::design_id(
                         export_chain,
                         mimo.as_ref().map(|selection| selection.paths.as_ref()),
-                        secs_graph::LfeChoice::DOLBY,
                     )
                     .map_err(export_error)
                 })

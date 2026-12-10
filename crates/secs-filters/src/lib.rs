@@ -41,6 +41,21 @@ pub const CONVOLUTION_GUIDE: &str = "컨볼루션 적용 방법.txt";
 pub fn generation_entry(name: &str) -> String {
     format!("Include: {name}\\config.txt\r\n")
 }
+
+/// Read the generation name from an entry written by [`generation_entry`].
+#[must_use]
+pub fn generation_from_entry(entry: &[u8]) -> Option<&str> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    let generation = entry
+        .strip_suffix("\r\n")?
+        .strip_prefix("Include: ")?
+        .strip_suffix("\\config.txt")?;
+    (!generation.is_empty()
+        && !matches!(generation, "." | "..")
+        && !generation.contains(['\\', '/', '\0', '\r', '\n']))
+    .then_some(generation)
+}
+
 /// Maximum impulse-response length of a convolution export.
 pub const CONVOLUTION_MAX_LEN: usize = 1 << 20;
 
@@ -2478,10 +2493,20 @@ fn validate_run(run: &FilterRun<'_>) -> Result<(), FiltersError> {
 #[cfg(test)]
 mod generation_entry_tests {
     #[test]
-    fn uses_a_relative_nested_include_with_crlf() {
+    fn generation_entry_round_trips_and_rejects_a_foreign_line() {
+        let entry = super::generation_entry("design-2");
+        assert_eq!(entry, "Include: design-2\\config.txt\r\n");
         assert_eq!(
-            super::generation_entry("design-2"),
-            "Include: design-2\\config.txt\r\n"
+            super::generation_from_entry(entry.as_bytes()),
+            Some("design-2")
+        );
+        assert_eq!(
+            super::generation_from_entry(b"Include: design-2\\foreign.txt\r\n"),
+            None
+        );
+        assert_eq!(
+            super::generation_from_entry(b"Include: ..\\config.txt\r\n"),
+            None
         );
     }
 

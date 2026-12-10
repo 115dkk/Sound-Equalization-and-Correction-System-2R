@@ -63,6 +63,35 @@ pub struct DesignLabels {
     pub bypass: bool,
 }
 
+fn design_title(design: &DesignLabels) -> String {
+    let base = design.project_name.as_deref().map_or_else(
+        || format!("SECS 2R · {}", design.design_name),
+        |project| format!("SECS 2R · {project} · {}", design.design_name),
+    );
+    if design.bypass {
+        format!("{base} (우회)")
+    } else {
+        base
+    }
+}
+
+fn design_marker(design: &DesignLabels) -> String {
+    format!(
+        "secs-design {}{}",
+        design.design_id,
+        if design.bypass { " bypass" } else { "" }
+    )
+}
+
+/// Return whether controller labels carry exactly this design identity.
+#[must_use]
+pub fn config_carries_design(title: &str, description: &str, design: &DesignLabels) -> bool {
+    title == design_title(design)
+        && description
+            .split(" | ")
+            .any(|field| field == design_marker(design))
+}
+
 /// Export options (upstream `make_config` / `write_config` keyword arguments).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
@@ -841,15 +870,7 @@ fn title_and_description(
     outputs: &[String],
 ) -> (String, String) {
     let title = if let Some(design) = &options.design {
-        let base = design.project_name.as_deref().map_or_else(
-            || format!("SECS 2R · {}", design.design_name),
-            |project| format!("SECS 2R · {project} · {}", design.design_name),
-        );
-        if design.bypass {
-            format!("{base} (우회)")
-        } else {
-            base
-        }
+        design_title(design)
     } else {
         format!(
             "SECS 2{}{}",
@@ -880,13 +901,7 @@ fn title_and_description(
             .join(", ")
     );
     if let Some(design) = &options.design {
-        write!(
-            description,
-            " | secs-design {}{}",
-            design.design_id,
-            if design.bypass { " bypass" } else { "" }
-        )
-        .expect("String write");
+        write!(description, " | {}", design_marker(design)).expect("String write");
     }
     (title, description)
 }
@@ -1825,6 +1840,41 @@ pub fn export_with_options(
         &options,
         mimo,
     )
+}
+
+#[cfg(test)]
+mod design_identity_tests {
+    use super::*;
+
+    #[test]
+    fn written_controller_labels_round_trip_and_reject_foreign_markers() {
+        for bypass in [false, true] {
+            let design = DesignLabels {
+                project_name: Some("Room".into()),
+                design_name: "Cinema".into(),
+                design_id: "0123456789abcdef".repeat(4),
+                bypass,
+            };
+            let options = Options {
+                design: Some(design.clone()),
+                ..Options::default()
+            };
+            let (title, description) =
+                title_and_description(&options, &["L".into()], &["L".into()]);
+
+            assert!(config_carries_design(&title, &description, &design));
+            assert!(!config_carries_design(
+                &title,
+                &description.replace("secs-design", "foreign-design"),
+                &design,
+            ));
+            assert!(!config_carries_design(
+                "foreign title",
+                &description,
+                &design
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
