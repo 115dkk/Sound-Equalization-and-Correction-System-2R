@@ -87,3 +87,16 @@ ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 �
 - .NET의 200 ms 폴링(ADR 0032)은 그대로이고 폴링이 읽는 큐의 소유자만 바뀝니다.
 - CLI가 모든 명령에서 공개 API를 쓰므로 CI가 공개 API를 매일 시험합니다.
 - 계산과 내보낸 파일은 바뀌지 않습니다. 편차 항목은 없습니다.
+
+## 보충: 구독 큐는 넣을 때 막히지 않습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A38을 처리하며 위 결정의 '종료 이벤트와 `Lagged`·`Closed`는 버리지 않고 자리가 날 때까지 기다립니다'를 바꿨습니다. 기다리는 쪽이 `Observer::send`였고 그 함수는 `state` 잠금을 쥐고 있었습니다. 구독만 하고 읽지 않는 큐가 가득 차면 작업 스레드가 잠금을 쥔 채 멈추고, 같은 잠금을 기다리는 `wait_job`과 `subscribe`도 멈췄습니다. 재현 시험 `a_subscriber_that_never_reads_blocks_neither_the_job_nor_wait_job_a38`이 수정 전에 실패했습니다.
+
+- 구독 큐는 `crates/secs-api/src/queue.rs` 하나이고 두 adapter가 같이 씁니다. 용량은 1024입니다.
+- 넣기는 막히지 않습니다. 가득 차면 진행 이벤트는 버리고 `dropped`를 올립니다. 종료 이벤트(`Job(Finished)`, `Lagged`, `Closed`)는 가장 오래된 진행 이벤트를 밀어내고 들어가며, 밀려난 것도 `dropped`에 셉니다. 큐에 종료 이벤트만 남은 경우에만 1024를 넘습니다.
+- `Subscription.receiver`는 `mpsc::Receiver` 대신 같은 메서드 이름(`recv`, `recv_timeout`, `try_recv`, `try_iter`)과 같은 오류 타입의 `EventReceiver`입니다. 공개 크레이트의 호환이 깨지는 변경이며 0.x의 다음 판에 들어갑니다.
+- `closer.close()`는 두 adapter 모두 마지막에 `Closed { reason: "subscription closed" }`를 넣고, 쌓인 이벤트를 다 읽은 뒤 끊김을 알립니다. 전에는 `Engine` 쪽이 `Closed` 없이 끊겼습니다.
+- `Secs`에 `call_json`이 들어가 네 함수가 됩니다. 두 adapter 모두 `Result<Response>`를 돌려주고, 바인딩은 오류를 `WireError` 한 길로 바꿉니다.
+- '요청을 보내고 시작된 작업이 끝날 때까지 기다리기'는 `secs_api::call_and_wait`가 맡습니다. 어떤 응답이 끝나는 작업을 시작했는지는 `Response::finite_job`이 모든 variant를 나열해 답하므로, 작업을 시작하는 응답이 새로 생기면 컴파일 오류가 납니다. CLI는 이 함수를 부릅니다.
+- 파이썬 `Client.wait_job`, C ABI `secs_client_wait_job`, C# `Client.WaitJob`을 추가해 세 바인딩의 client 쪽에도 대기가 있습니다(ADR 0032의 함수 목록과 CI의 선언 수 검사를 16으로 고쳤습니다).
+- 남은 일: `ProjectSave` 응답은 곁 mdat 작업의 번호를 싣지 않습니다. `call_and_wait`는 구독에서 본 내보내기 작업의 시작을 그 작업으로 여기므로, 저장과 내보내기가 겹치면 어느 작업을 기다리는지 확정할 수 없습니다.
