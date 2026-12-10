@@ -1060,6 +1060,10 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "patch_sheet_csv": return { method: req.method, data: { path: req.params.path } };
       case "dsp_get": return { method: req.method, data: dsp };
       case "dsp_set": {
+        // The service's dsp_set takes exactly one of the two, before it looks at the project.
+        if ((req.params.preset !== null) === (req.params.fields !== null)) {
+          throw new MockError(ipcError("invalid_request", "exactly one of preset or fields is required", { field: "dsp" }));
+        }
         needProject();
         if (req.params.preset !== null) {
           const entry = RECORDED_DSP.find((entry) => entry.params.preset === req.params.preset);

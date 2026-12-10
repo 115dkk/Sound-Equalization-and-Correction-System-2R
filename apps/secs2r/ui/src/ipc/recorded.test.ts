@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Request } from "./bindings/Request";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import { SCALAR_EDITS } from "./bindings/rules";
-import { createMockService, updateStates, type MockService } from "./mock";
+import { createMockService, ipcError, updateStates, type MockService } from "./mock";
 import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
 import { newProjectSettings } from "./fixtures";
 
@@ -206,6 +206,19 @@ describe("recorded DSP edits", () => {
       expect(answer.window_ms).toBeCloseTo((answer.fields.fir_taps / rate) * 1000, 9);
       expect(answer.resolution_hz).toBeCloseTo(rate / answer.fields.fir_taps, 9);
     }
+  }));
+
+  it("refuses a preset sent together with fields, as the service does", () => withMock(async (mock) => {
+    // Sol review on PR #233: the service's dsp_set takes exactly one of the
+    // two and refuses both, so the mock must neither drop nor merge the fields.
+    await mock.request(created(false));
+    const before = await mock.request({ method: "dsp_set", params: { preset: "custom", fields: null } });
+    const fields = { ...before.fields, output_rate: { fixed: 96000 } };
+    expect(await mock.invoke("secs_call", { request: { method: "dsp_set", params: { preset: "custom", fields } } }))
+      .toEqual({ ok: false, error: ipcError("invalid_request", "exactly one of preset or fields is required", { field: "dsp" }) });
+    expect(await mock.invoke("secs_call", { request: { method: "dsp_set", params: { preset: null, fields: null } } }))
+      .toEqual({ ok: false, error: ipcError("invalid_request", "exactly one of preset or fields is required", { field: "dsp" }) });
+    expect(await mock.request({ method: "dsp_get" })).toEqual(before);
   }));
 });
 
