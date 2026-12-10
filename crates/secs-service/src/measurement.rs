@@ -1054,12 +1054,13 @@ impl Service {
                 &ctx,
                 session::Finality::Final,
                 move |open| {
-                    let count = open
-                        .store_mut()
-                        .write_result(move |store| {
-                            measurement_file::record(store, prepared, &plan.roles)
-                        })
-                        .map_err(path_error)?;
+                    let mut store = open.store_mut();
+                    let count =
+                        measurement_file::record_with(prepared, &plan.roles, |result, roles| {
+                            store.record(result, Some(roles)).map(drop)
+                        });
+                    drop(store);
+                    let count = count.map_err(path_error)?;
                     Ok(((count, session::info(open)), false))
                 },
             )?;

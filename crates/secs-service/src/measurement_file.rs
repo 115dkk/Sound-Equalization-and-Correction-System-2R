@@ -156,9 +156,22 @@ pub(crate) fn record(
     prepared: Vec<PreparedRow>,
     roles: &[String],
 ) -> Result<usize, MeasureError> {
+    record_with(prepared, roles, |result, roles| {
+        store.record(result, Some(roles)).map(drop)
+    })
+}
+
+/// [`record`] through the caller's own record call, one row at a time. The
+/// service passes `StoreEdit::record` so every row's change and save is seen
+/// at the call that made it, including a row whose save failed.
+pub(crate) fn record_with(
+    prepared: Vec<PreparedRow>,
+    roles: &[String],
+    mut record: impl FnMut(MeasurementResult, &[String]) -> Result<(), secs_project::RecordError>,
+) -> Result<usize, MeasureError> {
     let mut saved = 0;
     for row in prepared {
-        store.record(row.result, Some(roles))?;
+        record(row.result, roles)?;
         saved += 1;
     }
     Ok(saved)

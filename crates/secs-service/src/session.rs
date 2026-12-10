@@ -110,11 +110,13 @@ impl OpenProject {
 /// | `remove_position` | when it returns `Some` | no | no |
 /// | `restore_position` | on `Ok` | no | no |
 /// | `replace_source` | no persisted state | no | yes |
-/// | `write_result` | on `Ok` | if its closure saves | no |
 /// | `save` | no | on `Ok` | no |
 ///
 /// `source_of` and `measured_ir` are reads. `measured_ir` needs mutable store
-/// access only because loading an IR fills the store's cache.
+/// access only because loading an IR fills the store's cache. There is no
+/// method that runs a caller's closure on the store: a closure could save and
+/// then change memory again, and the save count alone cannot tell that order
+/// apart (Sol review on PR #233). Callers make one of the calls above per step.
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
@@ -183,15 +185,6 @@ impl StoreEdit<'_> {
     ) -> Result<(), secs_project::ProjectError> {
         let result = self.store.replace_source(role, pos, info);
         self.finish_call(false);
-        result
-    }
-
-    pub(crate) fn write_result<T, E>(
-        &mut self,
-        change: impl FnOnce(&mut MeasurementStore) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let result = change(self.store);
-        self.finish_call(result.is_ok());
         result
     }
 
@@ -1640,24 +1633,21 @@ mod commit_tests {
     }
 
     #[test]
-    fn store_edit_write_result_tracks_memory_changes_and_saves() {
-        let mut fixture = StoreEditFixture::new("write-result");
-        fixture
-            .open
-            .store_mut()
-            .write_result(|store| {
-                store.start_position(1);
-                Ok::<_, secs_project::RecordError>(())
-            })
-            .unwrap();
+    fn store_edit_saved_records_then_a_failed_save_leave_the_project_dirty() {
+        // The mdat import records row by row through StoreEdit::record. An
+        // earlier row saves the file; a later row reaches memory but its save
+        // fails, so the project must stay dirty although the save count grew.
+        let mut fixture = StoreEditFixture::new("records-then-save-failed");
+        let path = fixture.open.path.clone();
+        {
+            let mut store = fixture.open.store_mut();
+            store.record(measurement("L", 1), None).unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            let error = store.record(measurement("R", 1), None).unwrap_err();
+            assert!(matches!(error, secs_project::RecordError::SaveFailed(_)));
+        }
         assert!(fixture.open.is_dirty());
-
-        fixture
-            .open
-            .store_mut()
-            .write_result(|store| store.record(measurement("L", 1), None).map(drop))
-            .unwrap();
-        assert!(!fixture.open.is_dirty());
     }
 
     #[test]
