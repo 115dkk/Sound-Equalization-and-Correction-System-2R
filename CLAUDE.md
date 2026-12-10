@@ -57,6 +57,7 @@ cargo +nightly-2026-10-01 miri test --locked -p secs-project --test golden -- wa
 - 커밋 제목은 `feat:`, `fix:`, `docs:`, `ci:`, `chore:`, `refactor:`, `test:` 같은 접두어 뒤에 한국어로 씁니다. 출하 파일을 건드린 `feat`는 다음 릴리스에서 minor를, 나머지는 patch를 올립니다.
 - 출하물을 바꾸는 PR은 `CHANGELOG.md` 맨 위의 다음 버전 절에 항목을 더합니다. 릴리스 본문이 그 절입니다.
 - push한 뒤에는 PR의 CI를 끝까지 따라가고, 실패하면 같은 PR에 수정 커밋을 올립니다.
+- macOS 잡이 러너를 받지 못해 취소된 것(체크 주석 "The job was not acquired by Runner of type hosted")은 코드 실패가 아닙니다. `runner-retry.yml`이 그 실행의 실패한 잡만 최대 50번 다시 돌리므로, 손으로 다시 돌리지 말고 그 워크플로의 실행을 지켜보십시오(손으로 돌린 것도 GitHub의 50번 한도에 들어갑니다). macOS 잡이 있는 워크플로를 새로 만들면 이름을 `runner-retry.yml`의 `workflows` 목록에 넣으십시오. 빠뜨리면 `.github/scripts/test_runner_retry.py`가 실패합니다.
 - PR의 커밋이 병합 커밋을 빼고 모두 `ci:`나 `docs:`이고, 바뀐 파일이 모두 `docs/`·`.github/` 아래이거나 `.md`이면서 무거운 잡이 읽지 않는 파일이면, CI는 `cargo test`, 설치본, 재생 검사, 화면 갤러리, Miri, fuzz를 돌리지 않습니다(`ci.yml`의 `scope`, `.github/scripts/ci_scope.py`). lint, 화면 검사, rustdoc, cargo-deny는 늘 돌고, `ci.yml`을 고친 PR은 모든 잡을 돌립니다.
 - 유지보수자의 상시 승인에 따라, 에이전트가 연 PR은 CI가 모두 통과하고 충돌과 열린 리뷰 스레드가 없으면 사람의 리뷰를 기다리지 않고 머지 커밋으로 머지합니다. 머지한 뒤에는 `release.yml`의 실행(게이트의 판정, bump 커밋, 세 운영체제 설치본, 릴리스 자산)까지 확인합니다.
 - 화면이나 카탈로그를 바꾼 PR에서는 `ui-gallery.yml`이 리뷰 이슈(`화면 갤러리 리뷰: PR #N`)를 열어 화면 전체와 견본을 보여 줍니다. 머지를 막지 않지만, 그 링크를 사용자에게 알려 화면을 따로 볼 수 있게 합니다. PR이 머지되거나 닫히면 `ui-gallery-close.yml`이 그 이슈를 닫습니다.
