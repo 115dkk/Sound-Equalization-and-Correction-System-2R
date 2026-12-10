@@ -1,11 +1,22 @@
 # P230 (ASTRA): job stages are declared in one table; the job reports through one function (A35)
 
-Worktree `E:\wt\a26-a35`, branch `a26/a35`. Set
-`CARGO_TARGET_DIR=C:\cargo-target\a26-a35` for every cargo command (check
-that the first build really writes there; the worktree must not get a
-`target` folder). Do not commit, do not push. Run every command in the
-foreground and end your turn only after the report. UI dependencies install
-with Node 24 / npm 11 (`npm ci` in `apps\secs2r\ui`).
+Worktree `E:\wt\a26-a35`, branch `a26/a35`. Every cargo command runs with
+`CARGO_TARGET_DIR=E:\cargo-target\a26-a35 CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` (check that the first
+build really writes there; the worktree must not get a `target` folder). The
+last three keep the build output small and do not change generated code. Never
+build `--workspace` and never run `check_feature_tests.py`. Do not commit, do
+not push. Run every command in the foreground and end your turn only after the
+report. UI dependencies install with Node 24 / npm 11 (`npm ci` in
+`apps\secs2r\ui`).
+
+State at start (2026-12-10): A34 is integrated. The writers now report through
+`Context::stage` (`secs-graph` `install_bundle` reports `export.write` and
+`export.install`, `secs-mdat` `build` reports `export.prepare`), so grep the
+current tree for stage ids instead of trusting the line numbers below. A36 and
+A37 are integrated: `mock.ts` reads recordings, and its `plan()` and the stage
+names it builds were left for this packet. A40 changed `session.rs`; keep its
+`StoreEdit` rules.
 
 Allowed files: `crates\secs-types\src\rules.rs` and the regenerated
 `apps\secs2r\ui\src\ipc\bindings\`; `crates\secs-service\src\jobs.rs`,
