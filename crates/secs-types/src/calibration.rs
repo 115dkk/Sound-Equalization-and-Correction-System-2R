@@ -28,25 +28,40 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+// The enum's wire values also describe scalar edits; adding a choice changes both.
+macro_rules! scalar_choices {
+    ($(#[$attr:meta])* pub enum $name:ident { $( $(#[$variant_attr:meta])* $variant:ident => $wire:literal, )* }) => {
+        $(#[$attr])*
+        pub enum $name { $( $(#[$variant_attr])* #[serde(rename = $wire)] $variant, )* }
+        impl ScalarKind for $name {
+            const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Enum { values: &[$($wire,)*] };
+        }
+    };
+}
+
+scalar_choices! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Mode {
-    Zero,
-    Mixed,
-    Linear,
-    Ultra,
+    Zero => "zero",
+    Mixed => "mixed",
+    Linear => "linear",
+    Ultra => "ultra",
+}
 }
 
+scalar_choices! {
 /// Evidence used to choose an automatic room-correction ceiling (ADR 0021).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum RcHiBasis {
     #[default]
-    Strict,
-    Lenient,
-    Agreement,
+    Strict => "strict",
+    Lenient => "lenient",
+    Agreement => "agreement",
+}
 }
 
 impl RcHiBasis {
@@ -108,6 +123,7 @@ pub fn valid_rc_bands(bands: &[RcBand]) -> Vec<RcBand> {
     kept
 }
 
+scalar_choices! {
 /// How non-48 kHz measurement responses are prepared for calculation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -115,9 +131,10 @@ pub fn valid_rc_bands(bands: &[RcBand]) -> Vec<RcBand> {
 pub enum SampleRatePolicy {
     /// Preserve the existing validation error for mismatched measurements.
     #[default]
-    Reject,
+    Reject => "reject",
     /// Resample calculation copies to 48 kHz, leaving stored measurements intact.
-    Resample,
+    Resample => "resample",
+}
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -323,11 +340,16 @@ macro_rules! calibration_settings {
         }
         #[allow(non_upper_case_globals)]
         mod scalar_rules {
-            $( pub const $field: (&str, &str) = scalar_policy!($check($($args)*)); )*
-            pub const rear_trim_ms: (&str, &str) = ("rear_trim", "clamp");
+            $( pub const $field: (&str, &str, bool) = scalar_policy!($check($($args)*)); )*
+            pub const rear_trim_ms: (&str, &str, bool) = ("rear_trim", "clamp", false);
+        }
+        #[allow(non_upper_case_globals, dead_code)]
+        mod scalar_values {
+            use super::*;
+            $( pub const $variant: (&str, crate::rules::ScalarEditValue) = scalar_edit_value!([$($kind)?], { $($payload: $payload_ty),* }); )*
         }
         pub const SCALAR_EDITS: &[crate::rules::ScalarEditRule] = &[
-            $( $( crate::rules::ScalarEditRule { kind: $kind, field: stringify!($rule_field), limit: scalar_rules::$rule_field.0, policy: scalar_rules::$rule_field.1 }, )? )*
+            $( $( crate::rules::ScalarEditRule { kind: $kind, field: stringify!($rule_field), limit: scalar_rules::$rule_field.0, policy: scalar_rules::$rule_field.1, round: scalar_rules::$rule_field.2, payload: scalar_values::$variant.0, value: scalar_values::$variant.1 }, )? )*
         ];
         /// Project-file order, including the hand-written structured entries.
         pub const KNOWN_KEYS: &[&str] = &[ $( $project_key, )* ];
@@ -387,6 +409,38 @@ macro_rules! calibration_settings {
         }
     };
 }
+trait ScalarKind {
+    const KIND: crate::rules::ScalarEditValue;
+}
+impl ScalarKind for bool {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Boolean;
+}
+impl ScalarKind for f64 {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Number;
+}
+impl ScalarKind for Option<f64> {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::OptionalNumber;
+}
+impl ScalarKind for u8 {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::NumberEnum {
+        values: &crate::rules::TRANSITION_FACTORS,
+    };
+}
+macro_rules! scalar_edit_value {
+    ([], { $($payload:ident: $ty:ty),* }) => {
+        ("", crate::rules::ScalarEditValue::Number)
+    };
+    // XO and rear trim have a structural selector before their numeric payload.
+    ([$kind:literal], { $payload:ident: $ty:ty }) => {
+        (stringify!($payload), <$ty as ScalarKind>::KIND)
+    };
+    ([$kind:literal], { $first:ident: $first_ty:ty, $payload:ident: $ty:ty }) => {
+        (stringify!($payload), crate::rules::ScalarEditValue::Number)
+    };
+    ({ $($payload:ident: $ty:ty),* }) => {
+        ("", crate::rules::ScalarEditValue::Number)
+    };
+}
 macro_rules! scalar_edit_constructor {
     ($kind:ident, $value:ident, [$wire:literal], $variant:ident { $payload:ident: $ty:ty }) => {
         if $kind == $wire {
@@ -420,25 +474,28 @@ macro_rules! scalar_key {
 }
 macro_rules! scalar_policy {
     (identity()) => {
-        ("-", "-")
+        ("-", "-", false)
     };
     (volume()) => {
-        ("volume", "clamp")
+        ("volume", "clamp", false)
     };
     (transition()) => {
-        ("-", "refuse")
+        ("-", "refuse", false)
     };
     (xo()) => {
-        ("xo", "clamp")
+        ("xo", "clamp", true)
     };
     (refuse($limit:ident, $($rest:tt)*)) => {
-        (stringify!($limit), "refuse")
+        (stringify!($limit), "refuse", false)
     };
     (optional_refuse($limit:ident, $($rest:tt)*)) => {
-        (stringify!($limit), "refuse")
+        (stringify!($limit), "refuse", false)
+    };
+    (integer($limit:ident)) => {
+        (stringify!($limit), "clamp", true)
     };
     ($policy:ident($limit:ident)) => {
-        (stringify!($limit), "clamp")
+        (stringify!($limit), "clamp", false)
     };
 }
 macro_rules! check_scalar {

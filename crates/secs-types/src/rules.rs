@@ -150,11 +150,24 @@ pub const JOB_GROUPS: &[(&str, &[&str])] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScalarEditValue {
+    Number,
+    OptionalNumber,
+    Boolean,
+    Enum { values: &'static [&'static str] },
+    NumberEnum { values: &'static [u8] },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ScalarEditRule {
     pub kind: &'static str,
     pub field: &'static str,
     pub limit: &'static str,
     pub policy: &'static str,
+    pub round: bool,
+    pub payload: &'static str,
+    pub value: ScalarEditValue,
 }
 
 /// Scalar edit rules the mock can apply without copying the service match.

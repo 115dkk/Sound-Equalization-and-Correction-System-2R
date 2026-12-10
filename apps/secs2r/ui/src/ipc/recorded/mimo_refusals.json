@@ -1,0 +1,80 @@
+[
+  {
+    "params": {
+      "enabled": false
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {},
+      "retryable": false,
+      "detail": "invalid input: MIMO is disabled"
+    }
+  },
+  {
+    "params": {
+      "positions": 0
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {},
+      "retryable": false,
+      "detail": "invalid input: 측정 위치 0곳 — MIMO 는 3곳 이상 필요"
+    }
+  },
+  {
+    "params": {
+      "positions": 1
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {},
+      "retryable": false,
+      "detail": "invalid input: 측정 위치 1곳 — MIMO 는 3곳 이상 필요"
+    }
+  },
+  {
+    "params": {
+      "positions": 2
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {},
+      "retryable": false,
+      "detail": "invalid input: 측정 위치 2곳 — MIMO 는 3곳 이상 필요"
+    }
+  },
+  {
+    "params": {
+      "live": false
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {},
+      "retryable": false,
+      "detail": "calibration must run before MIMO"
+    }
+  },
+  {
+    "params": {
+      "stale": true
+    },
+    "data": {
+      "code": "stale_inputs",
+      "params": {},
+      "retryable": false,
+      "detail": "calibration result is stale"
+    }
+  },
+  {
+    "params": {
+      "stale": false,
+      "matches": false
+    },
+    "data": {
+      "code": "stale_inputs",
+      "params": {},
+      "retryable": false,
+      "detail": "MIMO settings do not match the calibration result"
+    }
+  }
+]

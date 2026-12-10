@@ -23,7 +23,7 @@ import type { SubResultLines } from "../../ipc/bindings/SubResultLines";
 import type { TargetResult } from "../../ipc/bindings/TargetResult";
 import * as fx from "../../ipc/fixtures";
 import { ipcError } from "../../ipc/mock";
-import { recordKey, recordedCalibration, recordedFirTaps } from "../../ipc/recorded";
+import { recordedEngineKey, recordedCalibration, recordedFirTaps } from "../../ipc/recorded";
 import { bandLayout } from "../../ui/plot/bands";
 import { targetAt } from "../../ui/plot/targetEdit";
 import type { RangeRejection } from "./settingsView";
@@ -32,7 +32,7 @@ import type { CalibrateView } from "./types";
 /* ── The recorded calibration ───────────────────────────────────────────── */
 
 /** The service's recorded calibration of the sample room on a new project's settings with this patch; the defaults' when not recorded. */
-const recordedRun = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordKey({ ...fx.newProjectSettings, ...patch }));
+const recordedRun = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordedEngineKey({ ...fx.newProjectSettings, ...patch }));
 const RECORD = recordedRun({});
 const RECORDED_SUMMARY = RECORD.results.calibration!;
 const MAINS = RECORDED_SUMMARY.main_roles;

@@ -1,0 +1,686 @@
+[
+  {
+    "params": {
+      "preset": "camilla"
+    },
+    "data": {
+      "profile": "camilla",
+      "name": "PC · CamillaDSP",
+      "fields": {
+        "output_rate": {
+          "fixed": 48000
+        },
+        "output_rate_editable": true,
+        "fir_taps": 65536,
+        "fir_budget": 2097152,
+        "iir_bands": 64,
+        "allpass_bands": 64,
+        "bm_path_delays": 64
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 1365.3333333333333,
+      "resolution_hz": 0.732421875
+    }
+  },
+  {
+    "params": {
+      "preset": "custom"
+    },
+    "data": {
+      "profile": "custom",
+      "name": "사용자 정의",
+      "fields": {
+        "output_rate": {
+          "fixed": 48000
+        },
+        "output_rate_editable": true,
+        "fir_taps": 2048,
+        "fir_budget": 32768,
+        "iir_bands": 16,
+        "allpass_bands": 16,
+        "bm_path_delays": 16
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 42.666666666666664,
+      "resolution_hz": 23.4375
+    }
+  },
+  {
+    "params": {
+      "preset": "minidsp"
+    },
+    "data": {
+      "profile": "minidsp",
+      "name": "miniDSP Flex / 2x4 HD",
+      "fields": {
+        "output_rate": {
+          "fixed": 96000
+        },
+        "output_rate_editable": false,
+        "fir_taps": 2048,
+        "fir_budget": 4096,
+        "iir_bands": 10,
+        "allpass_bands": 0,
+        "bm_path_delays": 0
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 21.333333333333332,
+      "resolution_hz": 46.875
+    }
+  },
+  {
+    "params": {
+      "preset": "qsys"
+    },
+    "data": {
+      "profile": "qsys",
+      "name": "Q-SYS Core 8 Flex / 110f",
+      "fields": {
+        "output_rate": {
+          "fixed": 48000
+        },
+        "output_rate_editable": false,
+        "fir_taps": 16384,
+        "fir_budget": 65536,
+        "iir_bands": 24,
+        "allpass_bands": 16,
+        "bm_path_delays": 16
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 341.3333333333333,
+      "resolution_hz": 2.9296875
+    }
+  },
+  {
+    "params": {
+      "preset": "tesira"
+    },
+    "data": {
+      "profile": "tesira",
+      "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+      "fields": {
+        "output_rate": {
+          "fixed": 48000
+        },
+        "output_rate_editable": false,
+        "fir_taps": 2048,
+        "fir_budget": 51200,
+        "iir_bands": 16,
+        "allpass_bands": 16,
+        "bm_path_delays": 16
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 42.666666666666664,
+      "resolution_hz": 23.4375
+    }
+  },
+  {
+    "params": {
+      "preset": "tesira_forte"
+    },
+    "data": {
+      "profile": "tesira_forte",
+      "name": "Biamp TesiraFORTÉ VI / VT",
+      "fields": {
+        "output_rate": {
+          "fixed": 48000
+        },
+        "output_rate_editable": false,
+        "fir_taps": 2048,
+        "fir_budget": 12288,
+        "iir_bands": 16,
+        "allpass_bands": 16,
+        "bm_path_delays": 16
+      },
+      "presets": [
+        {
+          "key": "camilla",
+          "name": "PC · CamillaDSP",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 65536,
+            "fir_budget": 2097152,
+            "iir_bands": 64,
+            "allpass_bands": 64,
+            "bm_path_delays": 64
+          }
+        },
+        {
+          "key": "custom",
+          "name": "사용자 정의",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": true,
+            "fir_taps": 2048,
+            "fir_budget": 32768,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "minidsp",
+          "name": "miniDSP Flex / 2x4 HD",
+          "fields": {
+            "output_rate": {
+              "fixed": 96000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 4096,
+            "iir_bands": 10,
+            "allpass_bands": 0,
+            "bm_path_delays": 0
+          }
+        },
+        {
+          "key": "qsys",
+          "name": "Q-SYS Core 8 Flex / 110f",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 16384,
+            "fir_budget": 65536,
+            "iir_bands": 24,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira",
+          "name": "Biamp Tesira SERVER (DSP-2 ×3)",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 51200,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        },
+        {
+          "key": "tesira_forte",
+          "name": "Biamp TesiraFORTÉ VI / VT",
+          "fields": {
+            "output_rate": {
+              "fixed": 48000
+            },
+            "output_rate_editable": false,
+            "fir_taps": 2048,
+            "fir_budget": 12288,
+            "iir_bands": 16,
+            "allpass_bands": 16,
+            "bm_path_delays": 16
+          }
+        }
+      ],
+      "window_ms": 42.666666666666664,
+      "resolution_hz": 23.4375
+    }
+  }
+]

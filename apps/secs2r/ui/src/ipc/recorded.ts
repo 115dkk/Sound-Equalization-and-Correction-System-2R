@@ -3,11 +3,15 @@
 // for `update_transitions.json`). Each file lists `{ params, data }` per
 // request. `recorded()` returns the no-input answers (`RECORDED`) as they
 // are; the keyed ones are read through `recordedCalibration` (by the
-// settings' `recordKey`), `recordedRefusal` (by the edit) and the export
+// recorder's `engine_key`), `recordedRefusal` (by the edit) and the export
 // and updater tables, and the mock adds only its own state to them (whether
 // a result is still current, the folder written to). recorded.test.ts
 // replays every file against the mock. Service output: never edit these by
 // hand, rerun `SECS_RECORD=1 cargo test -p secs-service --test recorded`.
+import { ENGINE_KEY_FIELDS, MANUAL_KEY_FIELDS } from "./bindings/rules";
+import type { DspResult } from "./bindings/DspResult";
+import type { DspFields } from "./bindings/DspFields";
+import type { JobResult } from "./bindings/JobResult";
 import type { CalibrationSettings } from "./bindings/CalibrationSettings";
 import type { ErrorCode } from "./bindings/ErrorCode";
 import type { ExportKind } from "./bindings/ExportKind";
@@ -33,6 +37,11 @@ import resultLines from "./recorded/result_lines.json";
 import results from "./recorded/results.json";
 import targetApplyPreset from "./recorded/target_apply_preset.json";
 import updateTransitions from "./recorded/update_transitions.json";
+import recommendXo from "./recorded/recommend_xo.json";
+import mimoRefusals from "./recorded/mimo_refusals.json";
+import calibrationRefusals from "./recorded/calibration_refusals.json";
+import dspSet from "./recorded/dsp_set.json";
+import dspEdits from "./recorded/dsp_edits.json";
 
 type Method = Request["method"];
 type ParamsOf<M extends Method> = Extract<Request, { method: M }> extends { params: infer P } ? P : null;
@@ -74,8 +83,16 @@ export const RECORDED_EDITS = calibrationSettingsEdit as unknown as Recorded<
  * nine positions, keyed by the `engine_key` of the settings it ran on: the
  * defaults, then one edit each (ADR 0052).
  */
-export const RECORDED_RESULTS = results as unknown as Recorded<{ engine_key: string }, ResultsSummary>;
-export const RECORDED_RESULT_LINES = resultLines as unknown as Recorded<{ engine_key: string }, ResultLinesResult>;
+type CalibrationInput = { case: string; settings: CalibrationSettings; edits: SettingEdit[]; engine_key: string };
+export const RECORDED_RESULTS = results as unknown as Recorded<CalibrationInput, ResultsSummary>;
+export const RECORDED_RESULT_LINES = resultLines as unknown as Recorded<CalibrationInput, ResultLinesResult>;
+export const RECORDED_XO = recommendXo as unknown as Recorded<{ settings: CalibrationSettings }, { result: Extract<JobResult, { kind: "xo" }>; settings: CalibrationSettings }>;
+export const RECORDED_MIMO_REFUSALS = mimoRefusals as Recorded<Partial<{ enabled: boolean; positions: number; live: boolean; stale: boolean; matches: boolean }>, IpcError>;
+export const RECORDED_CALIBRATION_REFUSALS = calibrationRefusals as Recorded<{ rc_hi: number | null; rc_hi_basis: CalibrationSettings["rc_hi_basis"]; positions: number }, IpcError>;
+export const RECORDED_DSP = dspSet as Recorded<{ preset: string }, DspResult>;
+export const RECORDED_DSP_EDITS = dspEdits as unknown as Recorded<{ profile: string; changes: (keyof DspFields)[] }, {
+  answer: { ok: true; data: { method: "dsp_set"; data: DspResult } } | { ok: false; error: IpcError }; stale: boolean;
+}>;
 
 /**
  * One `export` of every kind from that calibration into an explicit folder:
@@ -99,36 +116,31 @@ export const ordered = (value: unknown): unknown => Array.isArray(value) ? value
   : value;
 export const same = (a: unknown, b: unknown) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 
-/**
- * The text of `CalibrationSettings::engine_key` (secs-types), the key the
- * calibration records are filed under. No record has manual sub settings,
- * so any manual entry gives a key no record has.
- */
-export function recordKey(s: CalibrationSettings): string {
-  const bits = new DataView(new ArrayBuffer(8));
-  const number = (value: number) => {
-    if (value === 0) return "0";
-    bits.setFloat64(0, value);
-    return bits.getBigUint64(0).toString(16).padStart(16, "0");
-  };
-  const optional = (value: number | null) => (value === null ? "-" : number(value));
-  const xo = Object.entries(s.xo).sort(byKey).map(([group, hz]) => `${group}=${number(hz)};`).join("");
-  const manual = Object.keys(s.subs_manual).length > 0 ? "manual" : "|-";
-  let key = `${s.mode.charAt(0).toUpperCase()}${s.mode.slice(1)}|${number(s.rc_lo)}|${optional(s.rc_hi)}|${optional(s.room_volume_m3)}|${xo}|`
-    + `${s.mode === "ultra" ? number(s.ultra_ms) : "-"}|${manual}`
-    + `|${number(s.infra_boost_max_db)}|${s.xo_peq_on}|${number(s.xo_peq_lo)}|${number(s.xo_peq_hi)}|${number(s.boost_max_db)}`;
-  if (s.rc_hi_basis !== "strict") key += `|rc_hi_basis=${s.rc_hi_basis}`;
-  if (s.rc_hi_transition !== 1) key += `|rc_hi_transition=${s.rc_hi_transition}`;
-  if (s.rc_bands.length > 0) {
-    const bands = [...s.rc_bands].sort((a, b) => a.lo_hz - b.lo_hz || a.hi_hz - b.hi_hz);
-    key += `|rc_bands=${bands.map((band) => `${number(band.lo_hz)}-${number(band.hi_hz)}`).join(",")}`;
-  }
-  if (s.sample_rate_policy === "resample") key += "|sample_rate_policy=resample";
-  for (const flag of ["low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit"] as const) if (s[flag]) key += `|${flag}`;
-  if (s.input_hp_hz !== null) key += `|input_hp=${number(s.input_hp_hz)}`;
-  if (s.peq_analytic_derivatives) key += "|peq_analytic_derivatives";
-  if (s.main_delay_off) key += "|main_delay_off";
-  return key;
+/** The mock's state identity, not a port of Rust's engine-key serialization. */
+export const settingsProjection = (settings: CalibrationSettings, fields: readonly (keyof CalibrationSettings)[]) => JSON.stringify(fields.map((field) => ordered(settings[field])));
+export const correctionKey = (settings: CalibrationSettings) => settingsProjection(settings, [...ENGINE_KEY_FIELDS, ...MANUAL_KEY_FIELDS]);
+
+/** Resolve the generated-field projection to the opaque key written by Rust. */
+export function recordedEngineKey(settings: CalibrationSettings): string {
+  const key = correctionKey(settings);
+  return RECORDED_RESULTS.find((entry) => correctionKey(entry.params.settings) === key)?.params.engine_key ?? "";
+}
+
+/** Partial selectors are stored in priority order by the recorder. */
+export function recordedState<P extends object, D>(entries: Recorded<Partial<P>, D>, state: P): D | undefined {
+  const entry = entries.find(({ params }) => Object.entries(params).every(([key, value]) => same(value, state[key as keyof P])));
+  return entry && structuredClone(entry.data);
+}
+
+/** The service decides profile, editability and freshness for each changed-field set. */
+export function recordedDspEdit(current: DspResult, fields: DspFields) {
+  const changes = (Object.keys(fields) as (keyof DspFields)[]).filter((key) => !same(fields[key], current.fields[key])).sort();
+  const entry = RECORDED_DSP_EDITS.find(({ params }) => params.profile === current.profile && same([...params.changes].sort(), changes));
+  if (!entry) throw new Error(`Unrecorded DSP transition: ${current.profile}, ${changes.join(",")}`);
+  const { answer, stale } = structuredClone(entry.data);
+  if (!answer.ok) return { error: answer.error };
+  const data = answer.data.data;
+  return { data: { ...data, fields: { ...fields, output_rate_editable: data.fields.output_rate_editable } }, stale };
 }
 
 /**
@@ -137,8 +149,9 @@ export function recordKey(s: CalibrationSettings): string {
  * defaults' (ADR 0052).
  */
 export function recordedCalibration(key: string): { results: ResultsSummary; lines: ResultLinesResult } {
-  const index = Math.max(0, RECORDED_RESULTS.findIndex((entry) => entry.params.engine_key === key));
-  return { results: structuredClone(RECORDED_RESULTS[index]!.data), lines: structuredClone(RECORDED_RESULT_LINES[index]!.data) };
+  const entry = RECORDED_RESULTS.find((entry) => entry.params.engine_key === key) ?? RECORDED_RESULTS[0]!;
+  const lines = RECORDED_RESULT_LINES.find((lines) => lines.params.engine_key === entry.params.engine_key)!;
+  return { results: structuredClone(entry.data), lines: structuredClone(lines.data) };
 }
 
 /**

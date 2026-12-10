@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createMockService } from "../ipc/mock";
 import { IpcFailure } from "../ipc/client";
+import { RECORDED_XO } from "../ipc/recorded";
 import { createSession } from "./session";
 import { createResource } from "./store";
 
@@ -448,8 +449,8 @@ describe("XO recommendation completion", () => {
       expect(await mock.request({ method: "calibration_settings_get" })).toEqual(before);
       expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
       mock.drain(); await session.settled();
-      expect(session.stores.settings.getSnapshot()?.xo_rec).toMatchObject({ "프론트": 80, "센터": 100 });
-      expect(session.stores.settings.getSnapshot()?.xo).toMatchObject({ "프론트": 80, "센터": 100 });
+      expect(session.stores.settings.getSnapshot()?.xo_rec).toMatchObject(RECORDED_XO[0]!.data.settings.xo_rec);
+      expect(session.stores.settings.getSnapshot()?.xo).toMatchObject(RECORDED_XO[0]!.data.settings.xo_rec);
       expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
       expect(session.jobs.getSnapshot().jobs.some((job) => job.kind === "calibrate" && job.status === "running")).toBe(true);
       mock.drain(); await session.settled();

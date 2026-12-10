@@ -1,6 +1,46 @@
 [
   {
     "params": {
+      "case": "default",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
     },
     "data": {
@@ -547,6 +587,51 @@
   },
   {
     "params": {
+      "case": "strict",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_basis",
+          "basis": "strict"
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
     },
     "data": {
@@ -1093,6 +1178,51 @@
   },
   {
     "params": {
+      "case": "lenient",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "lenient",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_basis",
+          "basis": "lenient"
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|rc_hi_basis=lenient"
     },
     "data": {
@@ -1639,6 +1769,51 @@
   },
   {
     "params": {
+      "case": "agreement",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "agreement",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_basis",
+          "basis": "agreement"
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|rc_hi_basis=agreement"
     },
     "data": {
@@ -2180,6 +2355,51 @@
   },
   {
     "params": {
+      "case": "transition_1",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_transition",
+          "factor": 1
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
     },
     "data": {
@@ -2726,6 +2946,51 @@
   },
   {
     "params": {
+      "case": "transition_2",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 2,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_transition",
+          "factor": 2
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|rc_hi_transition=2"
     },
     "data": {
@@ -3272,6 +3537,51 @@
   },
   {
     "params": {
+      "case": "transition_4",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 4,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi_transition",
+          "factor": 4
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|rc_hi_transition=4"
     },
     "data": {
@@ -3818,6 +4128,51 @@
   },
   {
     "params": {
+      "case": "manual",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": 500.0,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_hi",
+          "hz": 500.0
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|407f400000000000|-||-||-|4038000000000000|true|0|0|4024000000000000"
     },
     "data": {
@@ -4359,6 +4714,51 @@
   },
   {
     "params": {
+      "case": "no_volume",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "room_volume",
+          "m3": 0.0
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
     },
     "data": {
@@ -4905,6 +5305,51 @@
   },
   {
     "params": {
+      "case": "low_protect",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": true,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "low_protect",
+          "on": true
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|low_protect"
     },
     "data": {
@@ -5451,6 +5896,51 @@
   },
   {
     "params": {
+      "case": "input_hp",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": 25.0,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "input_hp",
+          "hz": 25.0
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|input_hp=4039000000000000"
     },
     "data": {
@@ -6001,6 +6491,69 @@
   },
   {
     "params": {
+      "case": "extra_bands",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [
+          {
+            "lo_hz": 1000.0,
+            "hi_hz": 2000.0
+          },
+          {
+            "lo_hz": 15000.0,
+            "hi_hz": 20000.0
+          }
+        ],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "rc_bands",
+          "bands": [
+            {
+              "lo_hz": 1000.0,
+              "hi_hz": 2000.0
+            },
+            {
+              "lo_hz": 15000.0,
+              "hi_hz": 20000.0
+            }
+          ]
+        }
+      ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|rc_bands=408f400000000000-409f400000000000,40cd4c0000000000-40d3880000000000"
     },
     "data": {

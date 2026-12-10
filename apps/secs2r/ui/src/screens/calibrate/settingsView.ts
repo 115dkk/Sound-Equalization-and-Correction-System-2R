@@ -10,30 +10,16 @@ import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { RcHiBasis } from "../../ipc/bindings/RcHiBasis";
 import type { SubEntry } from "../../ipc/bindings/SubEntry";
-import { CALIBRATION_LIMITS, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, MIMO_MIN_POSITIONS, SUB_LIMITS } from "../../ipc/bindings/rules";
 import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 
 /** Limits of every value the service clamps on an edit (generated from secs_types::rules). */
 export const LIMITS = CALIBRATION_LIMITS;
 
-/**
- * Limits of a sub's entry, as the project adapter normalizes it
- * (secs-project calibration.rs, upstream `sub_entry`); not generated yet.
- */
-export const SUB_LIMITS = {
-  gain: [-60, 20],
-  delay: [0, 500],
-  apHz: [10, 500],
-  apQ: [0.1, 20],
-  filterHz: [10, 300],
-  peqGain: [-30, 12],
-} as const;
+export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS } from "../../ipc/bindings/rules";
 
 export const BAND_TYPES: readonly BandType[] = ["LR24", "LR12", "LR48", "BW12", "BW24"];
 const SUB_BUNDLES = ["A", "B"] as const;
-export const INFRA_DEFAULT_HZ = 25;
-export { MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
-export const ALLPASS_Q_DEFAULT = 0.71;
 
 /**
  * Whether 보정 계산 computes MIMO in the same job (`calibrate { mimo }`,
@@ -70,10 +56,6 @@ export const xoRecOffByEdit = (settings: Pick<CalibrationSettings, "xo" | "xo_re
 /** The upper limit as the range card offers it: an automatic basis, or 직접 입력 (`rc_hi` set). */
 export type UpperChoice = RcHiBasis | "manual";
 export const UPPER_CHOICES: readonly UpperChoice[] = ["strict", "lenient", "agreement", "manual"];
-/** The Schroeder bases' transition factors; the service rejects any other. */
-export const TRANSITION_FACTORS = [1, 2, 4] as const;
-/** Measured positions the agreement basis needs (secs-service `check_rc_agreement`). */
-export const AGREEMENT_MIN_POSITIONS = 3;
 
 export function upperChoice(settings: CalibrationSettings): UpperChoice {
   return settings.rc_hi === null ? settings.rc_hi_basis : "manual";

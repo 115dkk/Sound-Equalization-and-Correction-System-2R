@@ -1,0 +1,36 @@
+[
+  {
+    "params": {
+      "rc_hi": null,
+      "rc_hi_basis": "agreement",
+      "positions": 1
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {
+        "measured": "1",
+        "reason": "rc_agreement_positions",
+        "required": "3"
+      },
+      "retryable": false,
+      "detail": "RC agreement requires at least 3 measured positions"
+    }
+  },
+  {
+    "params": {
+      "rc_hi": null,
+      "rc_hi_basis": "agreement",
+      "positions": 2
+    },
+    "data": {
+      "code": "engine_input",
+      "params": {
+        "measured": "2",
+        "reason": "rc_agreement_positions",
+        "required": "3"
+      },
+      "retryable": false,
+      "detail": "RC agreement requires at least 3 measured positions"
+    }
+  }
+]

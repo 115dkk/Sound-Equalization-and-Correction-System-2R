@@ -1,11 +1,10 @@
 import { resultFixture } from "./fixtures";
 import { describe, expect, it } from "vitest";
 import type { Request } from "./bindings/Request";
-import type { SettingEdit } from "./bindings/SettingEdit";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import { SCALAR_EDITS } from "./bindings/rules";
 import { createMockService, updateStates, type MockService } from "./mock";
-import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordKey } from "./recorded";
+import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
 import { newProjectSettings } from "./fixtures";
 
 // Each recorded file is replayed on the project crates/secs-service/tests/recorded.rs
@@ -30,35 +29,25 @@ describe("recorded no-input responses", () => {
   }));
 });
 
-/** The edits of recorded.rs `result_cases`, in its order: the records' inputs. */
-const RESULT_CASES: [string, SettingEdit[]][] = [
-  ["default", []],
-  ["strict", [{ kind: "rc_hi_basis", basis: "strict" }]],
-  ["lenient", [{ kind: "rc_hi_basis", basis: "lenient" }]],
-  ["agreement", [{ kind: "rc_hi_basis", basis: "agreement" }]],
-  ["transition 1", [{ kind: "rc_hi_transition", factor: 1 }]],
-  ["transition 2", [{ kind: "rc_hi_transition", factor: 2 }]],
-  ["transition 4", [{ kind: "rc_hi_transition", factor: 4 }]],
-  ["manual", [{ kind: "rc_hi", hz: 500 }]],
-  ["no volume", [{ kind: "room_volume", m3: 0 }]],
-  ["low protect", [{ kind: "low_protect", on: true }]],
-  ["input high-pass", [{ kind: "input_hp", hz: 25 }]],
-  ["extra bands", [{ kind: "rc_bands", bands: [{ lo_hz: 1000, hi_hz: 2000 }, { lo_hz: 15000, hi_hz: 20000 }] }]],
-];
+/** Inputs and opaque engine keys are supplied by the recorder, not a parallel case list. */
+const RESULT_CASES = RECORDED_RESULTS.map((entry, index) => [entry.params.case, entry.params.edits, index] as const);
 
 describe("recorded calibrations", () => {
   it("files every recorded case under its settings' key", () => {
     expect(RECORDED_RESULTS.map((entry) => entry.params.engine_key)).toEqual(RECORDED_RESULT_LINES.map((entry) => entry.params.engine_key));
-    expect(RESULT_CASES).toHaveLength(RECORDED_RESULTS.length);
+    for (const entry of RECORDED_RESULTS) {
+      expect(recordedEngineKey(entry.params.settings)).toBe(entry.params.engine_key);
+      expect(recordedCalibration(entry.params.engine_key).results).toEqual(entry.data);
+    }
   });
 
-  it.each(RESULT_CASES.map(([name, edits], index) => [name, edits, index] as const))("the mock answers the %s calibration of the sample room as recorded", (_name, edits, index) => withMock(async (mock) => {
+  it.each(RESULT_CASES)("the mock answers the %s calibration of the sample room as recorded", (_name, edits, index) => withMock(async (mock) => {
     await mock.request(created(true));
     await mock.request({ method: "sample_load", params: { positions: 9 } });
     mock.drain();
     for (const edit of edits) await mock.request({ method: "calibration_settings_edit", params: { edit } });
     const settings = await mock.request({ method: "calibration_settings_get" });
-    expect(recordKey(settings)).toBe(RECORDED_RESULTS[index]!.params.engine_key);
+    expect(recordedEngineKey(settings)).toBe(RECORDED_RESULTS[index]!.params.engine_key);
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
     expect(await mock.request({ method: "results" })).toEqual(RECORDED_RESULTS[index]!.data);
@@ -70,7 +59,7 @@ describe("recorded calibrations", () => {
     await mock.request({ method: "sample_load", params: { positions: 9 } });
     mock.drain();
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mode", mode: "linear" } } });
-    expect(RECORDED_RESULTS.some((entry) => entry.params.engine_key === recordKey({ ...newProjectSettings, mode: "linear" }))).toBe(false);
+    expect(recordedEngineKey({ ...newProjectSettings, mode: "linear" })).toBe("");
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
     expect(await mock.request({ method: "results" })).toEqual(RECORDED_RESULTS[0]!.data);
@@ -141,4 +130,72 @@ describe("recorded updater transitions", () => {
       expect(await mock.request({ method: "update_status" })).toMatchObject({ policy: entry.data.policy, phase: { kind: entry.data.phase } });
     }
   }));
+});
+
+
+describe("recorded XO recommendation", () => {
+  it.each(RECORDED_XO)("returns the recorded job result and stores its recommendation", (entry) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "calibration_settings_set", params: { settings: entry.params.settings } });
+    const finished: unknown[] = [];
+    mock.events.subscribe((event) => { if (event.event === "finished") finished.push(event.result); });
+    await mock.request({ method: "recommend_xo" }); mock.drain();
+    expect(finished).toEqual([entry.data.result]);
+    const settings = await mock.request({ method: "calibration_settings_get" });
+    expect(settings.xo_rec).toEqual(entry.data.settings.xo_rec);
+    expect(settings.xo_rec_key).toEqual(entry.data.settings.xo_rec_key);
+  }));
+});
+
+describe("recorded prerequisite refusals", () => {
+  it.each(RECORDED_MIMO_REFUSALS)("returns the recorded MIMO refusal for $params", (entry) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: entry.params.positions ?? 3 } }); mock.drain();
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: entry.params.enabled ?? true } } });
+    if (entry.params.live !== false && entry.params.enabled !== false && entry.params.positions === undefined) {
+      await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
+    }
+    if (entry.params.stale) await mock.request({ method: "target_apply_preset", params: { preset: "flat" } });
+    const settings = await mock.request({ method: "calibration_settings_get" });
+    const override = entry.params.matches === false ? { ...settings, boost_max_db: 4 } : null;
+    expect(await mock.invoke("secs_call", { request: { method: "mimo", params: { settings: override } } })).toEqual({ ok: false, error: entry.data });
+    expect(await mock.request({ method: "jobs" })).toEqual([]);
+  }));
+
+  it.each(RECORDED_CALIBRATION_REFUSALS)("finishes calibration with the recorded refusal for $params", (entry) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: entry.params.positions } }); mock.drain();
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "rc_hi_basis", basis: "agreement" } } });
+    const finished: unknown[] = [];
+    mock.events.subscribe((event) => { if (event.event === "finished") finished.push(event.error); });
+    await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
+    expect(finished).toEqual([entry.data]);
+  }));
+});
+
+describe("recorded DSP edits", () => {
+  it.each(RECORDED_DSP)("selects $params.preset as recorded", (entry) => withMock(async (mock) => {
+    await mock.request(created(false));
+    expect(await mock.request({ method: "dsp_set", params: { preset: entry.params.preset, fields: null } })).toEqual(entry.data);
+  }));
+
+  it.each(RECORDED_DSP_EDITS)("replays $params.profile changes $params.changes", (entry) => withMock(async (mock) => {
+    await mock.request(created(false));
+    const before = await mock.request({ method: "dsp_set", params: { preset: entry.params.profile, fields: null } });
+    const fields = { ...before.fields };
+    for (const key of entry.params.changes) {
+      if (key === "output_rate") fields.output_rate = "auto";
+      else if (key === "output_rate_editable") fields.output_rate_editable = !fields.output_rate_editable;
+      else fields[key]++;
+    }
+    mock.setResults(resultFixture({ ...RECORDED_RESULTS[0]!.data, calibration: { ...RECORDED_RESULTS[0]!.data.calibration!, stale: false } }));
+    expect(await mock.invoke("secs_call", { request: { method: "dsp_set", params: { preset: null, fields } } })).toEqual(entry.data.answer);
+    if (entry.data.answer.ok) expect((await mock.request({ method: "results" })).calibration?.stale).toBe(entry.data.stale);
+  }));
+});
+
+it("uses the generated projection for unrecorded boolean edits without formatting engine keys", () => {
+  const before = RECORDED_RESULTS[0]!.params.settings;
+  expect(correctionKey({ ...before, main_delay_off: !before.main_delay_off })).not.toBe(correctionKey(before));
+  expect(recordedEngineKey({ ...before, main_delay_off: !before.main_delay_off })).toBe("");
 });

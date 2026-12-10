@@ -6,7 +6,7 @@ import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings
 import type { Note } from "../../ipc/bindings/Note";
 import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/fixtures";
 import { createMockService } from "../../ipc/mock";
-import { recordKey, recordedCalibration } from "../../ipc/recorded";
+import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
 import { SessionProvider } from "../../state/react";
 import { createSession } from "../../state/session";
 import { installFakeCanvas } from "../../test/canvas";
@@ -452,7 +452,7 @@ describe("useCalibrateScreen", () => {
     await recordedRoom();
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
-    const recordedRc = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordKey({ ...newProjectSettings, ...patch })).lines.rc_limit;
+    const recordedRc = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordedEngineKey({ ...newProjectSettings, ...patch })).lines.rc_limit;
     await perform(() => a.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => a.changeSetting({ kind: "rc_hi_transition", factor: 2 }));
     expect(result.current.view?.settings).toMatchObject({ rc_hi: null, rc_hi_basis: "strict", rc_hi_transition: 2 });

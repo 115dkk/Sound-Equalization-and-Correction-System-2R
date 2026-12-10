@@ -73,6 +73,7 @@ impl Fresh {
         let service = Service::new(Deps {
             clock: Arc::new(|| NOW),
             unix_ms: Arc::new(|| 981_173_106_000),
+            memory: Arc::new(secs_compute::FixedMemory(2 * 1024 * 1024 * 1024)),
             ..Deps::default()
         });
         let fresh = Self { service, root };
@@ -98,10 +99,14 @@ impl Fresh {
     }
 
     fn run_job(&self, request: Request) -> JobResult {
+        self.job_outcome(request).expect("recorded job succeeds")
+    }
+
+    fn job_outcome(&self, request: Request) -> Result<JobResult, IpcError> {
         let (sender, receiver) = mpsc::channel();
         let response = match self.service.call(request, Arc::new(JobEvents(sender))) {
             Envelope::Ok(response) => *response,
-            Envelope::Err(error) => panic!("job request failed: {error:?}"),
+            Envelope::Err(error) => return Err(error),
         };
         let job = match response {
             Response::SampleLoad(started)
@@ -122,28 +127,15 @@ impl Fresh {
                     status: JobStatus::Succeeded,
                     result: Some(result),
                     ..
-                } if finished == job => return *result,
+                } if finished == job => return Ok(*result),
                 JobEvent::Finished {
                     job: finished,
-                    status,
-                    error,
+                    error: Some(error),
                     ..
-                } if finished == job => panic!("job failed: {status:?} {error:?}"),
+                } if finished == job => return Err(error),
                 _ => {}
             }
         }
-    }
-
-    fn calibrated(edits: &[SettingEdit]) -> Self {
-        let fresh = Self::create("2.0", 0, true);
-        fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: Some(9) }));
-        for edit in edits {
-            fresh.call(Request::CalibrationSettingsEdit(
-                CalibrationSettingsEditParams { edit: edit.clone() },
-            ));
-        }
-        fresh.run_job(Request::Calibrate(CalibrateParams::default()));
-        fresh
     }
 
     /// The response's `data`, checked for the temporary folder and the clock.
@@ -384,6 +376,11 @@ fn valid_edits() -> Vec<SettingEdit> {
         SettingEdit::Fsiso { hz: 120.0 },
         SettingEdit::MimoLow { hz: Some(30.0) },
         SettingEdit::MimoMax { count: 2.0 },
+        SettingEdit::MimoMax { count: 2.5 },
+        SettingEdit::MimoMax { count: 3.5 },
+        SettingEdit::InputHp { hz: None },
+        SettingEdit::RcHi { hz: None },
+        SettingEdit::MimoLow { hz: None },
         SettingEdit::MimoFir { on: false },
         SettingEdit::MimoEarly { ms: 30.0 },
         SettingEdit::MimoSeatGuard { on: true },
@@ -451,9 +448,27 @@ fn invalid_edits() -> Vec<SettingEdit> {
 }
 
 fn calibration_settings_edit() -> Vec<Value> {
+    // Enumerated values come from the declaration, so another boolean or enum
+    // needs no matching arm in the recorder or the mock's wiring tests.
+    let declared = secs_types::rules::SCALAR_EDITS.iter().flat_map(|rule| {
+        use secs_types::rules::ScalarEditValue;
+        let values: Vec<Value> = match rule.value {
+            ScalarEditValue::Boolean => vec![json!(false), json!(true)],
+            ScalarEditValue::Enum { values } => values.iter().map(|v| json!(v)).collect(),
+            ScalarEditValue::NumberEnum { values } => values.iter().map(|v| json!(v)).collect(),
+            _ => Vec::new(),
+        };
+        values.into_iter().map(move |value| {
+            serde_json::from_value::<SettingEdit>(
+                json!({ "kind": rule.kind, (rule.payload): value }),
+            )
+            .unwrap()
+        })
+    });
     valid_edits()
         .into_iter()
         .chain(invalid_edits())
+        .chain(declared)
         .map(|edit| {
             Fresh::create("7.1.4", 3, true).envelope_entry(Request::CalibrationSettingsEdit(
                 CalibrationSettingsEditParams { edit },
@@ -523,14 +538,20 @@ fn recorded_results() -> &'static (Vec<Value>, Vec<Value>) {
     RECORDED_RESULTS.get_or_init(|| {
         let mut summaries = Vec::new();
         let mut lines = Vec::new();
-        for (_case, edits) in result_cases() {
-            let fresh = Fresh::calibrated(&edits);
+        for (case, edits) in result_cases() {
+            let fresh = Fresh::create("2.0", 0, true);
+            fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: Some(9) }));
+            for edit in &edits {
+                fresh.call(Request::CalibrationSettingsEdit(CalibrationSettingsEditParams { edit: edit.clone() }));
+            }
+            let input = fresh.data(Request::CalibrationSettingsGet);
+            fresh.run_job(Request::Calibrate(CalibrateParams::default()));
             let Response::CalibrationSettingsGet(settings) =
                 fresh.call(Request::CalibrationSettingsGet)
             else {
                 unreachable!()
             };
-            let params = json!({ "engine_key": settings.engine_key() });
+            let params = json!({ "case": case, "settings": input, "edits": edits, "engine_key": settings.engine_key() });
             summaries.push(json!({ "params": params, "data": fresh.data(Request::Results) }));
             lines.push(json!({ "params": params, "data": fresh.data(Request::ResultLines) }));
         }
@@ -595,9 +616,153 @@ fn export() -> Vec<Value> {
     .collect()
 }
 
+fn recommend_xo() -> Vec<Value> {
+    let fresh = Fresh::create("2.0", 0, true);
+    fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: Some(9) }));
+    let input = fresh.data(Request::CalibrationSettingsGet);
+    let result = fresh.run_job(Request::RecommendXo(None));
+    let settings = fresh.data(Request::CalibrationSettingsGet);
+    vec![
+        json!({ "params": { "settings": input }, "data": { "result": result, "settings": settings } }),
+    ]
+}
+
+/// Ordered selectors for recorded refusals. The mock matches state, not predicates
+/// for the service's validation. Unrecorded states can use failure injection.
+fn mimo_refusals() -> Vec<Value> {
+    let mut entries = Vec::new();
+    let request = || Request::Mimo(MimoParams { settings: None });
+    let record = |fresh: &Fresh, params: Value, request| {
+        let Envelope::Err(error) = fresh.service.call(request, Arc::new(NoEvents)) else {
+            panic!("the prerequisite case must refuse before starting a job")
+        };
+        json!({ "params": params, "data": error })
+    };
+    let fresh = Fresh::new();
+    entries.push(record(&fresh, json!({ "enabled": false }), request()));
+    fresh.call(Request::CalibrationSettingsEdit(
+        CalibrationSettingsEditParams {
+            edit: SettingEdit::MimoOn { on: true },
+        },
+    ));
+    for positions in 0..secs_types::rules::MIMO_MIN_POSITIONS {
+        if positions > 0 {
+            fresh.run_job(Request::SampleLoad(SampleLoadParams {
+                positions: (positions > 1).then(|| u32::try_from(positions).unwrap()),
+            }));
+        }
+        entries.push(record(&fresh, json!({ "positions": positions }), request()));
+    }
+    fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: Some(3) }));
+    entries.push(record(&fresh, json!({ "live": false }), request()));
+    fresh.run_job(Request::Calibrate(CalibrateParams::default()));
+    let Response::CalibrationSettingsGet(mut settings) =
+        fresh.call(Request::CalibrationSettingsGet)
+    else {
+        unreachable!()
+    };
+    settings.boost_max_db = 4.0;
+    entries.push(record(
+        &fresh,
+        json!({ "stale": false, "matches": false }),
+        Request::Mimo(MimoParams {
+            settings: Some(settings),
+        }),
+    ));
+    fresh.call(Request::TargetApplyPreset(TargetPresetParams {
+        preset: "flat".into(),
+    }));
+    entries.insert(
+        entries.len() - 1,
+        record(&fresh, json!({ "stale": true }), request()),
+    );
+    entries
+}
+
+fn calibration_refusals() -> Vec<Value> {
+    (1..secs_types::rules::AGREEMENT_MIN_POSITIONS).map(|positions| {
+        let fresh = Fresh::new();
+        fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: (positions > 1).then(|| u32::try_from(positions).unwrap()) }));
+        fresh.call(Request::CalibrationSettingsEdit(CalibrationSettingsEditParams {
+            edit: SettingEdit::RcHiBasis { basis: RcHiBasis::Agreement },
+        }));
+        let error = fresh.job_outcome(Request::Calibrate(CalibrateParams::default())).unwrap_err();
+        json!({ "params": { "rc_hi": null, "rc_hi_basis": "agreement", "positions": positions }, "data": error })
+    }).collect()
+}
+
+fn dsp_set() -> Vec<Value> {
+    let Response::DspGet(initial) = Fresh::new().call(Request::DspGet) else {
+        unreachable!()
+    };
+    let mut entries = Vec::new();
+    for preset in initial.presets {
+        let fresh = Fresh::new();
+        let request = || {
+            Request::DspSet(DspSetParams {
+                preset: Some(preset.key.clone()),
+                fields: None,
+            })
+        };
+        entries.push(json!({ "params": { "preset": preset.key }, "data": fresh.data(request()) }));
+    }
+    entries
+}
+
+/// All changed-field sets, answered by the real DSP editor. The payload numbers
+/// are specimens; arbitrary UI edits retain their sent values, not a second validator.
+fn dsp_edits() -> Vec<Value> {
+    let Response::DspGet(initial) = Fresh::new().call(Request::DspGet) else {
+        unreachable!()
+    };
+    let mut entries = Vec::new();
+    for preset in initial.presets {
+        let fresh = Fresh::new();
+        let select = || {
+            Request::DspSet(DspSetParams {
+                preset: Some(preset.key.clone()),
+                fields: None,
+            })
+        };
+        fresh.call(select());
+        fresh.call(Request::CalibrationSettingsEdit(
+            CalibrationSettingsEditParams {
+                edit: SettingEdit::Mode { mode: Mode::Zero },
+            },
+        ));
+        fresh.run_job(Request::SampleLoad(SampleLoadParams { positions: None }));
+        fresh.run_job(Request::Calibrate(CalibrateParams::default()));
+        let before = serde_json::to_value(&preset.fields).unwrap();
+        let keys: Vec<_> = before.as_object().unwrap().keys().cloned().collect();
+        for mask in 0..(1 << keys.len()) {
+            fresh.call(select());
+            let mut fields = before.clone();
+            let mut changes = Vec::new();
+            for (index, key) in keys.iter().enumerate() {
+                if mask & (1 << index) == 0 {
+                    continue;
+                }
+                changes.push(key.clone());
+                fields[key] = match key.as_str() {
+                    "output_rate" => json!("auto"),
+                    "output_rate_editable" => json!(!before[key].as_bool().unwrap()),
+                    _ => json!(before[key].as_i64().unwrap() + 1),
+                };
+            }
+            let answer = fresh.envelope_entry(Request::DspSet(DspSetParams {
+                preset: None,
+                fields: Some(serde_json::from_value(fields).unwrap()),
+            }));
+            let stale = fresh.data(Request::Results)["calibration"]["stale"].clone();
+            entries.push(json!({ "params": { "profile": preset.key, "changes": changes }, "data": { "answer": answer["data"], "stale": stale } }));
+        }
+    }
+    entries
+}
+
 #[test]
 fn responses_match_the_recorded_copies() {
-    let cases: [(&str, Entries); 9] = [
+    let cases: [(&str, Entries); 14] = [
         ("mode_spec", mode_spec),
         ("apply_address", apply_address),
         ("config_apply_preset", config_apply_preset),
@@ -607,10 +772,16 @@ fn responses_match_the_recorded_copies() {
         ("results", results),
         ("result_lines", result_lines),
         ("export", export),
+        ("recommend_xo", recommend_xo),
+        ("mimo_refusals", mimo_refusals),
+        ("calibration_refusals", calibration_refusals),
+        ("dsp_set", dsp_set),
+        ("dsp_edits", dsp_edits),
     ];
     let failures: Vec<String> = cases
         .into_iter()
         .filter_map(|(name, entries)| {
+            eprintln!("recording {name}");
             let entries = entries();
             if PLATFORM_RESULTS.contains(&name) && !cfg!(windows) {
                 eprintln!(
@@ -628,4 +799,4 @@ fn responses_match_the_recorded_copies() {
 /// bits steer the engine's differential-evolution choices, so glibc gives other values
 /// and even other notes than Windows (PR #189). These copies are recorded on Windows,
 /// where the screen's mock replays them, and compared only there (ADR 0052).
-const PLATFORM_RESULTS: [&str; 2] = ["results", "result_lines"];
+const PLATFORM_RESULTS: [&str; 3] = ["results", "result_lines", "recommend_xo"];
