@@ -996,141 +996,6 @@ pub enum Response {
     ExportFolderSet(ExportFolderResult),
 }
 
-impl Response {
-    /// The job this response started that ends by itself, if any.
-    /// Every variant is listed so a new response must explicitly choose whether to wait.
-    pub fn finite_job(&self) -> Option<JobId> {
-        match self {
-            Self::SampleLoad(started)
-            | Self::Calibrate(started)
-            | Self::RecommendXo(started)
-            | Self::Mimo(started)
-            | Self::Export(started)
-            | Self::ApplyCamilla(started)
-            | Self::ApplyEqapo(started)
-            | Self::MeasurePosition(started)
-            | Self::MdatImport(started) => Some(started.job),
-            // These jobs run until explicitly stopped.
-            Self::LevelMonitorStart(_) | Self::StatusWatchStart(_) => None,
-            Self::Bootstrap(_)
-            | Self::ProjectNew(_)
-            | Self::ProjectOpen(_)
-            | Self::ProjectSave(_)
-            | Self::ProjectInfo(_)
-            | Self::Results(_)
-            | Self::JobCancel(_)
-            | Self::Jobs(_)
-            | Self::MeasureMethods(_)
-            | Self::MeasureConfigure(_)
-            | Self::MeasureConfigGet(_)
-            | Self::MeasurementRecords(_)
-            | Self::MicCalibrationGet(_)
-            | Self::MicCalibrationSet(_)
-            | Self::MicCalibrationClear(_)
-            | Self::MicCalibrationAttach(_)
-            | Self::LevelsGet(_)
-            | Self::LevelsFillDefaults(_)
-            | Self::LevelStop(_)
-            | Self::PositionClear(_)
-            | Self::Undo(_)
-            | Self::RewLaunch(_)
-            | Self::MdatScan(_)
-            | Self::ConfigGet(_)
-            | Self::ConfigApplyPreset(_)
-            | Self::ConfigSetSubCount(_)
-            | Self::ConfigSetSpeaker(_)
-            | Self::ConfigAddSpeaker(_)
-            | Self::ConfigRemoveSpeaker(_)
-            | Self::ConfigRenumber(_)
-            | Self::ConfigValidate(_)
-            | Self::PatchSheetCsv(_)
-            | Self::DspGet(_)
-            | Self::DspSet(_)
-            | Self::LayoutGet(_)
-            | Self::LayoutSet(_)
-            | Self::PositionEstimate(_)
-            | Self::TargetGet(_)
-            | Self::TargetSetPoints(_)
-            | Self::TargetApplyPreset(_)
-            | Self::TargetSave(_)
-            | Self::TargetLoad(_)
-            | Self::CalibrationSettingsGet(_)
-            | Self::CalibrationSettingsSet(_)
-            | Self::CalibrationSettingsEdit(_)
-            | Self::SubWarnings(_)
-            | Self::RewInfo(_)
-            | Self::RewDriverSet(_)
-            | Self::ModeSpec(_)
-            | Self::AppSettingsGet(_)
-            | Self::AppSettingsSet(_)
-            | Self::ApplyStatus(_)
-            | Self::RevertEqapo(_)
-            | Self::ApplySettingsSet(_)
-            | Self::HostInstall(_)
-            | Self::HostUninstall(_)
-            | Self::HostStopManaging(_)
-            | Self::UpdateStatus(_)
-            | Self::UpdateCheck(_)
-            | Self::UpdateDownload(_)
-            | Self::UpdateRestart(_)
-            | Self::UpdateNoticeDismiss(_)
-            | Self::UpdateOpenRelease(_)
-            | Self::LocalApiStatus(_)
-            | Self::LocalApiTokenRegenerate(_)
-            | Self::ComputeStatus(_)
-            | Self::OpenGpuHelp(_)
-            | Self::MeasurementCurves(_)
-            | Self::ResultCurves(_)
-            | Self::ResultLines(_)
-            | Self::SubTakeValues(_)
-            | Self::DialogOpenProject(_)
-            | Self::DialogSaveProject(_)
-            | Self::DialogPickMdat(_)
-            | Self::DialogPickFolder(_)
-            | Self::DialogSaveFile(_)
-            | Self::DialogOpenFile(_)
-            | Self::OpenFolder(_)
-            | Self::LevelMonitorStop(_)
-            | Self::LevelPlay(_)
-            | Self::StatusWatchStop(_)
-            | Self::ExportFolderGet(_)
-            | Self::ExportFolderSet(_) => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod response_tests {
-    use super::*;
-
-    #[test]
-    fn finite_job_returns_each_finite_job_id() {
-        let started = JobStarted {
-            job: JobId(42),
-            kind: JobKind::Export,
-        };
-        for response in [
-            Response::SampleLoad(started.clone()),
-            Response::Calibrate(started.clone()),
-            Response::RecommendXo(started.clone()),
-            Response::Mimo(started.clone()),
-            Response::Export(started.clone()),
-            Response::ApplyCamilla(started.clone()),
-            Response::ApplyEqapo(started.clone()),
-            Response::MeasurePosition(started.clone()),
-            Response::MdatImport(started.clone()),
-        ] {
-            assert_eq!(response.finite_job(), Some(started.job));
-        }
-        assert_eq!(
-            Response::LevelMonitorStart(started.clone()).finite_job(),
-            None
-        );
-        assert_eq!(Response::StatusWatchStart(started).finite_job(), None);
-        assert_eq!(Response::Jobs(Vec::new()).finite_job(), None);
-    }
-}
-
 /// Optional measurement selection; an absent selection includes every recorded pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
@@ -1355,6 +1220,21 @@ pub struct SubResultLines {
     /// Filter and gain warning codes and their arguments.
     pub warnings: Vec<Notice>,
 }
+/// The RC ceiling line of the result lines.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum RcCeiling {
+    /// The design's own `rc_limit` note (ADR 0021): basis and evidence.
+    Note { note: Note },
+    /// A design from before the bases: only the ceiling it used.
+    Legacy {
+        hz: f64,
+        auto: bool,
+        schroeder_hz: Option<f64>,
+    },
+}
+
 /// Numeric calibration summary lines; no localized sentences cross IPC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1369,7 +1249,10 @@ pub struct ResultLinesResult {
     pub notes: Vec<Note>,
     /// Notices produced by service adapters rather than the engine.
     pub notices: Vec<Notice>,
-    /// RC ceiling provenance and room-volume notices.
+    /// RC ceiling, absent before calibration.
+    pub rc_limit: Option<RcCeiling>,
+    /// Room-volume notices that follow the ceiling line (service notices,
+    /// untyped by ADR 0042).
     pub rc: Vec<Notice>,
     /// BA metrics, table, layouts and warnings when at least two subs are available.
     pub ba: Option<SubResultLines>,

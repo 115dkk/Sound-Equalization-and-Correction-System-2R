@@ -24,6 +24,7 @@ import type { ExportKind } from "../../ipc/bindings/ExportKind";
 import type { MdatScope } from "../../ipc/bindings/MdatScope";
 import type { Mode } from "../../ipc/bindings/Mode";
 import type { Notice } from "../../ipc/bindings/Notice";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import { Advanced, Button, Card, EmptyState, ErrorNotice, Icon, Segmented, Spinner, StatusPill, type PillTone } from "../../ui";
 import type { IconName } from "../../ui/Icon";
 import { roleCode } from "../../ui/maps/geometry";
@@ -192,11 +193,12 @@ function modeText(t: Translate, mode: Mode, ultraMs: number, number: (value: num
 }
 
 /**
- * One RC notice from `result_lines().rc` as a phrase; numbers arrive as
- * strings and are rounded to whole Hz and m³. The upper limit is the 보정
- * screen's RC line: its basis and the evidence for it (ADR 0021).
+ * The typed ceiling or a room-volume notice as a phrase. The upper limit
+ * uses the 보정 screen's sentence, including its basis and evidence (ADR 0021).
+ * Service notice parameters remain strings, rounded to whole Hz and m³.
  */
-export function rcText(t: Translate, notice: Notice, number: (value: number, digits?: number) => string): string {
+export function rcText(t: Translate, notice: RcCeiling | Notice, number: (value: number, digits?: number) => string): string {
+  if ("kind" in notice) return noticeText(t, number, notice) ?? t("jobs.log.unknown");
   const p = notice.params;
   const whole = (value: string | undefined) => (value === undefined || Number.isNaN(Number(value)) ? value ?? "" : number(Number(value)));
   switch (notice.code) {

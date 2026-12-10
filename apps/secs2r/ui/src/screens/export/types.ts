@@ -23,6 +23,7 @@ import type { MdatScope } from "../../ipc/bindings/MdatScope";
 import type { MeasureDevice } from "../../ipc/bindings/MeasureDevice";
 import type { Mode } from "../../ipc/bindings/Mode";
 import type { Notice } from "../../ipc/bindings/Notice";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
 import type { ResultsSummary } from "../../ipc/bindings/ResultsSummary";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
@@ -111,8 +112,8 @@ export type ExportView = {
   positions: number;
   /** The REW mdat's chosen contents (session host, `all` until changed; a new project starts at `all`). */
   mdatScope: MdatScope;
-  /** `result_lines().rc`: how the RC upper limit was set (`rc_limit`, `rc_room_volume`, `rc_no_room_volume`, `rc_auto_cap`). */
-  rc: Notice[];
+  /** The typed `result_lines().rc_limit` followed by its room-volume notices (`rc`). */
+  rc: (RcCeiling | Notice)[];
   /** `export_folder_get`; null until it arrives. */
   folder: ExportFolderResult | null;
   /** A `calibrate` job runs (job events): the result is about to change. */

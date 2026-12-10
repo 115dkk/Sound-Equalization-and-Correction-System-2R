@@ -2,6 +2,7 @@
 import type { ChannelResultLine } from "./ChannelResultLine";
 import type { Note } from "./Note";
 import type { Notice } from "./Notice";
+import type { RcCeiling } from "./RcCeiling";
 import type { SubResultLines } from "./SubResultLines";
 
 /**
@@ -29,7 +30,12 @@ notes: Array<Note>,
  */
 notices: Array<Notice>, 
 /**
- * RC ceiling provenance and room-volume notices.
+ * RC ceiling, absent before calibration.
+ */
+rc_limit: RcCeiling | null, 
+/**
+ * Room-volume notices that follow the ceiling line (service notices,
+ * untyped by ADR 0042).
  */
 rc: Array<Notice>, 
 /**

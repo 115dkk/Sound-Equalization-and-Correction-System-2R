@@ -366,10 +366,10 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
   const s = view.settings;
   const analytic = analyticScope(s);
   const choice = upperChoice(s);
-  const rcLimit = view.lines.rc.find((n) => n.code === "rc_limit");
-  const resolved = rcLimit ? Number(rcLimit.params.hz) : Number.NaN;
+  const rcLimit = view.lines.rc_limit;
+  const resolved = rcLimit?.kind === "legacy" ? rcLimit.hz : rcLimit?.note.code === "rc_limit" ? rcLimit.note.hz : Number.NaN;
   const shownHi = Number.isFinite(resolved) ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved))) : 500;
-  const notes = rangeNotices(view.lines.rc).map((n) => noticeText(t, number, n)).filter((text): text is string => !!text);
+  const notes = rangeNotices(view.lines.rc, rcLimit).map((n) => noticeText(t, number, n)).filter((text): text is string => !!text);
   // The measured positions the project reports (project_info.positions), as MIMO counts them.
   const count = view.positions.length;
   const short = count < AGREEMENT_MIN_POSITIONS;

@@ -593,9 +593,9 @@ impl Service {
                 Some(crate::results::MimoView::Live(result)) => Some(result),
                 _ => None,
             };
-            let (stale, channels, total_delay_ms, rc) =
+            let (stale, channels, total_delay_ms, rc_limit, rc) =
                 open.results.live_calibration().map_or_else(
-                    || (false, Vec::new(), None, Vec::new()),
+                    || (false, Vec::new(), None, None, Vec::new()),
                     |run| {
                         let design = run.design();
                         let mimo = live_mimo;
@@ -628,22 +628,15 @@ impl Service {
                             .notes
                             .iter()
                             .find(|note| matches!(note, secs_engine::Note::RcLimit { .. }));
-                        let mut rc = vec![match rc_note {
-                            Some(note) => crate::calibration::scalar_notice(note),
-                            None => {
-                                let mut line = notice(
-                                    "rc_limit",
-                                    [
-                                        ("hz", design.rc_hi.to_string()),
-                                        ("auto", design.rc_auto.to_string()),
-                                    ],
-                                );
-                                if let Some(hz) = design.schroeder_hz {
-                                    line.params.insert("schroeder_hz".into(), hz.to_string());
-                                }
-                                line
-                            }
-                        }];
+                        let rc_limit = match rc_note {
+                            Some(note) => RcCeiling::Note { note: note.clone() },
+                            None => RcCeiling::Legacy {
+                                hz: design.rc_hi,
+                                auto: design.rc_auto,
+                                schroeder_hz: design.schroeder_hz,
+                            },
+                        };
+                        let mut rc = Vec::new();
                         let band_hz = match rc_note {
                             Some(secs_engine::Note::RcLimit { band_hz, .. }) => *band_hz,
                             _ => None,
@@ -674,6 +667,7 @@ impl Service {
                             crate::results::calibration_stale(run, project),
                             channels,
                             Some(design.latency_ms()),
+                            Some(rc_limit),
                             rc,
                         )
                     },
@@ -748,6 +742,7 @@ impl Service {
                 total_delay_ms,
                 notes,
                 notices,
+                rc_limit,
                 rc,
                 ba,
             }

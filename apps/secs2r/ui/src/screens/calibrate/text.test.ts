@@ -23,11 +23,9 @@ const lines = (locale: Locale, notices: (Notice | Note)[], lfAlign = false, lfAl
   return noteLines(t, number, notices, lfAlign, lfAlignAvailable);
 };
 const n = (code: string, params: Record<string, string>): Notice => ({ code, params });
-/** One note's records as secs-engine `NoteRecords` sends them: the shared params, then each item's with its `index`. */
-const records = (code: string, shared: Record<string, string>, items: Record<string, string>[]): Notice[] =>
-  items.map((item, index) => n(code, { ...shared, index: String(index), ...item }));
-const pair = (a: string, b: string, bands: [string, string, string, string][]) =>
-  records("pair_phase", { a, b }, bands.map(([lo_hz, hi_hz, phase_deg, loss_db]) => ({ lo_hz, hi_hz, phase_deg, loss_db })));
+const dips = (role: string, values: [number, number, number][]): Note[] => [{ code: "dip_limit", role, dips: values.map(([hz, depth_db, fill_db]) => ({ hz, depth_db, fill_db })) }];
+const pair = (a: string, b: string, bands: [string, string, string, string][]): Note[] =>
+  [{ code: "pair_phase", a, b, bands: bands.map(([lo, hi, phase, loss]) => ({ lo_hz: Number(lo), hi_hz: Number(hi), phase_deg: Number(phase), loss_db: Number(loss) })) }];
 
 describe("calculation notes", () => {
   it.each(["mimo_guard_reduced", "mimo_guard_disabled"])("formats %s with and without a position in both locales", (code) => {
@@ -74,15 +72,15 @@ describe("calculation notes", () => {
   });
 
   it("formats limited dips with display roles, integer Hz and one-decimal dB in both locales", () => {
-    const note = records("dip_limit", { role: "Rb" }, [{ hz: "94.43", depth_db: "7.54", fill_db: "4.77" }, { hz: "136.78", depth_db: "9.20", fill_db: "5.60" }]);
+    const note = dips("Rb", [[94.43, 7.54, 4.77], [136.78, 9.20, 5.60]]);
     expect(lines("ko", note)).toEqual(["딥 보정 제한(Rrs): 94 Hz 7.5 dB 딥을 4.8 dB까지, 137 Hz 9.2 dB 딥을 5.6 dB까지"]);
     expect(lines("en", note)).toEqual(["Dip correction limit (Rrs): 94 Hz dip, 7.5 dB deep, filled by up to 4.8 dB, 137 Hz dip, 9.2 dB deep, filled by up to 5.6 dB"]);
   });
 
   it("keeps the dips of each channel on its own line", () => {
     const notes = [
-      ...records("dip_limit", { role: "L" }, [{ hz: "80.00", depth_db: "6.10", fill_db: "3.00" }]),
-      ...records("dip_limit", { role: "R" }, [{ hz: "120.00", depth_db: "8.00", fill_db: "4.00" }]),
+      ...dips("L", [[80, 6.1, 3]]),
+      ...dips("R", [[120, 8, 4]]),
     ];
     expect(lines("ko", notes)).toEqual(["딥 보정 제한(L): 80 Hz 6.1 dB 딥을 3.0 dB까지", "딥 보정 제한(R): 120 Hz 8.0 dB 딥을 4.0 dB까지"]);
   });
@@ -149,43 +147,38 @@ describe("calculation notes", () => {
     expect(lines("en", [n("measurement_resampled", { count: "2", target_hz: "48000" })])).toEqual(["Converted 2 measurements to 48,000 Hz for calculation."]);
   });
   it("sub_filters: a sub's HP, LP and each fixed PEQ on one line", () => {
-    const notes = [
-      n("sub_filters", { role: "SW1", hp_hz: "10", hp_type: "LR12", lp_hz: "80", lp_type: "LR24", peq_count: "1" }),
-      n("sub_filter_peq", { role: "SW1", index: "0", hz: "40", q: "1", gain_db: "-2" }),
-    ];
+    const notes: Note[] = [{ code: "sub_filters", filters: [{ role: "SW1", value: { hp_hz: 10, hp_type: "LR12", lp_hz: 80, lp_type: "LR24", peq: [{ hz: 40, q: 1, gain_db: -2 }] } }] }];
     expect(lines("ko", notes)).toEqual(["서브 고정 필터(SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 40 Hz Q 1.00 −2.0 dB"]);
     expect(lines("en", notes)).toEqual(["Sub fixed filters (SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 40 Hz Q 1.00 −2.0 dB"]);
     // Read alone (no PEQ records at hand), the PEQs are counted; a sub with only an LP names only that.
     const { t, number } = words("ko");
-    expect(noticeText(t, number, notes[0]!)).toBe("서브 고정 필터(SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 1개");
+    expect(noticeText(t, number, n("sub_filters", { role: "SW1", hp_hz: "10", hp_type: "LR12", lp_hz: "80", lp_type: "LR24", peq_count: "1" }))).toBe("서브 고정 필터(SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 1개");
     expect(lines("en", [n("sub_filters", { role: "SW3", hp_hz: "0", hp_type: "LR24", lp_hz: "25", lp_type: "LR24", peq_count: "0" })])).toEqual([
       "Sub fixed filters (SW3): LP 25 Hz LR 24",
     ]);
   });
 
-  it("sub_filter_peq: a PEQ without its sub's line still reads as the sub's fixed filters", () => {
-    const peq = [n("sub_filter_peq", { role: "SW2", index: "0", hz: "38", q: "5", gain_db: "-4" }), n("sub_filter_peq", { role: "SW2", index: "1", hz: "63", q: "2", gain_db: "1.5" })];
+  it("sub_filters: PEQs without a high-pass or low-pass still read as the sub's fixed filters", () => {
+    const peq: Note[] = [{ code: "sub_filters", filters: [{ role: "SW2", value: { hp_hz: 0, hp_type: "LR24", lp_hz: 0, lp_type: "LR24", peq: [{ hz: 38, q: 5, gain_db: -4 }, { hz: 63, q: 2, gain_db: 1.5 }] } }] }];
     expect(lines("ko", peq)).toEqual(["서브 고정 필터(SW2): PEQ 38 Hz Q 5.00 −4.0 dB · PEQ 63 Hz Q 2.00 +1.5 dB"]);
     expect(lines("en", peq)).toEqual(["Sub fixed filters (SW2): PEQ 38 Hz Q 5.00 −4.0 dB · PEQ 63 Hz Q 2.00 +1.5 dB"]);
   });
 
   it("phase_strength: every main's phase correction strength on one line", () => {
-    const notes = [n("phase_strength", { role: "L", strength: "0.5" }), n("phase_strength", { role: "Tfl", strength: "1" })];
+    const notes: Note[] = [{ code: "phase_strength", values: [{ role: "L", value: 0.5 }, { role: "Tfl", value: 1 }] }];
     expect(lines("ko", notes)).toEqual(["위상 보정 세기: L 0.50, Ltf 1.00"]);
     expect(lines("en", notes)).toEqual(["Phase correction strength: L 0.50, Ltf 1.00"]);
   });
 
   it("phase_band: joins the strength line (the same fraction) and marks the mains without phase correction", () => {
-    const notes = [
-      n("phase_strength", { role: "L", strength: "0.7" }),
-      n("phase_strength", { role: "R", strength: "0" }),
-      n("phase_band", { role: "L", enabled: "true", hz: "0.7" }),
-      n("phase_band", { role: "R", enabled: "false" }),
+    const notes: Note[] = [
+      { code: "phase_strength", values: [{ role: "L", value: 0.7 }, { role: "R", value: 0 }] },
+      { code: "phase_band", values: [{ role: "L", hz: 0.7 }, { role: "R", hz: null }] },
     ];
     expect(lines("ko", notes)).toEqual(["위상 보정 세기: L 0.70, R 끔"]);
     expect(lines("en", notes)).toEqual(["Phase correction strength: L 0.70, R off"]);
-    // Band records alone read the same way.
-    expect(lines("ko", notes.slice(2))).toEqual(["위상 보정 세기: L 0.70, R 끔"]);
+    // The band note alone reads the same way.
+    expect(lines("ko", notes.slice(1))).toEqual(["위상 보정 세기: L 0.70, R 끔"]);
   });
 
   it("ba_cost: the alignment's score (upstream's cost), two decimals as upstream", () => {
@@ -200,15 +193,15 @@ describe("calculation notes", () => {
     expect(lines("en", [better, kept])).toEqual(["BA score with the sub-bus PEQ 1.50 → 1.25 (lower is better)", "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)"]);
   });
 
-  it("joins the per-record room modes, GD cuts and two-way subs into their existing lines", () => {
-    const notes = [
-      n("long_mode_boost", { cap_db: "3", hz: "40", t60_s: "2" }),
-      n("long_mode_boost", { cap_db: "3", hz: "63.4", t60_s: "1.2" }),
-      n("gd_cuts", { role: "L", index: "0", hz: "50", q: "2", gain_db: "-3" }),
-      n("gd_cuts", { role: "L", index: "1", hz: "70", q: "2", gain_db: "-2" }),
-      n("gd_cuts", { role: "R", index: "0", hz: "55", q: "2", gain_db: "-3" }),
-      n("two_way", { role: "SW1", gain_db: "-1", xo_hz: "50" }),
-      n("two_way", { role: "SW2", gain_db: "-1", xo_hz: "50" }),
+  it("keeps adjacent room-mode, GD-cut and two-way notes on their existing shared lines", () => {
+    const notes: Note[] = [
+      { code: "long_mode_boost", cap_db: 3, modes: [{ hz: 40, t60_s: 2 }] },
+      { code: "long_mode_boost", cap_db: 3, modes: [{ hz: 63.4, t60_s: 1.2 }] },
+      { code: "gd_cuts", role: "L", cuts: [{ hz: 50, q: 2, gain_db: -3 }] },
+      { code: "gd_cuts", role: "L", cuts: [{ hz: 70, q: 2, gain_db: -2 }] },
+      { code: "gd_cuts", role: "R", cuts: [{ hz: 55, q: 2, gain_db: -3 }] },
+      { code: "two_way", roles: ["SW1"], gain_db: -1, xo_hz: 50 },
+      { code: "two_way", roles: ["SW2"], gain_db: -1, xo_hz: 50 },
     ];
     expect(lines("ko", notes)).toEqual([
       "울림이 오래 남는 룸 모드 2곳(40 Hz, 63 Hz)의 부스트를 3.0 dB로 제한했습니다.",
@@ -259,13 +252,22 @@ describe("calculation notes", () => {
 
   it("drops the room volume lines from the range card when agreement set the limit", () => {
     const volume = [n("rc_room_volume", { volume_m3: "62.6" }), n("rc_no_room_volume", {}), n("rc_auto_cap", { hz: "287" })];
-    const agreement = n("rc_limit", { hz: "287", auto: "true", basis: "agreement", factor: "1", positions: "9", schroeder_hz: "400" });
-    expect(rangeNotices([agreement, ...volume])).toEqual([agreement]);
-    const strict = n("rc_limit", { hz: "154", auto: "true", basis: "strict", factor: "1", schroeder_hz: "154" });
-    expect(rangeNotices([strict, volume[0]!])).toEqual([strict, volume[0]]);
+    const agreement = { kind: "note", note: { code: "rc_limit", hz: 287, auto: true, basis: "agreement", factor: 1, positions: 9, schroeder_hz: 400, band_hz: null, band_t60_s: null } } as const;
+    expect(rangeNotices(volume, agreement)).toEqual([agreement]);
+    const strict = { kind: "note", note: { ...agreement.note, hz: 154, basis: "strict", schroeder_hz: 154 } } as const;
+    expect(rangeNotices([volume[0]!], strict)).toEqual([strict, volume[0]]);
     // A manual limit on the agreement basis keeps whatever follows it.
-    const manual = n("rc_limit", { hz: "300", auto: "false", basis: "agreement", factor: "1" });
-    expect(rangeNotices([manual, volume[0]!])).toEqual([manual, volume[0]]);
+    const manual = { kind: "note", note: { ...agreement.note, hz: 300, auto: false } } as const;
+    expect(rangeNotices([volume[0]!], manual)).toEqual([manual, volume[0]]);
+    expect(rangeNotices(volume, null)).toEqual(volume);
+    const legacy = { kind: "legacy", hz: 310.42, auto: true, schroeder_hz: 310.42 } as const;
+    expect(rangeNotices([volume[0]!], legacy)).toEqual([legacy, volume[0]]);
+    for (const locale of ["ko", "en"] as const) {
+      const { t, number } = words(locale);
+      expect(noticeText(t, number, legacy)).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "true", schroeder_hz: "310.42" })));
+      expect(noticeText(t, number, { ...legacy, auto: false })).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "false" })));
+      expect(noticeText(t, number, { ...legacy, schroeder_hz: null })).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "true" })));
+    }
   });
 
   it("shows a code the catalog has no sentence for as an unknown notice, never raw", () => {

@@ -51,6 +51,7 @@ import {
 } from "./fixtures";
 import { EXPORT_KINDS, EXPORT_TABS, FILTER_KINDS, TAB_KINDS, canExport, defaultExportTab, exportStepState, mimoInclusion, tabOf, tabState, type ApplyRun, type DesignNameProblem, type ExportActions, type ExportTab, type ExportView, type TabState } from "./types";
 import type { ExportKind } from "../../ipc/bindings/ExportKind";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import { translate } from "../../i18n";
 
 /** Every id docs/M5-reach.md §9 and §10 cite for this screen and its frame, plus the destinations and filter formats. */
@@ -702,6 +703,18 @@ describe("내보내기", () => {
     expect(mimoInclusion({ ...exportReady, positions: 2, results: { ...exportReady.results, mimo_export: "too_few_positions" } })).toEqual({ included: false, reason: "positions" });
     expect(mimoInclusion({ ...exportReady, results: { ...exportReady.results, mimo: null, mimo_export: "none" } })).toEqual({ included: false, reason: "none" });
     expect(mimoInclusion(exportStale)).toEqual({ included: false, reason: "stale" });
+  });
+
+  it.each([
+    { ceiling: { kind: "note", note: { code: "rc_limit", hz: 308, auto: true, schroeder_hz: 154, basis: "strict", factor: 2, band_hz: null, band_t60_s: null, positions: null } }, ko: "RC 상한 308 Hz(엄격한 슈뢰더 154 Hz × 2)", en: "RC upper limit 308 Hz (strict Schroeder 154 Hz × 2)" },
+    { ceiling: { kind: "legacy", hz: 310.4, auto: true, schroeder_hz: 310.4 }, ko: "RC 상한 310 Hz(자동, 슈뢰더 310 Hz)", en: "RC upper limit 310 Hz (automatic, Schroeder 310 Hz)" },
+  ] satisfies { ceiling: RcCeiling; ko: string; en: string }[])("renders a $ceiling.kind ceiling in the existing RC summary element", ({ ceiling, ko, en }) => {
+    for (const locale of ["ko", "en"] as const) {
+      const view = { ...exportReady, rc: [ceiling] };
+      const { unmount } = renderWith(<Mounted view={view} act={actions()} />, { locale });
+      expect(ui("export.result.rc")?.querySelector("dd")?.textContent).toBe(locale === "ko" ? ko : en);
+      unmount();
+    }
   });
 
   it("writes the RC notices as phrases with whole numbers", () => {

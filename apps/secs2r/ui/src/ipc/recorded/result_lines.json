@@ -451,16 +451,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -992,16 +997,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -1533,16 +1543,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "lenient",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "lenient",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -2074,18 +2089,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "agreement",
-            "factor": "1",
-            "hz": "2000",
-            "positions": "9"
-          }
+          "hz": 2000.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "agreement",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": 9
         }
-      ],
+      },
+      "rc": [],
       "ba": {
         "stale": false,
         "subs_only": false,
@@ -2612,16 +2630,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -3153,16 +3176,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "2",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 2,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -3694,16 +3722,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "4",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 4,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -4235,17 +4268,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "false",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
+          "hz": 500.0,
+          "auto": false,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
         }
-      ],
+      },
+      "rc": [],
       "ba": {
         "stale": false,
         "subs_only": false,
@@ -4772,16 +4809,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -5313,16 +5355,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -5858,16 +5905,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}
@@ -6416,16 +6468,21 @@
         }
       ],
       "notices": [],
-      "rc": [
-        {
+      "rc_limit": {
+        "kind": "note",
+        "note": {
           "code": "rc_limit",
-          "params": {
-            "auto": "true",
-            "basis": "strict",
-            "factor": "1",
-            "hz": "500"
-          }
-        },
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
         {
           "code": "rc_no_room_volume",
           "params": {}

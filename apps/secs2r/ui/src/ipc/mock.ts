@@ -708,7 +708,7 @@ export function createMockService(options: MockOptions = {}): MockService {
    */
   const resultLines = (): ResultLinesResult => {
     const calibration = results.calibration;
-    if (!calibration) return { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc: [], ba: null };
+    if (!calibration) return { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc_limit: null, rc: [], ba: null };
     const { lines } = recordedCalibration(resultKey);
     return { ...lines, stale: calibration.stale, notes: calibration.notes, notices: calibration.notices,
       ba: lines.ba && { ...lines.ba, stale: calibration.stale, subs_only: subsOnly } };

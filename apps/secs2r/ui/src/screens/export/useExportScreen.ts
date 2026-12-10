@@ -230,7 +230,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   return { view: results && settings && project ? {
     tab: host.exportTab ?? defaultExportTab({ tutorial, apply: { settings: applySettings, windows } }),
     results, settings: { mode: results.calibration?.mode ?? settings.mode, ultra_ms: results.calibration?.ultra_ms ?? settings.ultra_ms, mimo_on: settings.mimo_on },
-    positions: project.positions.length, rc: lines?.rc ?? [], folder,
+    positions: project.positions.length, rc: [...(lines?.rc_limit ? [lines.rc_limit] : []), ...(lines?.rc ?? [])], folder,
     computing: recalibrating, recalibrating,
     exporting: request?.method === "export" ? request.params.kind : null,
     runs: host.runs, mdatScope: host.mdatScope, tutorial: project.tutorial,

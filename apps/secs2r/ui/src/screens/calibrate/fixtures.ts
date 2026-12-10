@@ -290,7 +290,7 @@ function lines({ roles = MAINS, mimo = false, stale = false, ba = baLines as Sub
   return { ...recorded, stale, channels, ba: ba ? { ...ba, stale } : null };
 }
 
-const noLines: ResultLinesResult = { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc: [], ba: null };
+const noLines: ResultLinesResult = { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc_limit: null, rc: [], ba: null };
 
 /* ── Views ──────────────────────────────────────────────────────────────── */
 
@@ -551,7 +551,7 @@ export const xoRecStaleView: CalibrateView = {
 function rangeView(patch: Partial<CalibrationSettings>, positions: number[] = NINE_POSITIONS, ranOn: Partial<CalibrationSettings> = patch): CalibrateView {
   const settings = { ...baseSettings, ...patch };
   const run = recordedRun(ranOn);
-  return { ...base, positions, settings, results: { ...run.results, calibration: summary(false, run.results.calibration!.notes, positions) }, lines: { ...lines(), notes: run.lines.notes, rc: run.lines.rc } };
+  return { ...base, positions, settings, results: { ...run.results, calibration: summary(false, run.results.calibration!.notes, positions) }, lines: { ...lines(), notes: run.lines.notes, rc_limit: run.lines.rc_limit, rc: run.lines.rc } };
 }
 
 /** One view per recorded upper-limit case (a new project has no room volume, so the Schroeder bases stay at 500 Hz). */

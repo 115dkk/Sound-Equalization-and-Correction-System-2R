@@ -97,7 +97,7 @@ pub use mimo::{
     fir_budget_text, fir_to_48k, kind_text, lowpass_fir, replay_ridge, support_path,
     support_ranges,
 };
-pub use notes::{NoteRecord, NoteRecords};
+pub use notes::NoteRecord;
 pub use replay::ExportAxis;
 pub use scorecard::Metrics;
 pub use secs_types::notes::{GuardCause, MimoNote, Note};

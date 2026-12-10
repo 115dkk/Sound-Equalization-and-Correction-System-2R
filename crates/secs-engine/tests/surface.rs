@@ -125,7 +125,6 @@ fn public_surface_is_the_adr_0046_list() {
         "use MimoRun".to_owned(),
         "use Note".to_owned(),
         "use NoteRecord".to_owned(),
-        "use NoteRecords".to_owned(),
         "use ProjectView".to_owned(),
         "use RidgeBackend".to_owned(),
         "use RoleLateEnergy".to_owned(),

@@ -830,27 +830,6 @@ fn summarize(
     }
 }
 
-fn notice_from_record(record: secs_engine::NoteRecord) -> Notice {
-    Notice {
-        code: record.code.into(),
-        params: record
-            .params
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    }
-}
-
-// `curves.rs` is outside P188's allowed files and still calls this adapter.
-pub(crate) fn scalar_notice(note: &secs_engine::Note) -> Notice {
-    notice_from_record(
-        secs_engine::NoteRecords::record(note)
-            .into_iter()
-            .next()
-            .expect("scalar note records one notice"),
-    )
-}
-
 fn metrics(value: Metrics) -> MetricsSummary {
     MetricsSummary {
         level: value.level,
