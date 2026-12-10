@@ -1,0 +1,609 @@
+{
+  "run": {
+    "conclusion": "failure",
+    "event": "pull_request",
+    "head_branch": "fix/audit-2026-12",
+    "head_sha": "61c5cee1dffe519e0750ba1c9be3a3be906958a1",
+    "id": 48509189988,
+    "name": "CI",
+    "pull_requests": [
+      {
+        "number": 233,
+        "head": {
+          "ref": "fix/audit-2026-12"
+        }
+      }
+    ],
+    "run_attempt": 1,
+    "run_number": 475,
+    "status": "completed",
+    "workflow_id": 382640443
+  },
+  "jobs": [
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022959691",
+      "conclusion": "success",
+      "id": 149022959691,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "rustdoc (deny warnings)",
+      "runner_id": 1000089494,
+      "runner_name": "GitHub Actions 1000089494",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960015",
+      "conclusion": "success",
+      "id": 149022960015,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "screen (typecheck, tests, build, IPC bindings)",
+      "runner_id": 1000089495,
+      "runner_name": "GitHub Actions 1000089495",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960169",
+      "conclusion": "success",
+      "id": 149022960169,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "cargo-deny",
+      "runner_id": 1000089497,
+      "runner_name": "GitHub Actions 1000089497",
+      "status": "completed",
+      "steps": 7
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960241",
+      "conclusion": "success",
+      "id": 149022960241,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "NuGet package changes",
+      "runner_id": 1000089498,
+      "runner_name": "GitHub Actions 1000089498",
+      "status": "completed",
+      "steps": 5
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960279",
+      "conclusion": "success",
+      "id": 149022960279,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "fmt + clippy + policy gates",
+      "runner_id": 1000089500,
+      "runner_name": "GitHub Actions 1000089500",
+      "status": "completed",
+      "steps": 15
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960337",
+      "conclusion": "success",
+      "id": 149022960337,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "change scope",
+      "runner_id": 1000089496,
+      "runner_name": "GitHub Actions 1000089496",
+      "status": "completed",
+      "steps": 5
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149022960534",
+      "conclusion": "success",
+      "id": 149022960534,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Python package changes",
+      "runner_id": 1000089499,
+      "runner_name": "GitHub Actions 1000089499",
+      "status": "completed",
+      "steps": 5
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023103507",
+      "conclusion": "success",
+      "id": 149023103507,
+      "labels": [
+        "ubuntu-24.04-arm"
+      ],
+      "name": "Python wheel (linux-arm64)",
+      "runner_id": 1000089503,
+      "runner_name": "GitHub Actions 1000089503",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023103522",
+      "conclusion": "success",
+      "id": 149023103522,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Python wheel (linux)",
+      "runner_id": 1000089504,
+      "runner_name": "GitHub Actions 1000089504",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023103557",
+      "conclusion": "success",
+      "id": 149023103557,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Python wheel (windows)",
+      "runner_id": 1000089506,
+      "runner_name": "GitHub Actions 1000089506",
+      "status": "completed",
+      "steps": 12
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023103609",
+      "conclusion": "cancelled",
+      "id": 149023103609,
+      "labels": [
+        "macos-15"
+      ],
+      "name": "Python wheel (macos)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023114423",
+      "conclusion": "success",
+      "id": 149023114423,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "fuzz (parsers, 60 s per target)",
+      "runner_id": 1000089507,
+      "runner_name": "GitHub Actions 1000089507",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023114429",
+      "conclusion": "success",
+      "id": 149023114429,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "screen gallery (Chromium screenshots)",
+      "runner_id": 1000089508,
+      "runner_name": "GitHub Actions 1000089508",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023114452",
+      "conclusion": "success",
+      "id": 149023114452,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Miri (secs-jos, secs-mdat, secs-dirac)",
+      "runner_id": 1000089509,
+      "runner_name": "GitHub Actions 1000089509",
+      "status": "completed",
+      "steps": 9
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023116652",
+      "conclusion": "skipped",
+      "id": 149023116652,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "cargo test (${{ matrix.os }})",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023116707",
+      "conclusion": "skipped",
+      "id": 149023116707,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "integrity (${{ matrix.os }}, 1 / default / 7 threads)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023117574",
+      "conclusion": "skipped",
+      "id": 149023117574,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "installers (${{ matrix.name }})",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023117699",
+      "conclusion": "skipped",
+      "id": 149023117699,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Equalizer APO playback (${{ matrix.engine }})",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023160227",
+      "conclusion": "success",
+      "id": 149023160227,
+      "labels": [
+        "ubuntu-22.04"
+      ],
+      "name": "NuGet package (linux)",
+      "runner_id": 1000089510,
+      "runner_name": "GitHub Actions 1000089510",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023160236",
+      "conclusion": "success",
+      "id": 149023160236,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "NuGet package (windows)",
+      "runner_id": 1000089511,
+      "runner_name": "GitHub Actions 1000089511",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149023160272",
+      "conclusion": "cancelled",
+      "id": 149023160272,
+      "labels": [
+        "macos-15"
+      ],
+      "name": "NuGet package (macos)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162485",
+      "conclusion": "success",
+      "id": 149025162485,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "REAPER convolution playback",
+      "runner_id": 1000089523,
+      "runner_name": "GitHub Actions 1000089523",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162580",
+      "conclusion": "success",
+      "id": 149025162580,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Equalizer APO playback (xt)",
+      "runner_id": 1000089515,
+      "runner_name": "GitHub Actions 1000089515",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162585",
+      "conclusion": "success",
+      "id": 149025162585,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "integrity (ubuntu-latest, 1 / default / 7 threads)",
+      "runner_id": 1000089522,
+      "runner_name": "GitHub Actions 1000089522",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162592",
+      "conclusion": "success",
+      "id": 149025162592,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "ART reference (similarity)",
+      "runner_id": 1000089524,
+      "runner_name": "GitHub Actions 1000089524",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162593",
+      "conclusion": "success",
+      "id": 149025162593,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "Equalizer APO playback (original)",
+      "runner_id": 1000089516,
+      "runner_name": "GitHub Actions 1000089516",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162601",
+      "conclusion": "success",
+      "id": 149025162601,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "CamillaDSP playback",
+      "runner_id": 1000089520,
+      "runner_name": "GitHub Actions 1000089520",
+      "status": "completed",
+      "steps": 11
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162638",
+      "conclusion": "success",
+      "id": 149025162638,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "integrity (windows-latest, 1 / default / 7 threads)",
+      "runner_id": 1000089526,
+      "runner_name": "GitHub Actions 1000089526",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162650",
+      "conclusion": "success",
+      "id": 149025162650,
+      "labels": [
+        "ubuntu-22.04"
+      ],
+      "name": "installers (linux)",
+      "runner_id": 1000089527,
+      "runner_name": "GitHub Actions 1000089527",
+      "status": "completed",
+      "steps": 26
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162683",
+      "conclusion": "cancelled",
+      "id": 149025162683,
+      "labels": [
+        "macos-15"
+      ],
+      "name": "installers (macos)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162686",
+      "conclusion": "success",
+      "id": 149025162686,
+      "labels": [
+        "macos-15"
+      ],
+      "name": "cargo test (macos-15)",
+      "runner_id": 1000089525,
+      "runner_name": "GitHub Actions 1000089525",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162688",
+      "conclusion": "success",
+      "id": 149025162688,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "cargo test (windows-latest)",
+      "runner_id": 1000089514,
+      "runner_name": "GitHub Actions 1000089514",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162711",
+      "conclusion": "success",
+      "id": 149025162711,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "cargo test (ubuntu-latest)",
+      "runner_id": 1000089521,
+      "runner_name": "GitHub Actions 1000089521",
+      "status": "completed",
+      "steps": 14
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162782",
+      "conclusion": "success",
+      "id": 149025162782,
+      "labels": [
+        "macos-15"
+      ],
+      "name": "integrity (macos-15, 1 / default / 7 threads)",
+      "runner_id": 1000089531,
+      "runner_name": "GitHub Actions 1000089531",
+      "status": "completed",
+      "steps": 13
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149025162927",
+      "conclusion": "success",
+      "id": 149025162927,
+      "labels": [
+        "windows-latest"
+      ],
+      "name": "installers (windows)",
+      "runner_id": 1000089517,
+      "runner_name": "GitHub Actions 1000089517",
+      "status": "completed",
+      "steps": 26
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149032279666",
+      "conclusion": "failure",
+      "id": 149032279666,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "Python wheels",
+      "runner_id": 1000089536,
+      "runner_name": "GitHub Actions 1000089536",
+      "status": "completed",
+      "steps": 3
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149032289687",
+      "conclusion": "failure",
+      "id": 149032289687,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "NuGet package",
+      "runner_id": 1000089537,
+      "runner_name": "GitHub Actions 1000089537",
+      "status": "completed",
+      "steps": 3
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149032292970",
+      "conclusion": "skipped",
+      "id": 149032292970,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "NuGet package (all platforms)",
+      "runner_id": 0,
+      "runner_name": "",
+      "status": "completed",
+      "steps": 0
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149036525053",
+      "conclusion": "success",
+      "id": 149036525053,
+      "labels": [
+        "windows-2022"
+      ],
+      "name": "Manage end to end (Windows GUI)",
+      "runner_id": 1000089539,
+      "runner_name": "GitHub Actions 1000089539",
+      "status": "completed",
+      "steps": 20
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149036525237",
+      "conclusion": "success",
+      "id": 149036525237,
+      "labels": [
+        "windows-2022"
+      ],
+      "name": "Update end to end (Windows GUI)",
+      "runner_id": 1000089538,
+      "runner_name": "GitHub Actions 1000089538",
+      "status": "completed",
+      "steps": 16
+    },
+    {
+      "check_run_url": "https://api.github.com/repos/115dkk/Sound-Equalization-and-Correction-System-2R/check-runs/149084807542",
+      "conclusion": "success",
+      "id": 149084807542,
+      "labels": [
+        "ubuntu-24.04"
+      ],
+      "name": "feature registry (all OSes)",
+      "runner_id": 1000089543,
+      "runner_name": "GitHub Actions 1000089543",
+      "status": "completed",
+      "steps": 6
+    }
+  ],
+  "annotations": {
+    "149023103609": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ],
+    "149023160272": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ],
+    "149025162683": [
+      {
+        "annotation_level": "failure",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+      },
+      {
+        "annotation_level": "notice",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      }
+    ],
+    "149032279666": [
+      {
+        "annotation_level": "failure",
+        "message": "Process completed with exit code 1."
+      },
+      {
+        "annotation_level": "failure",
+        "message": "Python wheel jobs ended with abandoned"
+      }
+    ],
+    "149032289687": [
+      {
+        "annotation_level": "failure",
+        "message": "Process completed with exit code 1."
+      },
+      {
+        "annotation_level": "failure",
+        "message": "NuGet package jobs ended with abandoned"
+      }
+    ]
+  }
+}
