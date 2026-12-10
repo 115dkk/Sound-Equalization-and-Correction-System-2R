@@ -298,6 +298,21 @@ describe("내보내기", () => {
     expect(screen.getByText("내보내기 실패")).toBeTruthy();
   });
 
+  it("keeps the text export on and warns when the service says the MIMO result has no support paths (A36)", () => {
+    const exports = exportReady.results.exports.map((entry) =>
+      entry.kind === "filter_text" ? { ...entry, block: null, warning: "mimo_without_supports" as const } : entry,
+    );
+    const view: ExportView = { ...exportReady, results: { ...exportReady.results, exports } };
+    renderWith(<Mounted view={view} act={actions()} />);
+    show("filter_text");
+    expect(ui("export.kind.filter_text.blocked")).toBeNull();
+    expect(ui("export.kind.filter_text.warning")?.textContent).toBe(t("export.warning.mimo_without_supports"));
+    expect((ui("export.run.filter_text") as HTMLButtonElement).disabled).toBe(false);
+    // A kind the service leaves without a warning shows none.
+    show("convolution");
+    expect(ui("export.kind.convolution.warning")).toBeNull();
+  });
+
   it("labels one panel by its chosen tab, draws only that tab's exports, and puts fields under the correct headings", () => {
     renderWith(<Mounted view={exportRcOnly} act={actions()} advanced />);
     const files = ui("export.files")!;
@@ -533,7 +548,7 @@ describe("내보내기", () => {
       [exportReady, "모두", "SECS 원 측정+보정 결과 저지연 모드.mdat"],
       [exportMeasurementsOnly, "원 측정만", "SECS 원 측정.mdat"],
       [exportResultsOnly, "보정 결과만", "SECS 보정 결과 저지연 모드.mdat"],
-      [{ ...exportResultsOnly, settings: { ...exportResultsOnly.settings, mode: "ultra", ultra_ms: 123.456789 } }, "보정 결과만", "SECS 보정 결과 초고지연 모드 123.457 ms.mdat"],
+      [{ ...exportResultsOnly, settings: { ...exportResultsOnly.settings, mode: "ultra", ultra_ms: 123.456789 }, results: { ...exportResultsOnly.results, mdat_file_names: [{ scope: "results", name: "service-selected.mdat" }] } }, "보정 결과만", "service-selected.mdat"],
     ];
     for (const [view, chosen, file] of names) {
       const act = actions();
@@ -697,10 +712,10 @@ describe("내보내기", () => {
     expect(exportStepState(exportDone)).toEqual({ status: "done" });
   });
 
-  it("includes MIMO only when on, computed, current and with three positions", () => {
+  it("presents the service MIMO decision without consulting settings or positions", () => {
     expect(mimoInclusion(exportReady)).toEqual({ included: true, kind: "iir", supports: 22, channels: 11 });
-    expect(mimoInclusion({ ...exportReady, settings: { ...exportReady.settings, mimo_on: false }, results: { ...exportReady.results, mimo_export: "off" } })).toEqual({ included: false, reason: "off" });
-    expect(mimoInclusion({ ...exportReady, positions: 2, results: { ...exportReady.results, mimo_export: "too_few_positions" } })).toEqual({ included: false, reason: "positions" });
+    expect(mimoInclusion({ ...exportReady, settings: { ...exportReady.settings, mimo_on: false }, results: { ...exportReady.results, mimo_export: "off", mimo_shown: false } })).toEqual({ included: false, reason: "off" });
+    expect(mimoInclusion({ ...exportReady, positions: 2, results: { ...exportReady.results, mimo_export: "too_few_positions", mimo_shown: false } })).toEqual({ included: false, reason: "positions" });
     expect(mimoInclusion({ ...exportReady, results: { ...exportReady.results, mimo: null, mimo_export: "none" } })).toEqual({ included: false, reason: "none" });
     expect(mimoInclusion(exportStale)).toEqual({ included: false, reason: "stale" });
   });

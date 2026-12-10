@@ -36,7 +36,6 @@ import type { ResultCurvesResult } from "./bindings/ResultCurvesResult";
 import type { ResultLinesResult } from "./bindings/ResultLinesResult";
 import type { Notice } from "./bindings/Notice";
 import type { MicCalibrationStatus } from "./bindings/MicCalibrationStatus";
-import { umikFile } from "../screens/connect/fixtures";
 import type { ExportParams } from "./bindings/ExportParams";
 import type { ExportResult } from "./bindings/ExportResult";
 import type { CurveReference } from "./bindings/CurveReference";
@@ -44,12 +43,25 @@ import type { MeasurementCurve } from "./bindings/MeasurementCurve";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import type { UpdatePolicy } from "./bindings/UpdatePolicy";
 import {
-  AGREEMENT_MIN_POSITIONS, CALIBRATION_LIMITS as LIMITS, ENGINE_KEY_FIELDS, JOB_GROUPS, MANUAL_KEY_FIELDS, MIMO_KEY_FIELDS,
+  DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED, AGREEMENT_MIN_POSITIONS, CALIBRATION_LIMITS as LIMITS, ENGINE_KEY_FIELDS, JOB_GROUPS, MANUAL_KEY_FIELDS, MIMO_KEY_FIELDS,
   OUTPUT_RATES, RECENT_PROJECTS_MAX, REPETITIONS, SCALAR_EDITS, TRANSITION_FACTORS,
 } from "./bindings/rules";
 import { isSubRole, roleKind } from "../ui/maps/geometry";
-import { RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, ordered, recordKey, recorded, recordedCalibration, recordedRefusal, same } from "./recorded";
-import { CAMILLA_EXE_FILE, addressProblem, designNameFor, designNameProblem, isFilterKind } from "../screens/export/types";
+import { RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, ordered, recordKey, recorded, recordedCalibration, recordedRefusal, recordedExportState, recordedAddressRefusal, recordedFirTaps, same } from "./recorded";
+
+/** The same generated name limits as live typing, without a dependency on a screen. */
+const trimName = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+function designNameRefusal(name: string | null | undefined): string | null {
+  if (name == null) return null;
+  const value = trimName(name);
+  if ([...value].length < 1 || [...value].length > DESIGN_NAME_MAX_CHARS) return "length";
+  if (/\p{Cc}/u.test(value)) return "control";
+  if ([...value].some((ch) => DESIGN_NAME_FORBIDDEN.includes(ch))) return "character";
+  if (value.endsWith(".") || value.endsWith(" ")) return "trailing";
+  const stem = value.split(".")[0]!.replace(/[a-z]/g, (ch) => ch.toUpperCase());
+  return (DESIGN_NAME_RESERVED as readonly string[]).includes(stem) ? "reserved" : null;
+}
+const isFilterKind = (kind: ExportParams["kind"]) => RECORDED_EXPORTS.some((entry) => entry.params.kind === kind && entry.data.files.includes("secs-design.json"));
 
 export type Method = Request["method"];
 type DialogMethod = Extract<Method, `dialog_${string}`>;
@@ -338,9 +350,14 @@ export function createMockService(options: MockOptions = {}): MockService {
     };
   };
   let inputRevision = 0;
+  const refreshExportState = () => {
+    const result = results.calibration;
+    results = { ...results, ...recordedExportState(results.mimo_export, (result?.sub_roles.length ?? 0) > 0, !!result?.cached && result.stale) };
+  };
   /** A stored MIMO result falls behind, and so does its place in an export. */
   const mimoBehind = () => {
     if (results.mimo) results = { ...results, mimo: { ...results.mimo, stale: true }, mimo_export: "stale" };
+    refreshExportState();
   };
   const dirty = (reason = "settings", recommendationChanged = true) => {
     inputRevision++;
@@ -661,6 +678,10 @@ export function createMockService(options: MockOptions = {}): MockService {
       project = { ...needProject(), dirty: true };
       if (mimoKey(settings) !== before.mimo) mimoBehind();
     }
+    if (edit.kind === "mimo_on") {
+      results = { ...results, mimo_export: !edit.on ? "off" : !results.mimo ? "none" : results.mimo.stale ? "stale" : results.mimo.support_count === 0 ? "no_supports" : "included" };
+      refreshExportState();
+    }
     return settings;
   };
   const warnings = (): Notice[] => Object.entries(settings.subs_manual).flatMap(([role, sub]) => sub.hp_hz > 0 && sub.lp_hz > 0 && sub.lp_hz < 2 * sub.hp_hz
@@ -677,13 +698,15 @@ export function createMockService(options: MockOptions = {}): MockService {
       stage: gpu ? "ideal_fir_sweep" : null, accelerated_systems: gpu ? 11 : 0, cpu_systems: gpu ? 0 : 11, fallbacks: 0, reason: s.mimo_fir ? selected.reason : "iir_reference",
     };
     results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
+      fir_taps_by_rate: s.mimo_fir ? recordedFirTaps(3, supportCount) : [],
       support_count: supportCount, fir_taps_total: s.mimo_fir ? 3 * supportCount : 0, input_count: supports > 0 ? inputs : 0,
       scorecard: results.calibration?.scorecard.map((score) => ({ role: score.role, after_mimo: supports > 0
         ? { ...score.after, in1_20: fx.scoreFigures(score.role).within[2], gd_20: fx.scoreFigures(score.role).gd[2] }
         : { ...score.after } })) ?? [],
       late_energy: results.calibration?.late_energy.map(({ role, position, after_db }) => ({ role, position,
         after_mimo_db: supports > 0 ? fx.lateAt(role, position)[2] : after_db })) ?? [] },
-      mimo_export: "included" };
+      mimo_export: supportCount > 0 ? "included" : "no_supports" };
+    refreshExportState();
   };
   // Mock-only design values: compact wire summaries carry roles, not DSP filters.
   const resultSubs = () => results.calibration?.sub_roles.map((role, i) => ({
@@ -757,6 +780,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (saved) {
           restore(saved);
           if (results.calibration) results.calibration.cached = true;
+          refreshExportState();
           calibratedKey = null;
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
         return { method: req.method, data: needProject() };
@@ -817,7 +841,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "mic_calibration_get": return { method: req.method, data: micCalStatus() };
       case "mic_calibration_set":
         editMicCal();
-        micCalFile = { ...clone(umikFile), name: basename(req.params.path), path: req.params.path };
+        micCalFile = { ...clone(fx.umikFile), name: basename(req.params.path), path: req.params.path };
         project = { ...needProject(), dirty: true };
         return { method: req.method, data: micCalStatus() };
       case "mic_calibration_clear":
@@ -912,10 +936,11 @@ export function createMockService(options: MockOptions = {}): MockService {
         // the inputs changed while it ran is this session's.
         const commit = () => {
           const key = recordKey(captured);
-          const summary = recordedCalibration(key).results.calibration!;
+          const recordedResult = recordedCalibration(key).results;
+          const summary = recordedResult.calibration!;
           if (revision !== inputRevision) { summary.stale = true; summary.stale_reason = results.calibration?.stale_reason ?? "settings"; }
           if (!req.params.subs_only) {
-            results = { ...results, calibration: summary };
+            results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
             mimoBehind();
             calibratedKey = correctionKey(captured);
             resultKey = key;
@@ -958,9 +983,9 @@ export function createMockService(options: MockOptions = {}): MockService {
         const project = needProject();
         if (project.tutorial) throw new MockError(ipcError("tutorial_blocked"));
         const kind = req.params.kind;
-        const nameProblem = req.params.design_name === "" ? "length" : designNameProblem(req.params.design_name ?? "");
+        const nameProblem = designNameRefusal(req.params.design_name);
         if (nameProblem) throw new MockError(ipcError("invalid_request", "invalid design name", { reason: `design_name_${nameProblem}` }));
-        const designName = designNameFor({ designName: req.params.design_name ?? "", tutorial: false });
+        const designName = req.params.design_name == null ? null : trimName(req.params.design_name);
         if (designName !== null && !isFilterKind(kind)) throw new MockError(ipcError("invalid_request", "design_name only applies to filter exports", { reason: "design_name" }));
         const devices = req.params.camilla_devices;
         if (devices && kind !== "camilla_dsp") throw new MockError(ipcError("invalid_request", "camilla_devices only applies to CamillaDSP", { reason: "camilla_devices" }));
@@ -988,14 +1013,9 @@ export function createMockService(options: MockOptions = {}): MockService {
           return { method: req.method, data: start("export", () => ({ kind: "export", data: exported(req.params, false) }), undefined, undefined, kind) };
         }
         if (!results.calibration) throw new MockError(ipcError("engine_input", "no calibration result to export"));
-        if ((kind === "staged_mdat" || kind === "before_after_mdat") && results.calibration.cached && results.calibration.stale) {
-          throw new MockError(ipcError("export_scope", `${kind} requires a current calibration result`, { reason: "stale_cache" }));
-        }
         const calibration = results.calibration;
-        if (kind === "filter_text" || kind === "equalizer_apo") {
-          const reason = kind === "filter_text" ? calibration.sub_roles.length > 0 ? "subs" : results.mimo_export === "included" ? "mimo" : null : null;
-          if (reason) throw new MockError(ipcError("export_scope", `${kind} cannot export a result with ${reason}`, { reason }));
-        }
+        const reason = results.exports.find((entry) => entry.kind === kind)?.block;
+        if (reason) throw new MockError(ipcError("export_scope", `${kind} cannot carry this result`, { reason }));
         return { method: req.method, data: start("export", () => ({ kind: "export", data: exported(req.params, calibration.stale) }), undefined, undefined, kind) };
       }
       case "measure_position": {
@@ -1143,7 +1163,8 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "apply_status": return { method: req.method, data: clone({ ...applyStatus, current_design_id: results.calibration ? fx.MOCK_DESIGN_ID : null }) };
       case "apply_settings_set": {
         const address = req.params.camilla.address;
-        if (address !== address.trim() || addressProblem(address)) throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+        const refusal = recordedAddressRefusal(address);
+        if (refusal) throw new MockError(refusal);
         appSettings = { ...appSettings, apply: clone(req.params) };
         return { method: req.method, data: clone(req.params) };
       }
@@ -1218,7 +1239,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "dialog_pick_folder": return { method: req.method, data: dialog(req.method, req.params.start || exportFolder.folder) };
       case "dialog_save_file": return { method: req.method, data: dialog(req.method, `C:/Users/demo/Documents/SECS/${req.params.suggested || "target.json"}`) };
       case "dialog_open_file": {
-        const fallback = req.params.kind === CAMILLA_EXE_FILE ? fx.CAMILLA_EXE : req.params.kind === "mic_calibration" ? "C:/Users/demo/Documents/UMIK-1/7000001_90deg.txt" : "C:/Users/demo/Documents/SECS/target.json";
+        const fallback = req.params.kind === "camilla_exe" ? fx.CAMILLA_EXE : req.params.kind === "mic_calibration" ? "C:/Users/demo/Documents/UMIK-1/7000001_90deg.txt" : "C:/Users/demo/Documents/SECS/target.json";
         return { method: req.method, data: dialog(req.method, fallback) };
       }
       case "open_folder": return { method: req.method, data: null };

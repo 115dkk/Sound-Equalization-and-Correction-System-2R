@@ -6,7 +6,8 @@ use secs_project::{
 };
 use secs_types::calibration::CalibrationSettings;
 use secs_types::ipc::{
-    CalibrationSummary, MimoExportDecision, MimoSummary, Notice, ResultsSummary,
+    CalibrationSummary, ExportAvailability, ExportBlock, ExportKind, ExportWarning, MdatFileName,
+    MdatScope, MimoExportDecision, MimoSummary, Notice, RateTaps, ResultsSummary,
 };
 
 use crate::cache::CachedResults;
@@ -120,7 +121,7 @@ pub(crate) struct CalibrationRun {
 enum CalibrationDesign {
     Computed(Arc<Design>),
     #[cfg(test)]
-    MetadataOnly,
+    MetadataOnly(Box<secs_types::chain::SignalChain>),
 }
 
 impl CalibrationRun {
@@ -149,7 +150,15 @@ impl CalibrationRun {
         match &self.design {
             CalibrationDesign::Computed(design) => design,
             #[cfg(test)]
-            CalibrationDesign::MetadataOnly => panic!("metadata-only calibration has no design"),
+            CalibrationDesign::MetadataOnly(_) => panic!("metadata-only calibration has no design"),
+        }
+    }
+
+    fn signal_chain(&self) -> &secs_types::chain::SignalChain {
+        match &self.design {
+            CalibrationDesign::Computed(design) => design.signal_chain(),
+            #[cfg(test)]
+            CalibrationDesign::MetadataOnly(chain) => chain,
         }
     }
 
@@ -157,7 +166,7 @@ impl CalibrationRun {
         match &self.design {
             CalibrationDesign::Computed(design) => design.clone(),
             #[cfg(test)]
-            CalibrationDesign::MetadataOnly => panic!("metadata-only calibration has no design"),
+            CalibrationDesign::MetadataOnly(_) => panic!("metadata-only calibration has no design"),
         }
     }
 
@@ -179,7 +188,7 @@ impl CalibrationRun {
             config_key,
             run_key,
             positions,
-            design: CalibrationDesign::MetadataOnly,
+            design: CalibrationDesign::MetadataOnly(Box::new(tests::empty_chain())),
         }
     }
 }
@@ -282,6 +291,24 @@ impl<'a> MimoVerdict<'a> {
     }
 }
 
+/// Sum after rounding each FIR path, just as the export writers materialize it.
+pub(crate) fn mimo_taps_by_rate(paths: &secs_types::chain::MimoPaths, fir: bool) -> Vec<RateTaps> {
+    if !fir {
+        return Vec::new();
+    }
+    secs_types::rules::OUTPUT_RATES
+        .into_iter()
+        .map(|rate| RateTaps {
+            rate,
+            taps: paths
+                .paths
+                .iter()
+                .map(|path| secs_dsp::rate::taps_at(path.filter.fir_len_48k(), rate))
+                .sum(),
+        })
+        .collect()
+}
+
 impl ResultBook {
     pub(crate) fn inputs_unchanged_since(
         &self,
@@ -318,6 +345,15 @@ impl ResultBook {
                     cache.mimo.clone().expect("cached MIMO view has summary")
                 }
             };
+            // Older caches lack the rate table; the stored paths are authoritative.
+            summary.fir_taps_by_rate = match view {
+                MimoView::Live(result) => mimo_taps_by_rate(&result.run.paths, result.run.fir),
+                MimoView::Cached(cache) => cache
+                    .mimo_paths
+                    .as_ref()
+                    .map(|paths| mimo_taps_by_rate(paths, summary.kind == "fir"))
+                    .unwrap_or_default(),
+            };
             summary.stale = verdict.stale;
             summary
         });
@@ -325,12 +361,69 @@ impl ResultBook {
         let xo_rec_stale = !settings.xo_rec.is_empty()
             && !settings.xo_rec_key.is_empty()
             && settings.xo_rec_key != xo_rec_key(project, &settings);
+        let label = self
+            .live_calibration()
+            .map_or(&settings, |run| &run.settings)
+            .label();
+        let exports = [
+            ExportKind::CamillaDsp,
+            ExportKind::StagedMdat,
+            ExportKind::BeforeAfterMdat,
+            ExportKind::FilterText,
+            ExportKind::EqualizerApo,
+            ExportKind::Convolution,
+        ]
+        .into_iter()
+        .map(|kind| {
+            let block = self.export_block(project, compute, kind);
+            ExportAvailability {
+                kind,
+                block,
+                warning: (block.is_none() && verdict.decision == MimoExportDecision::NoSupports)
+                    .then_some(ExportWarning::MimoWithoutSupports),
+            }
+        })
+        .collect();
+        let mdat_file_names = [MdatScope::All, MdatScope::Measurements, MdatScope::Results]
+            .into_iter()
+            .map(|scope| MdatFileName {
+                scope,
+                name: secs_export::rew_mdat_filename(scope, &label),
+            })
+            .collect();
         ResultsSummary {
             calibration,
             mimo,
             mimo_export: verdict.decision,
+            mimo_shown: verdict.shown().is_some(),
+            exports,
+            mdat_file_names,
             xo_rec_stale,
         }
+    }
+
+    /// The scope check shared by `results` and `start_export`. Measurements-only
+    /// mdat bypasses the design scope check at the caller.
+    pub(crate) fn export_block(
+        &self,
+        project: &Project,
+        compute: &ComputeIdentity,
+        kind: ExportKind,
+    ) -> Option<ExportBlock> {
+        let calibration = self.calibration(project)?;
+        let (has_subs, stale_cache) = match calibration {
+            RunView::Live { run, .. } => (!run.signal_chain().subs.is_empty(), false),
+            RunView::Cached { cache, .. } => (
+                !cache.calibration_chain.subs.is_empty(),
+                calibration.stale(),
+            ),
+        };
+        secs_types::ipc::export_block(
+            kind,
+            has_subs,
+            self.mimo(project, compute).exported().is_some(),
+            stale_cache,
+        )
     }
 
     /// The run an export or graph uses: live when there is one, otherwise the
@@ -385,7 +478,7 @@ impl ResultBook {
             .calibration
             .as_ref()
             .map_or_else(|| measured_positions(project).len(), |run| run.positions)
-            < 3
+            < secs_types::rules::MIMO_MIN_POSITIONS
         {
             MimoExportDecision::TooFewPositions
         } else if result.is_none() {

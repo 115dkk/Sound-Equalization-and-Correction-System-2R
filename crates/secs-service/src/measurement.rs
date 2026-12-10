@@ -309,7 +309,7 @@ impl Service {
             ));
         }
         if let Some(repetitions) = params.repetitions {
-            if ![1, 2, 4, 8].contains(&repetitions) {
+            if !secs_types::rules::REPETITIONS.contains(&repetitions) {
                 return Err(input("repetitions", "unsupported repetition count"));
             }
             values.push(("repetitions".into(), PyJson::Int(repetitions.to_string())));

@@ -206,7 +206,7 @@ pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>
     let Some(value) = value else { return Ok(None) };
     let value = value.trim();
     let count = value.chars().count();
-    if !(1..=64).contains(&count) {
+    if !(1..=secs_types::rules::DESIGN_NAME_MAX_CHARS).contains(&count) {
         return Err("design_name_length".into());
     }
     if value.chars().any(char::is_control) {
@@ -214,7 +214,7 @@ pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>
     }
     if value
         .chars()
-        .any(|ch| matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .any(|ch| secs_types::rules::DESIGN_NAME_FORBIDDEN.contains(ch))
     {
         return Err("design_name_character".into());
     }
@@ -226,13 +226,7 @@ pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>
         .next()
         .unwrap_or(value)
         .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || stem
-            .strip_prefix("COM")
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
-        || stem
-            .strip_prefix("LPT")
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"));
+    let reserved = secs_types::rules::DESIGN_NAME_RESERVED.contains(&stem.as_str());
     if reserved {
         return Err("design_name_reserved".into());
     }

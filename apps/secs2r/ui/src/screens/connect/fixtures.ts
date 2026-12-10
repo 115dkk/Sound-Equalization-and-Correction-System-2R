@@ -1,10 +1,11 @@
+import { umikFile } from "../../ipc/fixtures";
+export { umikFile } from "../../ipc/fixtures";
 // Typed 연결·점검 views for every state the specimens and tests draw. The
 // channels are the sample 7.1.4 room's (src/ipc/fixtures.ts); devices and
 // REW facts are plausible for a Windows measurement PC.
 import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { MeasureConfigResult } from "../../ipc/bindings/MeasureConfigResult";
 import type { MeasureMethodsResult } from "../../ipc/bindings/MeasureMethodsResult";
-import type { MicCalibrationFile } from "../../ipc/bindings/MicCalibrationFile";
 import { SAMPLE_ROLES } from "../../ipc/fixtures";
 import { sampleView } from "../system/fixtures";
 import type { ConnectView, RewDetails } from "./types";
@@ -89,21 +90,6 @@ const base: ConnectView = {
   micCalibration: { status: { file: null, attached: 0, attachable: 0 }, busy: null, error: null },
   levels: {},
   level: { monitor: "off", error: null, reading: null, playing: null, playingAll: false, masterDbfs: -20 },
-};
-
-/** A UMIK-1 90° file as the service describes it (serial and gains are invented). */
-export const umikFile: MicCalibrationFile = {
-  name: "7000001_90deg.txt",
-  path: "C:\\Users\\demo\\Documents\\UMIK-1\\7000001_90deg.txt",
-  serial: "7000001",
-  sens_factor_db: -0.7312,
-  analog_gain_db: null,
-  sensitivity_dbfs: null,
-  notes: ["Auto-generated 90-degree calibration file for use with nanoAVR DL"],
-  points: 615,
-  min_hz: 10.062,
-  max_hz: 20011.3,
-  has_phase: false,
 };
 
 /** Nothing chosen yet: REW is not running, native devices are there. */

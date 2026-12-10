@@ -746,6 +746,13 @@ impl Service {
                 "iir_fir".into()
             },
             fir_taps: values.taps,
+            fir_taps_by_rate: secs_types::rules::OUTPUT_RATES
+                .into_iter()
+                .map(|rate| RateTaps {
+                    rate,
+                    taps: secs_dsp::rate::taps_at(values.taps, rate),
+                })
+                .collect(),
             peq_bands: values.peq_bands,
             mimo_filter: if params.mimo_fir == Some(true) {
                 "fir".into()

@@ -10,7 +10,7 @@ import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { RcHiBasis } from "../../ipc/bindings/RcHiBasis";
 import type { SubEntry } from "../../ipc/bindings/SubEntry";
-import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
 import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 
 /** Limits of every value the service clamps on an edit (generated from secs_types::rules). */
@@ -32,7 +32,7 @@ export const SUB_LIMITS = {
 export const BAND_TYPES: readonly BandType[] = ["LR24", "LR12", "LR48", "BW12", "BW24"];
 const SUB_BUNDLES = ["A", "B"] as const;
 export const INFRA_DEFAULT_HZ = 25;
-export const MIMO_MIN_POSITIONS = 3;
+export { MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
 export const ALLPASS_Q_DEFAULT = 0.71;
 
 /**

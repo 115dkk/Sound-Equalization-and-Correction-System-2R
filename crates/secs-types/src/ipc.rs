@@ -1742,6 +1742,12 @@ pub struct ResultsSummary {
     pub mimo: Option<MimoSummary>,
     /// Whether the MIMO result goes into an export, and if not, why.
     pub mimo_export: MimoExportDecision,
+    /// Whether graphs and result lines draw the current MIMO result.
+    pub mimo_shown: bool,
+    /// Export scope decisions, in `ExportKind` declaration order.
+    pub exports: Vec<ExportAvailability>,
+    /// The REW mdat file name the service would write for each scope.
+    pub mdat_file_names: Vec<MdatFileName>,
     /// Whether a stored XO recommendation no longer matches its inputs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
@@ -1907,6 +1913,10 @@ pub struct MimoSummary {
     pub support_count: usize,
     /// Total FIR-tap budget across all generated paths.
     pub fir_taps_total: usize,
+    /// FIR support taps at each output rate, rounding each path separately.
+    /// Empty for IIR. Recomputed from paths when restoring an older cache.
+    #[serde(default)]
+    pub fir_taps_by_rate: Vec<RateTaps>,
     /// Typed engine notes translated by the screen.
     pub notes: Vec<Note>,
     /// Notices produced by service adapters rather than the engine.
@@ -2010,6 +2020,40 @@ pub enum ExportKind {
     Convolution,
 }
 
+/// Scope decision for one export kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ExportAvailability {
+    pub kind: ExportKind,
+    pub block: Option<ExportBlock>,
+    pub warning: Option<ExportWarning>,
+}
+
+/// Something to know about an otherwise available export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ExportWarning {
+    /// MIMO is shown but has no support paths; the files carry no MIMO.
+    MimoWithoutSupports,
+}
+
+/// The REW file name for one content scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MdatFileName {
+    pub scope: MdatScope,
+    pub name: String,
+}
+
+/// FIR length at an output sample rate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RateTaps {
+    pub rate: u32,
+    pub taps: usize,
+}
+
 /// Why a filter export cannot carry the current result (upstream
 /// `calibration.filter_export_block`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2042,7 +2086,7 @@ impl ExportBlock {
 /// carries RC only (subs are checked first, as upstream). Upstream stops MIMO at
 /// Equalizer APO as well; its writer already routes the support paths, and
 /// `secs-filters/tests/eqapo_playback.rs` plays them through the engine
-/// (DEVIATIONS F12). The screen mirrors this rule (`screens/export/types.ts`).
+/// (DEVIATIONS F12). The service reports this decision to the screen.
 pub fn filter_export_block(
     kind: ExportKind,
     has_subs: bool,
@@ -3013,6 +3057,8 @@ pub struct ModeSpecResult {
     pub rc_filter: String,
     /// FIR taps the mode uses (0 without FIR).
     pub fir_taps: usize,
+    /// Channel FIR taps at each supported output rate.
+    pub fir_taps_by_rate: Vec<RateTaps>,
     /// PEQ bands per channel, when the mode uses IIR.
     pub peq_bands: Option<usize>,
     /// MIMO support filter kind (`fir` when requested, otherwise `iir`).

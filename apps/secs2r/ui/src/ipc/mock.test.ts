@@ -1,3 +1,4 @@
+import { resultFixture } from "./fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -295,7 +296,7 @@ describe("mock REW mdat scopes", () => {
   });
 
   it("allows measurements through a stale cache while refusing result-bearing mdat exports", async () => {
-    const mock = createMockService({ tickMs: 0, results: { ...resultsSummary, calibration: { ...resultsSummary.calibration!, cached: true, stale: true } } });
+    const mock = createMockService({ tickMs: 0, results: resultFixture({ ...resultsSummary, calibration: { ...resultsSummary.calibration!, cached: true, stale: true } }) });
     try {
       for (const scope of ["all", "results", undefined] as const) {
         await expect(mock.request({ method: "export", params: { kind: "before_after_mdat", folder: "", ...(scope ? { mdat_scope: scope } : {}) } })).rejects.toMatchObject({ error: { code: "export_scope", params: { reason: "stale_cache" } } });
@@ -316,6 +317,18 @@ describe("mock REW mdat scopes", () => {
 });
 
 describe("mock filter exports", () => {
+  it("checks the served exports entries rather than recalculating scope from result metadata", async () => {
+    const served = { ...resultsSummary, exports: [{ kind: "filter_text" as const, block: null, warning: "mimo_without_supports" as const }] };
+    const mock = createMockService({ tickMs: 0, results: served });
+    try {
+      expect((await mock.request({ method: "results" })).exports).toEqual(served.exports);
+      await mock.request({ method: "export", params: { kind: "filter_text", folder: "C:/exports" } });
+      mock.drain();
+      mock.setResults({ ...served, exports: [{ kind: "camilla_dsp", block: "mimo", warning: null }] });
+      await expect(mock.request({ method: "export", params: { kind: "camilla_dsp", folder: "" } })).rejects.toMatchObject({ error: { code: "export_scope", params: { reason: "mimo" } } });
+    } finally { mock.dispose(); }
+  });
+
   afterEach(() => vi.restoreAllMocks());
 
   function resultWithoutSubs() {
@@ -323,7 +336,7 @@ describe("mock filter exports", () => {
     results.calibration!.sub_roles = [];
     results.calibration!.main_roles = results.calibration!.main_roles.slice(0, 2);
     results.mimo = null;
-    return results;
+    return resultFixture(results);
   }
 
   /** The export's result without its rate, which `rated` returns: these exports run on the default DSP at 48 kHz. */
@@ -361,7 +374,7 @@ describe("mock filter exports", () => {
     results.mimo = reason === "none" ? null : { ...structuredClone(resultsSummary.mimo!), stale: reason === "stale" };
     const mock = createMockService({ tickMs: 0, project: { ...projectInfo, positions: reason === "positions" ? [1, 2] : [1, 2, 3] } });
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: reason !== "off" } } });
-    mock.setResults(results);
+    mock.setResults(resultFixture({ ...results, mimo_export: reason === "positions" ? "too_few_positions" : reason }));
     for (const kind of ["filter_text", "equalizer_apo"] as const) expect((await exported(mock, kind, "C:/exports")).folder).toBe("C:/exports");
     mock.dispose();
   });
@@ -859,9 +872,9 @@ describe("mock export progress", () => {
   ];
 
   async function setup() {
-    const mock = createMockService({ tickMs: 0, results: {
+    const mock = createMockService({ tickMs: 0, results: resultFixture({
       ...resultsSummary, calibration: { ...resultsSummary.calibration!, sub_roles: [] },
-    } });
+    }) });
     const app = await mock.request({ method: "app_settings_get" });
     await mock.request({ method: "apply_settings_set", params: {
       ...app.apply, camilla: { ...app.apply.camilla, level: "apply" }, eqapo: { level: "apply" },

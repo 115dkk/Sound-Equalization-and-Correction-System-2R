@@ -35,7 +35,7 @@ import type { SignalChain } from "./bindings/SignalChain";
 import type { XoRecommendation } from "./bindings/XoRecommendation";
 
 import { ARRANGEMENT_COUNTS, CALIBRATION_LIMITS, CONFIG_GROUPS } from "./bindings/rules";
-import { recorded } from "./recorded";
+import { recorded, recordedCalibration, recordedExportState } from "./recorded";
 import { arrangementPoints } from "../ui/maps/geometry";
 
 export const SAMPLE_ROLES = ["L", "R", "C", "SW1", "SW2", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Tbl", "Tbr"] as const;
@@ -248,6 +248,7 @@ export const mimoSummary: MimoSummary = {
   fsiso: 150,
   support_count: 24,
   fir_taps_total: 0,
+  fir_taps_by_rate: [],
   notes: [],
   notices: [],
   input_count: SAMPLE_MAINS.length,
@@ -257,8 +258,8 @@ export const mimoSummary: MimoSummary = {
   late_energy: projectInfo.positions.flatMap((position) => SAMPLE_MAINS.map((role) => ({ role, position, after_mimo_db: lateAt(role, position)[2] }))),
 };
 
-export const resultsSummary: ResultsSummary = { calibration: calibrationSummary, mimo: mimoSummary, mimo_export: "off" };
-export const noResults: ResultsSummary = { calibration: null, mimo: null, mimo_export: "off" };
+export const resultsSummary: ResultsSummary = { ...recordedCalibration("").results, ...recordedExportState("off", true), calibration: calibrationSummary, mimo: mimoSummary, mimo_export: "off" };
+export const noResults: ResultsSummary = { ...recordedCalibration("").results, ...recordedExportState("off", false), calibration: null, mimo: null, mimo_export: "off" };
 
 /**
  * A plausible comparison behind `best`: each group's score peaks at its best
@@ -447,3 +448,25 @@ export function modeSpec(mode: Mode, mimoFir = false): ModeSpecResult {
 // Synthetic IPC values, not a numerical-engine implementation.
 export const curveGrid = Array.from({ length: 280 }, (_, i) => 5 * (20000 / 5) ** (i / 279));
 export const curveValues = (seed: number, scale = 1): number[] => curveGrid.map((_, i) => scale * (4 * Math.sin(i / 13 + seed) + 2 * Math.cos(i / 7 + seed)));
+
+/** A UMIK-1 90° file as the service describes it (serial and gains are invented). */
+export const umikFile: import("./bindings/MicCalibrationFile").MicCalibrationFile = {
+  name: "7000001_90deg.txt",
+  path: "C:\\Users\\demo\\Documents\\UMIK-1\\7000001_90deg.txt",
+  serial: "7000001",
+  sens_factor_db: -0.7312,
+  analog_gain_db: null,
+  sensitivity_dbfs: null,
+  notes: ["Auto-generated 90-degree calibration file for use with nanoAVR DL"],
+  points: 615,
+  min_hz: 10.062,
+  max_hz: 20011.3,
+  has_phase: false,
+};
+
+
+/** A synthetic result with the service-recorded presentation fields for that state. */
+export function resultFixture(result: Pick<ResultsSummary, "calibration" | "mimo" | "mimo_export"> & Partial<ResultsSummary>): ResultsSummary {
+  const calibration = result.calibration;
+  return { ...noResults, ...result, ...recordedExportState(result.mimo_export, (calibration?.sub_roles.length ?? 0) > 0, !!calibration?.cached && calibration.stale) };
+}

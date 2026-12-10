@@ -240,6 +240,41 @@ fn mode_spec() -> Vec<Value> {
     entries
 }
 
+fn apply_address() -> Vec<Value> {
+    let fresh = Fresh::new();
+    [
+        ":1234",
+        "host:0",
+        "host:no",
+        "a:b:1",
+        " 127.0.0.1:1234",
+        "",
+        "bad",
+        "localhost",
+        "localhost:",
+        "localhost:0",
+        "localhost:65536",
+        "ws://localhost:1234",
+        " localhost:1234",
+        "localhost:1234 ",
+        "::1:1234",
+        "[::1]",
+        "[::1]:no",
+        "host name:1234",
+    ]
+    .into_iter()
+    .map(|address| {
+        fresh.envelope_entry(Request::ApplySettingsSet(ApplySettings {
+            camilla: CamillaApply {
+                address: address.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+    })
+    .collect()
+}
+
 fn config_apply_preset() -> Vec<Value> {
     CONFIG_PRESETS
         .into_iter()
@@ -562,8 +597,9 @@ fn export() -> Vec<Value> {
 
 #[test]
 fn responses_match_the_recorded_copies() {
-    let cases: [(&str, Entries); 8] = [
+    let cases: [(&str, Entries); 9] = [
         ("mode_spec", mode_spec),
+        ("apply_address", apply_address),
         ("config_apply_preset", config_apply_preset),
         ("target_apply_preset", target_apply_preset),
         ("calibration_settings_get", calibration_settings_get),

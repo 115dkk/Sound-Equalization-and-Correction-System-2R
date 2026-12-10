@@ -402,6 +402,7 @@ fn summarize_mimo(run: &secs_engine::MimoRun) -> MimoSummary {
             .iter()
             .map(|path| path.filter.fir_len_48k())
             .sum(),
+        fir_taps_by_rate: crate::results::mimo_taps_by_rate(&run.paths, run.fir),
         notes: run.notes.clone(),
         notices: Vec::new(),
         input_count: run
@@ -482,14 +483,15 @@ fn check_rc_agreement(
                 .any(|(role, m)| mains.contains(role) && !m.samples.is_empty())
         })
         .count();
-    if measured < 3 {
+    let required = secs_types::rules::AGREEMENT_MIN_POSITIONS;
+    if measured < required {
         return Err(IpcError::new(
             ErrorCode::EngineInput,
-            "RC agreement requires at least 3 measured positions",
+            format!("RC agreement requires at least {required} measured positions"),
         )
         .with_param("reason", "rc_agreement_positions")
         .with_param("measured", measured.to_string())
-        .with_param("required", "3"));
+        .with_param("required", required.to_string()));
     }
     Ok(())
 }

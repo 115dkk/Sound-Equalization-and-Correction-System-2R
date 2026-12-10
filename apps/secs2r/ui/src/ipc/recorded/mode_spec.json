@@ -8,6 +8,32 @@
     "data": {
       "rc_filter": "iir",
       "fir_taps": 0,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 0
+        },
+        {
+          "rate": 48000,
+          "taps": 0
+        },
+        {
+          "rate": 88200,
+          "taps": 0
+        },
+        {
+          "rate": 96000,
+          "taps": 0
+        },
+        {
+          "rate": 176400,
+          "taps": 0
+        },
+        {
+          "rate": 192000,
+          "taps": 0
+        }
+      ],
       "peq_bands": 32,
       "mimo_filter": "iir",
       "lift_ms": 0.0,
@@ -24,6 +50,32 @@
     "data": {
       "rc_filter": "iir",
       "fir_taps": 0,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 0
+        },
+        {
+          "rate": 48000,
+          "taps": 0
+        },
+        {
+          "rate": 88200,
+          "taps": 0
+        },
+        {
+          "rate": 96000,
+          "taps": 0
+        },
+        {
+          "rate": 176400,
+          "taps": 0
+        },
+        {
+          "rate": 192000,
+          "taps": 0
+        }
+      ],
       "peq_bands": 32,
       "mimo_filter": "fir",
       "lift_ms": 0.0,
@@ -40,6 +92,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 2048,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 1882
+        },
+        {
+          "rate": 48000,
+          "taps": 2048
+        },
+        {
+          "rate": 88200,
+          "taps": 3763
+        },
+        {
+          "rate": 96000,
+          "taps": 4096
+        },
+        {
+          "rate": 176400,
+          "taps": 7526
+        },
+        {
+          "rate": 192000,
+          "taps": 8192
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "iir",
       "lift_ms": 8.0,
@@ -56,6 +134,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 2048,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 1882
+        },
+        {
+          "rate": 48000,
+          "taps": 2048
+        },
+        {
+          "rate": 88200,
+          "taps": 3763
+        },
+        {
+          "rate": 96000,
+          "taps": 4096
+        },
+        {
+          "rate": 176400,
+          "taps": 7526
+        },
+        {
+          "rate": 192000,
+          "taps": 8192
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "fir",
       "lift_ms": 8.0,
@@ -72,6 +176,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 2048,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 1882
+        },
+        {
+          "rate": 48000,
+          "taps": 2048
+        },
+        {
+          "rate": 88200,
+          "taps": 3763
+        },
+        {
+          "rate": 96000,
+          "taps": 4096
+        },
+        {
+          "rate": 176400,
+          "taps": 7526
+        },
+        {
+          "rate": 192000,
+          "taps": 8192
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "iir",
       "lift_ms": 28.0,
@@ -88,6 +218,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 2048,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 1882
+        },
+        {
+          "rate": 48000,
+          "taps": 2048
+        },
+        {
+          "rate": 88200,
+          "taps": 3763
+        },
+        {
+          "rate": 96000,
+          "taps": 4096
+        },
+        {
+          "rate": 176400,
+          "taps": 7526
+        },
+        {
+          "rate": 192000,
+          "taps": 8192
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "fir",
       "lift_ms": 28.0,
@@ -104,6 +260,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 16384,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 15053
+        },
+        {
+          "rate": 48000,
+          "taps": 16384
+        },
+        {
+          "rate": 88200,
+          "taps": 30106
+        },
+        {
+          "rate": 96000,
+          "taps": 32768
+        },
+        {
+          "rate": 176400,
+          "taps": 60211
+        },
+        {
+          "rate": 192000,
+          "taps": 65536
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "iir",
       "lift_ms": 198.0,
@@ -120,6 +302,32 @@
     "data": {
       "rc_filter": "iir_fir",
       "fir_taps": 16384,
+      "fir_taps_by_rate": [
+        {
+          "rate": 44100,
+          "taps": 15053
+        },
+        {
+          "rate": 48000,
+          "taps": 16384
+        },
+        {
+          "rate": 88200,
+          "taps": 30106
+        },
+        {
+          "rate": 96000,
+          "taps": 32768
+        },
+        {
+          "rate": 176400,
+          "taps": 60211
+        },
+        {
+          "rate": 192000,
+          "taps": 65536
+        }
+      ],
       "peq_bands": null,
       "mimo_filter": "fir",
       "lift_ms": 198.0,

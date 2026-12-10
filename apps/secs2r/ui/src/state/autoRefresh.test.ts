@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockService } from "../ipc/mock";
-import { projectInfo, resultsSummary } from "../ipc/fixtures";
+import { projectInfo, resultsSummary, noResults } from "../ipc/fixtures";
 import type { Request } from "../ipc/bindings/Request";
 import { createSession } from "./session";
 import { startCalibration } from "./calibration";
@@ -66,7 +66,7 @@ describe("automatic correction refresh", () => {
 
   it("does nothing when disabled or when no correction result exists", async () => {
     await edit(4); await advance(5000); expect(starts()).toEqual([]);
-    mock.setResults({ calibration: null, mimo: null, mimo_export: "none" });
+    mock.setResults({ ...noResults, mimo_export: "none" });
     await session.stores.results.load(); await enable(); await edit(5);
     await advance(5000); expect(starts()).toEqual([]);
   });

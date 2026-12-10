@@ -872,12 +872,7 @@ impl Service {
             let export_chain = source
                 .chain()
                 .expect("a design export has a live or cached chain");
-            if let Some(block) = secs_types::ipc::export_block(
-                params.kind,
-                !export_chain.subs.is_empty(),
-                includes_mimo,
-                live.is_none() && stale,
-            ) {
+            if let Some(block) = open.results.export_block(project, compute_key, params.kind) {
                 return Err(IpcError::new(
                     ErrorCode::ExportScope,
                     "the chosen filter export cannot carry this result",

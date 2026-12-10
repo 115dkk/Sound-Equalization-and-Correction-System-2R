@@ -47,14 +47,20 @@ function results({
   mimoLateEnergy?: MimoLateEnergy[];
   exportDecision?: MimoExportDecision;
 } = {}): ResultsSummary {
-  return {
+  return ipc.resultFixture({
     calibration: { ...ipc.calibrationSummary, late_energy: lateEnergy, main_roles: ["C", "L", "R"] },
     mimo: mimo === null ? null : { ...ipc.mimoSummary, stale: mimo === "stale", scorecard, late_energy: mimoLateEnergy },
     mimo_export: mimo === null ? "none" : mimo === "stale" ? "stale" : exportDecision,
-  };
+  });
 }
 
 describe("scorecardModel", () => {
+  it("uses mimo_shown even when local result metadata disagrees", () => {
+    const summary = results({ mimo: "stale" });
+    expect(shownMimo({ ...summary, mimo_shown: true })).toBe(summary.mimo);
+    expect(shownMimo({ ...results(), mimo_shown: false })).toBeNull();
+  });
+
   it("takes the late bass at the smallest measured position and keeps the result lines' order", () => {
     const model = scorecardModel(results({ mimo: null }), LINES);
     expect(model.mainPosition).toBe(1);

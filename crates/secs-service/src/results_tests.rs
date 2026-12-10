@@ -73,6 +73,7 @@ fn mimo_summary(supports: usize) -> MimoSummary {
         fsiso: 120.0,
         support_count: supports,
         fir_taps_total: 0,
+        fir_taps_by_rate: vec![],
         notes: vec![],
         notices: vec![],
         input_count: usize::from(supports > 0),
@@ -548,4 +549,261 @@ fn inputs_unchanged_since_is_false_after_a_config_settings_or_target_change() {
     let mut changed = sample.clone();
     changed.target.points[0].1 += 1.0;
     assert!(!book.inputs_unchanged_since(&ProjectKeys::of(&changed), &settings));
+}
+
+pub(super) fn empty_chain() -> SignalChain {
+    SignalChain {
+        input_hp_hz: None,
+        sample_rate: 48_000,
+        mains: vec![],
+        subs: vec![],
+        sub_bus_peq: vec![],
+        main_extra_ms: 0.0,
+        lift_ms: 0.0,
+        latency_ms: 0.0,
+    }
+}
+
+fn sub_channel() -> secs_types::chain::SubChannel {
+    secs_types::chain::SubChannel {
+        role: "SW1".into(),
+        gain_db: 0.0,
+        delay_ms: 0.0,
+        polarity: 1,
+        allpass: vec![],
+        hp_hz: 0.0,
+        hp_type: secs_types::chain::BandType::Lr24,
+        lp_hz: 0.0,
+        lp_type: secs_types::chain::BandType::Lr24,
+        peq: vec![],
+        mode: "auto".into(),
+    }
+}
+
+#[test]
+fn export_decisions_and_recorded_states() {
+    use MimoExportDecision::*;
+    let mut records = Vec::new();
+    for has_subs in [false, true] {
+        for cached in [false, true] {
+            for calibration_stale in [false, true] {
+                for requested in [Included, Off, None, Stale, TooFewPositions, NoSupports] {
+                    let project = project(
+                        if requested == TooFewPositions { 2 } else { 3 },
+                        requested != Off,
+                    );
+                    let compute = ComputeIdentity::default();
+                    let mut book = if cached {
+                        ResultBook::from_cache(Some(cache(
+                            &project,
+                            usize::from(requested != NoSupports),
+                            compute.clone(),
+                        )))
+                    } else {
+                        live_book(
+                            &project,
+                            usize::from(requested != NoSupports),
+                            compute.clone(),
+                        )
+                    };
+                    if cached {
+                        let cache = book.cached.as_mut().unwrap();
+                        if has_subs {
+                            cache.calibration_chain.subs.push(sub_channel());
+                        }
+                        if requested == None {
+                            cache.mimo = Option::None;
+                        }
+                        if requested == Stale {
+                            cache.mimo_key = Some("changed".into());
+                        }
+                        if calibration_stale {
+                            cache.engine_key.push_str("changed");
+                        }
+                    } else {
+                        let run = book.calibration.as_mut().unwrap();
+                        if has_subs {
+                            let CalibrationDesign::MetadataOnly(chain) = &mut run.design else {
+                                unreachable!()
+                            };
+                            chain.subs.push(sub_channel());
+                        }
+                        if calibration_stale {
+                            run.signature.push_str("changed");
+                        }
+                        if requested == None {
+                            book.mimo = Option::None;
+                        }
+                        if requested == Stale {
+                            book.mimo.as_mut().unwrap().settings_key.push_str("changed");
+                        }
+                    }
+                    let summary = book.summary(&project, &compute);
+                    let decision =
+                        if calibration_stale && matches!(requested, Included | NoSupports) {
+                            Stale
+                        } else {
+                            requested
+                        };
+                    assert_eq!(summary.mimo_export, decision);
+                    assert_eq!(
+                        summary.mimo_shown,
+                        matches!(decision, Included | NoSupports)
+                    );
+                    let kinds = [
+                        ExportKind::CamillaDsp,
+                        ExportKind::StagedMdat,
+                        ExportKind::BeforeAfterMdat,
+                        ExportKind::FilterText,
+                        ExportKind::EqualizerApo,
+                        ExportKind::Convolution,
+                    ];
+                    assert_eq!(
+                        summary
+                            .exports
+                            .iter()
+                            .map(|entry| entry.kind)
+                            .collect::<Vec<_>>(),
+                        kinds
+                    );
+                    for entry in &summary.exports {
+                        let expected = if cached
+                            && calibration_stale
+                            && matches!(
+                                entry.kind,
+                                ExportKind::StagedMdat | ExportKind::BeforeAfterMdat
+                            ) {
+                            Some(ExportBlock::StaleCache)
+                        } else if entry.kind == ExportKind::FilterText && has_subs {
+                            Some(ExportBlock::Subs)
+                        } else if entry.kind == ExportKind::FilterText && decision == Included {
+                            Some(ExportBlock::Mimo)
+                        } else {
+                            Option::None
+                        };
+                        assert_eq!(entry.block, expected);
+                        assert_eq!(
+                            entry.block,
+                            book.export_block(&project, &compute, entry.kind)
+                        );
+                        assert_eq!(
+                            entry.warning,
+                            (expected.is_none() && decision == NoSupports)
+                                .then_some(ExportWarning::MimoWithoutSupports)
+                        );
+                    }
+                    let entry = serde_json::json!({
+                        "params": { "has_subs": has_subs, "stale_cache": cached && calibration_stale, "mimo_export": decision },
+                        "data": { "mimo_shown": summary.mimo_shown, "exports": summary.exports }
+                    });
+                    if !records.contains(&entry) {
+                        records.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/secs2r/ui/src/ipc/recorded/export_states.json");
+    let actual = serde_json::json!(records);
+    if std::env::var("SECS_RECORD").as_deref() == Ok("1") {
+        std::fs::write(path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+    } else {
+        let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("run SECS_RECORD=1 cargo test -p secs-service --lib export_decisions_and_recorded_states")).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn fir_rate_totals_round_each_path_and_restore_legacy_caches() {
+    let project = project(3, true);
+    let compute = ComputeIdentity::default();
+    let mut cached = cache(&project, 2, compute.clone());
+    let support_paths = cached.mimo_paths.as_mut().unwrap();
+    for path in &mut support_paths.paths {
+        path.filter = MimoFilter::Fir {
+            taps_48k: vec![1.0; 3],
+        };
+    }
+    let summary = cached.mimo.as_mut().unwrap();
+    summary.kind = "fir".into();
+    summary.fir_taps_by_rate.clear();
+    let expected = secs_types::rules::OUTPUT_RATES
+        .into_iter()
+        .map(|rate| RateTaps {
+            rate,
+            taps: support_paths
+                .paths
+                .iter()
+                .map(|path| secs_dsp::rate::taps_at(path.filter.fir_len_48k(), rate))
+                .sum(),
+        })
+        .collect::<Vec<_>>();
+    let mut live = live_book(&project, 2, compute.clone());
+    live.mimo.as_mut().unwrap().run.paths = support_paths.clone();
+    live.mimo.as_mut().unwrap().run.fir = true;
+    assert_eq!(
+        live.summary(&project, &compute)
+            .mimo
+            .unwrap()
+            .fir_taps_by_rate,
+        expected
+    );
+    let restored = ResultBook::from_cache(Some(cached)).summary(&project, &compute);
+    assert_eq!(restored.mimo.unwrap().fir_taps_by_rate, expected);
+    assert_eq!(expected[2].taps, 12);
+    assert_eq!(secs_dsp::rate::taps_at(6, 88_200), 11);
+    assert!(mimo_taps_by_rate(&paths(2), false).is_empty());
+}
+
+#[test]
+fn mdat_names_use_the_export_run_settings_not_edited_live_settings() {
+    let mut project = project(3, true);
+    let compute = ComputeIdentity::default();
+    let book = live_book(&project, 0, compute.clone());
+    let old = calibration_from_project(&project);
+    let mut edited = old.clone();
+    edited.mode = secs_types::calibration::Mode::Ultra;
+    edited.ultra_ms = 75.0;
+    store_calibration(&mut project, &edited);
+    for entry in book.summary(&project, &compute).mdat_file_names {
+        assert_eq!(
+            entry.name,
+            secs_export::rew_mdat_filename(entry.scope, &old.label())
+        );
+    }
+    // Cached mdat is replayed with the current project settings.
+    let cached = ResultBook::from_cache(Some(cache(&project, 0, compute.clone())));
+    for entry in cached.summary(&project, &compute).mdat_file_names {
+        assert_eq!(
+            entry.name,
+            secs_export::rew_mdat_filename(entry.scope, &edited.label())
+        );
+    }
+}
+
+/// Small synthetic FIR paths used only by the UI's mock and gallery.
+#[test]
+fn recorded_fir_fixture_taps() {
+    let entries: Vec<_> = [0, 3, 1536, 2048, 8000, 8192].into_iter().map(|taps| {
+        let mut support_paths = paths(1);
+        support_paths.paths[0].filter = MimoFilter::Fir { taps_48k: vec![0.0; taps] };
+        serde_json::json!({ "params": { "taps": taps }, "data": mimo_taps_by_rate(&support_paths, true) })
+    }).collect();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/secs2r/ui/src/ipc/recorded/fir_fixture_taps.json");
+    let actual = serde_json::json!(entries);
+    if std::env::var("SECS_RECORD").as_deref() == Ok("1") {
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&actual).unwrap()
+                + "
+",
+        )
+        .unwrap();
+    } else {
+        let expected: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(actual, expected);
+    }
 }

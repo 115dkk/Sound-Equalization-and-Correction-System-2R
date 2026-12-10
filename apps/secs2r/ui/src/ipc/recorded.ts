@@ -23,6 +23,10 @@ import type { UpdatePolicy } from "./bindings/UpdatePolicy";
 import calibrationSettingsEdit from "./recorded/calibration_settings_edit.json";
 import calibrationSettingsGet from "./recorded/calibration_settings_get.json";
 import configApplyPreset from "./recorded/config_apply_preset.json";
+import firFixtureTaps from "./recorded/fir_fixture_taps.json";
+import exportStates from "./recorded/export_states.json";
+import applyAddresses from "./recorded/apply_address.json";
+import type { MimoExportDecision } from "./bindings/MimoExportDecision";
 import exportRecords from "./recorded/export.json";
 import modeSpec from "./recorded/mode_spec.json";
 import resultLines from "./recorded/result_lines.json";
@@ -146,4 +150,24 @@ export function recordedRefusal(edit: SettingEdit, ofKind = false): IpcError | u
   const refusals = RECORDED_EDITS.flatMap((entry) => entry.params.edit.kind === edit.kind && !entry.data.ok ? [{ edit: entry.params.edit, error: entry.data.error }] : []);
   const refusal = refusals.find((entry) => same(entry.edit, edit)) ?? (ofKind ? refusals[0] : undefined);
   return refusal && structuredClone(refusal.error);
+}
+
+/** ResultBook's scope answers, recorded by results_tests.rs with SECS_RECORD=1. */
+export function recordedExportState(decision: MimoExportDecision, hasSubs: boolean, staleCache = false): Pick<ResultsSummary, "mimo_shown" | "exports"> {
+  const row = exportStates.find(({ params }) => params.mimo_export === decision && params.has_subs === hasSubs && params.stale_cache === staleCache);
+  if (!row) throw new Error(`Unrecorded export state: ${decision}, ${hasSubs}, ${staleCache}`);
+  return structuredClone(row.data) as Pick<ResultsSummary, "mimo_shown" | "exports">;
+}
+
+/** Recorded refusals, not a second address parser. Unknown addresses are mock fixtures, not validation coverage. */
+export function recordedAddressRefusal(address: string): IpcError | undefined {
+  const row = applyAddresses.find(({ params }) => params.camilla.address === address);
+  return row && !row.data.ok ? structuredClone(row.data.error) as IpcError : undefined;
+}
+
+/** Sum identical synthetic support paths after the service rounded each one. */
+export function recordedFirTaps(taps: number, paths = 1) {
+  const row = firFixtureTaps.find((entry) => entry.params.taps === taps);
+  if (!row) throw new Error(`Unrecorded FIR fixture: ${taps}`);
+  return row.data.map((entry) => ({ ...entry, taps: entry.taps * paths }));
 }

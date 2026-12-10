@@ -51,9 +51,7 @@ type ScorecardModel = {
  * without support paths). Off or stale, the figures stay two-valued.
  */
 export function shownMimo(results: ResultsSummary): MimoSummary | null {
-  const mimo = results.mimo;
-  if (!mimo || mimo.stale) return null;
-  return results.mimo_export === "included" || results.mimo_export === "no_supports" ? mimo : null;
+  return results.mimo_shown ? results.mimo : null;
 }
 
 const at = (role: string, position: number) => `${role}\u0000${position}`;

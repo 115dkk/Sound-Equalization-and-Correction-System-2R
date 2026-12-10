@@ -1,3 +1,4 @@
+import { resultFixture } from "./fixtures";
 import { describe, expect, it } from "vitest";
 import type { Request } from "./bindings/Request";
 import type { SettingEdit } from "./bindings/SettingEdit";
@@ -99,7 +100,7 @@ describe("recorded exports", () => {
     mock.drain();
     // The exports were recorded from a calibration of the 2.0 project: two mains, no subs.
     const calibration = RECORDED_RESULTS[0]!.data.calibration!;
-    mock.setResults({ ...RECORDED_RESULTS[0]!.data, calibration: { ...calibration, main_roles: ["L", "R"], sub_roles: [] } });
+    mock.setResults(resultFixture({ ...RECORDED_RESULTS[0]!.data, calibration: { ...calibration, main_roles: ["L", "R"], sub_roles: [] } }));
     const finished: unknown[] = [];
     mock.events.subscribe((event) => { if (event.event === "finished") finished.push(event.result); });
     const folder = `C:/recorded/${entry.data.folder}`;

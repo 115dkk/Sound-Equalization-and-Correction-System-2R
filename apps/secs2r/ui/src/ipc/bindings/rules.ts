@@ -177,6 +177,9 @@ export const SCALAR_EDITS = [{
 }] as const;
 export const KNOWN_KEYS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "input_hp_hz", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include"] as const;
 export const EXPORT_FOLDER_TAGS = [["camilla_dsp", "camilla"], ["before_after_mdat", "mdat"], ["staged_mdat", "mdat"], ["filter_text", "text"], ["equalizer_apo", "eqapo"], ["convolution", "convolution"]] as const;
+export const DESIGN_NAME_MAX_CHARS = 64;
+export const DESIGN_NAME_FORBIDDEN = "\\/:*?\"<>|";
+export const DESIGN_NAME_RESERVED = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"] as const;
 export const MIMO_MIN_POSITIONS = 3;
 export const DESIGN_RATE = 48000;
 export const OUTPUT_RATES = [44100, 48000, 88200, 96000, 176400, 192000] as const;

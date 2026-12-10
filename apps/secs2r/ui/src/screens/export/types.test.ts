@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { ApplyLevel } from "../../ipc/bindings/ApplyLevel";
-import type { ExportBlock } from "../../ipc/bindings/ExportBlock";
-import type { ExportKind } from "../../ipc/bindings/ExportKind";
 import type { MimoExportDecision } from "../../ipc/bindings/MimoExportDecision";
 import { MOCK_DESIGN_ID } from "../../ipc/fixtures";
 import {
@@ -25,11 +23,10 @@ import {
   applyEqapoOther,
   applyEqapoPresent,
   exportDevicesAsioUnnamed,
-  exportMimoNoSubs,
   exportNoResult,
   exportRcOnly,
   exportReady,
-  exportStale,
+  exportStaleCache,
 } from "./fixtures";
 import {
   APPLY_LEVELS,
@@ -58,7 +55,7 @@ import {
   filterModeName,
   inputProblem,
   isFilterKind,
-  mdatFileName,
+  exportAvailability,
   mdatScopeFor,
   mimoInclusion,
   type AddressProblem,
@@ -66,11 +63,6 @@ import {
   type ExportView,
   type MimoInclusion,
 } from "./types";
-
-/** The sample result with its subs and MIMO switched off. */
-const subsOnly: ExportView = { ...exportReady, settings: { ...exportReady.settings, mimo_on: false }, results: { ...exportReady.results, mimo_export: "off" } };
-
-const judged = (view: ExportView) => Object.fromEntries(EXPORT_KINDS.map((kind) => [kind, exportBlock(view, kind)])) as Record<ExportKind, ExportBlock | null>;
 
 describe("MIMO decision presentation", () => {
   const expected = {
@@ -89,7 +81,7 @@ describe("MIMO decision presentation", () => {
       ...exportReady,
       settings: { ...exportReady.settings, mimo_on: false },
       positions: 0,
-      results: { ...exportReady.results, mimo, mimo_export: decision },
+      results: { ...exportReady.results, mimo, mimo_export: decision, mimo_shown: decision === "included" || decision === "no_supports" },
     })).toEqual(inclusion);
   });
 });
@@ -102,49 +94,17 @@ describe("export scope (the service's filter_export_block)", () => {
     expect(EXPORT_KINDS.filter(isFilterKind)).toEqual(FILTER_KINDS);
   });
 
-  it("judges every kind for subs × MIMO: text carries RC only (subs first), Equalizer APO and the convolution IR everything (F12)", () => {
-    // The four fixtures are the four combinations.
-    expect([subsOnly, exportReady, exportRcOnly, exportMimoNoSubs].map((view) => [view.results.calibration!.sub_roles.length > 0, mimoInclusion(view).included])).toEqual([
-      [true, false],
-      [true, true],
-      [false, false],
-      [false, true],
-    ]);
-    const open = { camilla_dsp: null, convolution: null, before_after_mdat: null, staged_mdat: null };
-    expect(judged(subsOnly)).toEqual({ ...open, filter_text: "subs", equalizer_apo: null });
-    expect(judged(exportReady)).toEqual({ ...open, filter_text: "subs", equalizer_apo: null });
-    expect(judged(exportRcOnly)).toEqual({ ...open, filter_text: null, equalizer_apo: null });
-    expect(judged(exportMimoNoSubs)).toEqual({ ...open, filter_text: "mimo", equalizer_apo: null });
-  });
-
-  it("counts MIMO only when it goes into the export, and blocks stale cached mdat", () => {
-    // Fewer than three positions, or a stale MIMO: left out, so it blocks nothing.
-    expect(exportBlock({ ...exportMimoNoSubs, positions: 2, results: { ...exportMimoNoSubs.results, mimo_export: "too_few_positions" } }, "filter_text")).toBeNull();
-    expect(exportBlock({ ...exportMimoNoSubs, results: { ...exportMimoNoSubs.results, mimo: { ...exportMimoNoSubs.results.mimo!, stale: true }, mimo_export: "stale" } }, "filter_text")).toBeNull();
-    expect(exportBlock(exportStale, "equalizer_apo")).toBeNull();
-    const staleCached = {
-      ...exportStale,
-      results: { ...exportStale.results, calibration: { ...exportStale.results.calibration!, cached: true } },
-    };
-    expect(judged(staleCached)).toEqual({
-      camilla_dsp: null,
-      filter_text: "subs",
-      equalizer_apo: null,
-      convolution: null,
-      before_after_mdat: "stale_cache",
-      staged_mdat: "stale_cache",
-    });
-    expect(judged(exportNoResult)).toEqual(Object.fromEntries(EXPORT_KINDS.map((kind) => [kind, null])));
-    // The original measurements need no design: an old cache blocks only the results.
-    expect(judged({ ...staleCached, mdatScope: "measurements" })).toEqual({
-      camilla_dsp: null,
-      filter_text: "subs",
-      equalizer_apo: null,
-      convolution: null,
-      before_after_mdat: null,
-      staged_mdat: "stale_cache",
-    });
-    expect(exportBlock({ ...staleCached, mdatScope: "results" }, "before_after_mdat")).toBe("stale_cache");
+  it("uses the reported block and warning, not local subs, MIMO or stale state", () => {
+    const view: ExportView = { ...exportReady, results: { ...exportReady.results,
+      exports: [
+        { kind: "camilla_dsp", block: "mimo", warning: null },
+        { kind: "filter_text", block: null, warning: "mimo_without_supports" },
+      ],
+    } };
+    expect(exportBlock(view, "camilla_dsp")).toBe("mimo");
+    expect(exportAvailability(view, "filter_text")).toEqual({ kind: "filter_text", block: null, warning: "mimo_without_supports" });
+    expect(exportBlock({ ...exportStaleCache, mdatScope: "measurements" }, "before_after_mdat")).toBeNull();
+    expect(exportBlock(exportStaleCache, "staged_mdat")).toBe("stale_cache");
   });
 
   it("writes the REW mdat with the chosen contents, or the measurements alone without a result", () => {
@@ -152,23 +112,6 @@ describe("export scope (the service's filter_export_block)", () => {
     for (const scope of MDAT_SCOPES) {
       expect(mdatScopeFor(exportReady.results.calibration, scope)).toBe(scope);
       expect(mdatScopeFor(exportNoResult.results.calibration, scope)).toBe("measurements");
-    }
-  });
-
-  it("names the REW mdat by what it holds, with the mode as CalibrationSettings::label writes it", () => {
-    expect(mdatFileName("measurements", { mode: "mixed", ultra_ms: 200 })).toBe("SECS 원 측정.mdat");
-    expect(mdatFileName("all", { mode: "mixed", ultra_ms: 200 })).toBe("SECS 원 측정+보정 결과 저지연 모드.mdat");
-    expect(mdatFileName("results", { mode: "zero", ultra_ms: 200 })).toBe("SECS 보정 결과 최소 지연 모드.mdat");
-    expect(mdatFileName("results", { mode: "linear", ultra_ms: 200 })).toBe("SECS 보정 결과 표준 모드.mdat");
-    // secs-types::mode_labels_match_upstream: the limit clamps to 30–200 ms and prints as Python's :g.
-    expect(mdatFileName("all", { mode: "ultra", ultra_ms: 20 })).toBe("SECS 원 측정+보정 결과 초고지연 모드 30 ms.mdat");
-    expect(mdatFileName("all", { mode: "ultra", ultra_ms: 123.456789 })).toBe("SECS 원 측정+보정 결과 초고지연 모드 123.457 ms.mdat");
-    expect(mdatFileName("all", { mode: "ultra", ultra_ms: 250 })).toBe("SECS 원 측정+보정 결과 초고지연 모드 200 ms.mdat");
-    // The words decide it: a measurement file never says 보정 결과, a result file never says 원 측정.
-    for (const scope of MDAT_SCOPES) {
-      const name = mdatFileName(scope, { mode: "mixed", ultra_ms: 200 });
-      expect(name.includes("원 측정"), scope).toBe(scope !== "results");
-      expect(name.includes("보정 결과"), scope).toBe(scope !== "measurements");
     }
   });
 

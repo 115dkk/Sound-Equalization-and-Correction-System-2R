@@ -170,6 +170,14 @@ pub const EXPORT_FOLDER_TAGS: &[(&str, &str)] = &[
     ("convolution", "convolution"),
 ];
 
+/// Portable design-folder name limits, shared with live typing hints.
+pub const DESIGN_NAME_MAX_CHARS: usize = 64;
+pub const DESIGN_NAME_FORBIDDEN: &str = r#"\/:*?"<>|"#;
+pub const DESIGN_NAME_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub const MIMO_MIN_POSITIONS: usize = 3;
 pub const DESIGN_RATE: u32 = 48_000;
 pub const OUTPUT_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
@@ -278,6 +286,9 @@ mod typescript {
             constant("SCALAR_EDITS", None, &SCALAR_EDITS),
             constant("KNOWN_KEYS", None, &KNOWN_KEYS),
             constant("EXPORT_FOLDER_TAGS", None, &EXPORT_FOLDER_TAGS),
+            constant("DESIGN_NAME_MAX_CHARS", None, &DESIGN_NAME_MAX_CHARS),
+            constant("DESIGN_NAME_FORBIDDEN", None, &DESIGN_NAME_FORBIDDEN),
+            constant("DESIGN_NAME_RESERVED", None, &DESIGN_NAME_RESERVED),
             constant("MIMO_MIN_POSITIONS", None, &MIMO_MIN_POSITIONS),
             constant("DESIGN_RATE", None, &DESIGN_RATE),
             constant("OUTPUT_RATES", None, &OUTPUT_RATES),

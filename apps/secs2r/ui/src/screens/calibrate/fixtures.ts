@@ -1,3 +1,4 @@
+import { resultFixture } from "../../ipc/fixtures";
 // Views of the 보정 screen for the gallery and the tests, in every state the
 // specimens draw. The results come from the service's recorded calibrations
 // of the sample room (src/ipc/recorded, ADR 0052): the 7.1.4 mains and three
@@ -22,7 +23,7 @@ import type { SubResultLines } from "../../ipc/bindings/SubResultLines";
 import type { TargetResult } from "../../ipc/bindings/TargetResult";
 import * as fx from "../../ipc/fixtures";
 import { ipcError } from "../../ipc/mock";
-import { recordKey, recordedCalibration } from "../../ipc/recorded";
+import { recordKey, recordedCalibration, recordedFirTaps } from "../../ipc/recorded";
 import { bandLayout } from "../../ui/plot/bands";
 import { targetAt } from "../../ui/plot/targetEdit";
 import type { RangeRejection } from "./settingsView";
@@ -102,10 +103,10 @@ const XO = { 프론트: 80, 센터: 100, 서라운드: 80, 백: 80, 탑: 100 };
 export const baseSettings: CalibrationSettings = { ...fx.newProjectSettings, xo: XO, xo_rec: XO, mimo_fir: false };
 
 const modeSpecs: Record<"zero" | "mixed" | "linear" | "ultra120", ModeSpecResult> = {
-  zero: { rc_filter: "iir", fir_taps: 0, peq_bands: 32, mimo_filter: "iir", lift_ms: 0, phase_frac: 6, max_latency_ms: 0 },
-  mixed: { rc_filter: "iir_fir", fir_taps: 2048, peq_bands: null, mimo_filter: "iir", lift_ms: 8, phase_frac: 6, max_latency_ms: 10 },
-  linear: { rc_filter: "iir_fir", fir_taps: 2048, peq_bands: null, mimo_filter: "iir", lift_ms: 28, phase_frac: 24, max_latency_ms: 30 },
-  ultra120: { rc_filter: "iir_fir", fir_taps: 8192, peq_bands: null, mimo_filter: "iir", lift_ms: 118, phase_frac: 24, max_latency_ms: 120 },
+  zero: { rc_filter: "iir", fir_taps: 0, fir_taps_by_rate: recordedFirTaps(0), peq_bands: 32, mimo_filter: "iir", lift_ms: 0, phase_frac: 6, max_latency_ms: 0 },
+  mixed: { rc_filter: "iir_fir", fir_taps: 2048, fir_taps_by_rate: recordedFirTaps(2048), peq_bands: null, mimo_filter: "iir", lift_ms: 8, phase_frac: 6, max_latency_ms: 10 },
+  linear: { rc_filter: "iir_fir", fir_taps: 2048, fir_taps_by_rate: recordedFirTaps(2048), peq_bands: null, mimo_filter: "iir", lift_ms: 28, phase_frac: 24, max_latency_ms: 30 },
+  ultra120: { rc_filter: "iir_fir", fir_taps: 8192, fir_taps_by_rate: recordedFirTaps(8192), peq_bands: null, mimo_filter: "iir", lift_ms: 118, phase_frac: 24, max_latency_ms: 120 },
 };
 
 /* ── Curves ─────────────────────────────────────────────────────────────── */
@@ -296,7 +297,7 @@ const noLines: ResultLinesResult = { stale: false, channels: [], total_delay_ms:
 
 const base: CalibrateView = {
   compute: { preference: "auto", status: fx.computeStatus, loading: false, saving: false, error: null, locked: false },
-  results: { calibration: summary(), mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: summary(), mimo: null, mimo_export: "off" }),
   lines: lines(),
   curves: splResult(),
   settings: baseSettings,
@@ -369,7 +370,7 @@ export const computingMimoView: CalibrateView = { ...readyMimoView, running: "ca
  */
 export const mimoFailedView: CalibrateView = {
   ...base,
-  results: { ...base.results, mimo_export: "none" },
+  results: resultFixture({ ...base.results, mimo_export: "none" }),
   settings: { ...baseSettings, mimo_on: true },
   failure: { job: "mimo", error: ipcError("engine_input", "invalid input: MIMO support design produced nonfinite filters") },
 };
@@ -389,14 +390,14 @@ export const baView: CalibrateView = {
   curves: baResult(),
   lines: lines({ ba: baWarnLines }),
   settings: { ...baseSettings, subs_manual: { SW2: { ...defaultSub(), mode: "fixed", gain_db: 13.4, delay_ms: 1.2, polarity: -1, hp_hz: 40, lp_hz: 60 } }, sub_main_delay_ms: 0.4 },
-  results: { calibration: summary(false, [NOTES[0]!, ...SW2_FILTERS, ...NOTES.slice(1)]), mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: summary(false, [NOTES[0]!, ...SW2_FILTERS, ...NOTES.slice(1)]), mimo: null, mimo_export: "off" }),
   // What sub_warnings answers for these settings: SW2's LP is below twice its HP.
   subWarnings: [{ code: "sub_narrow_band", params: { role: "SW2", hp_hz: "40", lp_hz: "60" } }],
 };
 
 export const staleView: CalibrateView = {
   ...base,
-  results: { calibration: summary(true), mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: summary(true), mimo: null, mimo_export: "off" }),
   lines: lines({ stale: true }),
   curves: { ...splResult(), stale: true },
   settings: { ...baseSettings, mode: "linear" },
@@ -423,7 +424,7 @@ export const subsOnlyView: CalibrateView = {
 
 export const mimoView: CalibrateView = {
   ...base,
-  results: { calibration: summary(), mimo: mimoSummary, mimo_export: "included" },
+  results: resultFixture({ calibration: summary(), mimo: mimoSummary, mimo_export: "included" }),
   lines: lines({ mimo: true }),
   curves: splResult("L", { mimo: true }),
   settings: { ...baseSettings, mimo_on: true, mimo_max_supports: 4 },
@@ -432,7 +433,7 @@ export const mimoView: CalibrateView = {
 /** MIMO computed on an earlier correction: the scorecard compares before and after only, and the graph draws no MIMO curve. */
 export const mimoStaleView: CalibrateView = {
   ...mimoView,
-  results: { calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" },
+  results: resultFixture({ calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }),
   lines: lines(),
   curves: splResult(),
 };
@@ -440,7 +441,7 @@ export const mimoStaleView: CalibrateView = {
 /** MIMO behind a stale correction: '다시 보정하기' computes both, and 'MIMO만 계산' is off (`mimoStaleView` has the correction current). */
 export const mimoBehindCorrectionView: CalibrateView = {
   ...mimoStaleView,
-  results: { calibration: summary(true), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" },
+  results: resultFixture({ calibration: summary(true), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }),
   lines: lines({ stale: true }),
   curves: { ...splResult(), stale: true },
   staleReason: "settings",
@@ -450,7 +451,7 @@ export const mimoBehindCorrectionView: CalibrateView = {
 export const onePositionView: CalibrateView = {
   ...base,
   positions: [1],
-  results: { calibration: summary(false, NOTES, [1]), mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: summary(false, NOTES, [1]), mimo: null, mimo_export: "off" }),
   lines: lines({ ba: { ...baLines, positions: 1 } }),
 };
 
@@ -473,7 +474,7 @@ export const ultraView: CalibrateView = {
   resultMode: { mode: "ultra", ultra_ms: 120 },
 };
 
-export const runningMimoView: CalibrateView = { ...mimoView, results: { calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }, running: "mimo" };
+export const runningMimoView: CalibrateView = { ...mimoView, results: resultFixture({ calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }), running: "mimo" };
 
 /** R was chosen and its curves are on their way: L's curves are still the ones received. */
 export const loadingView: CalibrateView = { ...base, channel: "R", curvesLoading: true };
@@ -499,7 +500,7 @@ export const loadingEmptyView: CalibrateView = { ...base, curves: null, curvesLo
  */
 export const xoRecManualOffView: CalibrateView = {
   ...base,
-  results: { calibration: summary(true), mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: summary(true), mimo: null, mimo_export: "off" }),
   lines: lines({ stale: true }),
   curves: { ...splResult(), stale: true },
   settings: { ...baseSettings, xo: { ...XO, 프론트: 90 }, xo_rec_include: false },
@@ -533,7 +534,7 @@ export const readyReasonsView: CalibrateView = {
  */
 export const xoRecStaleView: CalibrateView = {
   ...base,
-  results: { calibration: summary(true), mimo: null, mimo_export: "off", xo_rec_stale: true },
+  results: resultFixture({ calibration: summary(true), mimo: null, mimo_export: "off", xo_rec_stale: true }),
   lines: lines({ stale: true }),
   curves: { ...splResult(), stale: true },
   settings: { ...baseSettings, boost_max_db: 8, xo_rec_include: false },
@@ -551,7 +552,7 @@ export const xoRecStaleView: CalibrateView = {
 function rangeView(patch: Partial<CalibrationSettings>, positions: number[] = NINE_POSITIONS, ranOn: Partial<CalibrationSettings> = patch): CalibrateView {
   const settings = { ...baseSettings, ...patch };
   const run = recordedRun(ranOn);
-  return { ...base, positions, settings, results: { ...run.results, calibration: summary(false, run.results.calibration!.notes, positions) }, lines: { ...lines(), notes: run.lines.notes, rc_limit: run.lines.rc_limit, rc: run.lines.rc } };
+  return { ...base, positions, settings, results: resultFixture({ ...run.results, calibration: summary(false, run.results.calibration!.notes, positions) }), lines: { ...lines(), notes: run.lines.notes, rc_limit: run.lines.rc_limit, rc: run.lines.rc } };
 }
 
 /** One view per recorded upper-limit case (a new project has no room volume, so the Schroeder bases stay at 500 Hz). */
@@ -608,7 +609,7 @@ function extraBandsView(bands: RcBand[], patch: Partial<CalibrateView> = {}): Ca
     ...base,
     settings: { ...baseSettings, rc_bands: bands },
     curves: { ...splResult(), rc_bands_hz: bands.map((band) => [band.lo_hz, band.hi_hz]) },
-    results: { calibration: summary(false, run.results.calibration!.notes), mimo: null, mimo_export: "off" },
+    results: resultFixture({ calibration: summary(false, run.results.calibration!.notes), mimo: null, mimo_export: "off" }),
     lines: { ...lines(), notes: run.lines.notes },
     ...patch,
   };
@@ -661,7 +662,7 @@ const POLARITY_DIP_NOTES: Note[] = [
 /** The polarity warning with its flip button, and the dip-limit line among the calculation notes. */
 export const polarityDipView: CalibrateView = (() => {
   const notes = [...NOTES, ...POLARITY_DIP_NOTES];
-  return { ...base, settings: { ...baseSettings, dip_limit: true }, results: { calibration: summary(false, notes), mimo: null, mimo_export: "off" }, lines: { ...lines(), notes } };
+  return { ...base, settings: { ...baseSettings, dip_limit: true }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
 })();
 
 /* ── 극저역 보호 (ADR 0022) ─────────────────────────────────────────────── */
@@ -669,7 +670,7 @@ export const polarityDipView: CalibrateView = (() => {
 /** A current result calculated with these settings, its notes as the service's recorded calculation with them left them. */
 function recordedView(patch: Partial<CalibrationSettings>, shown: Partial<CalibrationSettings> = patch): CalibrateView {
   const notes = recordedRun(patch).results.calibration!.notes;
-  return { ...base, settings: { ...baseSettings, ...shown }, results: { calibration: summary(false, notes), mimo: null, mimo_export: "off" }, lines: { ...lines(), notes } };
+  return { ...base, settings: { ...baseSettings, ...shown }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
 }
 
 /**
@@ -694,7 +695,7 @@ export const lowProtectViews = {
   /** On with the RC lower limit at 15 Hz: the sub bus cannot hold its boost below the roll-off, a warning with what to do. */
   unheld: (() => {
     const notes = [...NOTES, ...UNHELD_NOTES];
-    return { ...base, settings: { ...baseSettings, low_protect: true, rc_lo: 15 }, results: { calibration: summary(false, notes), mimo: null, mimo_export: "off" }, lines: { ...lines(), notes } };
+    return { ...base, settings: { ...baseSettings, low_protect: true, rc_lo: 15 }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
   })(),
 } satisfies Record<string, CalibrateView>;
 
@@ -761,7 +762,7 @@ function lfView(mode: "zero" | "mixed" | "linear", patch: Partial<CalibrationSet
     settings,
     modeSpec: modeSpecs[mode],
     resultMode: { mode, ultra_ms: settings.ultra_ms },
-    results: { calibration: summary(false, notes), mimo: null, mimo_export: "off" },
+    results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }),
     lines: { ...lines(), notes },
   };
 }
@@ -823,7 +824,7 @@ function defaultSub() {
 }
 
 const firMimoSummary: MimoSummary = {
-  ...mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 16000,
+  ...mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 16000, fir_taps_by_rate: recordedFirTaps(8000, 2),
   input_count: 1,
 };
 
@@ -836,16 +837,16 @@ const firMimoSummary: MimoSummary = {
 export const minidspView: CalibrateView = {
   ...mimoView,
   settings: { ...mimoView.settings, mimo_fir: true },
-  results: { ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, input_count: 1 } },
+  results: resultFixture({ ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, fir_taps_by_rate: recordedFirTaps(1536, 2), input_count: 1 } }),
   firBudget: 4096,
   firTaps: 2048,
   outputRate: 96000,
 };
 export const gpuView: CalibrateView = {
   ...mimoView, settings: { ...mimoView.settings, mimo_fir: true }, compute: { ...base.compute, status: fx.gpuComputeStatus },
-  results: { ...mimoView.results, mimo: { ...firMimoSummary, compute: {
+  results: resultFixture({ ...mimoView.results, mimo: { ...firMimoSummary, compute: {
     ...fx.cpuComputeReport, backend: "cuda", device: fx.gpuDevice.name, stage: "ideal_fir_sweep", accelerated_systems: 11, cpu_systems: 0, reason: "recommended",
-  } } },
+  } } }),
 };
 export const cpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "cpu", status: {
   ...fx.gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu",
@@ -853,9 +854,9 @@ export const cpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuVie
 export const runtimeMissingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: { ...fx.computeStatus, reason: "runtime_unavailable" } } };
 export const computeLoadingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, loading: true } };
 export const computeErrorView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, error: ipcError("internal", "device probe failed") } };
-export const gpuFallbackView: CalibrateView = { ...gpuView, results: { ...gpuView.results, mimo: { ...firMimoSummary, compute: {
+export const gpuFallbackView: CalibrateView = { ...gpuView, results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
   ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
-} } } };
+} } }) };
 
 export const gpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "gpu", status: {
   ...fx.gpuComputeStatus, preference: "gpu", reason: "user_gpu",
@@ -869,7 +870,7 @@ export const requestedGpuUnavailableView: CalibrateView = { ...runtimeMissingVie
 /** The saved GPU preference does not change the CPU reference used for IIR. */
 export const gpuIirReferenceView: CalibrateView = {
   ...mimoView, compute: gpuSelectedView.compute,
-  results: { ...mimoView.results, mimo: { ...mimoSummary, compute: {
+  results: resultFixture({ ...mimoView.results, mimo: { ...mimoSummary, compute: {
     ...fx.cpuComputeReport, requested: "gpu", reason: "iir_reference",
-  } } },
+  } } }),
 };

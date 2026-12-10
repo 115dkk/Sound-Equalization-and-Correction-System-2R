@@ -1,0 +1,398 @@
+[
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": ":1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "host:0"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "host:no"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "a:b:1"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": " 127.0.0.1:1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": ""
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "bad"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "localhost"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "localhost:"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "localhost:0"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "localhost:65536"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "ws://localhost:1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": " localhost:1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "localhost:1234 "
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "::1:1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "[::1]"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "[::1]:no"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  },
+  {
+    "params": {
+      "camilla": {
+        "level": "files",
+        "address": "host name:1234"
+      },
+      "eqapo": {
+        "level": "files"
+      }
+    },
+    "data": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "params": {
+          "field": "camilla.address"
+        },
+        "retryable": false,
+        "detail": "CamillaDSP address must be host:port"
+      }
+    }
+  }
+]

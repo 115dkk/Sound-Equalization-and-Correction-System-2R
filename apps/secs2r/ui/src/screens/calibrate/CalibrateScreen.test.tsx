@@ -692,14 +692,27 @@ describe("보정 screen", () => {
     expect(must("calibrate.mode.fir_total").className).not.toContain("calibrate-hint--warning");
     cleanupAll();
     // A mode without FIR counts only the supports; with neither there is no line.
-    setup({ ...fx.minidspView, outputRate: 48000, firBudget: 65536, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0 } });
+    setup({ ...fx.minidspView, outputRate: 48000, firBudget: 65536, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0, fir_taps_by_rate: [] } });
     expect(must("calibrate.mode.fir_total").textContent).toBe([
       translate("ko", "calibrate.mode.fir_total.supports_only", { total: "3,072", count: 0, taps: "0", supports: "3,072" }),
       translate("ko", "calibrate.mode.fir_total.budget", { budget: "65,536" }),
     ].join(" · "));
     cleanupAll();
-    setup({ ...fx.minidspView, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0 }, results: { ...fx.minidspView.results, mimo: null } });
+    setup({ ...fx.minidspView, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0, fir_taps_by_rate: [] }, results: { ...fx.minidspView.results, mimo: null } });
     expect(ui("calibrate.mode.fir_total")).toBeNull();
+  });
+
+  it("shows the service's 96 kHz tap counts without recomputing from 48 kHz", () => {
+    const view = { ...fx.minidspView,
+      modeSpec: { ...fx.minidspView.modeSpec, fir_taps_by_rate: [{ rate: 96000, taps: 4321 }] },
+      results: { ...fx.minidspView.results, mimo: { ...fx.minidspView.results.mimo!, fir_taps_by_rate: [{ rate: 96000, taps: 7654 }] } },
+    };
+    setup(view);
+    const count = view.measuredRoles.filter((role) => !role.startsWith("SW")).length;
+    expect(must("calibrate.mode.fir_total").textContent).toContain(translate("ko", "calibrate.mode.fir_total.supports", {
+      total: (count * 4321 + 7654).toLocaleString("en-US"), count, taps: "4,321", supports: "7,654",
+    }));
+    expect(must("calibrate.mimo.state").textContent).toContain("7,654");
   });
 
   it("counts the FIR taps at the DSP's output rate before comparing them, and names a rate that is not 48 kHz (ADR 0017)", () => {
@@ -722,7 +735,7 @@ describe("보정 screen", () => {
     expect(must("calibrate.mode.fir_over").textContent).toBe(translate("ko", "calibrate.mode.fir_over", { taps: "2,048", limit: "1,024", mode: "최소 지연" }));
     cleanupAll();
     // A mode without FIR and an unknown DSP never warn.
-    setup({ ...fx.minidspView, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0 } });
+    setup({ ...fx.minidspView, modeSpec: { ...fx.minidspView.modeSpec, fir_taps: 0, fir_taps_by_rate: [] } });
     expect(ui("calibrate.mode.fir_over")).toBeNull();
     cleanupAll();
     setup({ ...fx.minidspView, firTaps: 0 });
@@ -1195,7 +1208,7 @@ describe("scorecard after MIMO", () => {
   });
 
   it("keeps two values and does not mention MIMO when the MIMO result is stale or absent", () => {
-    for (const view of [fx.mimoStaleView, fx.splView, { ...fx.mimoView, results: { ...fx.mimoView.results, mimo_export: "off" as const } }]) {
+    for (const view of [fx.mimoStaleView, fx.splView, { ...fx.mimoView, results: { ...fx.mimoView.results, mimo_export: "off" as const, mimo_shown: false } }]) {
       setup(view);
       expect(heard("calibrate.scorecard", "L")).toEqual(["보정 전 14, 보정 후 86", "보정 전 39.7, 보정 후 50.2", "보정 전 −0.7, 보정 후 −14.4"]);
       const card = must("calibrate.scorecard.card");
