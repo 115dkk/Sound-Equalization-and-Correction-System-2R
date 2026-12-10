@@ -63,3 +63,11 @@
 - `secs-filters`가 `secs-compute`에 의존합니다. 둘 다 게시 크레이트라 crates.io 의존 그래프에 한 변이 늘고, 다음 minor에서 `secs-filters`의 공개 서명이 바뀝니다. ADR 0016이 호환을 약속하는 것은 긴 이름 크레이트 하나뿐이므로 허용됩니다.
 - 편차 항목은 없습니다. 수치와 출력이 바뀌지 않기 때문입니다.
 - 위험: `&dyn Fn() -> bool`을 받던 자리에 `&Context`를 전달하려면 호출자가 `Context`를 가져야 합니다. 시험 안의 호출자는 `Context::serial()`을, 재생(`replay.rs`)은 호출자의 `ctx`를 씁니다. `Context::serial()`은 예산이 무제한이므로, 예산 검사가 있는 단계(`memory::reserve`)를 시험이 우회하지 않도록 리뷰에서 확인합니다.
+
+## 보충: 총량은 루프가 도는 목록에서 얻습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A46을 처리했습니다. 엔진의 진행 총량이 루프에서 떨어진 자리에서 다시 계산되었습니다. MIMO의 `+ 19 + 1`은 가속 탐색의 `evaluate(hi)` 한 번과 이분 18단계를 손으로 센 것이었고, `top_work`, `recommendation_work`, `rc::channel_steps`는 루프의 자격 조건을 다시 적었습니다. `StageProgress::advance`가 포화하므로 총량이 어긋나도 실행 중에는 드러나지 않았습니다.
+
+- 단계마다 루프가 도는 목록(`DesignWork`, `rc::ChannelWork`, MIMO의 `InputWork`, 리샘플 계획)을 먼저 만들고, 총량은 그 목록의 길이에서 얻습니다. 손으로 세던 수는 `BISECTION_STEPS` 같은 이름 하나를 양쪽이 읽습니다.
+- 전진은 `Option<&StageProgress>` 한 모양입니다. 클로저와 Drop guard 모양은 지웠습니다.
+- 산술과 누적 순서는 그대로이고 엔진 골든이 비트 단위로 통과합니다. support별 IIR 맞춤은 v0.58의 `25c5ede6`이 적은 대로 세지 않습니다.
