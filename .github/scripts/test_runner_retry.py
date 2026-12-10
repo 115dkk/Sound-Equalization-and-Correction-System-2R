@@ -98,6 +98,7 @@ class DecideTests(unittest.TestCase):
                 "installers (macos)",
             ],
         )
+        self.assertIn("gate", d.reason)
 
     def test_gate_that_reports_a_cancelled_job_is_re_run(self):
         run, jobs, ann = load("capacity_gates")

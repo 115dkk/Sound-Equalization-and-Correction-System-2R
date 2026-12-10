@@ -184,9 +184,10 @@ def decide(
             f"GitHub allows {MAX_ATTEMPT - 1} re-runs and they are used up",
             names,
         )
-    return Decision(
-        "retry", "every job that did not succeed was never given a hosted runner", names
-    )
+    reason = "every job that did not succeed was never given a hosted runner"
+    if len(lost) < len(bad):
+        reason += ", or is a gate that failed because such a job did not run"
+    return Decision("retry", reason, names)
 
 
 class ApiError(RuntimeError):
