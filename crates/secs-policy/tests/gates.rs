@@ -1341,7 +1341,7 @@ fn engine_note_codes_are_catalog_keys() {
         .unwrap()
         .replace("\r\n", "\n");
     let records = source
-        .split_once("pub const RECORD_CODES: &[&str] = &[")
+        .split_once("const RECORD_CODES: &[&str] = &[")
         .expect("RECORD_CODES declaration")
         .1
         .split_once("];\n")
