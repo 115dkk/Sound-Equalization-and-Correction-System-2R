@@ -2,6 +2,43 @@
 
 SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모두 사전 출시판이며 정식 출시는 1.0.0부터입니다(docs/adr/0006). 각 절의 내용이 그 버전의 릴리스 본문이 됩니다. 업스트림 SECS 2의 변경 기록은 [`docs/upstream/CHANGELOG.md`](docs/upstream/CHANGELOG.md)에 있습니다.
 
+## 0.62.0 - 2026-12-10
+
+2026-12 아키텍처 리뷰가 고른 후보 가운데 열네 개(A34~A42, A45~A49)를 처리한 판입니다. 보정 계산과 내보내는 파일의 바이트는 0.61.2와 같습니다. 공개 크레이트의 API가 여럿 바뀌었습니다(아래 '공개 API').
+
+### 바뀐 것
+
+- 서포트 경로가 없는 MIMO 결과에서도 필터 값 텍스트를 내보낼 수 있습니다. 이 파일에는 MIMO가 들어가지 않으므로 내보내기 화면의 그 종류 아래에 경고를 표시합니다. 전에는 서비스는 허용하고 화면만 막았습니다. 업스트림은 막으므로 편차 F28로 적었습니다.
+- 내보낼 수 있는지, MIMO를 표시하는지, 출력 레이트별 FIR 탭 수, mdat 파일 이름을 서비스가 정해 결과 응답에 싣고, 화면은 그 값을 읽습니다.
+- `calibration_settings_set`이 저장하기 전에 설정을 검사해 범위를 벗어난 값을 거절합니다.
+- 결과 줄 응답의 RC 상한이 문자열 알림 대신 타입 있는 값(`rc_limit`)으로 옵니다. `rc`에는 방 부피 알림만 남습니다.
+- 작업 목록의 진행 숫자가 단계마다 정해진 단위를 따릅니다. 측정 단계는 퍼센트로, 측정 시작 대기는 초로, 내보내기 쓰기는 크기로 표시하고, 총량이 없는 단계는 `0/0` 대신 숫자를 표시하지 않습니다. 측정 시작 대기 단계에 '측정 시작 대기'라는 이름이 붙습니다.
+
+### 고친 것
+
+- 이름 없이 기존 폴더로 내보낼 때(CLI와 공개 API) Equalizer APO와 필터 값 텍스트가 그 폴더의 다른 파일을 백업으로 옮긴 뒤 지우던 문제를 고쳤습니다. CamillaDSP와 컨볼루션처럼 내보내는 파일만 바꿉니다.
+- 보정 화면의 출력 레이트별 FIR 탭 수가 FIR 필터가 여럿일 때 내보낸 파일과 다를 수 있던 문제를 고쳤습니다. 화면은 필터별 탭 수의 합을 반올림했고, 이제 내보내기처럼 필터마다 반올림한 뒤 더합니다.
+- 공개 API에서 이벤트를 구독만 하고 읽지 않으면 큐가 찬 뒤 작업과 `wait_job`이 멈추던 문제를 고쳤습니다. 구독 큐는 넣을 때 막히지 않습니다. 가득 차면 진행 이벤트를 버리고, 종료 이벤트는 가장 오래된 진행 이벤트를 밀어내고 들어갑니다.
+- 공개 API의 엔진 쪽 구독을 끝내면 `Closed` 이벤트 없이 끊기던 것을 고쳤습니다. 이제 서버 쪽과 같이 마지막에 `Closed`를 받습니다.
+
+### 공개 API
+
+0.x의 다음 판이므로 호환이 깨지는 변경이 들어 있습니다.
+
+- 공개 API 크레이트(`sound-equalization-and-correction-system-rust-api`)
+  - `Subscription.receiver`가 `mpsc::Receiver` 대신 `EventReceiver`입니다. 메서드 이름(`recv`, `recv_timeout`, `try_recv`, `try_iter`)과 오류 타입은 같습니다.
+  - `Secs::call_json`을 추가했습니다. `call_and_wait`는 요청을 보내고 그 요청이 시작한 작업이 끝날 때까지 기다립니다. 파이썬 `Client.wait_job`, C ABI `secs_client_wait_job`, C# `Client.WaitJob`도 같은 대기를 제공합니다.
+  - `ProjectSave` 응답에는 곁 mdat 작업의 번호가 없어서, 저장과 내보내기가 겹치면 `call_and_wait`가 어느 작업을 기다리는지 확정하지 못합니다.
+- `secs-types`: `Response::finite_job`을 추가했습니다. `ResultsSummary`에 `mimo_shown`, `exports`, `mdat_file_names`가, `MimoSummary`와 `ModeSpecResult`에 `fir_taps_by_rate`가, `ResultLinesResult`에 `rc_limit`이 들어옵니다. `SCALAR_EDITS`의 행이 값 종류와 반올림 여부를 싣습니다.
+- `secs-engine`: `Design::stage` 대신 `Design::stage_in(view, role, position)`이 호출자가 만든 `ExportView`에서 읽고 `Option`을 돌려줍니다. `ExportView`를 공개하고 `NoteRecords`는 공개 API에서 뺐습니다.
+- `secs-export`: 호출자 없는 `export_mdat`, `export_mdat_with_mimo_using`, `export_before_after_mdat`, `export_before_after_mdat_with_mimo_using`, `export_rew_mdat_using`을 지우고 `mdat_items_to_bytes`, `staged_mdat_filename`을 추가했습니다.
+- `secs-filters`: 작성기 진입점이 `prepare_filter_text`, `prepare_eqapo`, `prepare_convolution` 셋입니다. `write_*`, `export_*` 편의 함수와 `Installed`를 지웠습니다. Equalizer APO 진입 줄을 읽는 `generation_from_entry`를 추가했습니다.
+- `secs-camilla`: `prepare_config`와 `PreparedConfig`만 남기고 `make_config`, `write_config`, `install_prepared`, `export` 등을 지웠습니다. 설정에 설계 표식이 있는지 보는 `config_carries_design`을 추가했습니다.
+- `secs-graph`: 준비한 파일 묶음을 설치하는 `PreparedBundle`과 `install_bundle`, 그리고 `staging_folder`, `backup_folder`, `is_link_or_reparse`를 추가했습니다.
+- `secs-mdat`: `build`가 진행 보고용 `Context`를 받고, `build_reported`를 지웠습니다.
+- `secs-rew`: 역할 하나를 녹음하는 `RewClient::record_role`을 추가하고, 이 포크만 쓰던 메서드들은 크레이트 안으로 숨겼습니다.
+- `secs-graph`, `secs-camilla`, `secs-mdat`, `secs-export`가 `secs-compute`에 의존합니다.
+
 ## 0.61.2 - 2026-12-08
 
 보안 권고가 나온 serde_json을 고쳐진 판으로 올리고, 0.61.1에서 고친 sdist를 PyPI에 내는 판입니다. 보정 계산과 내보내는 파일은 0.61.1과 같습니다.
