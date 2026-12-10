@@ -5,7 +5,6 @@ use std::{
     fs,
     io::Read,
     sync::{Arc as SyncArc, Mutex},
-    time::Duration,
 };
 
 const MAX_CALIBRATION_BYTES: u64 = 4 * 1024 * 1024;
@@ -107,6 +106,38 @@ impl<R> RewMeasurer<R> {
         result
     }
 
+    fn measurement_result(
+        &mut self,
+        plan: &MeasurementPlan,
+        result: secs_rew::MeasurementResult,
+        calibration: Option<&secs_mdat::CalFile>,
+        output_device: &str,
+        input_device: &str,
+    ) -> MeasurementResult {
+        let output_channel = format!("out {}", plan.output_for(&result.role));
+        let source_info = self.source_info(
+            calibration,
+            output_device,
+            input_device,
+            &output_channel,
+            &result.role,
+            result.pos,
+        );
+        MeasurementResult {
+            role: result.role,
+            pos: i64::from(result.pos),
+            ir: result.ir,
+            sample_rate: result.sample_rate,
+            t0_s: result.t0_s,
+            spl_db: result.spl_db,
+            spl_offset_db: result.spl_offset_db,
+            snr_db: result.snr_db,
+            uuid: result.uuid,
+            source: None,
+            source_info,
+        }
+    }
+
     fn source_info(
         &mut self,
         calibration: Option<&secs_mdat::CalFile>,
@@ -177,6 +208,47 @@ impl<R: secs_rew::MeasurementEnvironment> RewMeasurer<R> {
     }
 }
 
+impl<R: secs_rew::DeviceLister> RewMeasurer<R> {
+    fn measurement_devices(&mut self, plan: &MeasurementPlan) -> (String, String) {
+        let current_audio = self.client.current_audio();
+        let output_devices = self.client.output_devices();
+        let input_devices = self.client.input_devices();
+        let fallback = |stored: &str, devices: &[secs_rew::DeviceInfo]| {
+            if devices
+                .iter()
+                .any(|device| device.id == stored || device.name == stored)
+            {
+                stored.to_owned()
+            } else {
+                String::new()
+            }
+        };
+        let output_device = current_audio
+            .output_device
+            .unwrap_or_else(|| fallback(&plan.output_device, &output_devices));
+        let input_device = current_audio
+            .input_device
+            .unwrap_or_else(|| fallback(&plan.input_device, &input_devices));
+        (output_device, input_device)
+    }
+}
+
+fn rew_progress(progress: Option<&JobContext>) -> Option<secs_rew::ProgressCallback> {
+    progress.cloned().map(|context| {
+        SyncArc::new(move |progress: secs_rew::Progress| {
+            report(
+                &context,
+                Progress {
+                    role: progress.role,
+                    pos: i64::from(progress.pos),
+                    phase: progress.phase,
+                    percent: progress.percent,
+                },
+            );
+        }) as secs_rew::ProgressCallback
+    })
+}
+
 fn read_calibration(path: &str) -> Result<Vec<u8>, (&'static str, String)> {
     let mut file = fs::File::open(path)
         .map_err(|error| ("measurement_calibration_unreadable", error.to_string()))?;
@@ -243,148 +315,18 @@ impl RoleRecorder for secs_rew::RewClient<Box<dyn secs_rew::Transport>> {
         current_role: SyncArc<Mutex<Option<String>>>,
         cancel: &secs_rew::CancelToken,
     ) -> Result<RecordedRole, MeasureError> {
-        if cancel.is_cancelled() {
-            if let Some(callback) = &progress {
-                callback(secs_rew::progress(
-                    role,
-                    pos,
-                    "cancelled",
-                    0.0,
-                    "측정을 취소했습니다",
-                ));
-            }
-            return Ok(RecordedRole {
-                result: None,
-                subscribe_error: None,
-            });
-        }
-        *lock(&current_role) = Some(role.to_owned());
-        let (own_progress, subscribe_error) = if let Some(callback) = progress.clone() {
-            let role = role.to_owned();
-            let callback_current_role = current_role.clone();
-            match self.subscribe_progress(SyncArc::new(move |body| {
-                if lock(&callback_current_role).as_deref() != Some(role.as_str()) {
-                    return;
-                }
-                let (percent, message) = secs_rew::parse_progress(&body);
-                if let Some(percent) = percent {
-                    callback(secs_rew::progress(
-                        &role,
-                        pos,
-                        "running",
-                        percent.clamp(0.0, 100.0) * 0.9,
-                        &message,
-                    ));
-                }
-            })) {
-                Ok(_) => (true, None),
-                Err(error) => (false, Some(error.to_string())),
-            }
-        } else {
-            (false, None)
-        };
-        let result = (|| {
-            if cancel.is_cancelled() {
-                if let Some(callback) = &progress {
-                    callback(secs_rew::progress(
-                        role,
-                        pos,
-                        "cancelled",
-                        0.0,
-                        "측정을 취소했습니다",
-                    ));
-                }
-                return Ok(None);
-            }
-            let name = plan.name_for(role, pos);
-            if let Some(callback) = &progress {
-                callback(secs_rew::progress(
-                    role,
-                    pos,
-                    "sweep",
-                    0.0,
-                    &format!("{role} 스윕 (위치 {pos})"),
-                ));
-            }
-            self.set_output_channel(plan.output_for(role))?;
-            self.set_naming(&name)?;
-            let (base, band) = secs_rew::split_role(role);
-            let suffix = band.map(|band| format!("/{band}")).unwrap_or_default();
-            self.set_notes(&format!(
-                "SECS {base}{suffix} P{pos} ({} timing)",
-                plan.timing_reference
-            ))?;
-            let before = self.measurement_ids()?;
-            if let Err(error) = self.start_sweep() {
-                if matches!(error, secs_rew::RewError::ProRequired { .. }) || !cancel.is_cancelled()
-                {
-                    return Err(error);
-                }
-                return Ok(None);
-            }
-            let id = if cancel.is_cancelled() {
-                None
-            } else {
-                self.wait_for_new_measurement(
-                    &before,
-                    Duration::from_secs_f64(Self::sweep_wait_s(plan)),
-                    cancel,
-                )?
-            };
-            if cancel.is_cancelled() {
-                self.abort();
-                if let Some(callback) = &progress {
-                    callback(secs_rew::progress(
-                        role,
-                        pos,
-                        "cancelled",
-                        0.0,
-                        "측정을 취소했습니다",
-                    ));
-                }
-                return Ok(None);
-            }
-            let id = id.ok_or_else(|| secs_rew::RewError::Schema {
-                path: "/measurements".into(),
-                message: format!("no new measurement: {name}"),
-            })?;
-            if let Some(callback) = &progress {
-                callback(secs_rew::progress(
-                    role,
-                    pos,
-                    "process",
-                    90.0,
-                    &format!("{role} 임펄스 응답 수신"),
-                ));
-            }
-            let ir = self.impulse_response(&id)?;
-            let result = secs_rew::MeasurementResult {
-                role: role.to_owned(),
-                pos,
-                uuid: Some(id.clone()),
-                ir: ir.ir,
-                sample_rate: ir.sample_rate,
-                name,
-                spl_db: self.spl(1),
-                t0_s: ir.t0_s,
-                snr_db: self.snr_db(&id),
-                spl_offset_db: self.spl_offset_db(&id),
-            };
-            if let Some(callback) = &progress {
-                callback(secs_rew::progress(
-                    role,
-                    pos,
-                    "done",
-                    100.0,
-                    &format!("{role} 완료"),
-                ));
-            }
-            Ok(Some(result))
-        })();
-        if own_progress {
-            self.unsubscribe_progress();
-        }
-        *lock(&current_role) = None;
+        let secs_rew::RoleOutcome {
+            result,
+            subscribe_error,
+        } = secs_rew::RewClient::record_role(
+            self,
+            plan,
+            role,
+            pos,
+            progress,
+            &current_role,
+            cancel,
+        );
         match result {
             Ok(result) => Ok(RecordedRole {
                 result,
@@ -483,38 +425,8 @@ where
         record: &mut dyn FnMut(MeasurementResult) -> Result<(), MeasureError>,
     ) -> Result<(), MeasureError> {
         let measured = (|| {
-            let current_audio = self.client.current_audio();
-            let output_devices = self.client.output_devices();
-            let input_devices = self.client.input_devices();
-            let fallback = |stored: &str, devices: &[secs_rew::DeviceInfo]| {
-                if devices
-                    .iter()
-                    .any(|device| device.id == stored || device.name == stored)
-                {
-                    stored.to_owned()
-                } else {
-                    String::new()
-                }
-            };
-            let output_device = current_audio
-                .output_device
-                .unwrap_or_else(|| fallback(&plan.output_device, &output_devices));
-            let input_device = current_audio
-                .input_device
-                .unwrap_or_else(|| fallback(&plan.input_device, &input_devices));
-            let progress = progress.cloned().map(|context| {
-                SyncArc::new(move |progress: secs_rew::Progress| {
-                    report(
-                        &context,
-                        Progress {
-                            role: progress.role,
-                            pos: i64::from(progress.pos),
-                            phase: progress.phase,
-                            percent: progress.percent,
-                        },
-                    );
-                }) as secs_rew::ProgressCallback
-            });
+            let (output_device, input_device) = self.measurement_devices(plan);
+            let progress = rew_progress(progress);
             let rew_plan = to_rew_plan(plan)?;
             let position = positive(pos, "position")?;
             self.client.configure_position(&rew_plan)?;
@@ -543,28 +455,13 @@ where
                     calibration = self.input_calibration();
                     calibration_loaded = true;
                 }
-                let output_channel = format!("out {}", plan.output_for(&result.role));
-                let source_info = self.source_info(
+                record(self.measurement_result(
+                    plan,
+                    result,
                     calibration.as_ref(),
                     &output_device,
                     &input_device,
-                    &output_channel,
-                    &result.role,
-                    result.pos,
-                );
-                record(MeasurementResult {
-                    role: result.role,
-                    pos: i64::from(result.pos),
-                    ir: result.ir,
-                    sample_rate: result.sample_rate,
-                    t0_s: result.t0_s,
-                    spl_db: result.spl_db,
-                    spl_offset_db: result.spl_offset_db,
-                    snr_db: result.snr_db,
-                    uuid: result.uuid,
-                    source: None,
-                    source_info,
-                })?;
+                ))?;
             }
             Ok(())
         })();
@@ -578,39 +475,9 @@ where
         cancel: &CancelToken,
     ) -> Result<Vec<MeasurementResult>, MeasureError> {
         let result = (|| {
-            let current_audio = self.client.current_audio();
-            let output_devices = self.client.output_devices();
-            let input_devices = self.client.input_devices();
-            let fallback = |stored: &str, devices: &[secs_rew::DeviceInfo]| {
-                if devices
-                    .iter()
-                    .any(|device| device.id == stored || device.name == stored)
-                {
-                    stored.to_owned()
-                } else {
-                    String::new()
-                }
-            };
-            let output_device = current_audio
-                .output_device
-                .unwrap_or_else(|| fallback(&plan.output_device, &output_devices));
-            let input_device = current_audio
-                .input_device
-                .unwrap_or_else(|| fallback(&plan.input_device, &input_devices));
-            let progress = progress.cloned().map(|context| {
-                SyncArc::new(move |progress: secs_rew::Progress| {
-                    report(
-                        &context,
-                        Progress {
-                            role: progress.role,
-                            pos: i64::from(progress.pos),
-                            phase: progress.phase,
-                            percent: progress.percent,
-                        },
-                    );
-                }) as secs_rew::ProgressCallback
-            });
-            // TD-215: this direct path uses the client's position-wide subscription.
+            let (output_device, input_device) = self.measurement_devices(plan);
+            let progress = rew_progress(progress);
+            // This result-only path ignores progress subscription failures.
             let results = self.client.run_position(
                 &to_rew_plan(plan)?,
                 positive(pos, "position")?,
@@ -620,29 +487,14 @@ where
             let cal = self.input_calibration();
             Ok(results
                 .into_iter()
-                .map(|r| {
-                    let output_channel = format!("out {}", plan.output_for(&r.role));
-                    let source_info = self.source_info(
+                .map(|result| {
+                    self.measurement_result(
+                        plan,
+                        result,
                         cal.as_ref(),
                         &output_device,
                         &input_device,
-                        &output_channel,
-                        &r.role,
-                        r.pos,
-                    );
-                    MeasurementResult {
-                        role: r.role,
-                        pos: i64::from(r.pos),
-                        ir: r.ir,
-                        sample_rate: r.sample_rate,
-                        t0_s: r.t0_s,
-                        spl_db: r.spl_db,
-                        spl_offset_db: r.spl_offset_db,
-                        snr_db: r.snr_db,
-                        uuid: r.uuid,
-                        source: None,
-                        source_info,
-                    }
+                    )
                 })
                 .collect())
         })();

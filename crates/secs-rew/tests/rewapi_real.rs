@@ -545,33 +545,67 @@ fn role_script(role: &str, index: usize, pos: u32, first: bool) -> Vec<RecordedE
 }
 #[test]
 fn test_run_position_sequence_and_ir() {
+    position_sequence_and_ir(false);
+}
+
+#[test]
+fn test_record_role_sequence_and_ir() {
+    position_sequence_and_ir(true);
+}
+
+fn position_sequence_and_ir(per_role: bool) {
     let (mut c, t) = client(vec![]);
     let url = c.callback_url("/measure-progress").unwrap();
     for e in configure(1, "Acoustic", json!(1)) {
         t.push(e);
     }
-    t.push(post(
-        "/measure/subscribe",
-        json!({"url":url,"parameters":{}}),
-    ));
-    for e in role_script("L", 1, 2, true)
-        .into_iter()
-        .chain(role_script("R", 2, 2, false))
-    {
-        t.push(e);
+    for (index, role) in ["L", "R"].into_iter().enumerate() {
+        t.push(post(
+            "/measure/subscribe",
+            json!({"url":url,"parameters":{}}),
+        ));
+        for e in role_script(role, index + 1, 2, index == 0) {
+            t.push(e);
+        }
+        t.push(post("/measure/unsubscribe", json!({"url":url})));
     }
-    t.push(post("/measure/unsubscribe", json!({"url":url})));
     c.poll_interval = Duration::ZERO;
     let events = Arc::new(Mutex::new(vec![]));
     let ev = events.clone();
-    let results = c
-        .run_position(
-            &test_plan(&["L", "R"], &[1, 2]),
-            2,
-            Some(Arc::new(move |p| ev.lock().unwrap().push(p))),
-            &CancelToken::default(),
-        )
-        .unwrap();
+    let current_role = Arc::new(Mutex::new(None));
+    let callback_current_role = current_role.clone();
+    let progress: ProgressCallback = Arc::new(move |p| {
+        if per_role {
+            assert_eq!(
+                callback_current_role.lock().unwrap().as_ref(),
+                Some(&p.role)
+            );
+        }
+        ev.lock().unwrap().push(p);
+    });
+    let plan = test_plan(&["L", "R"], &[1, 2]);
+    let cancel = CancelToken::default();
+    let results = if per_role {
+        c.configure(&plan).unwrap();
+        plan.roles
+            .iter()
+            .map(|role| {
+                let outcome = c.record_role(
+                    &plan,
+                    role,
+                    2,
+                    Some(progress.clone()),
+                    &current_role,
+                    &cancel,
+                );
+                assert_eq!(outcome.subscribe_error, None);
+                assert_eq!(*current_role.lock().unwrap(), None);
+                outcome.result.unwrap().unwrap()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        c.run_position(&plan, 2, Some(progress), &cancel).unwrap()
+    };
     assert_eq!(
         results.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
         ["L", "R"]
@@ -595,6 +629,162 @@ fn test_run_position_sequence_and_ir() {
     );
     t.assert_finished();
 }
+#[test]
+fn test_record_role_keeps_subscription_failure_and_sweep_result() {
+    for sweep_fails in [false, true] {
+        let (mut c, t) = client(vec![]);
+        let url = c.callback_url("measure-progress").unwrap();
+        let mut subscribe = post("/measure/subscribe", json!({"url":url,"parameters":{}}));
+        subscribe.response = Ok(Response {
+            status: 500,
+            body: json!("subscribe failed"),
+        });
+        t.push(subscribe);
+        for mut exchange in role_script("L", 1, 2, true) {
+            let fail = sweep_fails && exchange.request.path == "/measure/command";
+            if fail {
+                exchange.response = Ok(Response {
+                    status: 500,
+                    body: json!("sweep failed"),
+                });
+            }
+            t.push(exchange);
+            if fail {
+                break;
+            }
+        }
+        c.poll_interval = Duration::ZERO;
+        let current_role = Arc::new(Mutex::new(None));
+        let outcome = c.record_role(
+            &test_plan(&["L"], &[2]),
+            "L",
+            2,
+            Some(Arc::new(|_| {})),
+            &current_role,
+            &CancelToken::default(),
+        );
+        assert!(
+            outcome
+                .subscribe_error
+                .unwrap()
+                .contains("subscribe failed")
+        );
+        if sweep_fails {
+            assert!(
+                matches!(outcome.result, Err(RewError::Http { status: 500, ref path, .. })
+                if path == "/measure/command")
+            );
+        } else {
+            let result = outcome.result.unwrap().unwrap();
+            assert_eq!(result.role, "L");
+            assert_eq!(result.pos, 2);
+            assert_eq!(result.ir, [1.0, -0.25, 0.125]);
+        }
+        assert_eq!(*current_role.lock().unwrap(), None);
+        t.assert_finished();
+    }
+}
+
+#[test]
+fn test_record_role_cancelled_before_start_reports_without_requests() {
+    let (mut c, t) = client(vec![]);
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let current_role = Arc::new(Mutex::new(None));
+    let events = Arc::new(Mutex::new(vec![]));
+    let ev = events.clone();
+    let outcome = c.record_role(
+        &test_plan(&["L"], &[2]),
+        "L",
+        2,
+        Some(Arc::new(move |p| ev.lock().unwrap().push(p))),
+        &current_role,
+        &cancel,
+    );
+    assert_eq!(outcome.result, Ok(None));
+    assert_eq!(outcome.subscribe_error, None);
+    assert_eq!(*current_role.lock().unwrap(), None);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [progress("L", 2, "cancelled", 0.0, "측정을 취소했습니다")]
+    );
+    t.assert_finished();
+}
+
+#[test]
+fn test_run_position_keeps_completed_roles_on_cancel() {
+    let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
+    let url = c.callback_url("measure-progress").unwrap();
+    t.push(post(
+        "/measure/subscribe",
+        json!({"url":url,"parameters":{}}),
+    ));
+    for exchange in role_script("L", 1, 1, true) {
+        t.push(exchange);
+    }
+    t.push(post("/measure/unsubscribe", json!({"url":url})));
+    c.poll_interval = Duration::ZERO;
+    let cancel = CancelToken::default();
+    let token = cancel.clone();
+    let events = Arc::new(Mutex::new(vec![]));
+    let ev = events.clone();
+    let results = c
+        .run_position(
+            &test_plan(&["L", "R"], &[1]),
+            1,
+            Some(Arc::new(move |p| {
+                if p.phase == "done" {
+                    token.cancel();
+                }
+                ev.lock().unwrap().push(p);
+            })),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].role, "L");
+    assert_eq!(
+        events.lock().unwrap().last(),
+        Some(&progress("R", 1, "cancelled", 0.0, "측정을 취소했습니다"))
+    );
+    t.assert_finished();
+}
+
+#[test]
+fn test_run_position_returns_first_role_error_and_unsubscribes() {
+    let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
+    let url = c.callback_url("measure-progress").unwrap();
+    t.push(post(
+        "/measure/subscribe",
+        json!({"url":url,"parameters":{}}),
+    ));
+    for mut exchange in role_script("L", 1, 1, true) {
+        let fail = exchange.request.path == "/measure/command";
+        if fail {
+            exchange.response = Ok(Response {
+                status: 403,
+                body: json!("Pro required"),
+            });
+        }
+        t.push(exchange);
+        if fail {
+            break;
+        }
+    }
+    t.push(post("/measure/unsubscribe", json!({"url":url})));
+    let result = c.run_position(
+        &test_plan(&["L", "R"], &[1]),
+        1,
+        Some(Arc::new(|_| {})),
+        &CancelToken::default(),
+    );
+    assert!(
+        matches!(result, Err(RewError::ProRequired { status: 403, ref path })
+        if path == "/measure/command")
+    );
+    t.assert_finished();
+}
+
 #[test]
 fn test_run_position_waits_until_the_measurement_appears() {
     let mut script = configure(1, "Acoustic", json!(1));
@@ -901,6 +1091,15 @@ fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
 }
 #[test]
 fn test_cancel_during_running_aborts_and_keeps_terminal_phase_last() {
+    cancel_during_running(false);
+}
+
+#[test]
+fn test_record_role_cancel_during_running_aborts_and_returns_none() {
+    cancel_during_running(true);
+}
+
+fn cancel_during_running(per_role: bool) {
     let recorded = RecordedTransport::new([]);
     let (sent, delivered) = std::sync::mpsc::channel();
     let mut c = RewClient::new(CallingTransport {
@@ -929,22 +1128,26 @@ fn test_cancel_during_running_aborts_and_keeps_terminal_phase_last() {
     let token = cancel.clone();
     let events = Arc::new(Mutex::new(vec![]));
     let ev = events.clone();
-    let result = c
-        .run_position(
-            &test_plan(&["L"], &[1]),
-            1,
-            Some(Arc::new(move |p| {
-                let running = p.phase == "running";
-                ev.lock().unwrap().push(p);
-                if running {
-                    token.cancel();
-                    sent.send(()).unwrap();
-                }
-            })),
-            &cancel,
-        )
-        .unwrap();
-    assert!(result.is_empty());
+    let progress: ProgressCallback = Arc::new(move |p| {
+        let running = p.phase == "running";
+        ev.lock().unwrap().push(p);
+        if running {
+            token.cancel();
+            sent.send(()).unwrap();
+        }
+    });
+    let plan = test_plan(&["L"], &[1]);
+    if per_role {
+        c.configure(&plan).unwrap();
+        let current_role = Arc::new(Mutex::new(None));
+        let outcome = c.record_role(&plan, "L", 1, Some(progress), &current_role, &cancel);
+        assert_eq!(outcome.result, Ok(None));
+        assert_eq!(outcome.subscribe_error, None);
+        assert_eq!(*current_role.lock().unwrap(), None);
+    } else {
+        let result = c.run_position(&plan, 1, Some(progress), &cancel).unwrap();
+        assert!(result.is_empty());
+    }
     assert_eq!(events.lock().unwrap().last().unwrap().phase, "cancelled");
     recorded.assert_finished();
 }

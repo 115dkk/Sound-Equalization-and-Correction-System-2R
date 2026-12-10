@@ -177,7 +177,7 @@ impl<T: Transport> RewClient<T> {
         }
         Ok(response.body)
     }
-    pub fn get(&mut self, path: &str) -> Result<Value, RewError> {
+    pub(crate) fn get(&mut self, path: &str) -> Result<Value, RewError> {
         self.get_timeout(path, self.timeout, false)
     }
     fn get_timeout(
@@ -593,14 +593,14 @@ impl<T: Transport> RewClient<T> {
         self.post("/application/blocking", json!(value))?;
         Ok(())
     }
-    pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), RewError> {
+    pub(crate) fn set_sample_rate(&mut self, rate: u32) -> Result<(), RewError> {
         self.post(
             "/audio/samplerate",
             json!({"value":f64::from(rate),"unit":"Hz"}),
         )?;
         Ok(())
     }
-    pub fn set_sweep(
+    pub(crate) fn set_sweep(
         &mut self,
         start: f64,
         end: f64,
@@ -613,7 +613,7 @@ impl<T: Transport> RewClient<T> {
         self.post("/measure/level", json!({"value":dbfs,"unit":"dBFS"}))?;
         Ok(())
     }
-    pub fn set_repetitions(&mut self, n: u32) -> Result<(), RewError> {
+    pub(crate) fn set_repetitions(&mut self, n: u32) -> Result<(), RewError> {
         if self
             .get("/measure/sweep/repetitions")
             .ok()
@@ -626,7 +626,7 @@ impl<T: Transport> RewClient<T> {
         self.post("/measure/sweep/repetitions", json!(n))?;
         Ok(())
     }
-    pub fn set_timing_reference(&mut self, reference: &str) -> Result<(), RewError> {
+    pub(crate) fn set_timing_reference(&mut self, reference: &str) -> Result<(), RewError> {
         let text = reference.trim();
         let name = TIMING_REFERENCES
             .into_iter()
@@ -639,14 +639,14 @@ impl<T: Transport> RewClient<T> {
         self.post("/measure/timing/reference", json!(name))?;
         Ok(())
     }
-    pub fn set_naming(&mut self, title: &str) -> Result<(), RewError> {
+    pub(crate) fn set_naming(&mut self, title: &str) -> Result<(), RewError> {
         self.post(
             "/measure/naming",
             json!({"title":title,"namingOption":"Use as entered","prefixMeasNameWithOutput":false}),
         )?;
         Ok(())
     }
-    pub fn set_notes(&mut self, notes: &str) -> Result<(), RewError> {
+    pub(crate) fn set_notes(&mut self, notes: &str) -> Result<(), RewError> {
         self.post("/measure/notes", json!(notes))?;
         Ok(())
     }
@@ -698,7 +698,7 @@ impl<T: Transport> RewClient<T> {
         self.measuring = previous;
         result
     }
-    pub fn measurements_map(&mut self) -> Result<BTreeMap<String, Value>, RewError> {
+    pub(crate) fn measurements_map(&mut self) -> Result<BTreeMap<String, Value>, RewError> {
         let data = self.get_timeout(
             "/measurements",
             self.timeout.max(Duration::from_secs(10)),
@@ -764,7 +764,7 @@ impl<T: Transport> RewClient<T> {
         let ir = self.impulse_response(uuid)?;
         Ok((ir.ir, ir.sample_rate))
     }
-    pub fn spl_offset_db(&mut self, uuid: &str) -> Option<f64> {
+    pub(crate) fn spl_offset_db(&mut self, uuid: &str) -> Option<f64> {
         self.get_timeout(
             &format!("/measurements/{}", segment(uuid)),
             self.timeout.min(Duration::from_secs(5)),
@@ -942,7 +942,7 @@ impl<T: Transport> RewClient<T> {
         self.progress_url = Some(url.clone());
         Ok(url)
     }
-    pub fn unsubscribe_progress(&mut self) {
+    pub(crate) fn unsubscribe_progress(&mut self) {
         if let Some(url) = self.progress_url.take() {
             let _ = self.post("/measure/unsubscribe", json!({"url":url}));
         }
@@ -967,6 +967,156 @@ impl<T: Transport> RewClient<T> {
         self.stop();
         self.callback.take();
     }
+    /// Runs one role's sweep after [`Self::configure`] configured the position.
+    ///
+    /// `current_role` holds the role during the sweep and is cleared afterwards;
+    /// REW progress is reported only while that role is current. Subscription
+    /// failure does not stop the sweep and is returned separately in the outcome.
+    pub fn record_role(
+        &mut self,
+        plan: &MeasurementPlan,
+        role: &str,
+        pos: u32,
+        on_progress: Option<ProgressCallback>,
+        current_role: &Arc<Mutex<Option<String>>>,
+        cancel: &CancelToken,
+    ) -> RoleOutcome {
+        if cancel.is_cancelled() {
+            if let Some(callback) = &on_progress {
+                callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
+            }
+            return RoleOutcome {
+                result: Ok(None),
+                subscribe_error: None,
+            };
+        }
+        *current_role
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(role.to_owned());
+        let (own_progress, subscribe_error) = if let Some(callback) = on_progress.clone() {
+            let role = role.to_owned();
+            let callback_current_role = current_role.clone();
+            match self.subscribe_progress(Arc::new(move |body| {
+                if callback_current_role
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_deref()
+                    != Some(role.as_str())
+                {
+                    return;
+                }
+                let (percent, message) = parse_progress(&body);
+                if let Some(percent) = percent {
+                    callback(progress(
+                        &role,
+                        pos,
+                        "running",
+                        percent.clamp(0.0, 100.0) * 0.9,
+                        &message,
+                    ));
+                }
+            })) {
+                Ok(_) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            }
+        } else {
+            (false, None)
+        };
+        let result = (|| {
+            if cancel.is_cancelled() {
+                if let Some(callback) = &on_progress {
+                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
+                }
+                return Ok(None);
+            }
+            let name = plan.name_for(role, pos);
+            if let Some(callback) = &on_progress {
+                callback(progress(
+                    role,
+                    pos,
+                    "sweep",
+                    0.0,
+                    &format!("{role} 스윕 (위치 {pos})"),
+                ));
+            }
+            self.set_output_channel(plan.output_for(role))?;
+            self.set_naming(&name)?;
+            let (base, band) = split_role(role);
+            let suffix = band.map(|band| format!("/{band}")).unwrap_or_default();
+            self.set_notes(&format!(
+                "SECS {base}{suffix} P{pos} ({} timing)",
+                plan.timing_reference
+            ))?;
+            let before = self.measurement_ids()?;
+            if let Err(error) = self.start_sweep() {
+                if matches!(error, RewError::ProRequired { .. }) || !cancel.is_cancelled() {
+                    return Err(error);
+                }
+                return Ok(None);
+            }
+            let id = if cancel.is_cancelled() {
+                None
+            } else {
+                self.wait_for_new_measurement(
+                    &before,
+                    Duration::from_secs_f64(Self::sweep_wait_s(plan)),
+                    cancel,
+                )?
+            };
+            if cancel.is_cancelled() {
+                self.abort();
+                if let Some(callback) = &on_progress {
+                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
+                }
+                return Ok(None);
+            }
+            let id = id.ok_or_else(|| RewError::Schema {
+                path: "/measurements".into(),
+                message: format!("no new measurement: {name}"),
+            })?;
+            if let Some(callback) = &on_progress {
+                callback(progress(
+                    role,
+                    pos,
+                    "process",
+                    90.0,
+                    &format!("{role} 임펄스 응답 수신"),
+                ));
+            }
+            let ir = self.impulse_response(&id)?;
+            let result = MeasurementResult {
+                role: role.to_owned(),
+                pos,
+                uuid: Some(id.clone()),
+                ir: ir.ir,
+                sample_rate: ir.sample_rate,
+                name,
+                spl_db: self.spl(1),
+                t0_s: ir.t0_s,
+                snr_db: self.snr_db(&id),
+                spl_offset_db: self.spl_offset_db(&id),
+            };
+            if let Some(callback) = &on_progress {
+                callback(progress(role, pos, "done", 100.0, &format!("{role} 완료")));
+            }
+            Ok(Some(result))
+        })();
+        if own_progress {
+            self.unsubscribe_progress();
+        }
+        *current_role
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        RoleOutcome {
+            result,
+            subscribe_error,
+        }
+    }
+    /// Configures a position and records its roles in plan order.
+    ///
+    /// Cancellation returns the results so far; the first sweep error is returned.
+    /// Progress subscription failures are ignored here. Use [`Self::record_role`]
+    /// to receive them alongside each role's result.
     pub fn run_position(
         &mut self,
         plan: &MeasurementPlan,
@@ -975,131 +1125,20 @@ impl<T: Transport> RewClient<T> {
         cancel: &CancelToken,
     ) -> Result<Vec<MeasurementResult>, RewError> {
         self.measuring = true;
-        let current = Arc::new(Mutex::new(String::new()));
-        let mut own = false;
+        let current_role = Arc::new(Mutex::new(None));
         let result = (|| {
             self.configure(plan)?;
-            if on_progress.is_some() && self.progress_url.is_none() {
-                let current = current.clone();
-                let callback = on_progress.clone();
-                own = self
-                    .subscribe_progress(Arc::new(move |body| {
-                        let (percent, message) = parse_progress(&body);
-                        if let Some(percent) = percent {
-                            let role = current.lock().unwrap();
-                            if !role.is_empty() {
-                                emit(
-                                    &callback,
-                                    progress(
-                                        &role,
-                                        pos,
-                                        "running",
-                                        percent.clamp(0.0, 100.0) * 0.9,
-                                        &message,
-                                    ),
-                                );
-                            }
-                        }
-                    }))
-                    .is_ok();
-            }
             let mut results = vec![];
             for role in &plan.roles {
-                *current.lock().unwrap() = role.clone();
-                if cancel.is_cancelled() {
-                    current.lock().unwrap().clear();
-                    emit(
-                        &on_progress,
-                        progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"),
-                    );
+                let outcome =
+                    self.record_role(plan, role, pos, on_progress.clone(), &current_role, cancel);
+                let Some(result) = outcome.result? else {
                     break;
-                }
-                let name = plan.name_for(role, pos);
-                emit(
-                    &on_progress,
-                    progress(
-                        role,
-                        pos,
-                        "sweep",
-                        0.0,
-                        &format!("{role} 스윕 (위치 {pos})"),
-                    ),
-                );
-                self.set_output_channel(plan.output_for(role))?;
-                self.set_naming(&name)?;
-                let (base, band) = split_role(role);
-                let suffix = band.map(|b| format!("/{b}")).unwrap_or_default();
-                self.set_notes(&format!(
-                    "SECS {base}{suffix} P{pos} ({} timing)",
-                    plan.timing_reference
-                ))?;
-                let before = self.measurement_ids()?;
-                if let Err(e) = self.start_sweep() {
-                    if matches!(e, RewError::ProRequired { .. }) || !cancel.is_cancelled() {
-                        return Err(e);
-                    }
-                    current.lock().unwrap().clear();
-                    emit(
-                        &on_progress,
-                        progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"),
-                    );
-                    break;
-                }
-                let id = if cancel.is_cancelled() {
-                    None
-                } else {
-                    self.wait_for_new_measurement(
-                        &before,
-                        Duration::from_secs_f64(Self::sweep_wait_s(plan)),
-                        cancel,
-                    )?
                 };
-                current.lock().unwrap().clear();
-                if cancel.is_cancelled() {
-                    self.abort();
-                    emit(
-                        &on_progress,
-                        progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"),
-                    );
-                    break;
-                }
-                let id = id.ok_or_else(|| {
-                    RewError::schema("/measurements", format!("no new measurement: {name}"))
-                })?;
-                emit(
-                    &on_progress,
-                    progress(
-                        role,
-                        pos,
-                        "process",
-                        90.0,
-                        &format!("{role} 임펄스 응답 수신"),
-                    ),
-                );
-                let ir = self.impulse_response(&id)?;
-                results.push(MeasurementResult {
-                    role: role.clone(),
-                    pos,
-                    uuid: Some(id.clone()),
-                    ir: ir.ir,
-                    sample_rate: ir.sample_rate,
-                    name,
-                    spl_db: self.spl(1),
-                    t0_s: ir.t0_s,
-                    snr_db: self.snr_db(&id),
-                    spl_offset_db: self.spl_offset_db(&id),
-                });
-                emit(
-                    &on_progress,
-                    progress(role, pos, "done", 100.0, &format!("{role} 완료")),
-                );
+                results.push(result);
             }
             Ok(results)
         })();
-        current.lock().unwrap().clear();
-        if own {
-            self.unsubscribe_progress();
-        }
         self.measuring = false;
         result
     }
