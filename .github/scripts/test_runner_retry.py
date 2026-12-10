@@ -14,6 +14,11 @@ The fixtures in runner_retry_fixtures/ are real workflow runs of
 - concurrency_cancel: a Rust pull request run cancelled by its concurrency
   group when a newer push arrived.
 
+capacity_gates comes from this repository instead: CI run 48509189988, attempt
+1 (10 December 2026). The macOS wheel, NuGet and installer jobs were cancelled
+without a runner, and the gate jobs Python wheels and NuGet package failed
+because the jobs they need "ended with abandoned".
+
 WorkflowListTests also checks, inside a repository, that runner-retry.yml
 watches every workflow that has a job on a GitHub-hosted macOS runner, so a new
 macOS workflow cannot be left out of the retry.
@@ -77,6 +82,53 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(d.action, "retry")
         self.assertEqual(
             sorted(d.jobs), ["Python wheels (macos-latest)", "macOS (Tauri app + dmg)"]
+        )
+
+    def test_gates_failed_by_a_capacity_loss_are_re_run(self):
+        run, jobs, ann = load("capacity_gates")
+        d = runner_retry.decide(run, jobs, ann)
+        self.assertEqual(d.action, "retry")
+        self.assertEqual(
+            sorted(d.jobs),
+            [
+                "NuGet package",
+                "NuGet package (macos)",
+                "Python wheel (macos)",
+                "Python wheels",
+                "installers (macos)",
+            ],
+        )
+
+    def test_gate_that_reports_a_cancelled_job_is_re_run(self):
+        run, jobs, ann = load("capacity_gates")
+        gate = next(j for j in jobs if j["name"] == "Python wheels")
+        ann[runner_retry.check_run_id(gate)] = [
+            "Process completed with exit code 1.",
+            "Python wheel jobs ended with cancelled",
+        ]
+        self.assertEqual(runner_retry.decide(run, jobs, ann).action, "retry")
+
+    def test_gate_that_reports_a_failed_job_is_left_alone(self):
+        run, jobs, ann = load("capacity_gates")
+        gate = next(j for j in jobs if j["name"] == "Python wheels")
+        ann[runner_retry.check_run_id(gate)] = [
+            "Process completed with exit code 1.",
+            "Python wheel jobs ended with failure",
+        ]
+        d = runner_retry.decide(run, jobs, ann, must_not_call, must_not_call)
+        self.assertEqual(d.action, "leave")
+        self.assertEqual(d.jobs, ["Python wheels (failure)"])
+
+    def test_gate_without_a_capacity_loss_is_left_alone(self):
+        run, jobs, ann = load("capacity_gates")
+        jobs = copy.deepcopy(jobs)
+        for job in jobs:
+            if job["conclusion"] == "cancelled":
+                job["conclusion"] = "success"
+        d = runner_retry.decide(run, jobs, ann, must_not_call, must_not_call)
+        self.assertEqual(d.action, "leave")
+        self.assertEqual(
+            sorted(d.jobs), ["NuGet package (failure)", "Python wheels (failure)"]
         )
 
     def test_november_loss_is_re_run(self):
