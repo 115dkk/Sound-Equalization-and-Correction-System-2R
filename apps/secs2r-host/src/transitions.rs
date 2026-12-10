@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
 use secs_types::ipc::{
-    HostLogLine, HostManaged, IpcError, ManagedCamilla, ManagedEqApo, ManagedProcessState,
+    ErrorCode, HostLogLine, HostManaged, IncludeState, IpcError, ManagedCamilla, ManagedEqApo,
+    ManagedProcessState,
 };
 
 const MAX_REPAIR_ATTEMPTS: u8 = 3;
@@ -104,8 +105,15 @@ pub enum Input {
         detail: String,
         now: Instant,
     },
+    TakeoverWorkFinished {
+        pending: PendingTakeover,
+        started_child: bool,
+    },
     TakeoverFinished {
         session: Option<u32>,
+    },
+    RepairFinished {
+        result: Result<RepairWork, IpcError>,
     },
     WatcherFailed {
         detail: String,
@@ -129,7 +137,8 @@ pub enum Effect {
     SetCamillaState(ManagedProcessState),
     CountRestart,
     ClearCamillaStatus,
-    ClearEqapoStatus,
+    FinishCurrentTakeover,
+    StopStartedChild,
     LaunchChild {
         session: u32,
         target: ManagedCamilla,
@@ -143,12 +152,28 @@ pub struct PendingTakeover {
     pub target: ManagedCamilla,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairRecord {
+    pub path: String,
+    pub design_id: String,
+    pub timestamp: String,
+    pub helper_pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairWork {
+    pub include_state: IncludeState,
+    pub repaired: Option<RepairRecord>,
+}
+
 #[derive(Debug, Clone)]
 pub struct State {
     pub managed: HostManaged,
     running_child_session: Option<u32>,
     pub restart_due: Option<Instant>,
     restart: Supervisor,
+    pub eqapo_include: IncludeState,
+    pub last_repair: Option<String>,
     pub eqapo_error: Option<String>,
     pub pending_takeover: Option<PendingTakeover>,
     pub other_user: bool,
@@ -164,6 +189,8 @@ impl State {
             running_child_session,
             restart_due: None,
             restart: Supervisor::new(),
+            eqapo_include: IncludeState::Absent,
+            last_repair: None,
             eqapo_error: None,
             pending_takeover: None,
             other_user: false,
@@ -202,7 +229,6 @@ pub trait Platform {
     fn set_camilla_state(&mut self, state: ManagedProcessState);
     fn count_restart(&mut self);
     fn clear_camilla_status(&mut self);
-    fn clear_eqapo_status(&mut self);
     fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError>;
     fn log(&mut self, line: &HostLogLine) -> Result<(), IpcError>;
 }
@@ -307,7 +333,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 effects.push(Effect::ClearCamillaStatus);
             }
             if previous_eqapo.is_some() && next.managed.eqapo.is_none() {
-                effects.push(Effect::ClearEqapoStatus);
+                next.eqapo_include = IncludeState::Absent;
             }
             if managing_session == Some(requester_session) && next.managed.eqapo.is_some() {
                 effects.push(Effect::RepairEqapo {
@@ -333,6 +359,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         Input::StopManaging => {
             next.managed = HostManaged::default();
             next.restart_due = None;
+            next.eqapo_include = IncludeState::Absent;
             next.eqapo_error = None;
             next.pending_takeover = None;
             next.other_user = false;
@@ -341,7 +368,6 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             effects.push(Effect::SaveState(next.managed.clone()));
             effects.push(Effect::ReplaceWatcher(None));
             effects.push(Effect::ClearCamillaStatus);
-            effects.push(Effect::ClearEqapoStatus);
             // The platform stop also cancels a pending real restart deadline,
             // even when no child is currently tracked.
             effects.push(Effect::StopChild);
@@ -510,7 +536,6 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             detail,
             now,
         } => {
-            next.pending_takeover = None;
             effects.push(Effect::Log(event_line(
                 "port_busy",
                 [("reason".into(), reason.into()), ("detail".into(), detail)],
@@ -519,8 +544,18 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 schedule_restart(&mut next, &mut effects, now);
             }
         }
+        Input::TakeoverWorkFinished {
+            pending,
+            started_child,
+        } => {
+            if next.pending_takeover.as_ref() == Some(&pending) {
+                next.pending_takeover = None;
+                effects.push(Effect::FinishCurrentTakeover);
+            } else if started_child {
+                effects.push(Effect::StopStartedChild);
+            }
+        }
         Input::TakeoverFinished { session } => {
-            next.pending_takeover = None;
             next.running_child_session = session;
             effects.push(Effect::SetCamillaState(if session.is_some() {
                 ManagedProcessState::Running
@@ -537,7 +572,35 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 effects.push(Effect::RepairEqapo { session });
             }
         }
+        Input::RepairFinished { result } => match result {
+            Ok(work) => {
+                next.eqapo_include = work.include_state;
+                next.eqapo_error = None;
+                next.repair_attempts = 0;
+                next.clear_repair_retry();
+                if let Some(repaired) = work.repaired {
+                    next.last_repair = Some(repaired.timestamp.clone());
+                    effects.push(Effect::Log(repair_succeeded_line(repaired)));
+                }
+            }
+            Err(error) => {
+                next.repair_attempts = next.repair_attempts.saturating_add(1);
+                next.eqapo_include = IncludeState::Damaged;
+                next.eqapo_error = Some(error.detail.clone());
+                next.repair_retry_after = if next.repair_attempts < MAX_REPAIR_ATTEMPTS {
+                    Some(REPAIR_DELAYS[usize::from(next.repair_attempts - 1)])
+                } else {
+                    None
+                };
+                next.repair_retry_pending = next.repair_retry_after.is_some();
+                effects.push(Effect::Log(repair_failed_line(
+                    &error,
+                    next.repair_attempts,
+                )));
+            }
+        },
         Input::WatcherFailed { detail } => {
+            next.eqapo_include = IncludeState::Damaged;
             next.eqapo_error = Some(detail.clone());
             effects.push(Effect::Log(HostLogLine {
                 timestamp: secs_service::utc_rfc3339(SystemTime::now()),
@@ -563,6 +626,19 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
     (next, effects)
 }
 
+fn repair_succeeded_line(repaired: RepairRecord) -> HostLogLine {
+    HostLogLine {
+        timestamp: secs_service::utc_rfc3339(SystemTime::now()),
+        event: "repair".into(),
+        fields: BTreeMap::from([
+            ("path".into(), repaired.path),
+            ("design_id".into(), repaired.design_id),
+            ("timestamp".into(), repaired.timestamp),
+            ("helper_pid".into(), repaired.helper_pid.to_string()),
+        ]),
+    }
+}
+
 fn repair_failed_line(error: &IpcError, attempt: u8) -> HostLogLine {
     HostLogLine {
         timestamp: secs_service::utc_rfc3339(SystemTime::now()),
@@ -574,39 +650,11 @@ fn repair_failed_line(error: &IpcError, attempt: u8) -> HostLogLine {
     }
 }
 
-pub fn finish_repair(state: &mut State, result: &Result<(), IpcError>) -> Option<HostLogLine> {
-    match result {
-        Ok(()) => {
-            state.eqapo_error = None;
-            state.repair_attempts = 0;
-            state.clear_repair_retry();
-            None
-        }
-        Err(error) => {
-            state.repair_attempts = state.repair_attempts.saturating_add(1);
-            state.eqapo_error = Some(error.detail.clone());
-            state.repair_retry_after = if state.repair_attempts < MAX_REPAIR_ATTEMPTS {
-                Some(REPAIR_DELAYS[usize::from(state.repair_attempts - 1)])
-            } else {
-                None
-            };
-            state.repair_retry_pending = state.repair_retry_after.is_some();
-            Some(repair_failed_line(error, state.repair_attempts))
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct DriveOutcome {
-    pub repair_error: Option<IpcError>,
-}
-
 pub fn drive(
     state: &mut State,
     effects: Vec<Effect>,
     platform: &mut impl Platform,
-) -> Result<DriveOutcome, IpcError> {
-    let outcome = DriveOutcome::default();
+) -> Result<(), IpcError> {
     let mut effects = VecDeque::from(effects);
     while let Some(effect) = effects.pop_front() {
         match effect {
@@ -635,14 +683,19 @@ pub fn drive(
                 platform.stop_child()?;
             }
             Effect::ClearCamillaStatus => platform.clear_camilla_status(),
-            Effect::ClearEqapoStatus => platform.clear_eqapo_status(),
+            Effect::FinishCurrentTakeover | Effect::StopStartedChild => {
+                return Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "takeover work effects require the completed work result",
+                ));
+            }
             Effect::LaunchChild { session, target } => {
                 platform.launch_child(session, &target)?;
             }
             Effect::Log(line) => platform.log(&line)?,
         }
     }
-    Ok(outcome)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -664,7 +717,6 @@ mod tests {
         camilla_states: Vec<ManagedProcessState>,
         restart_counts: usize,
         camilla_status_clears: usize,
-        eqapo_status_clears: usize,
     }
 
     impl Platform for FakePlatform {
@@ -706,10 +758,6 @@ mod tests {
 
         fn clear_camilla_status(&mut self) {
             self.camilla_status_clears += 1;
-        }
-
-        fn clear_eqapo_status(&mut self) {
-            self.eqapo_status_clears += 1;
         }
 
         fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError> {
@@ -1015,6 +1063,7 @@ mod tests {
             },
             None,
         );
+        state.eqapo_include = IncludeState::Present;
         let mut platform = FakePlatform::default();
         let (next, effects) = decide(
             &state,
@@ -1030,7 +1079,7 @@ mod tests {
         drive(&mut state, effects, &mut platform).unwrap();
 
         assert_eq!(platform.camilla_status_clears, 1);
-        assert_eq!(platform.eqapo_status_clears, 1);
+        assert_eq!(state.eqapo_include, IncludeState::Absent);
     }
 
     #[test]
@@ -1427,13 +1476,7 @@ mod tests {
             failed.eqapo_error.as_deref(),
             Some("Equalizer APO machine configuration is not registered")
         );
-        assert_eq!(
-            failed
-                .eqapo_error
-                .as_ref()
-                .map(|_| secs_types::ipc::IncludeState::Damaged),
-            Some(secs_types::ipc::IncludeState::Damaged)
-        );
+        assert_eq!(failed.eqapo_include, IncludeState::Damaged);
         assert!(effects.iter().any(|effect| matches!(
             effect,
             Effect::Log(line) if line.event == "watcher_failed"
@@ -1442,6 +1485,122 @@ mod tests {
         let (stopped, _) = decide(&failed, Input::StopManaging);
         assert_eq!(stopped.managed, HostManaged::default());
         assert_eq!(stopped.eqapo_error, None);
+        assert_eq!(stopped.eqapo_include, IncludeState::Absent);
+    }
+
+    #[test]
+    fn repair_success_clears_failure_state_and_records_include_and_timestamp() {
+        let state = State::new(managed_camilla(), Some(7));
+        let (failed, _) = decide(
+            &state,
+            Input::RepairFinished {
+                result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
+            },
+        );
+        let repaired = RepairRecord {
+            path: "config.txt".into(),
+            design_id: "design".into(),
+            timestamp: "2026-12-10T00:00:00Z".into(),
+            helper_pid: 42,
+        };
+
+        let (next, effects) = decide(
+            &failed,
+            Input::RepairFinished {
+                result: Ok(RepairWork {
+                    include_state: IncludeState::Present,
+                    repaired: Some(repaired.clone()),
+                }),
+            },
+        );
+
+        assert_eq!(next.eqapo_error, None);
+        assert_eq!(next.repair_attempts, 0);
+        assert_eq!(next.eqapo_include, IncludeState::Present);
+        assert_eq!(
+            next.last_repair.as_deref(),
+            Some(repaired.timestamp.as_str())
+        );
+        assert!(!next.repair_retry_pending);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Log(line)
+                if line.event == "repair"
+                    && line.fields.get("path").map(String::as_str) == Some("config.txt")
+        )));
+    }
+
+    #[test]
+    fn repair_failure_damages_include_schedules_retry_and_logs() {
+        let state = State::new(managed_camilla(), Some(7));
+
+        let (next, effects) = decide(
+            &state,
+            Input::RepairFinished {
+                result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
+            },
+        );
+
+        assert_eq!(next.eqapo_error.as_deref(), Some("repair failed"));
+        assert_eq!(next.repair_attempts, 1);
+        assert_eq!(next.eqapo_include, IncludeState::Damaged);
+        assert_eq!(next.repair_retry_after, Some(Duration::from_secs(1)));
+        assert!(next.repair_retry_pending);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Log(line)
+                if line.event == "repair_failed"
+                    && line.fields.get("attempt").map(String::as_str) == Some("1")
+        )));
+    }
+
+    #[test]
+    fn stale_takeover_result_stops_started_child_and_keeps_current_pending_work() {
+        let current = PendingTakeover {
+            session: 7,
+            target: camilla("current.exe"),
+        };
+        let stale = PendingTakeover {
+            session: 8,
+            target: camilla("stale.exe"),
+        };
+        let mut state = State::new(managed_camilla(), None);
+        state.pending_takeover = Some(current.clone());
+
+        let (next, effects) = decide(
+            &state,
+            Input::TakeoverWorkFinished {
+                pending: stale,
+                started_child: true,
+            },
+        );
+
+        assert_eq!(next.pending_takeover, Some(current));
+        assert!(matches!(effects.as_slice(), [Effect::StopStartedChild]));
+    }
+
+    #[test]
+    fn current_takeover_result_clears_pending_work() {
+        let pending = PendingTakeover {
+            session: 7,
+            target: camilla("current.exe"),
+        };
+        let mut state = State::new(managed_camilla(), None);
+        state.pending_takeover = Some(pending.clone());
+
+        let (next, effects) = decide(
+            &state,
+            Input::TakeoverWorkFinished {
+                pending,
+                started_child: false,
+            },
+        );
+
+        assert_eq!(next.pending_takeover, None);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::FinishCurrentTakeover]
+        ));
     }
 
     #[test]
@@ -1466,9 +1625,14 @@ mod tests {
 
         drive(&mut state, effects, &mut platform).unwrap();
         for attempt in 0..3 {
-            let error = Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed"));
-            let line = finish_repair(&mut state, &error).unwrap();
-            platform.log(&line).unwrap();
+            let (next, effects) = decide(
+                &state,
+                Input::RepairFinished {
+                    result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
+                },
+            );
+            state = next;
+            drive(&mut state, effects, &mut platform).unwrap();
             if attempt < 2 {
                 let mut deadline = None;
                 state.sync_repair_retry_deadline(&mut deadline, std::time::Instant::now());
@@ -1560,10 +1724,13 @@ mod tests {
         );
         state = next;
         drive(&mut state, effects, &mut platform).unwrap();
-        finish_repair(
-            &mut state,
-            &Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
+        let (next, _effects) = decide(
+            &state,
+            Input::RepairFinished {
+                result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
+            },
         );
+        state = next;
 
         let mut deadline = None;
         state.sync_repair_retry_deadline(&mut deadline, std::time::Instant::now());
@@ -1595,9 +1762,8 @@ mod tests {
         );
         state = next;
 
-        let outcome = drive(&mut state, effects, &mut platform).unwrap();
+        drive(&mut state, effects, &mut platform).unwrap();
 
-        assert_eq!(outcome.repair_error, None);
         assert_eq!(platform.repair_calls, 1);
         assert_eq!(platform.launches.len(), 1);
         assert_eq!(
