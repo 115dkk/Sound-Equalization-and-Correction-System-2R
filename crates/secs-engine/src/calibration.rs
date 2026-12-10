@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use secs_types::{
-    calibration::{CalibrationSettings, RcBand, SubEntry, mode_params},
+    calibration::{CalibrationSettings, RcBand, SubEntry, mode_params, rc_band_is_valid},
     chain::BandType,
     rules::CALIBRATION_LIMITS,
     target::TargetCurve,
@@ -279,16 +279,9 @@ pub fn engine_inputs(
 /// must be finite with `20 <= lo < hi <= 20000`, the rest are dropped, and the
 /// first four by lower edge are kept.
 fn rc_bands(bands: &[RcBand]) -> Vec<(f64, f64)> {
-    let limits = CALIBRATION_LIMITS.rc_band.0..=CALIBRATION_LIMITS.rc_band.1;
     let mut bands: Vec<_> = bands
         .iter()
-        .filter(|band| {
-            band.lo_hz.is_finite()
-                && band.hi_hz.is_finite()
-                && limits.contains(&band.lo_hz)
-                && limits.contains(&band.hi_hz)
-                && band.lo_hz < band.hi_hz
-        })
+        .filter(|band| rc_band_is_valid(band))
         .map(|band| (band.lo_hz, band.hi_hz))
         .collect();
     bands.sort_by(|left, right| left.0.total_cmp(&right.0));

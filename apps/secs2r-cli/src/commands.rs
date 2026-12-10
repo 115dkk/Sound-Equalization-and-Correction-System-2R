@@ -56,39 +56,72 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 use secs_types::calibration::ScalarValue;
                 use secs_types::settings_edit::SettingEdit;
                 runner.open(&path);
-                // The array length makes adding a flag without its parsed value a build error.
+                // Names, rather than array positions, pair parsed values with declarations.
+                // The array length still makes adding a flag without a parsed value a build error.
                 let values: [_; crate::SCALAR_FLAGS.len()] = [
-                    mimo.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    mimo_supports.map(|value| ScalarValue::Bool(matches!(value, SupportKind::Fir))),
-                    mimo_early.map(ScalarValue::Number),
-                    mimo_seat_guard.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    low_protect.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    lf_align.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    mode_decay.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    hf_phase.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    dip_limit.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    main_delay_off.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    input_hp.map(|InputHpArg(hz)| ScalarValue::OptionalNumber(hz)),
+                    (
+                        "mimo",
+                        mimo.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "mimo-supports",
+                        mimo_supports
+                            .map(|value| ScalarValue::Bool(matches!(value, SupportKind::Fir))),
+                    ),
+                    ("mimo-early", mimo_early.map(ScalarValue::Number)),
+                    (
+                        "mimo-seat-guard",
+                        mimo_seat_guard.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "low-protect",
+                        low_protect.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "lf-align",
+                        lf_align.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "mode-decay",
+                        mode_decay.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "hf-phase",
+                        hf_phase.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "dip-limit",
+                        dip_limit.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "main-delay-off",
+                        main_delay_off.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
+                    ),
+                    (
+                        "input-hp",
+                        input_hp.map(|InputHpArg(hz)| ScalarValue::OptionalNumber(hz)),
+                    ),
                 ];
-                let mut scalar_edits =
-                    crate::SCALAR_FLAGS
+                let scalar_edit = |(flag, kind): &(&str, &str)| {
+                    values
                         .iter()
-                        .zip(values)
-                        .map(|((_, kind), value)| {
-                            value.map(|value| {
-                                SettingEdit::scalar(kind, value)
-                                    .expect("declared scalar flag and payload")
-                            })
-                        });
+                        .find(|(value_flag, _)| value_flag == flag)
+                        .unwrap_or_else(|| panic!("declared scalar flag {flag} has a parsed value"))
+                        .1
+                        .clone()
+                        .map(|value| {
+                            SettingEdit::scalar(kind, value)
+                                .expect("declared scalar flag and payload")
+                        })
+                };
                 // Derivative edits retain their position between the MIMO and input flags.
                 let before_derivatives = crate::SCALAR_FLAGS
                     .iter()
                     .position(|(flag, _)| *flag == "low-protect")
                     .expect("input flag boundary");
-                let mut edits = scalar_edits
-                    .by_ref()
-                    .take(before_derivatives)
-                    .flatten()
+                let mut edits = crate::SCALAR_FLAGS[..before_derivatives]
+                    .iter()
+                    .filter_map(&scalar_edit)
                     .collect::<Vec<_>>();
                 if peq_derivatives.is_some() || mimo_iir_derivatives.is_some() {
                     edits.push(SettingEdit::AnalyticDerivatives {
@@ -98,7 +131,11 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                             .map(|choice| matches!(choice, MimoIirDerivativeChoice::Analytic)),
                     });
                 }
-                edits.extend(scalar_edits.flatten());
+                edits.extend(
+                    crate::SCALAR_FLAGS[before_derivatives..]
+                        .iter()
+                        .filter_map(scalar_edit),
+                );
                 if let Some(RcBandsArg(bands)) = rc_bands {
                     edits.push(SettingEdit::RcBands { bands });
                 }

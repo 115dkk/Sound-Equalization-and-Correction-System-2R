@@ -1,9 +1,10 @@
 //! Read and write the calibration half of an upstream-compatible `.secs` file.
 
 use secs_types::calibration::{
-    BundleLayoutEntry, CalibrationSettings, ProjectScalarInput, RcBand, ScalarValue, SubEntry,
+    BundleLayoutEntry, CalibrationSettings, OPTIONAL_PROJECT_SCALAR_KEYS, ProjectScalarInput,
+    RcBand, ScalarValue, SubEntry, rc_band_is_valid,
 };
-use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS};
+use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS, SUB_LIMITS};
 
 use crate::pyjson::Shape;
 use crate::{Project, PyJson};
@@ -16,30 +17,33 @@ static BUNDLE_LAYOUT_SHAPE: Shape = Shape::Record {
     optional: &[],
     nested: &[],
 };
+// Structured and XO-recommendation metadata keys omitted at their defaults.
+const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] = &["rc_bands", "xo_rec_key", "xo_rec_include"];
+const OPTIONAL_KEY_COUNT: usize =
+    OPTIONAL_PROJECT_SCALAR_KEYS.len() + HAND_WRITTEN_OPTIONAL_KEYS.len();
+const fn calibration_optional_keys() -> [&'static str; OPTIONAL_KEY_COUNT] {
+    let mut out = [""; OPTIONAL_KEY_COUNT];
+    let mut index = 0;
+    while index < OPTIONAL_PROJECT_SCALAR_KEYS.len() {
+        out[index] = OPTIONAL_PROJECT_SCALAR_KEYS[index];
+        index += 1;
+    }
+    let mut hand = 0;
+    while hand < HAND_WRITTEN_OPTIONAL_KEYS.len() {
+        out[index] = HAND_WRITTEN_OPTIONAL_KEYS[hand];
+        index += 1;
+        hand += 1;
+    }
+    out
+}
+const CALIBRATION_OPTIONAL_KEYS: [&str; OPTIONAL_KEY_COUNT] = calibration_optional_keys();
+
 /// The `calibration` object [`store_calibration`] writes (F16). Its `xo` and
 /// `xo_rec` maps are replaced; `subs_manual` and `bundle_layouts` keep only
 /// the entries the settings still have.
 pub(crate) static CALIBRATION_SHAPE: Shape = Shape::Record {
     // Written only for non-default policies, so stored values must not return.
-    optional: &[
-        "sample_rate_policy",
-        "low_protect",
-        "lf_align",
-        "mode_decay",
-        "hf_phase",
-        "dip_limit",
-        "main_delay_off",
-        "input_hp_hz",
-        "rc_hi_basis",
-        "rc_hi_transition",
-        "rc_bands",
-        "peq_analytic_derivatives",
-        "mimo_iir_analytic_derivatives",
-        "mimo_seat_guard",
-        "mimo_early_ms",
-        "xo_rec_key",
-        "xo_rec_include",
-    ],
+    optional: &CALIBRATION_OPTIONAL_KEYS,
     nested: &[
         ("subs_manual", Shape::Map(&SUB_ENTRY_SHAPE)),
         ("bundle_layouts", Shape::Map(&BUNDLE_LAYOUT_SHAPE)),
@@ -245,7 +249,10 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
                 continue;
             };
             if frequency.is_finite() && q.is_finite() && frequency > 0.0 {
-                allpass.push((frequency.clamp(10.0, 500.0), q.clamp(0.1, 20.0)));
+                allpass.push((
+                    frequency.clamp(SUB_LIMITS.ap_hz.0, SUB_LIMITS.ap_hz.1),
+                    q.clamp(SUB_LIMITS.ap_q.0, SUB_LIMITS.ap_q.1),
+                ));
             }
         }
     }
@@ -266,23 +273,27 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
             };
             if frequency.is_finite() && q.is_finite() && gain.is_finite() && frequency > 0.0 {
                 peq.push((
-                    frequency.clamp(10.0, 500.0),
-                    q.clamp(0.1, 20.0),
-                    gain.clamp(-30.0, 12.0),
+                    frequency.clamp(SUB_LIMITS.ap_hz.0, SUB_LIMITS.ap_hz.1),
+                    q.clamp(SUB_LIMITS.ap_q.0, SUB_LIMITS.ap_q.1),
+                    gain.clamp(SUB_LIMITS.peq_gain.0, SUB_LIMITS.peq_gain.1),
                 ));
             }
         }
     }
     peq.truncate(3);
     let corner = |key| {
-        let value = num(get(key), 0.0, 300.0).unwrap_or(0.0);
-        if value <= 0.0 { 0.0 } else { value.max(10.0) }
+        let value = num(get(key), 0.0, SUB_LIMITS.filter_hz.1).unwrap_or(0.0);
+        if value <= 0.0 {
+            0.0
+        } else {
+            value.max(SUB_LIMITS.filter_hz.0)
+        }
     };
     SubEntry {
         mode: mode.into(),
         bundle: bundle.into(),
-        gain_db: num(get("gain_db"), -60.0, 20.0).unwrap_or(0.0),
-        delay_ms: num(get("delay_ms"), 0.0, 500.0).unwrap_or(0.0),
+        gain_db: num(get("gain_db"), SUB_LIMITS.gain.0, SUB_LIMITS.gain.1).unwrap_or(0.0),
+        delay_ms: num(get("delay_ms"), SUB_LIMITS.delay.0, SUB_LIMITS.delay.1).unwrap_or(0.0),
         polarity: if num(get("polarity"), -1.0, 1.0).unwrap_or(1.0) < 0.0 {
             -1
         } else {
@@ -316,7 +327,12 @@ fn bundle_layout_entry(value: &[(String, PyJson)]) -> BundleLayoutEntry {
             .filter(|kind| matches!(*kind, "values" | "dba" | "multi"))
             .unwrap_or("values")
             .into(),
-        rear_trim_ms: num(get("rear_trim_ms"), -20.0, 20.0).unwrap_or(0.0),
+        rear_trim_ms: num(
+            get("rear_trim_ms"),
+            CALIBRATION_LIMITS.rear_trim.0,
+            CALIBRATION_LIMITS.rear_trim.1,
+        )
+        .unwrap_or(0.0),
     }
 }
 
@@ -330,14 +346,11 @@ fn rc_bands(value: Option<&PyJson>) -> Vec<RcBand> {
             if edges.len() != 2 {
                 return None;
             }
-            let lo_hz = as_float(&edges[0])?;
-            let hi_hz = as_float(&edges[1])?;
-            (lo_hz.is_finite()
-                && hi_hz.is_finite()
-                && (CALIBRATION_LIMITS.rc_band.0..=CALIBRATION_LIMITS.rc_band.1).contains(&lo_hz)
-                && (CALIBRATION_LIMITS.rc_band.0..=CALIBRATION_LIMITS.rc_band.1).contains(&hi_hz)
-                && lo_hz < hi_hz)
-                .then_some(RcBand { lo_hz, hi_hz })
+            let band = RcBand {
+                lo_hz: as_float(&edges[0])?,
+                hi_hz: as_float(&edges[1])?,
+            };
+            rc_band_is_valid(&band).then_some(band)
         })
         .collect();
     bands.sort_by(|left, right| left.lo_hz.total_cmp(&right.lo_hz));
@@ -370,7 +383,10 @@ fn room_dims(value: Option<&PyJson>) -> Option<[f64; 3]> {
         as_float(&value[2])?,
     ];
     dims.iter()
-        .all(|dim| dim.is_finite() && (0.5..=100.0).contains(dim))
+        .all(|dim| {
+            dim.is_finite()
+                && (CALIBRATION_LIMITS.dim_valid.0..=CALIBRATION_LIMITS.dim_valid.1).contains(dim)
+        })
         .then_some(dims)
 }
 
@@ -382,7 +398,12 @@ fn xo_map(value: Option<&PyJson>) -> Vec<(String, f64)> {
         .filter_map(|(group, value)| {
             as_float(value)
                 .filter(|value| value.is_finite())
-                .map(|value| (group.clone(), value.clamp(40.0, 200.0)))
+                .map(|value| {
+                    (
+                        group.clone(),
+                        value.clamp(CALIBRATION_LIMITS.xo.0, CALIBRATION_LIMITS.xo.1),
+                    )
+                })
         })
         .collect()
 }
@@ -408,4 +429,36 @@ fn f64_map(values: &[(String, f64)]) -> PyJson {
             .map(|(key, value)| (key.clone(), PyJson::Float(*value)))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_optional_keys_are_derived_and_keep_the_existing_set() {
+        let mut actual = CALIBRATION_OPTIONAL_KEYS.to_vec();
+        actual.sort_unstable();
+        let mut expected = vec![
+            "sample_rate_policy",
+            "low_protect",
+            "lf_align",
+            "mode_decay",
+            "hf_phase",
+            "dip_limit",
+            "main_delay_off",
+            "input_hp_hz",
+            "rc_hi_basis",
+            "rc_hi_transition",
+            "rc_bands",
+            "peq_analytic_derivatives",
+            "mimo_iir_analytic_derivatives",
+            "mimo_seat_guard",
+            "mimo_early_ms",
+            "xo_rec_key",
+            "xo_rec_include",
+        ];
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
 }

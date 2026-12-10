@@ -1,7 +1,7 @@
 //! Calibration screen edit rules from calibration.py and step_calibration.py
 //! (upstream SECS 2, GPL-3.0-only). The project adapter owns normalization.
 use secs_project::{Project, calibration_from_project, store_calibration};
-use secs_types::calibration::{BundleLayoutEntry, CalibrationSettings, SubEntry};
+use secs_types::calibration::{BundleLayoutEntry, CalibrationSettings, SubEntry, rc_band_is_valid};
 use secs_types::ipc::{CalibrationSettingsEditParams, ErrorCode, IpcError};
 use secs_types::rules::CALIBRATION_LIMITS as LIMITS;
 use secs_types::settings_edit::*;
@@ -48,13 +48,11 @@ fn validate_edit(edit: SettingEdit) -> Result<SettingEdit, IpcError> {
             ))
         }
         SettingEdit::RcBands { mut bands } => {
-            if let Some((index, band)) = bands.iter().enumerate().find(|(_, band)| {
-                !band.lo_hz.is_finite()
-                    || !band.hi_hz.is_finite()
-                    || !(LIMITS.rc_band.0..=LIMITS.rc_band.1).contains(&band.lo_hz)
-                    || !(LIMITS.rc_band.0..=LIMITS.rc_band.1).contains(&band.hi_hz)
-                    || band.lo_hz >= band.hi_hz
-            }) {
+            if let Some((index, band)) = bands
+                .iter()
+                .enumerate()
+                .find(|(_, band)| !rc_band_is_valid(band))
+            {
                 return Err(invalid(
                     "an extra RC band is outside its range",
                     [

@@ -121,31 +121,7 @@ pub const JOB_HISTORY_MAX: usize = 32;
 
 /// Calibration fields read directly by `engine_key`; manual-sub fields are in
 /// [`MANUAL_KEY_FIELDS`] because `engine_key` includes `manual_key`.
-pub const ENGINE_KEY_FIELDS: &[&str] = &[
-    "mode",
-    "rc_lo",
-    "rc_hi",
-    "room_volume_m3",
-    "xo",
-    "ultra_ms",
-    "infra_boost_max_db",
-    "xo_peq_on",
-    "xo_peq_lo",
-    "xo_peq_hi",
-    "boost_max_db",
-    "rc_hi_basis",
-    "rc_hi_transition",
-    "rc_bands",
-    "sample_rate_policy",
-    "low_protect",
-    "lf_align",
-    "mode_decay",
-    "hf_phase",
-    "dip_limit",
-    "input_hp_hz",
-    "peq_analytic_derivatives",
-    "main_delay_off",
-];
+pub use crate::calibration::ENGINE_KEY_FIELDS;
 
 /// Calibration fields read by `manual_key`.
 pub const MANUAL_KEY_FIELDS: &[&str] = &["subs_manual", "bundle_layouts", "sub_main_delay_ms"];
