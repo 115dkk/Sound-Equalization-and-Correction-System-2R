@@ -15,7 +15,7 @@ pub fn fir_files(
 ) -> Result<Vec<(String, Vec<u8>)>, GraphError> {
     let firs = plan.firs();
     let total = u64::try_from(firs.len()).expect("the resident FIR list length fits in u64");
-    let progress = (total != 0).then(|| ctx.stage("export.prepare", total));
+    let progress = (total != 0).then(|| ctx.stage(secs_types::rules::stage::EXPORT_PREPARE, total));
     firs.into_iter()
         .enumerate()
         .map(|(index, (stem, taps))| {

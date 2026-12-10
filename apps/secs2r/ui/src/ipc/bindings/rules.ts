@@ -34,6 +34,144 @@ export const ENGINE_KEY_FIELDS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "x
 export const MANUAL_KEY_FIELDS = ["subs_manual", "bundle_layouts", "sub_main_delay_ms"] as const;
 export const MIMO_KEY_FIELDS = ["fsiso", "mimo_low", "subs_manual", "mimo_max_supports", "mimo_fir", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms"] as const;
 export const JOB_GROUPS = [["device", ["measure", "sample_load", "mdat_import", "level_monitor"]], ["compute", ["calibrate", "recommend_xo", "mimo"]], ["export", ["export", "apply"]], ["status_watch", ["status_watch"]]] as const;
+export const JOB_STAGES = [{
+  id: "read_measurements",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.resample",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.ba_probe",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "engine.top_probe",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.design_probe",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.ba",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "engine.top",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.design",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.late_energy",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.xo_recommendation",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_paths",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_iir",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_responses",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "filters.convolution",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.responses",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "export.prepare",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.write",
+  unit: "bytes",
+  measure_phase: false,
+}, {
+  id: "export.install",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.manifest",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "mdat_import",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "countdown",
+  unit: "seconds",
+  measure_phase: false,
+}, {
+  id: "sweep",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "running",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "process",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "done",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "cancelled",
+  unit: "percent",
+  measure_phase: true,
+}] as const;
+export const STAGE = {
+  READ_MEASUREMENTS: "read_measurements",
+  ENGINE_RESAMPLE: "engine.resample",
+  ENGINE_BA_PROBE: "engine.ba_probe",
+  ENGINE_TOP_PROBE: "engine.top_probe",
+  ENGINE_DESIGN_PROBE: "engine.design_probe",
+  ENGINE_BA: "engine.ba",
+  ENGINE_TOP: "engine.top",
+  ENGINE_DESIGN: "engine.design",
+  ENGINE_LATE_ENERGY: "engine.late_energy",
+  ENGINE_XO_RECOMMENDATION: "engine.xo_recommendation",
+  ENGINE_MIMO_PATHS: "engine.mimo_paths",
+  ENGINE_MIMO: "engine.mimo",
+  ENGINE_MIMO_IIR: "engine.mimo_iir",
+  ENGINE_MIMO_RESPONSES: "engine.mimo_responses",
+  FILTERS_CONVOLUTION: "filters.convolution",
+  EXPORT_RESPONSES: "export.responses",
+  EXPORT_PREPARE: "export.prepare",
+  EXPORT_WRITE: "export.write",
+  EXPORT_INSTALL: "export.install",
+  EXPORT_MANIFEST: "export.manifest",
+  MDAT_IMPORT: "mdat_import",
+  COUNTDOWN: "countdown",
+  SWEEP: "sweep",
+  RUNNING: "running",
+  PROCESS: "process",
+  DONE: "done",
+  CANCELLED: "cancelled",
+} as const;
 export const SCALAR_EDITS = [{
   kind: "mode",
   field: "mode",

@@ -196,7 +196,7 @@ impl BeforeAfterMdatWriter {
         ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
         if run.is_some() {
-            job.report_progress("export.responses", 0, 0);
+            job.report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
         }
         let items = secs_export::rew_mdat_items(run, scope, originals, mimo, sources)
             .map_err(rew_export_error)?;
@@ -237,7 +237,7 @@ impl StagedMdatWriter {
         ctx: &secs_compute::Context,
     ) -> Result<Self, IpcError> {
         let label = run.settings.label();
-        job.report_progress("export.responses", 0, 0);
+        job.report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
         let items = match mimo {
             Some(mimo) => secs_export::stage_items_mimo(run, mimo, Some(&label)),
             None => secs_export::stage_items(run, Some(&label)),
@@ -276,7 +276,7 @@ fn write_mdat(
     if total == 0 {
         return secs_types::fs::write_atomic(destination, |_| Ok(())).map_err(export_error);
     }
-    let progress = ctx.stage("export.write", total);
+    let progress = ctx.stage(secs_types::rules::stage::EXPORT_WRITE, total);
     secs_types::fs::write_atomic(destination, |file| {
         use std::io::Write as _;
 

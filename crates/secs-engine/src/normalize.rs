@@ -83,7 +83,7 @@ pub fn normalize_measurements(
             MemoryError::Cancelled => EngineError::Cancelled,
             MemoryError::TooLarge { requested, total } => EngineError::Memory { requested, total },
         })?;
-    let progress = ctx.stage("engine.resample", work.len() as u64);
+    let progress = ctx.stage(secs_types::rules::stage::ENGINE_RESAMPLE, work.len() as u64);
     let mut normalized = irs.clone();
     for (position, role, plan) in work {
         check(ctx)?;

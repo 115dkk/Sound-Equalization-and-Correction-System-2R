@@ -939,14 +939,8 @@ impl ProjectSnapshot {
             .filter(|record| record.pos >= 0)
             .map(|record| record.ir.len())
             .sum::<usize>();
-        // Reading is serial and uses the caller's existing memory reservation.
-        let ctx = secs_compute::Context::new(
-            1,
-            secs_compute::MemoryBudget::new(0),
-            job.progress_sink(),
-            job.cancel().clone(),
-        );
-        let progress = (total > 0).then(|| ctx.stage("read_measurements", total as u64));
+        let progress = (total > 0)
+            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
         let loaded = super::calibration::load_measurements_progress(
             &mut store,
             &self.sources,
@@ -995,6 +989,8 @@ impl ProjectSnapshot {
             .sum::<usize>();
         let permit = reserve_measurements(&self.path, &project, job.cancel(), budget)?;
         let mut originals = Vec::with_capacity(total);
+        let progress = (total > 0)
+            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
         for record in records {
             let position = u32::try_from(record.pos).map_err(|_| {
                 IpcError::new(
@@ -1024,11 +1020,9 @@ impl ProjectSnapshot {
                 // The bounded WAV reader consumes one whole file. Check on both
                 // sides of every file, so cancellation is delayed by at most one
                 // MAX_IR_BYTES read rather than by the whole measurement set.
-                job.report_progress(
-                    "read_measurements",
-                    originals.len() as u64 + 1,
-                    total as u64,
-                );
+                if let Some(progress) = &progress {
+                    progress.advance(1);
+                }
                 job.cancel()
                     .check()
                     .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
@@ -1422,6 +1416,12 @@ mod commit_tests {
                 && stage == "read_measurements"
             {
                 self.reads.store(*done, Ordering::SeqCst);
+                if *done == 0 {
+                    // StageProgress reports a middle value only after 100 ms since
+                    // its last report; waiting past that here makes the report after
+                    // the first file certain, so the cancel lands between files.
+                    std::thread::sleep(Duration::from_millis(150));
+                }
                 if *done == 1 {
                     self.registry.cancel(*job).unwrap();
                 }

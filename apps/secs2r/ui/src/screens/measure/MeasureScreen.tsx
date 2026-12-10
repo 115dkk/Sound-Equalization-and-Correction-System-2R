@@ -10,6 +10,7 @@ import { HelpTip } from "../../ui/HelpTip";
 // wires the actions to the service.
 import { useMemo, useState, type ReactNode } from "react";
 import { JOB_NAME, MEASURE_PHASES, stageText } from "../../app/jobs/jobText";
+import { STAGE } from "../../ipc/bindings/rules";
 import { usePrefs } from "../../app/prefs";
 import type { PrimaryAction } from "../../app/StepHeader";
 import { useNumber, useT, type Translate } from "../../i18n/react";
@@ -58,7 +59,7 @@ function jobLine(t: Translate, job: DeviceJob): string {
   if (job.kind !== "measure") return t("measure.status.job", { job: t(JOB_NAME[job.kind]) });
   if (job.status === "cancel_requested") return t("measure.status.cancelling");
   const n = job.position ?? 0;
-  if (job.progress?.stage === "countdown") return t("measure.status.countdown", { n, seconds: Math.max(0, job.progress.total - job.progress.done) });
+  if (job.progress?.stage === STAGE.COUNTDOWN) return t("measure.status.countdown", { n, seconds: Math.max(0, job.progress.total - job.progress.done) });
   return t("measure.run.title", { n });
 }
 
@@ -262,7 +263,7 @@ function RunProgress({ job, roleCount, onCancel }: { job: DeviceJob; roleCount: 
   const t = useT();
   const n = job.position ?? 0;
   const progress = job.progress;
-  const countdown = progress?.stage === "countdown" ? progress : null;
+  const countdown = progress?.stage === STAGE.COUNTDOWN ? progress : null;
   const cancelling = job.status === "cancel_requested";
   const total = countdown ? countdown.total : (progress?.total ?? roleCount);
   const doneCount = countdown ? countdown.done : (progress?.done ?? 0);

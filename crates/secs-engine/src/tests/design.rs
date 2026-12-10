@@ -559,11 +559,15 @@ fn design_parallel_progress_counts_completed_rc_tasks() {
     let reports = sink.0.lock().unwrap();
     assert_eq!(
         super::progress::assert_contract(&reports),
-        ["engine.ba", "engine.top", "engine.design"]
+        [
+            secs_types::rules::stage::ENGINE_BA,
+            secs_types::rules::stage::ENGINE_TOP,
+            secs_types::rules::stage::ENGINE_DESIGN
+        ]
     );
     let design = reports
         .iter()
-        .filter(|p| p.stage == "engine.design")
+        .filter(|p| p.stage == secs_types::rules::stage::ENGINE_DESIGN)
         .collect::<Vec<_>>();
     let expected =
         parallel.chain.mains.len() as u64 * crate::rc::ChannelWork::new(parallel.config()).steps();

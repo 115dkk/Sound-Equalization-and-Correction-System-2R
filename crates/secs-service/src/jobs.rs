@@ -93,6 +93,8 @@ pub struct JobContext {
     cancel: CancelToken,
     measurement_cancel: crate::measure::CancelToken,
     available_memory: u64,
+    progress: Arc<secs_compute::Context>,
+    sink: Arc<JobProgressSink>,
 }
 impl std::fmt::Debug for JobContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -107,11 +109,23 @@ impl JobContext {
         &self.cancel
     }
     pub fn progress_sink(&self) -> Arc<dyn ProgressSink> {
-        Arc::new(JobProgressSink(self.clone()))
+        self.sink.clone()
     }
 
-    pub fn report_progress(&self, stage: &'static str, done: u64, total: u64) {
-        self.progress(stage, done, total);
+    /// Starts a declared stage, sharing the job's reporting interval and sink.
+    pub fn stage(&self, id: &'static str, total: u64) -> secs_compute::StageProgress<'_> {
+        debug_assert!(
+            secs_types::rules::JOB_STAGES
+                .iter()
+                .any(|rule| rule.id == id),
+            "undeclared job stage: {id}"
+        );
+        self.progress.stage(id, total)
+    }
+
+    /// Reports absolute progress, including dynamic measurement role ids.
+    pub fn report_progress(&self, stage: &str, done: u64, total: u64) {
+        self.sink.report_stage(stage, done, total);
     }
 
     pub fn measurement_cancel(&self) -> &crate::measure::CancelToken {
@@ -133,25 +147,6 @@ impl JobContext {
             }
             job.attached = Some(token);
         }
-    }
-
-    pub fn role_progress(&self, stage: &str, done: u64, total: u64) {
-        self.progress(stage, done, total);
-    }
-
-    fn progress(&self, stage: &str, done: u64, total: u64) {
-        let value = JobProgress {
-            stage: stage.into(),
-            done,
-            total,
-        };
-        self.registry.progress(self.id, value.clone());
-        self.events.send(JobEvent::Progress {
-            job: self.id,
-            stage: value.stage,
-            done,
-            total,
-        });
     }
 
     pub fn log(&self, notice: secs_types::ipc::Notice) {
@@ -205,16 +200,35 @@ impl Service {
     }
 }
 
-struct JobProgressSink(JobContext);
+struct JobProgressSink {
+    id: JobId,
+    registry: JobRegistry,
+    events: Arc<dyn EventSink>,
+}
 impl std::fmt::Debug for JobProgressSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("JobProgressSink").field(&self.0.id).finish()
+        f.debug_tuple("JobProgressSink").field(&self.id).finish()
+    }
+}
+impl JobProgressSink {
+    fn report_stage(&self, stage: &str, done: u64, total: u64) {
+        let value = JobProgress {
+            stage: stage.into(),
+            done,
+            total,
+        };
+        self.registry.progress(self.id, value.clone());
+        self.events.send(JobEvent::Progress {
+            job: self.id,
+            stage: value.stage,
+            done,
+            total,
+        });
     }
 }
 impl ProgressSink for JobProgressSink {
     fn report(&self, progress: &Progress) {
-        self.0
-            .progress(progress.stage, progress.done, progress.total);
+        self.report_stage(progress.stage, progress.done, progress.total);
     }
 }
 
@@ -285,6 +299,19 @@ impl JobRegistry {
             });
         }
         events.send(JobEvent::Started { job: id, kind });
+        let sink = Arc::new(JobProgressSink {
+            id,
+            registry: self.clone(),
+            events: events.clone(),
+        });
+        // Serial service stages need only a tracker; work keeps its own memory
+        // reservation and compute context. The sink does not own the context.
+        let progress = Arc::new(secs_compute::Context::new(
+            1,
+            secs_compute::MemoryBudget::new(0),
+            sink.clone(),
+            cancel.clone(),
+        ));
         let context = JobContext {
             id,
             registry: self.clone(),
@@ -292,6 +319,8 @@ impl JobRegistry {
             cancel,
             measurement_cancel,
             available_memory,
+            progress,
+            sink,
         };
         let registry = self.clone();
         let worker_events = events.clone();
@@ -535,6 +564,52 @@ mod tests {
             }
             values.clone()
         }
+    }
+
+    #[test]
+    fn declared_stages_and_dynamic_roles_share_the_job_progress_sink() {
+        let registry = JobRegistry::default();
+        let events = Arc::new(Events::default());
+        let started = registry
+            .start(JobKind::Measure, events.clone(), memory(), |job| {
+                let stage = job.stage(secs_types::rules::stage::READ_MEASUREMENTS, 2);
+                stage.advance(2);
+                job.report_progress(&String::from("L"), 1, 2);
+                Ok(JobResult::Stopped)
+            })
+            .unwrap();
+        let values = events.wait_finished(Duration::from_secs(2));
+        let reports = values
+            .iter()
+            .filter_map(|event| match event {
+                JobEvent::Progress {
+                    stage, done, total, ..
+                } => Some((stage.as_str(), *done, *total)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reports,
+            [
+                (secs_types::rules::stage::READ_MEASUREMENTS, 0, 2),
+                (secs_types::rules::stage::READ_MEASUREMENTS, 2, 2),
+                ("L", 1, 2),
+            ]
+        );
+        let snapshot = registry
+            .snapshots()
+            .into_iter()
+            .find(|job| job.job == started.job)
+            .unwrap();
+        assert_eq!(snapshot.status, JobStatus::Succeeded);
+        assert_eq!(
+            snapshot.progress,
+            Some(JobProgress {
+                stage: "L".into(),
+                done: 1,
+                total: 2
+            })
+        );
     }
 
     #[test]

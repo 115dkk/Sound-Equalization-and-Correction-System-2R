@@ -374,7 +374,8 @@ pub fn recommend_xo(
         .iter()
         .map(|(_, work)| work.recommendation_steps())
         .sum();
-    let progress = (total > 0).then(|| ctx.stage("engine.xo_recommendation", total));
+    let progress =
+        (total > 0).then(|| ctx.stage(secs_types::rules::stage::ENGINE_XO_RECOMMENDATION, total));
     let trials = crate::memory::try_map(
         ctx,
         configs,

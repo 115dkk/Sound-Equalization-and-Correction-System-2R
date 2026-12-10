@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { translate, type Locale } from "../../i18n";
+import { isMessageKey, translate, type Locale } from "../../i18n";
+import ko from "../../i18n/ko.json";
+import en from "../../i18n/en.json";
+import { JOB_STAGES, STAGE } from "../../ipc/bindings/rules";
 import { ipcError } from "../../ipc/mock";
 import { failureText } from "../../screens/export/apply";
 import { JOB_NAME, WARNING_LOGS, errorText, isVisibleLog, logText, progressText, sizeProgressText, stageText } from "./jobText";
@@ -147,12 +150,17 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     }
   });
 
-  it("names the sweep's phases and the CamillaDSP preparation instead of reading them as roles", () => {
-    for (const stage of ["sweep", "running", "process", "done", "cancelled"]) expect(stageText(t, "measure", stage)).toBe(t(`jobs.stage.${stage}` as Parameters<typeof translate>[1]));
+  it.each(JOB_STAGES)("has translated text for $id in both catalogs, never a measurement role fallback", ({ id, measure_phase }) => {
+    const key = `jobs.stage.${id}`;
+    expect(Object.hasOwn(ko, key)).toBe(true);
+    expect(Object.hasOwn(en, key)).toBe(true);
+    expect(isMessageKey(key)).toBe(true);
+    if (!isMessageKey(key)) throw new Error(`Missing stage label: ${id}`);
+    expect(stageText(t, measure_phase ? "measure" : "export", id)).toBe(t(key));
+  });
+
+  it("keeps the measurement role fallback", () => {
     expect(stageText(t, "measure", "Tfl")).toBe(t("jobs.stage.measure_role", { code: "Ltf" }));
-    for (const stage of ["export.prepare", "export.write", "filters.convolution"] as const) {
-      expect(stageText(t, "export", stage)).toBe(t(`jobs.stage.${stage}`));
-    }
   });
 });
 
@@ -180,10 +188,18 @@ describe("byte progress units", () => {
 describe.each(["ko", "en"] as const)("progress units (%s)", (locale) => {
   const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
 
-  it("formats only export.write as sizes", () => {
-    expect(progressText(t, "export.write", 52_428_800, 131_596_288)).toBe("50.0 / 125.5 MB");
-    for (const stage of ["export.prepare", "filters.convolution", "engine.design", "future.stage", "export.write.extra", null]) {
-      expect(progressText(t, stage, 41, 117)).toBe("41/117");
+  it.each(JOB_STAGES)("formats $id using its declared $unit unit", ({ id, unit }) => {
+    switch (unit) {
+      case "bytes": expect(progressText(t, id, 52_428_800, 131_596_288)).toBe("50.0 / 125.5 MB"); break;
+      case "seconds": expect(progressText(t, id, 1, 5)).toBe(locale === "ko" ? "1초 / 5초" : "1 s / 5 s"); break;
+      case "percent": expect(progressText(t, id, 41, 100)).toBe(locale === "ko" ? "41 %" : "41%"); break;
+      case "untotalled": expect(progressText(t, id, 0, 0)).toBe(""); break;
+      case "items": expect(progressText(t, id, 41, 117)).toBe("41/117"); break;
+    }
+  });
+
+  it("does not guess a unit for an unknown stage or a measurement role", () => {
+    for (const stage of ["future.stage", `${STAGE.EXPORT_WRITE}.extra`, "L", null]) {
       expect(progressText(t, stage, 1024, 2048)).toBe("1024/2048");
     }
   });

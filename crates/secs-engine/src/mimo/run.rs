@@ -555,7 +555,12 @@ pub(crate) fn assemble_prepared(
     let _cache_permit = crate::memory::reserve(ctx, cache_bytes, prepared.reserved)?;
     let total = design.spectra.positions.len() * (support_roles.len() + design.chain.mains.len())
         + supports.iter().map(|(_, paths)| paths.len()).sum::<usize>();
-    let progress = (total > 0).then(|| ctx.stage("engine.mimo_responses", total as u64));
+    let progress = (total > 0).then(|| {
+        ctx.stage(
+            secs_types::rules::stage::ENGINE_MIMO_RESPONSES,
+            total as u64,
+        )
+    });
     let mut path_spectra = Vec::with_capacity(design.spectra.positions.len());
     for &position in &design.spectra.positions {
         let mut paths = Vec::with_capacity(support_roles.len());

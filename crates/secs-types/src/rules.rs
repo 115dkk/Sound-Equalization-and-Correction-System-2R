@@ -149,6 +149,73 @@ pub const JOB_GROUPS: &[(&str, &[&str])] = &[
     ("status_watch", &["status_watch"]),
 ];
 
+/// What a stage's `done` and `total` count (ADR 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageUnit {
+    Items,
+    Bytes,
+    Seconds,
+    Percent,
+    Untotalled,
+}
+
+/// One progress stage that reaches the screen. Measurement role ids are not stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StageRule {
+    pub id: &'static str,
+    pub unit: StageUnit,
+    pub measure_phase: bool,
+}
+
+macro_rules! job_stages {
+    ($($name:ident => ($id:literal, $unit:ident, $phase:literal)),+ $(,)?) => {
+        /// Stable progress ids shared by the producers and the stage table.
+        pub mod stage {
+            $(pub const $name: &str = $id;)+
+        }
+        pub const JOB_STAGES: &[StageRule] = &[
+            $(StageRule {
+                id: stage::$name,
+                unit: StageUnit::$unit,
+                measure_phase: $phase,
+            },)+
+        ];
+        #[cfg(test)]
+        const STAGE_IDS: &[(&str, &str)] = &[$((stringify!($name), stage::$name),)+];
+    };
+}
+
+job_stages! {
+    READ_MEASUREMENTS => ("read_measurements", Items, false),
+    ENGINE_RESAMPLE => ("engine.resample", Items, false),
+    ENGINE_BA_PROBE => ("engine.ba_probe", Untotalled, false),
+    ENGINE_TOP_PROBE => ("engine.top_probe", Items, false),
+    ENGINE_DESIGN_PROBE => ("engine.design_probe", Items, false),
+    ENGINE_BA => ("engine.ba", Untotalled, false),
+    ENGINE_TOP => ("engine.top", Items, false),
+    ENGINE_DESIGN => ("engine.design", Items, false),
+    ENGINE_LATE_ENERGY => ("engine.late_energy", Items, false),
+    ENGINE_XO_RECOMMENDATION => ("engine.xo_recommendation", Items, false),
+    ENGINE_MIMO_PATHS => ("engine.mimo_paths", Items, false),
+    ENGINE_MIMO => ("engine.mimo", Items, false),
+    ENGINE_MIMO_IIR => ("engine.mimo_iir", Items, false),
+    ENGINE_MIMO_RESPONSES => ("engine.mimo_responses", Items, false),
+    FILTERS_CONVOLUTION => ("filters.convolution", Items, false),
+    EXPORT_RESPONSES => ("export.responses", Untotalled, false),
+    EXPORT_PREPARE => ("export.prepare", Items, false),
+    EXPORT_WRITE => ("export.write", Bytes, false),
+    EXPORT_INSTALL => ("export.install", Items, false),
+    EXPORT_MANIFEST => ("export.manifest", Items, false),
+    MDAT_IMPORT => ("mdat_import", Items, false),
+    COUNTDOWN => ("countdown", Seconds, false),
+    SWEEP => ("sweep", Percent, true),
+    RUNNING => ("running", Percent, true),
+    PROCESS => ("process", Percent, true),
+    DONE => ("done", Percent, true),
+    CANCELLED => ("cancelled", Percent, true),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScalarEditValue {
@@ -296,6 +363,15 @@ mod typescript {
             constant("MANUAL_KEY_FIELDS", None, &MANUAL_KEY_FIELDS),
             constant("MIMO_KEY_FIELDS", None, &MIMO_KEY_FIELDS),
             constant("JOB_GROUPS", None, &JOB_GROUPS),
+            constant("JOB_STAGES", None, &JOB_STAGES),
+            constant(
+                "STAGE",
+                None,
+                &STAGE_IDS
+                    .iter()
+                    .map(|(name, id)| ((*name).to_owned(), Value::String((*id).to_owned())))
+                    .collect::<serde_json::Map<_, _>>(),
+            ),
             constant("SCALAR_EDITS", None, &SCALAR_EDITS),
             constant("KNOWN_KEYS", None, &KNOWN_KEYS),
             constant("EXPORT_FOLDER_TAGS", None, &EXPORT_FOLDER_TAGS),
@@ -322,6 +398,16 @@ mod typescript {
 mod tests {
     use super::typescript::{constant, rules_ts};
     use super::*;
+
+    #[test]
+    fn stage_ids_are_unique_and_measurement_phases_count_percent() {
+        let mut ids = std::collections::BTreeSet::new();
+        for rule in JOB_STAGES {
+            assert!(ids.insert(rule.id), "duplicate stage: {}", rule.id);
+            assert_eq!(rule.measure_phase, rule.unit == StageUnit::Percent);
+        }
+        assert_eq!(ids.len(), STAGE_IDS.len());
+    }
 
     #[test]
     fn renders_constants_as_typescript() {
@@ -362,6 +448,8 @@ mod tests {
             "MANUAL_KEY_FIELDS",
             "MIMO_KEY_FIELDS",
             "JOB_GROUPS",
+            "JOB_STAGES",
+            "STAGE",
             "SCALAR_EDITS",
             "KNOWN_KEYS",
             "EXPORT_FOLDER_TAGS",

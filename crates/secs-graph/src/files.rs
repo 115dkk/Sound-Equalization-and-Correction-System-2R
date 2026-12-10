@@ -259,7 +259,8 @@ fn install_bundle_using(
             .checked_add(u64::try_from(bytes.len()).expect("one file length fits in u64"))
             .expect("resident bundle bytes fit in u64")
     });
-    let write_progress = (write_total != 0).then(|| ctx.stage("export.write", write_total));
+    let write_progress =
+        (write_total != 0).then(|| ctx.stage(secs_types::rules::stage::EXPORT_WRITE, write_total));
     let stage_result = (|| {
         use std::io::Write as _;
         let mut done = 0_u64;
@@ -342,7 +343,8 @@ fn install_bundle_using(
     };
 
     let install_total = u64::try_from(files.len()).expect("bundle file count fits in u64");
-    let install_progress = (install_total != 0).then(|| ctx.stage("export.install", install_total));
+    let install_progress = (install_total != 0)
+        .then(|| ctx.stage(secs_types::rules::stage::EXPORT_INSTALL, install_total));
     let mut moved = Vec::<(PathBuf, bool, bool)>::new();
     let install_order = files
         .iter()

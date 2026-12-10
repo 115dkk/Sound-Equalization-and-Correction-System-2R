@@ -1515,8 +1515,12 @@ pub(crate) fn design_mimo_prepared_accelerated(
         .budget()
         .acquire(shared_bytes, ctx.cancel())
         .map_err(memory_error)?;
-    let paths_progress =
-        (!pairs.is_empty()).then(|| ctx.stage("engine.mimo_paths", pairs.len() as u64));
+    let paths_progress = (!pairs.is_empty()).then(|| {
+        ctx.stage(
+            secs_types::rules::stage::ENGINE_MIMO_PATHS,
+            pairs.len() as u64,
+        )
+    });
     let low_paths = crate::memory::try_map(
         ctx,
         pairs.clone(),
@@ -1537,7 +1541,8 @@ pub(crate) fn design_mimo_prepared_accelerated(
         .iter()
         .map(|(_, work)| work.steps(positions))
         .sum::<usize>();
-    let progress = (total > 0).then(|| ctx.stage("engine.mimo", total as u64));
+    let progress =
+        (total > 0).then(|| ctx.stage(secs_types::rules::stage::ENGINE_MIMO, total as u64));
     let results = crate::memory::try_map(
         ctx,
         mains,

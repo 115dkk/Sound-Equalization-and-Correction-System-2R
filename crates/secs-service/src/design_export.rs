@@ -404,7 +404,8 @@ fn collect_files(
     let mut paths = Vec::new();
     visit(folder, &mut paths)?;
     let total = u64::try_from(paths.len()).expect("manifest file count fits in u64");
-    let progress = (total != 0).then(|| ctx.stage("export.manifest", total));
+    let progress =
+        (total != 0).then(|| ctx.stage(secs_types::rules::stage::EXPORT_MANIFEST, total));
     let mut out = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let bytes = fs::read(path)?;

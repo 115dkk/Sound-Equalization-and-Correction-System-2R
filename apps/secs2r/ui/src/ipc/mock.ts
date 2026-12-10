@@ -43,7 +43,7 @@ import type { MeasurementCurve } from "./bindings/MeasurementCurve";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import type { UpdatePolicy } from "./bindings/UpdatePolicy";
 import {
-  DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED, CALIBRATION_LIMITS as LIMITS, JOB_GROUPS, MIMO_KEY_FIELDS,
+  DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED, CALIBRATION_LIMITS as LIMITS, JOB_GROUPS, STAGE, MIMO_KEY_FIELDS,
   OUTPUT_RATES, RECENT_PROJECTS_MAX, REPETITIONS, SCALAR_EDITS,
 } from "./bindings/rules";
 import { isSubRole, roleKind } from "../ui/maps/geometry";
@@ -430,9 +430,9 @@ export function createMockService(options: MockOptions = {}): MockService {
   const plan = (kind: JobKind, exportKind: ExportParams["kind"] = "camilla_dsp"): { stages: Stage[]; logs: Log[] } => {
     const mains = config.speakers.filter((s) => !s.role.startsWith("SW")).length;
     switch (kind) {
-      case "calibrate": return { stages: [{ stage: "engine.design", total: mains + 1 }], logs: [] };
-      case "recommend_xo": return { stages: [{ stage: "engine.xo_recommendation", total: 4 }], logs: [] };
-      case "mimo": return { stages: [{ stage: "engine.mimo", total: 2 }, { stage: "engine.mimo_iir", total: Math.max(1, mains) }], logs: [] };
+      case "calibrate": return { stages: [{ stage: STAGE.ENGINE_DESIGN, total: mains + 1 }], logs: [] };
+      case "recommend_xo": return { stages: [{ stage: STAGE.ENGINE_XO_RECOMMENDATION, total: 4 }], logs: [] };
+      case "mimo": return { stages: [{ stage: STAGE.ENGINE_MIMO, total: 2 }, { stage: STAGE.ENGINE_MIMO_IIR, total: Math.max(1, mains) }], logs: [] };
       case "export": case "apply": {
         // Fixed specimen work: FIR files, rendered/encoded pairs, or serialized measurements.
         const contents = exportKind === "convolution" ? 2 * 13 * 13
@@ -443,19 +443,19 @@ export function createMockService(options: MockOptions = {}): MockService {
           : exportKind === "before_after_mdat" ? 32 : exportKind === "staged_mdat" ? 80 : 8) * 1024 ** 2;
         return { stages: [
           // A few reports per stage, not one tick per item or per byte: the demo's export takes seconds, as a real one does.
-          { stage: exportKind === "convolution" ? "filters.convolution" : "export.prepare", total: contents,
+          { stage: exportKind === "convolution" ? STAGE.FILTERS_CONVOLUTION : STAGE.EXPORT_PREPARE, total: contents,
             reports: [0, Math.floor(contents / 3), Math.floor(contents * 2 / 3), contents] },
-          { stage: "export.write", total: bytes, reports: [0, bytes / 2, bytes] },
+          { stage: STAGE.EXPORT_WRITE, total: bytes, reports: [0, bytes / 2, bytes] },
           // A bundle's files are then moved into the export folder one by one; an mdat is one file and one rename.
           ...(mdat ? [] : [
-            { stage: "export.install", total: files, reports: [0, Math.floor(files / 2), files] },
+            { stage: STAGE.EXPORT_INSTALL, total: files, reports: [0, Math.floor(files / 2), files] },
             // The design manifest reads every installed file back to record its checksum.
-            { stage: "export.manifest", total: files, reports: [0, Math.floor(files / 2), files] },
+            { stage: STAGE.EXPORT_MANIFEST, total: files, reports: [0, Math.floor(files / 2), files] },
           ]),
         ], logs: [] };
       }
       case "sample_load": return { stages: [{ stage: null, total: 0, ticks: 3 }], logs: [] };
-      case "mdat_import": return { stages: [{ stage: "mdat_import", total: 1 }], logs: [] };
+      case "mdat_import": return { stages: [{ stage: STAGE.MDAT_IMPORT, total: 1 }], logs: [] };
       case "level_monitor": case "status_watch": return { stages: [], logs: [] };
       case "measure": return {
         stages: measureConfig.roles.map((r) => ({ stage: r, total: measureConfig.roles.length })),

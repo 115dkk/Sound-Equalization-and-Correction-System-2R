@@ -217,6 +217,7 @@
   "jobs.stage.engine.mimo_responses": "MIMO responses",
   "jobs.stage.design": "Correction design",
   "jobs.stage.mdat_import": "Saving measurements",
+  "jobs.stage.countdown": "Waiting to start measurement",
   "jobs.stage.measure_role": "{code}",
   "jobs.stage.sweep": "Preparing the sweep",
   "jobs.stage.running": "Playing the sweep",

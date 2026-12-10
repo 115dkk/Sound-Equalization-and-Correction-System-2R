@@ -515,7 +515,7 @@ impl Service {
                                 )
                             })?;
                         done += 1;
-                        ctx.role_progress(role, done, total);
+                        ctx.report_progress(role, done, total);
                     }
                 }
                 drop(store);
@@ -560,7 +560,7 @@ impl Service {
             let mut seconds_passed = 0;
             while seconds_passed < delay {
                 if ctx.cancel().is_cancelled() {
-                    ctx.role_progress("cancelled", 0, 100);
+                    ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                     return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
                 }
                 let next = std::time::Duration::from_secs(seconds_passed + 1);
@@ -570,10 +570,10 @@ impl Service {
                     continue;
                 }
                 seconds_passed += 1;
-                ctx.report_progress("countdown", seconds_passed, delay);
+                ctx.report_progress(secs_types::rules::stage::COUNTDOWN, seconds_passed, delay);
             }
             if ctx.cancel().is_cancelled() {
-                ctx.role_progress("cancelled", 0, 100);
+                ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let mut count = 0;
@@ -635,7 +635,7 @@ impl Service {
                             )?;
                         }
                         count += 1;
-                        ctx.role_progress(&role, count, p.roles.len() as u64);
+                        ctx.report_progress(&role, count, p.roles.len() as u64);
                         if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
                             ctx.log(Notice {
                                 code: "measurement_low_snr".into(),
@@ -664,7 +664,7 @@ impl Service {
                 rew_link.confirm_license();
             }
             if ctx.cancel().is_cancelled() {
-                ctx.role_progress("cancelled", 0, 100);
+                ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let info = session::commit(
@@ -1063,7 +1063,11 @@ impl Service {
                     Ok(((count, session::info(open)), false))
                 },
             )?;
-            ctx.report_progress("mdat_import", count as u64, count as u64);
+            ctx.report_progress(
+                secs_types::rules::stage::MDAT_IMPORT,
+                count as u64,
+                count as u64,
+            );
             Ok(JobResult::MdatImport(info))
         })
     }

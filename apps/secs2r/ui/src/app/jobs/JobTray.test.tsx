@@ -7,6 +7,7 @@ import { ConnectedJobTray, JobTray } from "./JobTray";
 import { createSession, type Session } from "../../state/session";
 import { translate } from "../../i18n";
 import type { JobProgress } from "../../ipc/bindings/JobProgress";
+import { JOB_STAGES, STAGE } from "../../ipc/bindings/rules";
 import { initialLedger, ledgerReducer } from "../../state/jobLedger";
 import { trayState } from "./useJobs";
 
@@ -110,8 +111,14 @@ describe.each(["ko", "en"] as const)("reported export progress (%s)", (locale) =
     return { row, cancel };
   }
 
+  it.each(JOB_STAGES.filter(({ unit }) => unit === "items" || unit === "bytes"))("shows the declared label for $id", ({ id, unit }) => {
+    const { row } = renderJob("export", { stage: id, done: 1, total: 2 });
+    expect(within(row).getByText(t(`jobs.stage.${id}`))).toBeTruthy();
+    expect(row.querySelector(".job-row__count")?.textContent).toBe(unit === "bytes" ? "1 / 2 B" : "1/2");
+  });
+
   describe.each(["export", "apply"] as const)("%s", (kind) => {
-    it.each([null, { stage: "export.prepare", done: 0, total: 0 }])("keeps name, spinner, elapsed time and cancel without a measured total: %j", (progress) => {
+    it.each([null, { stage: STAGE.EXPORT_PREPARE, done: 0, total: 0 }])("keeps name, spinner, elapsed time and cancel without a measured total: %j", (progress) => {
       const { row, cancel } = renderJob(kind, progress);
       expect(within(row).getByText(t(`jobs.kind.${kind}`))).toBeTruthy();
       expect(row.querySelector(".job-row__spinner")).not.toBeNull();
@@ -129,13 +136,13 @@ describe.each(["ko", "en"] as const)("reported export progress (%s)", (locale) =
     });
 
     it.each([
-      { stage: "export.prepare", done: 0, total: 117, text: "0/117" },
-      { stage: "export.prepare", done: 41, total: 117, text: "41/117" },
-      { stage: "export.prepare", done: 117, total: 117, text: "117/117" },
-      { stage: "filters.convolution", done: 388, total: 1014, text: "388/1014" },
-      { stage: "export.write", done: 0, total: 131_596_288, text: "0.0 / 125.5 MB" },
-      { stage: "export.write", done: 52_428_800, total: 131_596_288, text: "50.0 / 125.5 MB" },
-      { stage: "export.write", done: 131_596_288, total: 131_596_288, text: "125.5 / 125.5 MB" },
+      { stage: STAGE.EXPORT_PREPARE, done: 0, total: 117, text: "0/117" },
+      { stage: STAGE.EXPORT_PREPARE, done: 41, total: 117, text: "41/117" },
+      { stage: STAGE.EXPORT_PREPARE, done: 117, total: 117, text: "117/117" },
+      { stage: STAGE.FILTERS_CONVOLUTION, done: 388, total: 1014, text: "388/1014" },
+      { stage: STAGE.EXPORT_WRITE, done: 0, total: 131_596_288, text: "0.0 / 125.5 MB" },
+      { stage: STAGE.EXPORT_WRITE, done: 52_428_800, total: 131_596_288, text: "50.0 / 125.5 MB" },
+      { stage: STAGE.EXPORT_WRITE, done: 131_596_288, total: 131_596_288, text: "125.5 / 125.5 MB" },
     ] as const)("shows $stage at $done/$total as $text in the bar and the count", ({ stage, done, total, text }) => {
       const { row } = renderJob(kind, { stage, done, total });
       expect(within(row).getByText(t(`jobs.stage.${stage}`))).toBeTruthy();

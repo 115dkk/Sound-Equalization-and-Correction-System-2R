@@ -1931,7 +1931,8 @@ pub fn prepare_convolution(
         .checked_mul(2)
         .and_then(|count| count.checked_mul(pairs))
         .ok_or_else(|| FiltersError::Invalid("convolution progress count overflow".into()))?;
-    let progress = (total != 0).then(|| ctx.stage("filters.convolution", total));
+    let progress =
+        (total != 0).then(|| ctx.stage(secs_types::rules::stage::FILTERS_CONVOLUTION, total));
     ctx.cancel().check()?;
     let mut files = Vec::new();
     for (rate, prefix) in std::iter::once((options.output_rate, PathBuf::new())).chain(

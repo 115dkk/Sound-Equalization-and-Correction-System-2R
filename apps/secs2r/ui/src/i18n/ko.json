@@ -217,6 +217,7 @@
   "jobs.stage.engine.mimo_responses": "MIMO 응답 계산",
   "jobs.stage.design": "보정 설계",
   "jobs.stage.mdat_import": "측정 저장",
+  "jobs.stage.countdown": "측정 시작 대기",
   "jobs.stage.measure_role": "{code} 측정",
   "jobs.stage.sweep": "스윕 준비",
   "jobs.stage.running": "스윕 재생",

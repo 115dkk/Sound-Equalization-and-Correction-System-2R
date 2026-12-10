@@ -165,11 +165,11 @@ impl Measurer for NativeMeasurer {
     ) -> Result<Vec<MeasurementResult>, MeasureError> {
         let position = positive(pos, "position")?;
         if cancel.is_cancelled() {
-            emit(progress, "", pos, "cancelled", 0.0);
+            emit(progress, "", pos, secs_types::rules::stage::CANCELLED, 0.0);
             return Ok(vec![]);
         }
         let p = to_audio_plan(plan, &self.backend.enumerate()?, &self.settings)?;
-        emit(progress, "", pos, "sweep", 0.0);
+        emit(progress, "", pos, secs_types::rules::stage::SWEEP, 0.0);
         let got = secs_audio::measure_position(
             self.backend.as_ref(),
             &p,
@@ -177,8 +177,12 @@ impl Measurer for NativeMeasurer {
             &cancel.audio,
             &mut |event| {
                 let (phase, percent) = match event {
-                    secs_audio::session::SessionEvent::OutputStarted { .. } => ("running", 10.0),
-                    secs_audio::session::SessionEvent::OutputDrained(_) => ("process", 90.0),
+                    secs_audio::session::SessionEvent::OutputStarted { .. } => {
+                        (secs_types::rules::stage::RUNNING, 10.0)
+                    }
+                    secs_audio::session::SessionEvent::OutputDrained(_) => {
+                        (secs_types::rules::stage::PROCESS, 90.0)
+                    }
                     _ => return,
                 };
                 emit(progress, "", pos, phase, percent);
@@ -186,7 +190,7 @@ impl Measurer for NativeMeasurer {
         );
         let got = match got {
             Err(secs_audio::AudioError::Cancelled) => {
-                emit(progress, "", pos, "cancelled", 0.0);
+                emit(progress, "", pos, secs_types::rules::stage::CANCELLED, 0.0);
                 return Ok(vec![]);
             }
             other => other?,
@@ -205,7 +209,13 @@ impl Measurer for NativeMeasurer {
             .roles
             .into_iter()
             .map(|r| {
-                emit(progress, &r.role, pos, "done", 100.0);
+                emit(
+                    progress,
+                    &r.role,
+                    pos,
+                    secs_types::rules::stage::DONE,
+                    100.0,
+                );
                 MeasurementResult {
                     role: r.role,
                     pos,

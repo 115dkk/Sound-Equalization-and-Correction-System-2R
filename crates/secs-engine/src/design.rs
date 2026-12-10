@@ -274,7 +274,8 @@ pub fn late_energy(design: &Design) -> Result<Vec<RoleLateEnergy>, EngineError> 
 fn late_energy_until(design: &Design, ctx: &Context) -> Result<Vec<RoleLateEnergy>, EngineError> {
     let view = design.replay.export_view_until(design, ctx)?;
     let total = design.spectra.positions.len() * design.chain.mains.len();
-    let progress = (total > 0).then(|| ctx.stage("engine.late_energy", total as u64));
+    let progress =
+        (total > 0).then(|| ctx.stage(secs_types::rules::stage::ENGINE_LATE_ENERGY, total as u64));
     let mut rows = Vec::new();
     for &position in &design.spectra.positions {
         for channel in &design.chain.mains {
@@ -1086,9 +1087,9 @@ fn ba_stage(
     let _announced = (pass.progress.is_none() && !config.subs.is_empty()).then(|| {
         pass.ctx.stage(
             if matches!(pass.pass, RcPass::Probe) {
-                "engine.ba_probe"
+                secs_types::rules::stage::ENGINE_BA_PROBE
             } else {
-                "engine.ba"
+                secs_types::rules::stage::ENGINE_BA
             },
             0,
         )
@@ -1112,9 +1113,9 @@ fn ba_stage(
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
             if matches!(pass.pass, RcPass::Probe) {
-                "engine.top_probe"
+                secs_types::rules::stage::ENGINE_TOP_PROBE
             } else {
-                "engine.top"
+                secs_types::rules::stage::ENGINE_TOP
             },
             total,
         )
@@ -1273,9 +1274,9 @@ fn rc_stage(
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
             if matches!(pass.pass, RcPass::Probe) {
-                "engine.design_probe"
+                secs_types::rules::stage::ENGINE_DESIGN_PROBE
             } else {
-                "engine.design"
+                secs_types::rules::stage::ENGINE_DESIGN
             },
             total,
         )
