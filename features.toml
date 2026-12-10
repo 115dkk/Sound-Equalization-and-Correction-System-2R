@@ -1361,7 +1361,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "new"
-tests = ["secs-types::exports_architecture_tables_to_typescript", "secs-types::engine_key_reads_exactly_the_exported_fields", "secs-service::job_groups_match_the_exported_table"]
+tests = ["secs-types::exports_architecture_tables_to_typescript", "secs-types::engine_key_reads_every_exported_field", "secs-service::job_groups_match_the_exported_table"]
 note = "ADR 0052: the screen mock reads generated service tables instead of copying rule values."
 
 [[feature]]
