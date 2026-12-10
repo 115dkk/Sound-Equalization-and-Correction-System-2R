@@ -93,3 +93,13 @@ type SettingRow = { id: string; field: keyof CalibrationSettings; kind: SettingE
 - 공개 API와 로컬 API의 설정 덮어쓰기가 화면 편집과 같은 검증을 거칩니다. 지금까지 한도 밖 값을 넣어 돌리던 호출은 거절되거나 잘립니다. 이것은 동작 변경이므로 CHANGELOG에 기록합니다. 업스트림 SECS 2는 공개 API가 없으므로 편차 항목은 없습니다.
 - 매크로가 만든 코드는 읽기 어려울 수 있으므로 `cargo doc`이 생성 항목을 보여 주도록 매크로 안에 doc 주석을 둡니다.
 - 다음 감사는 구조를 가진 설정 다섯이 손 코드인 것을 다시 제안하지 않습니다.
+
+## 보충: 엔진 키의 순서와 필드 목록도 선언에서 나옵니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A41을 처리했습니다. 이 ADR은 `engine_key`에 들어가는 항목이 선언에서 나온다고 했지만, 실제로 선언에서 나온 것은 설정마다의 문자열(`scalar_engine_key`)뿐이었습니다. 어떤 필드가 어떤 순서로 들어가는지는 `engine_key()`의 `push_str` 줄과 `rules::ENGINE_KEY_FIELDS`에 손으로 두 번 적혀 있었고, 둘을 잇는 시험은 필드 이름의 합집합만 비교했습니다. 그래서 `ENGINE_KEY_FIELDS`에만 넣고 `push_str` 줄을 빠뜨린 설정은 바꿔도 결과가 낡은 것으로 표시되지 않았습니다.
+
+- `calibration_settings!`에 `engine_key` 절을 두었습니다. 항목마다 필드와 작성 방식(앞 구분자 포함)을 적고, 키 문자열과 `ENGINE_KEY_FIELDS`가 이 절 하나에서 나옵니다. 키 바이트는 바뀌지 않으며 골든 키 시험이 그대로 통과합니다.
+- 합집합 시험 대신, `ENGINE_KEY_FIELDS`의 필드마다 값을 바꾸면 키가 바뀌는지 보는 시험을 둡니다. 표에 없는 필드는 그 이름으로 실패합니다.
+- `secs-project`의 생략 키는 선언의 쓰기 정책에서 14개를 얻고, `rc_bands`, `xo_rec_key`, `xo_rec_include`만 손 목록에 남습니다.
+- 구조 설정 다섯을 손 코드로 둔 결정은 그대로입니다. 그 손 코드 안의 숫자는 `SUB_LIMITS`와 `CALIBRATION_LIMITS`를 읽고, RC 추가 대역의 판정식은 `rc_band_is_valid` 하나를 다섯 곳이 부릅니다.
+- `calibration_settings_set`도 저장 전에 `checked()`를 돌립니다. 이 ADR은 `snapshot`만 이름으로 들었지만 같은 규칙을 적용합니다.
