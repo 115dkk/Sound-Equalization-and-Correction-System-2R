@@ -71,3 +71,14 @@
 - 단계마다 루프가 도는 목록(`DesignWork`, `rc::ChannelWork`, MIMO의 `InputWork`, 리샘플 계획)을 먼저 만들고, 총량은 그 목록의 길이에서 얻습니다. 손으로 세던 수는 `BISECTION_STEPS` 같은 이름 하나를 양쪽이 읽습니다.
 - 전진은 `Option<&StageProgress>` 한 모양입니다. 클로저와 Drop guard 모양은 지웠습니다.
 - 산술과 누적 순서는 그대로이고 엔진 골든이 비트 단위로 통과합니다. support별 IIR 맞춤은 v0.58의 `25c5ede6`이 적은 대로 세지 않습니다.
+
+## 보충: 단계 id와 단위는 rules의 표 하나에 있습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A35를 처리했습니다. 위 결정은 단계 id가 화면에 닿는 안정된 이름이라 문서로 남긴다고 했지만, 실제 기록은 `features.toml`의 메모뿐이었고 `done`과 `total`이 무엇을 세는지는 화면의 `BYTE_STAGES`와 `MEASURE_PHASES` 사본에만 있었습니다.
+
+- `secs-types` `rules`의 `JOB_STAGES`가 단계 27개마다 id, 단위(`StageUnit`: 항목, 바이트, 초, 퍼센트, 총량 없음), 측정 단계 여부를 적고, 같은 선언에서 `STAGE` 상수를 Rust와 TypeScript에 만듭니다. 측정 역할 id(`L`, `SW1` 등)는 표에 넣지 않습니다.
+- `secs-types`에 의존하는 크레이트는 상수를 씁니다. `secs-mdat`와 `secs-rew`는 의존을 늘리지 않으려고 문자열을 남기고, 표와의 일치는 서비스 시험이 확인합니다.
+- 서비스의 작업은 `JobContext::stage(id, total)`로 선언된 단계의 `StageProgress`를 받고, 측정 역할처럼 이름이 정해지지 않은 보고는 `report_progress`가 맡습니다. `role_progress`는 지웠습니다.
+- `representative_jobs_report_declared_stages_and_units`가 보정(BA, RC 합의, MIMO IIR), 내보내기 여섯 종류, XO 추천, 측정, mdat 가져오기를 돌려 보고된 단계가 모두 표에 있고 단위에 맞는지, 표의 단계가 모두 쓰이는지 확인합니다. `engine.resample`과 `cancelled`는 이 시험이 닿지 않는 단계로 적어 두었습니다.
+- 화면은 단위를 표에서 읽어 표시하고, 모든 단계에 `jobs.stage.<id>` 키가 두 카탈로그에 있는지 시험합니다.
+- `JobProgress`의 전송 형식과 `measure::Progress`는 그대로입니다. 편차 항목은 없습니다.
