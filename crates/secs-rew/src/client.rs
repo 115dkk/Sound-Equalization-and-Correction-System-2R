@@ -993,15 +993,25 @@ impl<T: Transport> RewClient<T> {
         *current_role
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(role.to_owned());
+        // REW's notifications run on the callback server's threads and can
+        // arrive after the new measurement appeared. They are forwarded only
+        // while `forwarding` is open; the check and the call share its lock, so
+        // closing it also waits for a notification already being forwarded.
+        let forwarding = Arc::new(Mutex::new(true));
         let (own_progress, subscribe_error) = if let Some(callback) = on_progress.clone() {
             let role = role.to_owned();
             let callback_current_role = current_role.clone();
+            let callback_forwarding = forwarding.clone();
             match self.subscribe_progress(Arc::new(move |body| {
-                if callback_current_role
+                let open = callback_forwarding
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .as_deref()
-                    != Some(role.as_str())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !*open
+                    || callback_current_role
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .as_deref()
+                        != Some(role.as_str())
                 {
                     return;
                 }
@@ -1057,12 +1067,18 @@ impl<T: Transport> RewClient<T> {
             let id = if cancel.is_cancelled() {
                 None
             } else {
-                self.wait_for_new_measurement(
+                Some(self.wait_for_new_measurement(
                     &before,
                     Duration::from_secs_f64(Self::sweep_wait_s(plan)),
                     cancel,
-                )?
+                ))
             };
+            // The sweep is over: no REW notification may follow `process`,
+            // `done` or `cancelled` (Sol review on PR #233).
+            *forwarding
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+            let id = id.transpose()?.flatten();
             if cancel.is_cancelled() {
                 self.abort();
                 if let Some(callback) = &on_progress {

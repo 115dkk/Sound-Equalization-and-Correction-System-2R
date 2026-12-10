@@ -1074,6 +1074,81 @@ fn test_rew_progress_strings_reach_the_progress_callback() {
     assert_eq!(results[0].snr_db, Some(12.9));
     recorded.assert_finished();
 }
+// REW can deliver a progress notification after the new measurement has
+// appeared. This wrapper sends one while the client reads the impulse
+// response, after the role reported `process` (Sol review on PR #233).
+#[derive(Debug)]
+struct LateProgressTransport {
+    recorded: RecordedTransport,
+    subscriber: Mutex<Option<String>>,
+}
+impl Transport for LateProgressTransport {
+    fn request(&self, request: &Request) -> Result<Response, RewError> {
+        let response = self.recorded.request(request)?;
+        if request.path == "/measure/subscribe" {
+            *self.subscriber.lock().unwrap() = request
+                .body
+                .as_ref()
+                .and_then(|v| v["url"].as_str())
+                .map(str::to_owned);
+        }
+        if request.path.ends_with("/impulse-response")
+            && let Some(url) = self.subscriber.lock().unwrap().clone()
+        {
+            let suffix = url.strip_prefix("http://").unwrap();
+            let (host, path) = suffix.split_once('/').unwrap();
+            let http = HttpTransport::new(&format!("http://{host}")).unwrap();
+            let response = http
+                .request(&Request::new(
+                    "POST",
+                    &format!("/{path}"),
+                    Some(json!("41% Remaining sweeps: 1, time: 4 s")),
+                    READ_TIMEOUT,
+                ))
+                .unwrap();
+            assert_eq!(response.status, 200);
+            // The callback server answers before it runs the handler.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(response)
+    }
+}
+#[test]
+fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
+    let recorded = RecordedTransport::new([]);
+    let mut c = RewClient::new(LateProgressTransport {
+        recorded: recorded.clone(),
+        subscriber: Mutex::new(None),
+    });
+    let url = c.callback_url("measure-progress").unwrap();
+    for e in configure(1, "Acoustic", json!(1)) {
+        recorded.push(e);
+    }
+    recorded.push(post(
+        "/measure/subscribe",
+        json!({"url":url,"parameters":{}}),
+    ));
+    for e in role_script("L", 1, 1, true) {
+        recorded.push(e);
+    }
+    recorded.push(post("/measure/unsubscribe", json!({"url":url})));
+    c.poll_interval = Duration::ZERO;
+    let events = Arc::new(Mutex::new(vec![]));
+    let ev = events.clone();
+    let plan = test_plan(&["L"], &[1]);
+    c.configure(&plan).unwrap();
+    let outcome = c.record_role(
+        &plan,
+        "L",
+        1,
+        Some(Arc::new(move |p| ev.lock().unwrap().push(p.phase))),
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    assert!(outcome.result.unwrap().is_some());
+    assert_eq!(*events.lock().unwrap(), ["sweep", "process", "done"]);
+    recorded.assert_finished();
+}
 #[test]
 fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
     let mut script = configure(1, "Acoustic", json!(1));
