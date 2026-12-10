@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
-use secs::types::ipc::{Envelope, JobId};
+use secs::types::ipc::JobId;
 use secs::{
     Client as RustClient, DroppedEventCount, Engine as RustEngine, EngineBuilder,
-    Error as RustError, Event, SubscriptionCloser,
+    Error as RustError, Event, Secs, SubscriptionCloser,
 };
 use serde_json::Value;
 
@@ -45,20 +45,11 @@ impl Engine {
 
     fn call(&self, py: Python<'_>, request: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let request = python_to_json(py, request)?;
-        let envelope = py.detach(|| self.inner.call_json(request));
-        match envelope {
-            Envelope::Ok(response) => rust_to_python!(py, *response),
-            Envelope::Err(error) => Err(secs_error(py, RustError::Api(error))),
-        }
+        call_json(py, &self.inner, request)
     }
 
     fn wait_job(&self, py: Python<'_>, job_id: u64, timeout: f64) -> PyResult<Py<PyAny>> {
-        let timeout = Duration::try_from_secs_f64(timeout)
-            .map_err(|error| PyValueError::new_err(format!("invalid timeout: {error}")))?;
-        let event = py
-            .detach(|| self.inner.wait_job(JobId(job_id), timeout))
-            .map_err(|error| secs_error(py, error))?;
-        rust_to_python!(py, event)
+        wait_job(py, &self.inner, job_id, timeout)
     }
 
     #[pyo3(signature = (timeout=None))]
@@ -74,7 +65,7 @@ impl Engine {
 
 #[pyclass(name = "_Events", module = "secs2r._secs2r")]
 struct Events {
-    receiver: EventReceiver<Event>,
+    receiver: EventReceiver,
     dropped: DroppedEventCount,
     closer: SubscriptionCloser,
 }
@@ -162,10 +153,11 @@ impl Client {
 
     fn call(&self, py: Python<'_>, request: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let request = python_to_json(py, request)?;
-        let response = py
-            .detach(|| self.inner.call_json(request))
-            .map_err(|error| secs_error(py, error))?;
-        rust_to_python!(py, response)
+        call_json(py, &self.inner, request)
+    }
+
+    fn wait_job(&self, py: Python<'_>, job_id: u64, timeout: f64) -> PyResult<Py<PyAny>> {
+        wait_job(py, &self.inner, job_id, timeout)
     }
 
     fn status(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -185,6 +177,26 @@ impl Client {
     }
 }
 
+fn call_json(py: Python<'_>, secs: &(impl Secs + Sync), request: Value) -> PyResult<Py<PyAny>> {
+    let response = py
+        .detach(|| secs.call_json(request))
+        .map_err(|error| secs_error(py, error))?;
+    rust_to_python!(py, response)
+}
+
+fn wait_job(
+    py: Python<'_>,
+    secs: &(impl Secs + Sync),
+    job_id: u64,
+    timeout: f64,
+) -> PyResult<Py<PyAny>> {
+    let timeout = event_timeout(Some(timeout))?.expect("explicit timeout");
+    let event = py
+        .detach(|| secs.wait_job(JobId(job_id), timeout))
+        .map_err(|error| secs_error(py, error))?;
+    rust_to_python!(py, event)
+}
+
 fn event_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     timeout
         .map(|seconds| {
@@ -198,14 +210,14 @@ fn event_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
         .transpose()
 }
 
-struct EventReceiver<T> {
-    receiver: Mutex<Option<mpsc::Receiver<T>>>,
+struct EventReceiver {
+    receiver: Mutex<Option<secs::EventReceiver>>,
     closed: AtomicBool,
     timeout: Option<Duration>,
 }
 
-impl<T: Send> EventReceiver<T> {
-    fn new(receiver: mpsc::Receiver<T>, timeout: Option<Duration>) -> Self {
+impl EventReceiver {
+    fn new(receiver: secs::EventReceiver, timeout: Option<Duration>) -> Self {
         Self {
             receiver: Mutex::new(Some(receiver)),
             closed: AtomicBool::new(false),
@@ -221,7 +233,7 @@ impl<T: Send> EventReceiver<T> {
             .take();
     }
 
-    fn next(&self, py: Python<'_>) -> PyResult<Option<T>> {
+    fn next(&self, py: Python<'_>) -> PyResult<Option<Event>> {
         let started = Instant::now();
         loop {
             py.check_signals()?;

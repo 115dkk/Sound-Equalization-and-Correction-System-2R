@@ -55,6 +55,8 @@ fn main() -> secs::Result<()> {
 
 Calibration results can then be exported by calling `Request::Export` with `ExportKind::CamillaDsp` and waiting for the returned job in the same way.
 
+`Secs::call_json` accepts an untyped JSON request and returns the same `Result<Response>` as `Secs::call` on either adapter. `call_and_wait(&secs, request, timeout)` combines a request with its finite-job wait and returns `Completed { response, finished }`. Non-job requests return `finished: None`; project saves also wait for their side mdat write. Continuous level monitors and status watches are not waited on. Failed or cancelled jobs remain terminal events in `finished`, while a wait timeout is an error and does not cancel the job.
+
 `CalibrationSummary::notes` and `MimoSummary::notes` contain `secs::types::notes::Note`. Match its `code`-tagged enum variants and read typed fields such as `DipLimit { role, dips }`; no collection is packed into a delimiter-separated string. Notices made by service adapters remain in each summary's `notices: Vec<Notice>` field.
 
 ## Control the running app
@@ -67,14 +69,14 @@ fn main() -> secs::Result<()> {
     let client = Client::from_token_file(DEFAULT_PORT, Client::default_token_path())?;
     println!("{:#?}", client.status()?);
     let subscription = client.subscribe()?;
-    for event in subscription.receiver {
+    for event in &subscription.receiver {
         println!("{event:#?}");
     }
     Ok(())
 }
 ```
 
-Both adapters expose a 1024-event public subscription queue. Full queues drop new non-terminal events and increment `Subscription::dropped`; terminal, `Lagged`, and `Closed` events are retained. The local API server uses a separate 256-event queue. A client that falls behind it receives `Event::Lagged { missed }`, followed by `Event::Closed`; the server uses WebSocket close code 1013.
+Both adapters expose a public subscription queue with capacity 1024. Full queues drop new non-terminal events and increment `Subscription::dropped`. Terminal job events, `Lagged`, and `Closed` evict the oldest non-terminal event instead, also counting that eviction as dropped. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for a reader to make room. Closing emits `Closed`; the receiver drains its queue and then reports disconnection. `Subscription::closer.close()` interrupts an idle receiver on either adapter. The local API server uses a separate 256-event queue. A client that falls behind it receives `Event::Lagged { missed }`, followed by `Event::Closed`; the server uses WebSocket close code 1013.
 
 ## Version policy
 

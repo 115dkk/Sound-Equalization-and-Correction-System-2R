@@ -110,6 +110,11 @@
 
 use std::fmt;
 
+mod queue;
+mod run;
+pub use queue::{EventIter, EventReceiver};
+pub use run::{Completed, call_and_wait};
+
 pub use secs_types as types;
 pub use secs_types::ipc::{ErrorCode, IpcError, JobEvent, JobId, Request, Response};
 
@@ -284,7 +289,7 @@ impl SubscriptionCloser {
 #[derive(Debug)]
 pub struct Subscription {
     /// Event receiver.
-    pub receiver: std::sync::mpsc::Receiver<Event>,
+    pub receiver: EventReceiver,
     /// Count of non-terminal events dropped while the queue was full.
     pub dropped: DroppedEventCount,
     /// Handle used to interrupt a blocked receiver.
@@ -295,6 +300,8 @@ pub struct Subscription {
 pub trait Secs {
     /// Handles one typed request and turns an error envelope into [`Error::Api`].
     fn call(&self, request: Request) -> Result<Response>;
+    /// Handles an untyped JSON request; an error envelope becomes [`Error::Api`].
+    fn call_json(&self, request: serde_json::Value) -> Result<Response>;
     /// Waits for one job's terminal event.
     fn wait_job(&self, job: JobId, timeout: std::time::Duration) -> Result<JobEvent>;
     /// Subscribes to events emitted after this call.
@@ -315,28 +322,25 @@ mod engine {
     use std::fmt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
     use secs_service::{Deps, EventSink, NoEvents, Service};
     use secs_types::compute::ComputePreference;
-    use secs_types::ipc::{Envelope, JobEvent, JobId, Request, Response};
+    use secs_types::ipc::{JobEvent, JobId, Request, Response};
 
     use crate::{
-        DroppedEventCount, Error, Event, Result, Secs, Subscription, SubscriptionCloser,
-        envelope_result,
+        Error, Event, Result, Secs, Subscription, SubscriptionCloser, envelope_result, queue,
     };
 
     type AudioFactory = Arc<dyn Fn() -> Box<dyn secs_audio::AudioBackend> + Send + Sync>;
     type RewFactory = Arc<dyn Fn() -> Box<dyn secs_rew::Transport> + Send + Sync>;
 
     const TERMINAL_RETENTION: usize = 32;
-    const SUBSCRIPTION_CAPACITY: usize = 1024;
 
     struct Subscriber {
         id: u64,
-        sender: mpsc::SyncSender<Event>,
-        dropped: DroppedEventCount,
+        sender: queue::EventSender,
     }
 
     #[derive(Default)]
@@ -376,24 +380,9 @@ mod engine {
             };
             let wrapped = Event::Job(event.clone());
             let mut state = lock(&self.state);
-            state.subscribers.retain(|subscriber| {
-                let result = if terminal_job.is_some() {
-                    subscriber
-                        .sender
-                        .send(wrapped.clone())
-                        .map_err(|_| mpsc::TrySendError::Disconnected(wrapped.clone()))
-                } else {
-                    subscriber.sender.try_send(wrapped.clone())
-                };
-                match result {
-                    Ok(()) => true,
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        subscriber.dropped.increment();
-                        true
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => false,
-                }
-            });
+            state
+                .subscribers
+                .retain(|subscriber| subscriber.sender.push(wrapped.clone()));
             if let Some(job) = terminal_job {
                 if state.terminal.insert(job, event).is_none() {
                     state.terminal_order.push_back(job);
@@ -632,38 +621,30 @@ mod engine {
             EngineBuilder::default().build()
         }
 
-        /// Handles an untyped JSON request and preserves the service envelope.
-        #[must_use]
-        pub fn call_json(&self, request: serde_json::Value) -> Envelope {
-            self.service.call_value(request, Arc::new(NoEvents))
-        }
-
         /// Subscribes to events emitted after this call.
         pub fn subscribe(&self) -> Result<Subscription> {
-            let (sender, receiver) = mpsc::sync_channel(SUBSCRIPTION_CAPACITY);
-            let dropped = DroppedEventCount::default();
+            let (sender, mut subscription) = queue::subscription();
             let id = self
                 .observer
                 .next_subscriber
                 .fetch_add(1, Ordering::Relaxed);
-            lock(&self.observer.state).subscribers.push(Subscriber {
-                id,
-                sender,
-                dropped: dropped.clone(),
-            });
+            lock(&self.observer.state)
+                .subscribers
+                .push(Subscriber { id, sender });
             let observer = Arc::downgrade(&self.observer);
-            let closer = SubscriptionCloser::new(move || {
+            let queue_closer = subscription.closer.clone();
+            subscription.closer = SubscriptionCloser::new(move || {
                 if let Some(observer) = observer.upgrade() {
-                    lock(&observer.state)
-                        .subscribers
-                        .retain(|subscriber| subscriber.id != id);
+                    // Observer state precedes the queue lock everywhere.
+                    let mut state = lock(&observer.state);
+                    queue_closer.close();
+                    state.subscribers.retain(|subscriber| subscriber.id != id);
+                } else {
+                    queue_closer.close();
                 }
             });
-            Ok(Subscription {
-                receiver,
-                dropped,
-                closer,
-            })
+            subscription.receiver.on_drop = Some(subscription.closer.clone());
+            Ok(subscription)
         }
 
         /// Waits for the terminal event of `job_id` until `timeout` expires.
@@ -716,6 +697,10 @@ mod engine {
     }
 
     impl Secs for Engine {
+        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+            envelope_result(self.service.call_value(request, Arc::new(NoEvents)))
+        }
+
         fn call(&self, request: Request) -> Result<Response> {
             envelope_result(self.service.call(request, Arc::new(NoEvents)))
         }
@@ -738,6 +723,8 @@ mod engine {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::queue::CAPACITY as SUBSCRIPTION_CAPACITY;
+        use std::sync::mpsc;
 
         #[test]
         fn a_full_subscription_counts_drops_without_blocking_td127() {
@@ -747,13 +734,13 @@ mod engine {
                 next_subscriber: AtomicU64::new(1),
                 external: None,
             };
-            let (sender, receiver) = mpsc::sync_channel(1024);
-            let dropped = DroppedEventCount::default();
-            lock(&observer.state).subscribers.push(Subscriber {
-                id: 1,
-                sender,
-                dropped: dropped.clone(),
-            });
+            let (sender, subscription) = queue::subscription();
+            let Subscription {
+                receiver, dropped, ..
+            } = subscription;
+            lock(&observer.state)
+                .subscribers
+                .push(Subscriber { id: 1, sender });
             for id in 0..=1024 {
                 observer.send(JobEvent::Started {
                     job: JobId(u64::try_from(id).unwrap()),
@@ -762,6 +749,69 @@ mod engine {
             }
             assert_eq!(dropped.get(), 1);
             assert_eq!(receiver.try_iter().count(), 1024);
+        }
+
+        /// 2026-12 architecture review A38: a subscriber that never reads
+        /// filled its queue, and the terminal event then waited for room
+        /// while the observer lock was held, so the job thread, `wait_job`
+        /// and `subscribe` all stopped.
+        #[test]
+        fn a_subscriber_that_never_reads_blocks_neither_the_job_nor_wait_job_a38() {
+            let engine = Arc::new(Engine::new());
+            let subscription = engine.subscribe().unwrap();
+            for id in 0..SUBSCRIPTION_CAPACITY {
+                engine.observer.send(JobEvent::Started {
+                    job: JobId(1000 + u64::try_from(id).unwrap()),
+                    kind: secs_types::ipc::JobKind::Export,
+                });
+            }
+            let job = JobId(5);
+            let (published, published_rx) = mpsc::channel();
+            let publisher = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                publisher.observer.send(JobEvent::Finished {
+                    job,
+                    status: secs_types::ipc::JobStatus::Succeeded,
+                    result: None,
+                    error: None,
+                });
+                let _ = published.send(());
+            });
+            assert!(
+                published_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "the job thread blocked while publishing its terminal event"
+            );
+
+            let (waited, waited_rx) = mpsc::channel();
+            let waiter = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                let _ = waited.send(waiter.wait_job(job, Duration::from_millis(200)));
+            });
+            let outcome = waited_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("wait_job did not return within its timeout");
+            assert!(
+                matches!(outcome, Ok(JobEvent::Finished { job: finished, .. }) if finished == job),
+                "{outcome:?}"
+            );
+
+            let (subscribed, subscribed_rx) = mpsc::channel();
+            let late = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                let _ = subscribed.send(late.subscribe().is_ok());
+            });
+            assert_eq!(subscribed_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+
+            // The terminal event still reaches the subscriber once it reads.
+            let received: Vec<Event> = subscription.receiver.try_iter().collect();
+            assert!(
+                received.iter().any(|event| matches!(
+                    event,
+                    Event::Job(JobEvent::Finished { job: finished, .. }) if *finished == job
+                )),
+                "the terminal event was not delivered"
+            );
+            assert!(subscription.dropped.get() >= 1);
         }
 
         #[test]
@@ -808,7 +858,7 @@ mod client {
     use tungstenite::protocol::WebSocket;
     use tungstenite::stream::MaybeTlsStream;
 
-    use crate::{DroppedEventCount, Error, Event, Result, Secs, Subscription, SubscriptionCloser};
+    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, queue};
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
     const BODY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -959,19 +1009,17 @@ mod client {
 
         /// Opens a bounded event subscription.
         pub fn subscribe(&self) -> Result<Subscription> {
-            const CAPACITY: usize = 1024;
             let events = self.open_events()?;
             let raw_closer = events.closer()?;
-            let (sender, receiver) = mpsc::sync_channel(CAPACITY);
-            let dropped = DroppedEventCount::default();
-            let pump_dropped = dropped.clone();
-            std::thread::spawn(move || pump(events, &sender, &pump_dropped));
-            let closer = SubscriptionCloser::new(move || raw_closer.close());
-            Ok(Subscription {
-                receiver,
-                dropped,
-                closer,
-            })
+            let (sender, mut subscription) = queue::subscription();
+            let queue_closer = subscription.closer.clone();
+            subscription.closer = SubscriptionCloser::new(move || {
+                queue_closer.close();
+                raw_closer.close();
+            });
+            subscription.receiver.on_drop = Some(subscription.closer.clone());
+            std::thread::spawn(move || pump(events, &sender));
+            Ok(subscription)
         }
 
         /// Waits for a terminal event, or reports an unknown job or timeout.
@@ -1057,6 +1105,10 @@ mod client {
     }
 
     impl Secs for Client {
+        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+            Client::call_json(self, request)
+        }
+
         fn call(&self, request: Request) -> Result<Response> {
             let value = serde_json::to_value(request)
                 .map_err(|error| Error::Protocol(format!("request value: {error}")))?;
@@ -1191,11 +1243,7 @@ mod client {
         }
     }
 
-    fn pump(
-        events: impl Iterator<Item = Result<Event>>,
-        sender: &mpsc::SyncSender<Event>,
-        dropped: &DroppedEventCount,
-    ) {
+    fn pump(events: impl Iterator<Item = Result<Event>>, sender: &queue::EventSender) {
         for item in events {
             let event = match item {
                 Ok(event) => event,
@@ -1203,20 +1251,9 @@ mod client {
                     reason: error.to_string(),
                 },
             };
-            let terminal = matches!(
-                event,
-                Event::Lagged { .. } | Event::Closed { .. } | Event::Job(JobEvent::Finished { .. })
-            );
-            if terminal {
-                if sender.send(event).is_err() {
-                    return;
-                }
-            } else {
-                match sender.try_send(event) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Full(_)) => dropped.increment(),
-                    Err(mpsc::TrySendError::Disconnected(_)) => return,
-                }
+            let closed = matches!(event, Event::Closed { .. });
+            if !sender.push(event) || closed {
+                return;
             }
         }
     }

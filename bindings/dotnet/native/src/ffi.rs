@@ -172,6 +172,15 @@ pub unsafe extern "C" fn secs_client_call(
     )
 }
 
+/// Waits for one client job to reach a terminal state.
+#[unsafe(no_mangle)]
+pub extern "C" fn secs_client_wait_job(client: u64, job_id: u64, timeout_ms: u64) -> u64 {
+    core::guard(
+        || core::client_wait_job(client, job_id, timeout_ms),
+        core::panic_result,
+    )
+}
+
 /// Reads the running application's aggregate status.
 #[unsafe(no_mangle)]
 pub extern "C" fn secs_client_status(client: u64) -> u64 {

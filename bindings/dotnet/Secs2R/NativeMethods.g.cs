@@ -87,6 +87,12 @@ namespace Secs2R
         internal static extern ulong secs_client_call(ulong client, byte* request, nuint request_len);
 
         /// <summary>
+        ///  Waits for one client job to reach a terminal state.
+        /// </summary>
+        [DllImport(__DllName, EntryPoint = "secs_client_wait_job", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        internal static extern ulong secs_client_wait_job(ulong client, ulong job_id, ulong timeout_ms);
+
+        /// <summary>
         ///  Reads the running application's aggregate status.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "secs_client_status", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]

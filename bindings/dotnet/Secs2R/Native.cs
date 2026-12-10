@@ -63,6 +63,9 @@ internal static unsafe class Native
         }
     }
 
+    internal static JsonElement ClientWaitJob(ulong client, ulong jobId, ulong timeoutMilliseconds) =>
+        ReadData(NativeMethods.secs_client_wait_job(client, jobId, timeoutMilliseconds));
+
     internal static JsonElement ClientStatus(ulong client) =>
         ReadData(NativeMethods.secs_client_status(client));
 
