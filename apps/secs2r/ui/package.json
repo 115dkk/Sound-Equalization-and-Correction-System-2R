@@ -16,13 +16,13 @@
     "gallery:shots": "node scripts/gallery-shots.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.3",
+    "@tauri-apps/api": "2.13.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "uplot": "1.6.32"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.12.2",
+    "@tauri-apps/cli": "2.13.0",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/node": "24.13.3",

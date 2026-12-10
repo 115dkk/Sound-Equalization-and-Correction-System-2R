@@ -1,6 +1,6 @@
 // Why the bridge makes a new Channel for every secs_call: the installed Tauri
 // Channel, fed the wire frames JavaScriptChannelId::channel_on produces in
-// tauri 2.12.3. secs_call builds a Rust channel per request (indices from 0,
+// tauri 2.13.0 (unchanged since 2.12.3). secs_call builds a Rust channel per request (indices from 0,
 // `end` when the last clone drops), so one long-lived JS Channel loses its
 // callback after the first request that starts no job, and events of
 // concurrent requests collide.
