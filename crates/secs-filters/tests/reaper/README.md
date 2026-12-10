@@ -179,7 +179,6 @@ before claiming sample-accurate playback parity with the WAVs.
   feedback loop through the generated folder's parent send. User tracks inserted
   inside the previous generated folder also stop replacement rather than being
   deleted.
-- `export_convolution_named(run, folder, design_name)` accepts the optional name.
-  The existing `export_convolution(run, folder)` remains compatible and uses
-  `보정`. `FilterRun.label` is a mode label, **not** the design name. A service
-  caller that has a design name must use the named entry point.
+- `prepare_convolution(graph, run, options, design_name, ctx)` takes the
+  optional name; `None` uses `보정`. `FilterRun.label` is a mode label, **not**
+  the design name. A service caller that has a design name must pass it.

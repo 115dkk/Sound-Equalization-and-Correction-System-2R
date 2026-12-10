@@ -140,10 +140,17 @@ fn main() {
                 })
                 .collect();
             let mut next = 0_u128;
-            let bytes = secs_mdat::build(&items, secs_mdat::TEMPLATE, None, 0, &mut || {
-                next += 1;
-                next
-            })
+            let bytes = secs_mdat::build(
+                &items,
+                secs_mdat::TEMPLATE,
+                None,
+                0,
+                &mut || {
+                    next += 1;
+                    next
+                },
+                &secs_compute::Context::serial(),
+            )
             .unwrap();
             std::fs::write(target.with_extension("mdat"), bytes).unwrap();
         }

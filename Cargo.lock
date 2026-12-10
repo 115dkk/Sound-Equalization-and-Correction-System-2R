@@ -4510,6 +4510,7 @@ name = "secs-project"
 version = "0.26.1"
 dependencies = [
  "ryu",
+ "secs-compute",
  "secs-mdat",
  "secs-oracle",
  "secs-types",

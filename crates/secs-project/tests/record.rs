@@ -529,6 +529,7 @@ fn measurement_source_builds_upstream_mdat_bytes_and_skips_upstream_exceptions_f
             None,
             1_704_164_645_000,
             &mut uuid,
+            &secs_compute::Context::serial(),
         )
         .unwrap();
         if let Some(expected) = fixture.outputs().get("bytes") {
