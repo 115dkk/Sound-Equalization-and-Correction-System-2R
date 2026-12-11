@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 
-TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 T = TypeVar("T")
 
 

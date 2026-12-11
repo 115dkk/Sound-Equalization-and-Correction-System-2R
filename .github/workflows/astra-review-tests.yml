@@ -1,0 +1,30 @@
+name: ASTRA review tests
+
+# Adapted from 115dkk/EqualizerAPO-XT at df7dd3b (GPL-2.0-or-later), 2026-12-12.
+# Offline only: these tests never call OpenAI or post to GitHub.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/astra-review/**'
+      - '.github/workflows/astra-review*.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/astra-review/**'
+      - '.github/workflows/astra-review*.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: reviewer tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the reviewer tests
+        run: python3 -m unittest discover -s .github/astra-review/tests -p 'test_*.py' -v
