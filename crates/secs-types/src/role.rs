@@ -2,10 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const ROLES: [&str; 27] = [
-    "L", "R", "C", "SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "SW7", "SW8", "Ls", "Rs", "Lb", "Rb",
-    "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr", "Tbl", "Tbr", "Hfl", "Hfr", "Hbl", "Hbr",
-];
 pub const SUB_ROLES: [&str; 8] = ["SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "SW7", "SW8"];
 pub const TOP_GROUP: &str = "탑";
 pub const HEIGHT_GROUP: &str = "하이트";
@@ -27,44 +23,292 @@ pub struct RoleInfo {
     pub group: &'static str,
 }
 
+/// Speaker metadata shared by the project and the generated screen tables.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RoleDefinition {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: RoleKind,
+    pub group: &'static str,
+    pub code: &'static str,
+    pub position: (f64, f64),
+}
+
+/// Speaker roles in upstream order.
+pub const ROLE_TABLE: [RoleDefinition; 27] = [
+    RoleDefinition {
+        id: "L",
+        label: "Left",
+        kind: RoleKind::Main,
+        group: "프론트",
+        code: "L",
+        position: (0.27, 0.18),
+    },
+    RoleDefinition {
+        id: "R",
+        label: "Right",
+        kind: RoleKind::Main,
+        group: "프론트",
+        code: "R",
+        position: (0.73, 0.18),
+    },
+    RoleDefinition {
+        id: "C",
+        label: "Center",
+        kind: RoleKind::Main,
+        group: "센터",
+        code: "C",
+        position: (0.5, 0.12),
+    },
+    RoleDefinition {
+        id: "SW1",
+        label: "Subwoofer 1",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW1",
+        position: (0.16, 0.4),
+    },
+    RoleDefinition {
+        id: "SW2",
+        label: "Subwoofer 2",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW2",
+        position: (0.84, 0.4),
+    },
+    RoleDefinition {
+        id: "SW3",
+        label: "Subwoofer 3",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW3",
+        position: (0.16, 0.78),
+    },
+    RoleDefinition {
+        id: "SW4",
+        label: "Subwoofer 4",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW4",
+        position: (0.84, 0.78),
+    },
+    RoleDefinition {
+        id: "SW5",
+        label: "Subwoofer 5",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW5",
+        position: (0.5, 0.04),
+    },
+    RoleDefinition {
+        id: "SW6",
+        label: "Subwoofer 6",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW6",
+        position: (0.5, 0.97),
+    },
+    RoleDefinition {
+        id: "SW7",
+        label: "Subwoofer 7",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW7",
+        position: (0.04, 0.5),
+    },
+    RoleDefinition {
+        id: "SW8",
+        label: "Subwoofer 8",
+        kind: RoleKind::Sub,
+        group: "서브",
+        code: "SW8",
+        position: (0.96, 0.5),
+    },
+    RoleDefinition {
+        id: "Ls",
+        label: "Left Surround",
+        kind: RoleKind::Main,
+        group: "서라운드",
+        code: "Ls",
+        position: (0.1, 0.62),
+    },
+    RoleDefinition {
+        id: "Rs",
+        label: "Right Surround",
+        kind: RoleKind::Main,
+        group: "서라운드",
+        code: "Rs",
+        position: (0.9, 0.62),
+    },
+    RoleDefinition {
+        id: "Lb",
+        label: "Left Rear Surround",
+        kind: RoleKind::Main,
+        group: "백",
+        code: "Lrs",
+        position: (0.22, 0.93),
+    },
+    RoleDefinition {
+        id: "Rb",
+        label: "Right Rear Surround",
+        kind: RoleKind::Main,
+        group: "백",
+        code: "Rrs",
+        position: (0.78, 0.93),
+    },
+    RoleDefinition {
+        id: "Lw",
+        label: "Left Wide",
+        kind: RoleKind::Main,
+        group: "와이드",
+        code: "Lw",
+        position: (0.06, 0.34),
+    },
+    RoleDefinition {
+        id: "Rw",
+        label: "Right Wide",
+        kind: RoleKind::Main,
+        group: "와이드",
+        code: "Rw",
+        position: (0.94, 0.34),
+    },
+    RoleDefinition {
+        id: "Tfl",
+        label: "Left Top Front",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Ltf",
+        position: (0.36, 0.3),
+    },
+    RoleDefinition {
+        id: "Tfr",
+        label: "Right Top Front",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Rtf",
+        position: (0.64, 0.3),
+    },
+    RoleDefinition {
+        id: "Tml",
+        label: "Left Top Middle",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Ltm",
+        position: (0.36, 0.5),
+    },
+    RoleDefinition {
+        id: "Tmr",
+        label: "Right Top Middle",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Rtm",
+        position: (0.64, 0.5),
+    },
+    RoleDefinition {
+        id: "Tbl",
+        label: "Left Top Rear",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Ltr",
+        position: (0.36, 0.84),
+    },
+    RoleDefinition {
+        id: "Tbr",
+        label: "Right Top Rear",
+        kind: RoleKind::Top,
+        group: TOP_GROUP,
+        code: "Rtr",
+        position: (0.64, 0.84),
+    },
+    RoleDefinition {
+        id: "Hfl",
+        label: "Left Front Height",
+        kind: RoleKind::Height,
+        group: HEIGHT_GROUP,
+        code: "Lfh",
+        position: (0.14, 0.08),
+    },
+    RoleDefinition {
+        id: "Hfr",
+        label: "Right Front Height",
+        kind: RoleKind::Height,
+        group: HEIGHT_GROUP,
+        code: "Rfh",
+        position: (0.86, 0.08),
+    },
+    RoleDefinition {
+        id: "Hbl",
+        label: "Left Rear Height",
+        kind: RoleKind::Height,
+        group: HEIGHT_GROUP,
+        code: "Lrh",
+        position: (0.07, 0.86),
+    },
+    RoleDefinition {
+        id: "Hbr",
+        label: "Right Rear Height",
+        kind: RoleKind::Height,
+        group: HEIGHT_GROUP,
+        code: "Rrh",
+        position: (0.93, 0.86),
+    },
+];
+
+const fn role_ids() -> [&'static str; ROLE_TABLE.len()] {
+    let mut ids = [""; ROLE_TABLE.len()];
+    let mut index = 0;
+    while index < ROLE_TABLE.len() {
+        ids[index] = ROLE_TABLE[index].id;
+        index += 1;
+    }
+    ids
+}
+
+pub const ROLES: [&str; ROLE_TABLE.len()] = role_ids();
+
+/// Upstream `model.PRESETS` plus layouts SECS 2 does not have (docs/DEVIATIONS.md U13): the
+/// quadraphonic `4.0`, `4.1`, `4.2` (5.1 without the centre) and `7.1` (7.1.4 without the
+/// heights), in upstream's order.
+pub const PRESETS: [(&str, &[&str]); 10] = [
+    ("2.0", &["L", "R"]),
+    ("2.1", &["L", "R", "SW1"]),
+    ("2.2", &["L", "R", "SW1", "SW2"]),
+    ("4.0", &["L", "R", "Ls", "Rs"]),
+    ("4.1", &["L", "R", "SW1", "Ls", "Rs"]),
+    ("4.2", &["L", "R", "SW1", "SW2", "Ls", "Rs"]),
+    ("5.1", &["L", "R", "C", "SW1", "Ls", "Rs"]),
+    ("7.1", &["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb"]),
+    (
+        "7.1.4",
+        &[
+            "L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Tbl", "Tbr",
+        ],
+    ),
+    (
+        "9.1.6",
+        &[
+            "L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr",
+            "Tbl", "Tbr",
+        ],
+    ),
+];
+
 const CUSTOM: RoleInfo = RoleInfo {
     label: "Custom",
     kind: RoleKind::Main,
     group: "기타",
 };
 
+fn role_definition(role: &str) -> Option<&'static RoleDefinition> {
+    ROLE_TABLE.iter().find(|row| row.id == role)
+}
+
 pub fn role_info(role: &str) -> RoleInfo {
-    let (label, kind, group) = match role {
-        "L" => ("Left", RoleKind::Main, "프론트"),
-        "R" => ("Right", RoleKind::Main, "프론트"),
-        "C" => ("Center", RoleKind::Main, "센터"),
-        "SW1" => ("Subwoofer 1", RoleKind::Sub, "서브"),
-        "SW2" => ("Subwoofer 2", RoleKind::Sub, "서브"),
-        "SW3" => ("Subwoofer 3", RoleKind::Sub, "서브"),
-        "SW4" => ("Subwoofer 4", RoleKind::Sub, "서브"),
-        "SW5" => ("Subwoofer 5", RoleKind::Sub, "서브"),
-        "SW6" => ("Subwoofer 6", RoleKind::Sub, "서브"),
-        "SW7" => ("Subwoofer 7", RoleKind::Sub, "서브"),
-        "SW8" => ("Subwoofer 8", RoleKind::Sub, "서브"),
-        "Ls" => ("Left Surround", RoleKind::Main, "서라운드"),
-        "Rs" => ("Right Surround", RoleKind::Main, "서라운드"),
-        "Lb" => ("Left Rear Surround", RoleKind::Main, "백"),
-        "Rb" => ("Right Rear Surround", RoleKind::Main, "백"),
-        "Lw" => ("Left Wide", RoleKind::Main, "와이드"),
-        "Rw" => ("Right Wide", RoleKind::Main, "와이드"),
-        "Tfl" => ("Left Top Front", RoleKind::Top, TOP_GROUP),
-        "Tfr" => ("Right Top Front", RoleKind::Top, TOP_GROUP),
-        "Tml" => ("Left Top Middle", RoleKind::Top, TOP_GROUP),
-        "Tmr" => ("Right Top Middle", RoleKind::Top, TOP_GROUP),
-        "Tbl" => ("Left Top Rear", RoleKind::Top, TOP_GROUP),
-        "Tbr" => ("Right Top Rear", RoleKind::Top, TOP_GROUP),
-        "Hfl" => ("Left Front Height", RoleKind::Height, HEIGHT_GROUP),
-        "Hfr" => ("Right Front Height", RoleKind::Height, HEIGHT_GROUP),
-        "Hbl" => ("Left Rear Height", RoleKind::Height, HEIGHT_GROUP),
-        "Hbr" => ("Right Rear Height", RoleKind::Height, HEIGHT_GROUP),
-        _ => return CUSTOM,
-    };
-    RoleInfo { label, kind, group }
+    role_definition(role).map_or(CUSTOM, |row| RoleInfo {
+        label: row.label,
+        kind: row.kind,
+        group: row.group,
+    })
 }
 
 pub fn role_label(role: &str) -> &'static str {
@@ -84,21 +328,7 @@ pub fn role_group(role: &str) -> &'static str {
 }
 
 pub fn role_code(role: &str) -> &str {
-    match role {
-        "Lb" => "Lrs",
-        "Rb" => "Rrs",
-        "Tfl" => "Ltf",
-        "Tfr" => "Rtf",
-        "Tml" => "Ltm",
-        "Tmr" => "Rtm",
-        "Tbl" => "Ltr",
-        "Tbr" => "Rtr",
-        "Hfl" => "Lfh",
-        "Hfr" => "Rfh",
-        "Hbl" => "Lrh",
-        "Hbr" => "Rrh",
-        _ => role,
-    }
+    role_definition(role).map_or(role, |row| row.code)
 }
 
 pub fn role_order(role: &str) -> usize {
@@ -110,36 +340,7 @@ pub fn role_order(role: &str) -> usize {
 }
 
 pub fn role_position(role: &str) -> Option<(f64, f64)> {
-    Some(match role {
-        "L" => (0.27, 0.18),
-        "R" => (0.73, 0.18),
-        "C" => (0.5, 0.12),
-        "SW1" => (0.16, 0.4),
-        "SW2" => (0.84, 0.4),
-        "SW3" => (0.16, 0.78),
-        "SW4" => (0.84, 0.78),
-        "SW5" => (0.5, 0.04),
-        "SW6" => (0.5, 0.97),
-        "SW7" => (0.04, 0.5),
-        "SW8" => (0.96, 0.5),
-        "Ls" => (0.1, 0.62),
-        "Rs" => (0.9, 0.62),
-        "Lb" => (0.22, 0.93),
-        "Rb" => (0.78, 0.93),
-        "Lw" => (0.06, 0.34),
-        "Rw" => (0.94, 0.34),
-        "Tfl" => (0.36, 0.3),
-        "Tfr" => (0.64, 0.3),
-        "Tml" => (0.36, 0.5),
-        "Tmr" => (0.64, 0.5),
-        "Tbl" => (0.36, 0.84),
-        "Tbr" => (0.64, 0.84),
-        "Hfl" => (0.14, 0.08),
-        "Hfr" => (0.86, 0.08),
-        "Hbl" => (0.07, 0.86),
-        "Hbr" => (0.93, 0.86),
-        _ => return None,
-    })
+    role_definition(role).map(|row| row.position)
 }
 
 fn python_isalnum(ch: char) -> bool {
@@ -328,6 +529,60 @@ pub fn role_from_title(title: &str, roles: Option<&[&str]>) -> Option<&'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_table_preserves_metadata_and_unknown_fallbacks() {
+        for expected in [
+            RoleDefinition {
+                id: "L",
+                label: "Left",
+                kind: RoleKind::Main,
+                group: "프론트",
+                code: "L",
+                position: (0.27, 0.18),
+            },
+            RoleDefinition {
+                id: "SW3",
+                label: "Subwoofer 3",
+                kind: RoleKind::Sub,
+                group: "서브",
+                code: "SW3",
+                position: (0.16, 0.78),
+            },
+            RoleDefinition {
+                id: "Hbr",
+                label: "Right Rear Height",
+                kind: RoleKind::Height,
+                group: "하이트",
+                code: "Rrh",
+                position: (0.93, 0.86),
+            },
+        ] {
+            assert_eq!(role_definition(expected.id), Some(&expected));
+            assert_eq!(
+                role_info(expected.id),
+                RoleInfo {
+                    label: expected.label,
+                    kind: expected.kind,
+                    group: expected.group,
+                }
+            );
+            assert_eq!(role_code(expected.id), expected.code);
+            assert_eq!(role_position(expected.id), Some(expected.position));
+        }
+        let unknown = "Custom speaker";
+        assert_eq!(role_definition(unknown), None);
+        assert_eq!(
+            role_info(unknown),
+            RoleInfo {
+                label: "Custom",
+                kind: RoleKind::Main,
+                group: "기타",
+            }
+        );
+        assert_eq!(role_code(unknown), unknown);
+        assert_eq!(role_position(unknown), None);
+    }
 
     #[test]
     fn known_vocabulary_is_complete() {
