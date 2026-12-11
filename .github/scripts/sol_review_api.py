@@ -17,10 +17,12 @@ from _http import strict_json  # noqa: E402
 
 # The Responses API takes an input string of at most 10,485,760 characters.
 MAX_INPUT_BYTES = 10_000_000
-# gpt-6.1-sol's prompt ceiling. The token count OpenAI reports for the request
-# decides what is sent, not its size in bytes (maintainer request 2026-11-02).
-MAX_INPUT_TOKENS = 922_000
 MAX_RESPONSE_BYTES = 2_000_000
+# https://developers.openai.com/api/docs/models/gpt-6.3-astra (2026-12-12)
+# The 1,050,000-token context allows 922,000 input and 128,000 output tokens.
+# The input cap still applies when we request less than the maximum output.
+REVIEW_MODEL = "gpt-6.3-astra"
+MAX_INPUT_TOKENS = 922_000
 MAX_OUTPUT_TOKENS = 128_000
 # Prompts sol_review.py prepares, tried in this order.
 PROMPTS = (("full", "prompt.txt"), ("diff", "prompt-diff.txt"))
@@ -90,7 +92,7 @@ def prompt_bytes(prompt, trusted_instructions):
 def build_request(prompt, trusted_instructions, schema, model, effort, output_tokens):
     if prompt_bytes(prompt, trusted_instructions) > MAX_INPUT_BYTES:
         raise ValueError("Input missing or exceeds byte budget")
-    if model != "gpt-6.1-sol":
+    if model != REVIEW_MODEL:
         raise ValueError("Model change requires reviewing capabilities and pricing")
     if effort not in ("low", "medium", "high", "xhigh"):
         raise ValueError("Unsupported reasoning effort")
@@ -193,7 +195,7 @@ def choose(directory, trusted_instructions, schema, counter=None):
             continue
         body = build_request(
             prompt, trusted_instructions, schema,
-            os.environ.get("REVIEW_MODEL", "gpt-6.1-sol"),
+            os.environ.get("REVIEW_MODEL", REVIEW_MODEL),
             os.environ.get("REVIEW_EFFORT", "xhigh"),
             os.environ.get("REVIEW_MAX_OUTPUT_TOKENS", "64000"),
         )
