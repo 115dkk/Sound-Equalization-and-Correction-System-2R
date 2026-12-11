@@ -99,6 +99,8 @@ static METHOD_ACCESS: OnceLock<HashMap<&'static str, MethodAccess>> = OnceLock::
 pub fn access(method: &str) -> Option<MethodAccess> {
     METHOD_ACCESS
         .get_or_init(|| {
+            // By position: ipc's `method_names_match_the_wire` holds every
+            // example at the index of its method name.
             let examples = Request::examples();
             Request::METHODS
                 .iter()

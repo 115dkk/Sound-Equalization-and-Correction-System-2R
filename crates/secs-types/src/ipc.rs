@@ -617,8 +617,11 @@ impl Request {
         }
     }
 
-    /// One value of every variant. A new variant fails to compile here until
-    /// it gets an example, which `method_names_match_the_wire` then checks.
+    /// One value of every variant, in `METHODS` order. A new variant without
+    /// an example still compiles; `method_names_match_the_wire` fails until it
+    /// has one in its place. `local_api::access` pairs `METHODS` with these
+    /// examples by position, so that test also keeps each method's local-API
+    /// policy on the right name.
     pub(crate) fn examples() -> Vec<Request> {
         vec![
             Request::Bootstrap,
