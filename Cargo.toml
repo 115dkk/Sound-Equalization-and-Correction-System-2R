@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/*", "bindings/python", "bindings/dotnet/native"]
 
 [workspace.package]
-version = "0.61.2"
+version = "0.62.0"
 edition = "2024"
 # The oldest Rust that builds the crates.io crates and the sdist, not the
 # toolchain this repository builds with (rust-toolchain.toml). The Python
@@ -44,21 +44,21 @@ unknown_lints = "deny"
 # only secs-py's crates and this workspace table, and Cargo 1.100 denies an
 # unused entry (unused_workspace_dependencies above), so pip could not build
 # secs2r from the sdist.
-secs-types = { path = "crates/secs-types", version = "=0.26.1" }
-secs-dsp = { path = "crates/secs-dsp", version = "=0.26.1" }
-secs-compute = { path = "crates/secs-compute", version = "=0.26.1" }
-secs-engine = { path = "crates/secs-engine", version = "=0.26.1" }
-secs-jos = { path = "crates/secs-jos", version = "=0.26.1" }
-secs-mdat = { path = "crates/secs-mdat", version = "=0.26.1" }
-secs-project = { path = "crates/secs-project", version = "=0.26.1" }
-secs-dirac = { path = "crates/secs-dirac", version = "=0.26.1" }
-secs-export = { path = "crates/secs-export", version = "=0.26.1" }
-secs-graph = { path = "crates/secs-graph", version = "=0.26.1" }
-secs-camilla = { path = "crates/secs-camilla", version = "=0.26.1" }
-secs-filters = { path = "crates/secs-filters", version = "=0.26.1" }
-secs-rew = { path = "crates/secs-rew", version = "=0.26.1" }
-secs-audio = { path = "crates/secs-audio", version = "=0.26.1" }
-secs-service = { path = "crates/secs-service", version = "=0.26.1" }
+secs-types = { path = "crates/secs-types", version = "=0.27.0" }
+secs-dsp = { path = "crates/secs-dsp", version = "=0.27.0" }
+secs-compute = { path = "crates/secs-compute", version = "=0.27.0" }
+secs-engine = { path = "crates/secs-engine", version = "=0.27.0" }
+secs-jos = { path = "crates/secs-jos", version = "=0.27.0" }
+secs-mdat = { path = "crates/secs-mdat", version = "=0.27.0" }
+secs-project = { path = "crates/secs-project", version = "=0.27.0" }
+secs-dirac = { path = "crates/secs-dirac", version = "=0.27.0" }
+secs-export = { path = "crates/secs-export", version = "=0.27.0" }
+secs-graph = { path = "crates/secs-graph", version = "=0.27.0" }
+secs-camilla = { path = "crates/secs-camilla", version = "=0.27.0" }
+secs-filters = { path = "crates/secs-filters", version = "=0.27.0" }
+secs-rew = { path = "crates/secs-rew", version = "=0.27.0" }
+secs-audio = { path = "crates/secs-audio", version = "=0.27.0" }
+secs-service = { path = "crates/secs-service", version = "=0.27.0" }
 secs-oracle = { path = "crates/secs-oracle" }
 secs-engine-testkit = { path = "crates/secs-engine-testkit" }
 secs-apply = { path = "crates/secs-apply" }
