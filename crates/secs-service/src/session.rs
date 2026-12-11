@@ -112,11 +112,10 @@ impl OpenProject {
 /// | `replace_source` | no persisted state | no | yes |
 /// | `save` | no | on `Ok` | no |
 ///
-/// `source_of` and `measured_ir` are reads. `measured_ir` needs mutable store
-/// access only because loading an IR fills the store's cache. There is no
-/// method that runs a caller's closure on the store: a closure could save and
-/// then change memory again, and the save count alone cannot tell that order
-/// apart (Sol review on PR #233). Callers make one of the calls above per step.
+/// `source_of` is a read. There is no method that runs a caller's closure on
+/// the store: a closure could save and then change memory again, and the save
+/// count alone cannot tell that order apart (Sol review on PR #233). Callers
+/// make one of the calls above per step.
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
@@ -190,14 +189,6 @@ impl StoreEdit<'_> {
 
     pub(crate) fn source_of(&self, role: &str, pos: i64) -> Option<Arc<secs_mdat::SourceInfo>> {
         self.store.source_of(role, pos)
-    }
-
-    pub(crate) fn measured_ir(
-        &mut self,
-        role: &str,
-        pos: i64,
-    ) -> Result<(Vec<f32>, u32), crate::ServiceError> {
-        crate::measurement_load::measured_ir(self.store, role, pos)
     }
 
     pub(crate) fn save(&mut self) -> Result<(), secs_project::ProjectError> {
@@ -438,16 +429,6 @@ impl Session {
 }
 
 impl Service {
-    pub(crate) fn with_open<T>(
-        &self,
-        change: impl FnOnce(&mut OpenProject, &crate::compute::ComputeIdentity) -> Result<T, IpcError>,
-    ) -> Result<T, IpcError> {
-        let compute = crate::compute::ComputeIdentity::from(&self.acceleration().status);
-        let mut session = lock(&self.session);
-        let open = session.require_mut().map_err(IpcError::from)?;
-        change(open, &compute)
-    }
-
     pub(crate) fn with_open_ticket<T>(
         &self,
         ticket: ProjectTicket,
@@ -1281,19 +1262,6 @@ mod commit_tests {
     }
 
     #[test]
-    fn with_open_may_call_acceleration_again_without_deadlock() {
-        let service = Service::new(crate::Deps::default());
-        lock(&service.session).open = Some(project());
-        service
-            .with_open(|_, identity| {
-                let again = crate::compute::ComputeIdentity::from(&service.acceleration().status);
-                assert_eq!(*identity, again);
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    #[test]
     fn edit_marks_dirty_and_edit_if_marks_only_when_told() {
         let mut open = project();
         open.edit(|project| project.name = "edited".into());
@@ -1494,9 +1462,8 @@ mod commit_tests {
         fixture.record_direct("L", 1);
 
         {
-            let mut store = fixture.open.store_mut();
+            let store = fixture.open.store_mut();
             assert!(store.source_of("L", 1).is_none());
-            assert_eq!(store.measured_ir("L", 1).unwrap().1, 48_000);
         }
         assert!(!fixture.open.is_dirty());
 

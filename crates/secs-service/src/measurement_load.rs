@@ -133,25 +133,6 @@ fn measured_ir_with_curve_status_from_source(
     Ok(((samples.to_vec(), sample_rate), invalid_curve))
 }
 
-fn measured_ir_with_curve_status(
-    store: &mut secs_project::MeasurementStore,
-    role: &str,
-    pos: i64,
-) -> Result<((Vec<f32>, u32), bool), crate::ServiceError> {
-    let source = store.source_of(role, pos);
-    measured_ir_with_curve_status_from_source(store, role, pos, source.as_deref())
-}
-
-/// Loads a stored IR and removes the response curves attached to its source
-/// sidecar without changing the stored waveform (ADR 0015).
-pub(crate) fn measured_ir(
-    store: &mut secs_project::MeasurementStore,
-    role: &str,
-    pos: i64,
-) -> Result<(Vec<f32>, u32), crate::ServiceError> {
-    measured_ir_with_curve_status(store, role, pos).map(|(measurement, _)| measurement)
-}
-
 fn load_measurements_with_notices(
     store: &mut secs_project::MeasurementStore,
     sources: &BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
@@ -293,6 +274,17 @@ fn reserve_measurements<'a>(
 }
 
 impl ProjectSnapshot {
+    pub(crate) fn measured_ir(&self, role: &str, pos: i64) -> Result<(Vec<f32>, u32), IpcError> {
+        let mut store = MeasurementStore::new(&self.path, self.project.clone());
+        let source = u32::try_from(pos)
+            .ok()
+            .and_then(|position| self.sources.get(&position))
+            .and_then(|by_role| by_role.get(role));
+        measured_ir_with_curve_status_from_source(&mut store, role, pos, source.map(Arc::as_ref))
+            .map(|(measurement, _)| measurement)
+            .map_err(IpcError::from)
+    }
+
     pub(crate) fn load_measurements(
         &self,
         job: &JobContext,
@@ -419,6 +411,14 @@ impl ProjectSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads a stored IR with the source the store holds, as the loaders do.
+    fn measured_ir(store: &mut MeasurementStore, role: &str, pos: i64) -> (Vec<f32>, u32) {
+        let source = store.source_of(role, pos);
+        measured_ir_with_curve_status_from_source(store, role, pos, source.as_deref())
+            .unwrap()
+            .0
+    }
     use secs_mdat::{CalInfo, SourceInfo};
     use secs_project::{MeasurementResult, MeasurementStore};
 
@@ -534,7 +534,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let (corrected, rate) = measured_ir(&mut store, "L", 1).unwrap();
+        let (corrected, rate) = measured_ir(&mut store, "L", 1);
         assert_eq!(rate, 48_000);
         let scale = 10_f64.powf(-6.0 / 20.0);
         for (&actual, &input) in corrected.iter().zip(&raw) {
@@ -548,7 +548,7 @@ mod tests {
         store
             .record(stored_result("R", 1, raw.clone(), None), None)
             .unwrap();
-        let untouched = measured_ir(&mut store, "R", 1).unwrap().0;
+        let untouched = measured_ir(&mut store, "R", 1).0;
         assert_eq!(
             untouched
                 .iter()
@@ -568,7 +568,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        let invalid = measured_ir(&mut store, "L", 2).unwrap().0;
+        let invalid = measured_ir(&mut store, "L", 2).0;
         assert_eq!(
             invalid
                 .iter()
