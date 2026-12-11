@@ -1,5 +1,5 @@
 <!--
-Review guide for the Sol PR reviewer, adapted from two sources:
+Review guide for the ASTRA PR reviewer, adapted from two sources:
 
 - Google Engineering Practices, "The Standard of Code Review", "What to look
   for in a code review" and "How to write code review comments"
@@ -74,8 +74,8 @@ style unless it hides the meaning or breaks a repository rule.
 
 ## Repository rules
 
-The trusted repository rules (CLAUDE.md, CONTEXT.md and the invariants in the
-policy) are the project's own review checklist and override this guide where
+The trusted repository rules (CLAUDE.md, CONTEXT.md, docs/ARCHITECTURE.md and the
+invariants in the policy) are the project's own checklist and override this guide where
 they are more specific. Breaking a stated rule is a finding; cite the rule
 file and section in the evidence. A rule only supports a finding when it adds
 something beyond general correctness. Do not invent rules, and do not report
