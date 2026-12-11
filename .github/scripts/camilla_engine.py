@@ -9,8 +9,9 @@ import stat
 import tarfile
 import tomllib
 import zipfile
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 
+from _paths import relative_name
 from eqapo_engine import EngineError, fetch_file, load_manifest
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "camilladsp-engines.toml"
@@ -18,17 +19,12 @@ FORMATS = {"tar.gz", "zip"}
 
 
 def safe_member(name: str) -> PurePosixPath:
-    normalized = name.replace("\\", "/")
-    path = PurePosixPath(normalized)
-    windows_path = PureWindowsPath(name)
-    if (
-        path.is_absolute()
-        or windows_path.is_absolute()
-        or windows_path.drive
-        or ".." in path.parts
-    ):
-        raise EngineError(f"unsafe archive path: {name}")
-    return path
+    if not name:
+        return PurePosixPath(name)
+    try:
+        return relative_name(name, allow_backslash=True)
+    except ValueError as error:
+        raise EngineError(f"unsafe archive path: {name}") from error
 
 
 def select_name(path: PurePosixPath) -> bool:

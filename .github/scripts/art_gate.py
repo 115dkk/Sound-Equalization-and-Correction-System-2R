@@ -27,6 +27,9 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Sequence, TextIO
 
+from _paths import inside as _path_inside
+from _paths import relative_name
+
 MAGIC = b"SECSART1"
 NONCE_SIZE = 12
 KEY_SIZE = 32
@@ -281,14 +284,17 @@ def _relative_parts(value: str, label: str) -> tuple[str, ...]:
     """Validate a portable relative path and return its components."""
     if not isinstance(value, str) or not value:
         raise ConfigError(f"case.json: field {label} must be a relative path")
-    normalized = value.replace("\\", "/")
-    posix = PurePosixPath(normalized)
-    windows = PureWindowsPath(value)
-    if posix.is_absolute() or windows.is_absolute() or windows.drive:
-        raise ConfigError(f"case.json: field {label} must be a relative path")
-    if ".." in posix.parts:
-        raise ConfigError(f"case.json: field {label} must not contain ..")
-    parts = tuple(part for part in posix.parts if part not in {"", "."})
+    try:
+        path = relative_name(value, allow_backslash=True)
+    except ValueError as error:
+        normalized = value.replace("\\", "/")
+        posix = PurePosixPath(normalized)
+        windows = PureWindowsPath(value)
+        absolute = posix.is_absolute() or windows.is_absolute() or bool(windows.drive)
+        if not absolute and ".." in posix.parts:
+            raise ConfigError(f"case.json: field {label} must not contain ..") from error
+        raise ConfigError(f"case.json: field {label} must be a relative path") from error
+    parts = tuple(part for part in path.parts if part not in {"", "."})
     if not parts:
         raise ConfigError(f"case.json: field {label} must be a relative path")
     return parts
@@ -302,7 +308,9 @@ def _referenced_file(root: Path, value: str, label: str) -> Path:
     except OSError as error:
         raise ConfigError(f"case.json: field {label} names a missing file") from error
     try:
-        resolved.relative_to(root.resolve())
+        resolved_root = root.resolve()
+        if resolved != resolved_root:
+            _path_inside(resolved_root, resolved)
     except ValueError as error:
         raise ConfigError(f"case.json: field {label} leaves the case folder") from error
     if not resolved.is_file():
@@ -414,16 +422,11 @@ def build_plaintext(case_dir: Path) -> bytes:
 
 
 def _safe_member_name(name: str) -> bool:
-    if not name or "\\" in name:
+    try:
+        relative_name(name, allow_backslash=False)
+        return True
+    except ValueError:
         return False
-    posix = PurePosixPath(name)
-    windows = PureWindowsPath(name)
-    return (
-        not posix.is_absolute()
-        and not windows.is_absolute()
-        and not windows.drive
-        and ".." not in posix.parts
-    )
 
 
 def open_bundle(data: bytes, name: str, key: bytes, dest: Path) -> None:

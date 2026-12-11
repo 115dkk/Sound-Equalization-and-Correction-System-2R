@@ -10,6 +10,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from _paths import inside as _path_inside
+
 FS = 48000
 TOLERANCE = {
     "arrival": 3.0, "gd_excess": 3.0, "pre": 6.0,
@@ -126,10 +128,7 @@ def _inside(folder: Path, name: str, plain: bool = False) -> Path:
         raise ValueError("wav path")
     try:
         root = folder.resolve()
-        resolved = (root / relative).resolve()
-        if not resolved.is_relative_to(root) or resolved == root:
-            raise ValueError("wav path")
-        return resolved
+        return _path_inside(root, root / relative)
     except (OSError, RuntimeError, ValueError):
         raise ValueError("wav path") from None
 

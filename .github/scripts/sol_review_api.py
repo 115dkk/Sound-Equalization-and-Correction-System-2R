@@ -11,7 +11,9 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _http import TRANSIENT_HTTP_STATUSES  # noqa: E402
 from _http import header as _header  # noqa: E402
+from _http import retry as _retry  # noqa: E402
 from _http import retry_delay as _delay  # noqa: E402
 from _http import strict_json  # noqa: E402
 
@@ -29,9 +31,11 @@ PROMPTS = (("full", "prompt.txt"), ("diff", "prompt-diff.txt"))
 # prompt_cache_breakpoint, so the counted input stays identical.
 COUNTED_FIELDS = ("model", "input", "reasoning", "text")
 # Error codes OpenAI sends when the account has no usable credit or quota left.
-QUOTA_CODES = {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"}
-# Answers worth waiting out; only the side-effect-free token count is retried.
-RETRY_CODES = {429, 500, 502, 503, 504}
+QUOTA_CODES = {
+    "insufficient_quota", "billing_hard_limit_reached", "billing_not_active",
+    "usage_limit_reached",
+}
+# Only the side-effect-free token count may retry transient answers.
 # A dropped connection: urllib raises these from reading the response, not as
 # URLError (RemoteDisconnected is both).
 DROPPED = (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError)
@@ -147,25 +151,38 @@ def post(path, body, timeout, retry=False, sleeper=time.sleep):
         headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"],
                  "Content-Type": "application/json"},
     )
-    for attempt in range(4):
-        try:
-            with OPENER.open(request, timeout=timeout) as response:
-                raw = response.read(MAX_RESPONSE_BYTES + 1)
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise ValueError("API response exceeds limit")
-            return strict_json(raw)
-        except urllib.error.HTTPError as error:
+
+    def request_once():
+        with OPENER.open(request, timeout=timeout) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("API response exceeds limit")
+        return strict_json(raw)
+
+    def can_retry(error):
+        if not retry:
+            return False
+        if isinstance(error, urllib.error.HTTPError):
             rate_limited = (error.code == 403
                             and (_header(error.headers, "x-ratelimit-remaining") == "0"
                                  or _header(error.headers, "Retry-After") is not None))
-            if not retry or attempt == 3 or (error.code not in RETRY_CODES and not rate_limited):
-                raise
-            sleeper(_delay(error, attempt))
-        except DROPPED:
-            if not retry or attempt == 3:
-                raise
-            sleeper(float(2 ** attempt))
-    raise AssertionError("unreachable")
+            if error.code == 429 and quota_code(error) is not None:
+                return False
+            return error.code in TRANSIENT_HTTP_STATUSES or rate_limited
+        return isinstance(error, DROPPED)
+
+    def delay(error, attempt):
+        if isinstance(error, urllib.error.HTTPError):
+            return _delay(error, attempt)
+        return float(2 ** attempt)
+
+    return _retry(
+        request_once,
+        retryable=can_retry,
+        attempts=4,
+        delay=delay,
+        sleep=sleeper,
+    )
 
 
 def input_tokens(body, counter=None):
@@ -254,20 +271,31 @@ def response_usage(response):
     }
 
 
+_QUOTA_UNREAD = object()
+
+
 def quota_code(error):
     """The quota code of a refused API call, or None. Only the code is read from
     the error body; the body itself is never logged or stored."""
-    if not isinstance(error, urllib.error.HTTPError) or error.fp is None:
-        return None
+    cached = getattr(error, "_secs_quota_code", _QUOTA_UNREAD)
+    if cached is not _QUOTA_UNREAD:
+        return cached
+    code = None
+    if isinstance(error, urllib.error.HTTPError) and error.fp is not None:
+        try:
+            value = strict_json(error.read(4096))
+        except (ValueError, OSError):
+            value = None
+        detail = value.get("error") if isinstance(value, dict) else None
+        if isinstance(detail, dict):
+            candidate = detail.get("code") or detail.get("type")
+            if candidate in QUOTA_CODES:
+                code = candidate
     try:
-        value = strict_json(error.read(4096))
-    except (ValueError, OSError):
-        return None
-    detail = value.get("error") if isinstance(value, dict) else None
-    if not isinstance(detail, dict):
-        return None
-    code = detail.get("code") or detail.get("type")
-    return code if code in QUOTA_CODES else None
+        error._secs_quota_code = code
+    except AttributeError:
+        pass
+    return code
 
 
 def failure_record(error):

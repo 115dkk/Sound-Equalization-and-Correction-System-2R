@@ -14,7 +14,9 @@ import urllib.request
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _http import TRANSIENT_HTTP_STATUSES  # noqa: E402
 from _http import header as _header  # noqa: E402
+from _http import retry as _retry  # noqa: E402
 from _http import retry_delay as _retry_delay  # noqa: E402
 from _http import strict_json  # noqa: E402
 
@@ -59,7 +61,6 @@ QUOTA_NOTICE = ("[API 고갈] OpenAI API 크레딧이 바닥나 이번 커밋은
 APPROVAL_REFUSED = ("\n\n저장소 설정에서 GitHub Actions의 PR 승인이 꺼져 있어 Approval 대신 이 댓글로 남깁니다. "
                     "Settings → Actions → General의 'Allow GitHub Actions to create and approve pull requests'를 켜면 Approval로 게시합니다.")
 DIFF_ONLY_NOTE = "바뀐 파일 전체가 입력 한도를 넘어 diff와 매니페스트만 보고 검토했습니다."
-RETRY_CODES = {429, 500, 502, 503, 504}
 
 
 class NoPullRequest(ValueError):
@@ -80,7 +81,7 @@ def code(text):
 
 
 def _retryable(error):
-    if error.code in RETRY_CODES:
+    if error.code in TRANSIENT_HTTP_STATUSES:
         return True
     return (error.code == 403
             and (_header(error.headers, "x-ratelimit-remaining") == "0"
@@ -93,7 +94,7 @@ def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
     verb = method or ("POST" if data is not None else "GET")
     graphql_query = path == "/graphql" and isinstance(data, dict) and isinstance(data.get("query"), str)
     graphql_mutation = graphql_query and data["query"].lstrip().startswith("mutation")
-    retry = verb == "GET" or (graphql_query and not graphql_mutation)
+    retry_read = verb == "GET" or (graphql_query and not graphql_mutation)
     headers = {
         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
         "Accept": accept or "application/vnd.github+json",
@@ -102,29 +103,40 @@ def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
     if data is not None:
         headers["Content-Type"] = "application/json"
     body = None if data is None else json.dumps(data).encode()
-    for attempt in range(4):
+
+    def request_once():
         request = urllib.request.Request(
             "https://api.github.com" + path, data=body, headers=headers, method=verb,
         )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                limit = MAX_FILE_BYTES if accept == "application/vnd.github.raw+json" else MAX_API_RESPONSE_BYTES
-                raw = response.read(limit + 1)
-            if accept == "application/vnd.github.raw+json":
-                return raw
-            require(len(raw) <= MAX_API_RESPONSE_BYTES, "API response exceeds byte budget")
-            return strict_json(raw)
-        except urllib.error.HTTPError as error:
-            if not retry or attempt == 3 or not _retryable(error):
-                raise
-            sleeper(_retry_delay(error, attempt))
-        # A dropped connection is raised from reading the response, not as
-        # URLError (RemoteDisconnected is both an HTTPException and a ConnectionError).
-        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError):
-            if not retry or attempt == 3:
-                raise
-            sleeper(float(2 ** attempt))
-    raise AssertionError("unreachable")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            limit = MAX_FILE_BYTES if accept == "application/vnd.github.raw+json" else MAX_API_RESPONSE_BYTES
+            raw = response.read(limit + 1)
+        if accept == "application/vnd.github.raw+json":
+            return raw
+        require(len(raw) <= MAX_API_RESPONSE_BYTES, "API response exceeds byte budget")
+        return strict_json(raw)
+
+    dropped = (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError)
+
+    def can_retry(error):
+        if not retry_read:
+            return False
+        if isinstance(error, urllib.error.HTTPError):
+            return _retryable(error)
+        return isinstance(error, dropped)
+
+    def delay(error, attempt):
+        if isinstance(error, urllib.error.HTTPError):
+            return _retry_delay(error, attempt)
+        return float(2 ** attempt)
+
+    return _retry(
+        request_once,
+        retryable=can_retry,
+        attempts=4,
+        delay=delay,
+        sleep=sleeper,
+    )
 
 
 def trigger(event):

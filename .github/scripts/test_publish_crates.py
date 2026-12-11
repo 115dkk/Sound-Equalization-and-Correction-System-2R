@@ -1,5 +1,8 @@
 """Unit tests for publish_crates.py (python -m unittest, no dependencies)."""
+import io
 import unittest
+from unittest import mock
+import urllib.error
 
 import publish_crates as p
 
@@ -62,6 +65,41 @@ class OrderTest(unittest.TestCase):
         ))
         with self.assertRaises(SystemExit):
             p.publish_order(packages)
+
+
+class VersionLookupTest(unittest.TestCase):
+    class Response(io.BytesIO):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.close()
+
+    def http_error(self, code, headers=None):
+        return urllib.error.HTTPError(
+            "https://crates.io", code, "refused", headers or {}, io.BytesIO(),
+        )
+
+    def test_connection_errors_and_5xx_are_retried(self):
+        replies = [
+            self.http_error(503, {"Retry-After": "0"}),
+            urllib.error.URLError("offline"),
+            self.Response(),
+        ]
+        with mock.patch.object(p.urllib.request, "urlopen", side_effect=replies) as opening, \
+                mock.patch.object(p.time, "sleep") as sleeping:
+            self.assertTrue(p.crate_version_exists("crate", "1.0.0"))
+        self.assertEqual(opening.call_count, 3)
+        self.assertEqual(sleeping.call_args_list, [mock.call(0.0), mock.call(2.0)])
+
+    def test_404_means_absent_without_a_retry(self):
+        with mock.patch.object(p.urllib.request, "urlopen", side_effect=self.http_error(404)) as opening, \
+                mock.patch.object(p.time, "sleep") as sleeping:
+            self.assertFalse(p.crate_version_exists("crate", "1.0.0"))
+        opening.assert_called_once()
+        sleeping.assert_not_called()
 
 
 class EnvironmentTest(unittest.TestCase):

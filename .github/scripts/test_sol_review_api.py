@@ -227,6 +227,26 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(api.input_tokens(body), 12)
         self.assertEqual(len(calls), 2)
 
+    def test_quota_exhaustion_is_not_retried(self):
+        for code in ("insufficient_quota", "usage_limit_reached"):
+            with self.subTest(code=code):
+                calls = []
+                error = http_error(429, json.dumps({"error": {"code": code}}).encode())
+
+                def urlopen(request, timeout):
+                    calls.append(request.full_url)
+                    raise error
+
+                with patch.dict(os.environ, {"OPENAI_API_KEY": "secret"}), \
+                        patch.object(api.OPENER, "open", urlopen), \
+                        self.assertRaises(urllib.error.HTTPError):
+                    api.post(
+                        "responses/input_tokens", {}, 30, retry=True,
+                        sleeper=lambda _: self.fail("slept"),
+                    )
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(api.failure_record(error), {"stage": "quota", "reason": code})
+
     def test_response_post_is_never_retried(self):
         calls = []
         def urlopen(request, timeout):
