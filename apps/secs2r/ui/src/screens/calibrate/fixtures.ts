@@ -102,10 +102,15 @@ const XO = { 프론트: 80, 센터: 100, 서라운드: 80, 백: 80, 탑: 100 };
  */
 export const baseSettings: CalibrationSettings = { ...fx.newProjectSettings, xo: XO, xo_rec: XO, mimo_fir: false };
 
+/**
+ * The service's answers for MIMO's IIR supports (baseSettings), as recorded.
+ * The recording has the ultra mode only at a new project's 200 ms, so the
+ * 120 ms budget is written out (audit 2026-12 A58).
+ */
 const modeSpecs: Record<"zero" | "mixed" | "linear" | "ultra120", ModeSpecResult> = {
-  zero: { rc_filter: "iir", fir_taps: 0, fir_taps_by_rate: recordedFirTaps(0), peq_bands: 32, mimo_filter: "iir", lift_ms: 0, phase_frac: 6, max_latency_ms: 0 },
-  mixed: { rc_filter: "iir_fir", fir_taps: 2048, fir_taps_by_rate: recordedFirTaps(2048), peq_bands: null, mimo_filter: "iir", lift_ms: 8, phase_frac: 6, max_latency_ms: 10 },
-  linear: { rc_filter: "iir_fir", fir_taps: 2048, fir_taps_by_rate: recordedFirTaps(2048), peq_bands: null, mimo_filter: "iir", lift_ms: 28, phase_frac: 24, max_latency_ms: 30 },
+  zero: fx.modeSpec("zero", false),
+  mixed: fx.modeSpec("mixed", false),
+  linear: fx.modeSpec("linear", false),
   ultra120: { rc_filter: "iir_fir", fir_taps: 8192, fir_taps_by_rate: recordedFirTaps(8192), peq_bands: null, mimo_filter: "iir", lift_ms: 118, phase_frac: 24, max_latency_ms: 120 },
 };
 
