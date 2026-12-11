@@ -55,6 +55,8 @@ class HeavyInputsTest(unittest.TestCase):
             # art-reference runs art_gate.py, which imports art_metrics.py.
             ".github/scripts/art_gate.py",
             ".github/scripts/art_metrics.py",
+            # The bundle job builds the companions with this local action.
+            ".github/actions/companion-binaries/action.yml",
         ):
             self.assertIn(path, HEAVY)
 

@@ -1,0 +1,35 @@
+name: Companion binaries
+description: >-
+  Builds the release CLI (one universal binary on macOS, like the app) and, on
+  Windows, the host service, before tauri build packs them. ci.yml's bundle
+  job and release.yml's build job both use this action, so CI builds the
+  companions the way the release does (audit 2026-12 A59).
+inputs:
+  target:
+    description: The bundle's Rust target; universal-apple-darwin builds both macOS architectures and joins them with lipo.
+    required: false
+    default: ""
+  platform:
+    description: The matrix name (windows, macos or linux); windows also builds secs2r-host.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        if [ "$TARGET" = "universal-apple-darwin" ]; then
+          cargo build --release --locked -p secs2r-cli --target aarch64-apple-darwin
+          cargo build --release --locked -p secs2r-cli --target x86_64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create -output target/universal-apple-darwin/release/secs2r-cli \
+            target/aarch64-apple-darwin/release/secs2r-cli \
+            target/x86_64-apple-darwin/release/secs2r-cli
+        else
+          cargo build --release --locked -p secs2r-cli
+        fi
+        if [ "$PLATFORM" = "windows" ]; then
+          cargo build --release --locked -p secs2r-host
+        fi

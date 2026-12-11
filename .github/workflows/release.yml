@@ -182,21 +182,10 @@ jobs:
       # resource, and collect_bundles.py packs and runs it on every OS. The
       # macOS CLI is one universal binary like the app.
       - name: Build companion binaries
-        shell: bash
-        run: |
-          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
-            cargo build --release --locked -p secs2r-cli --target aarch64-apple-darwin
-            cargo build --release --locked -p secs2r-cli --target x86_64-apple-darwin
-            mkdir -p target/universal-apple-darwin/release
-            lipo -create -output target/universal-apple-darwin/release/secs2r-cli \
-              target/aarch64-apple-darwin/release/secs2r-cli \
-              target/x86_64-apple-darwin/release/secs2r-cli
-          else
-            cargo build --release --locked -p secs2r-cli
-          fi
-          if [ "${{ matrix.name }}" = "windows" ]; then
-            cargo build --release --locked -p secs2r-host
-          fi
+        uses: ./.github/actions/companion-binaries
+        with:
+          target: ${{ matrix.target }}
+          platform: ${{ matrix.name }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

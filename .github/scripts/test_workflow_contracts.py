@@ -7,8 +7,10 @@ before it tests, its wheel job builds the Python packages as pypi-build does,
 and its update test installs the update check's tauri-driver. A step changed in
 one file only fails here: change both, or take the pair out of the list on
 purpose. Comments and blank lines are not compared, since each file explains
-its steps in its own words. Sharing these steps as one unit (a composite
-action) is a separate change: ci_scope.py would have to follow it first.
+its steps in its own words. The companion binaries are built by one local
+action, `.github/actions/companion-binaries`, which ci_scope.py counts as an
+input of the bundle job; its pair here checks that both files call it the same
+way.
 
 python -m unittest, no dependencies.
 """

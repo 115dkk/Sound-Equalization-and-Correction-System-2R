@@ -1279,21 +1279,10 @@ jobs:
       # As release.yml: built before tauri build, packed and run by
       # collect_bundles.py.
       - name: Build companion binaries
-        shell: bash
-        run: |
-          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
-            cargo build --release --locked -p secs2r-cli --target aarch64-apple-darwin
-            cargo build --release --locked -p secs2r-cli --target x86_64-apple-darwin
-            mkdir -p target/universal-apple-darwin/release
-            lipo -create -output target/universal-apple-darwin/release/secs2r-cli \
-              target/aarch64-apple-darwin/release/secs2r-cli \
-              target/x86_64-apple-darwin/release/secs2r-cli
-          else
-            cargo build --release --locked -p secs2r-cli
-          fi
-          if [ "${{ matrix.name }}" = "windows" ]; then
-            cargo build --release --locked -p secs2r-host
-          fi
+        uses: ./.github/actions/companion-binaries
+        with:
+          target: ${{ matrix.target }}
+          platform: ${{ matrix.name }}
 
       - name: Signed service manifest
         if: runner.os == 'Windows'
