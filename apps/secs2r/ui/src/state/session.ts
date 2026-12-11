@@ -22,7 +22,7 @@ import type { DspFields } from "../ipc/bindings/DspFields";
 import type { LayoutSetParams } from "../ipc/bindings/LayoutSetParams";
 import { wrongOutput } from "../screens/tutorial/questHost";
 import { coalesceExternalChanges, externalRefresh } from "./externalChanges";
-import { PROJECT_RESOURCES, replaceProject, type HostState } from "./projectScope";
+import { PROJECT_RESOURCES, projectHostDefaults, replaceProject, type HostState } from "./projectScope";
 import type { IpcError } from "../ipc/bindings/IpcError";
 import type { MeterReading, MonitorState } from "../screens/connect/types";
 
@@ -119,13 +119,12 @@ export function createSession(ipc: Ipc) {
   }
   const host = createPatchStore<HostState>({
     computeLoading: true, computeSaving: false, computeError: null,
-    current: "system", path: null, selected: null, graphHidden: false, plotRange: { x: null, y: null },
-    mdat: null, warnings: [], tab: "spl", channel: null, xoGroup: null, previewHz: null, targetEdit: "idle", xoEdit: "idle",
-    xoRecTurnedOffByEdit: false, xoRecommendation: null, runs: {}, mdatScope: "all", failure: null, rangeRejection: null,
-    designName: "", camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
-    applyRuns: {}, applyAddressDraft: null, applyChecking: false, applyReverting: false,
+    ...projectHostDefaults(),
+    current: "system", graphHidden: false, plotRange: { x: null, y: null },
+    tab: "spl", targetEdit: "idle", xoEdit: "idle",
+    camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
+    applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
-    micCalBusy: null, micCalError: null, rewExecutableError: null,
     rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
   });
   const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null });

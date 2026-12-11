@@ -4,6 +4,7 @@ import type { Request } from "../ipc/bindings/Request";
 import type { JobStarted } from "../ipc/bindings/JobStarted";
 import type { ResponseOf } from "../ipc/client";
 import type { Session } from "./session";
+import { exportFinished } from "./exportRun";
 import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
@@ -42,7 +43,7 @@ const reloads = {
   lines: { mutations: [...inputs, "app_settings_set", "mic_calibration_attach"], finished: [...recorded, "calibrate", "mimo"] },
   subWarnings: { mutations: [...settings, ...config, "undo"], finished: ["calibrate"] },
   rew: { mutations: ["rew_launch"], finished: [] },
-  folder: { mutations: ["export_folder_set", "project_save"], finished: ["export"] },
+  folder: { mutations: ["export_folder_set", "project_save"], finished: [] },
   computeStatus: { mutations: ["app_settings_set"], finished: [] },
   appSettings: { mutations: ["app_settings_set", "apply_settings_set", "project_open", "project_save", "project_new"], finished: [] },
 } as const satisfies Record<string, { mutations: readonly Request["method"][]; finished: readonly JobKind[] }>;
@@ -66,7 +67,7 @@ export type EffectContext = Pick<Session, "host" | "stores" | "jobs" | "call" | 
     | { job: LedgerJob; event: Extract<JobEvent, { event: "log" }>; request: JobRequestContext | null };
   replaceProject: () => void;
 };
-type Rule = {
+export type Rule = {
   name: string;
   when: (trigger: Trigger) => boolean;
   reload?: readonly ResourceKey[];
@@ -145,19 +146,7 @@ export const RULES: readonly Rule[] = [
     },
   },
   { name: "export.invalidate", when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && ["calibrate", "mimo"].includes(trigger.finished), beforeReload: ({ host }) => { host.set({ runs: {}, applyRuns: {} }); } },
-  {
-    name: "export.finished", when: (trigger) => "finished" in trigger,
-    beforeReload: ({ source, host, run, call }) => {
-      if (!("event" in source) || source.event.event !== "finished" || source.request?.method !== "export") return;
-      const { event, request } = source;
-      const h = host.getSnapshot();
-      if (event.result?.kind === "export") {
-        const result = event.result.data;
-        host.set({ runs: { ...h.runs, [request.params.kind]: { status: "done", files: result.files, folder: result.folder, rate: result.output_rate, notes: result.notes } } });
-        run(() => call({ method: "open_folder", params: { path: result.folder } }));
-      } else if (event.status === "failed" && event.error) host.set({ runs: { ...h.runs, [request.params.kind]: { status: "failed", error: event.error } } });
-    },
-  },
+  exportFinished,
   {
     // 적용 (ADR 0018): the row records how it ended; the status is read again
     // either way, also after an apply another client started.

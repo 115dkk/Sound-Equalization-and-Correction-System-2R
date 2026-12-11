@@ -3,24 +3,20 @@
 // stays with the effect rules (`effectsOf`).
 import type { StepId } from "../app/model";
 import type { CamillaDevices } from "../ipc/bindings/CamillaDevices";
-import type { ExportKind } from "../ipc/bindings/ExportKind";
 import type { IpcError } from "../ipc/bindings/IpcError";
-import type { MdatScope } from "../ipc/bindings/MdatScope";
 import type { XoRecommendation } from "../ipc/bindings/XoRecommendation";
 import type { CalibrateView } from "../screens/calibrate/types";
 import type { ConnectPath, MicCalibrationView, RewProblem } from "../screens/connect/types";
-import type { ApplyRun, ApplyTarget, ExportRun, ExportTab, HostFailure } from "../screens/export/types";
+import type { ApplyRun, ApplyTarget, ExportTab, HostFailure } from "../screens/export/types";
 import type { MeasureView } from "../screens/measure/types";
+import { initialExportRun, type ExportRunState } from "./exportRun";
 import type { Session } from "./session";
 
 /** Host fields one project owns: a replacement sets them to `PROJECT_HOST_DEFAULTS` and counts `opened` up. */
-export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings"> & {
+export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings"> & ExportRunState & {
   path: ConnectPath | null;
   channel: string | null; xoGroup: string | null; previewHz: number | null;
   xoRecTurnedOffByEdit: boolean; xoRecommendation: XoRecommendation | null;
-  runs: Partial<Record<ExportKind, ExportRun>>; mdatScope: MdatScope;
-  /** 내보내기: the design name field's text (`""` = no name). */
-  designName: string;
   /** 내보내기의 적용 (ADR 0018): how each target's last apply ended. */
   applyRuns: Partial<Record<ApplyTarget, ApplyRun>>;
   failure: CalibrateView["failure"]; rangeRejection: CalibrateView["rangeRejection"];
@@ -58,14 +54,17 @@ const owners: [Shared] extends [never] ? true : never = true;
 void owners;
 
 /** The project fields after a replacement; `opened` counts up instead. */
-export const PROJECT_HOST_DEFAULTS = {
-  path: null, selected: null, mdat: null, warnings: [],
-  channel: null, xoGroup: null, previewHz: null,
-  xoRecTurnedOffByEdit: false, xoRecommendation: null,
-  runs: {}, mdatScope: "all", designName: "", applyRuns: {},
-  failure: null, rangeRejection: null,
-  micCalBusy: null, micCalError: null, rewExecutableError: null,
-} satisfies Omit<ProjectHostState, "opened">;
+export function projectHostDefaults() {
+  return {
+    path: null, selected: null, mdat: null, warnings: [],
+    channel: null, xoGroup: null, previewHz: null,
+    xoRecTurnedOffByEdit: false, xoRecommendation: null,
+    ...initialExportRun(), applyRuns: {},
+    failure: null, rangeRejection: null,
+    micCalBusy: null, micCalError: null, rewExecutableError: null,
+  } satisfies Omit<ProjectHostState, "opened">;
+}
+export const PROJECT_HOST_DEFAULTS = projectHostDefaults();
 
 type Stores = Session["stores"];
 export type ProjectResource = (typeof PROJECT_RESOURCES)[number];
@@ -95,5 +94,5 @@ export function replaceProject(scope: ProjectScope, source: "request" | "externa
   scope.resetProjectRuntime();
   for (const key of PROJECT_RESOURCES) scope.stores[key].set(null);
   if (source === "external") for (const store of Object.values(scope.stores)) if ("invalidate" in store) store.invalidate();
-  scope.host.set({ ...PROJECT_HOST_DEFAULTS, warnings: [], runs: {}, applyRuns: {}, opened: scope.host.getSnapshot().opened + 1 });
+  scope.host.set({ ...projectHostDefaults(), opened: scope.host.getSnapshot().opened + 1 });
 }
