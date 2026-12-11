@@ -27,8 +27,7 @@ struct Budget {
 struct Feature {
     id: String,
     kind: String,
-    #[serde(rename = "milestone")]
-    _milestone: String,
+    milestone: String,
     status: String,
     tests: Vec<String>,
 }
@@ -704,14 +703,29 @@ fn split_test_reference(reference: &str) -> Option<(&str, &str)> {
         .then_some((crate_name, test_name))
 }
 
-#[test]
-fn features_registry_is_well_formed() {
-    let registry = load_registry();
+/// The milestones of docs/ARCHITECTURE.md, as features.toml's header lists them.
+const MILESTONES: [&str; 7] = ["M0", "M1", "M2", "M3", "M4", "M5", "M6"];
+
+/// The format rules features.toml's header promises. Whether a named test
+/// exists is .github/scripts/check_feature_tests.py's question, put to Cargo.
+fn registry_violations(registry: &Registry) -> Vec<String> {
     let mut violations = Vec::new();
+    let mut seen = BTreeSet::new();
 
     for feature in &registry.feature {
         if feature.id.trim().is_empty() {
             violations.push("features.toml: feature id must not be empty".to_owned());
+        } else if !seen.insert(feature.id.as_str()) {
+            violations.push(format!(
+                "features.toml: feature id '{}' appears more than once",
+                feature.id
+            ));
+        }
+        if !MILESTONES.contains(&feature.milestone.as_str()) {
+            violations.push(format!(
+                "features.toml: feature '{}': milestone '{}' must be one of M0 to M6",
+                feature.id, feature.milestone
+            ));
         }
         if feature.kind.trim().is_empty() {
             violations.push(format!(
@@ -745,12 +759,46 @@ fn features_registry_is_well_formed() {
             }
         }
     }
+    violations
+}
 
-    // .github/scripts/check_feature_tests.py asks Cargo whether each named test exists.
+#[test]
+fn features_registry_is_well_formed() {
+    let violations = registry_violations(&load_registry());
     assert!(
         violations.is_empty(),
         "feature registry format violations:\n{}",
         violations.join("\n")
+    );
+}
+
+#[test]
+fn registry_violations_name_a_repeated_id_and_an_unknown_milestone() {
+    // audit 2026-12 A54: the header promised both checks before they existed.
+    let registry: Registry = toml::from_str(
+        r#"
+        [[feature]]
+        id = "a"
+        kind = "app"
+        milestone = "M6"
+        status = "planned"
+        tests = []
+
+        [[feature]]
+        id = "a"
+        kind = "app"
+        milestone = "M7"
+        status = "planned"
+        tests = []
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        registry_violations(&registry),
+        [
+            "features.toml: feature id 'a' appears more than once",
+            "features.toml: feature 'a': milestone 'M7' must be one of M0 to M6",
+        ]
     );
 }
 
