@@ -1,8 +1,9 @@
 # Sol PR 리뷰
 
-`.github/workflows/sol-review.yml`은 기본 활성화입니다. Responses API를 직접 부르는 GitHub Actions 봇이고,
-리뷰 작성자는 `github-actions[bot]`입니다. 기본 모델은 `gpt-6.1-sol`, reasoning effort는 `xhigh`입니다.
-머지하는 코드는 없습니다.
+`.github/workflows/sol-review.yml`은 기본으로 켜져 있습니다. GitHub Actions 봇이 Responses API로
+GPT-6.3 Astra(`gpt-6.3-astra`)에 리뷰를 요청합니다. 추론 강도는 기본값이 `xhigh`입니다.
+봇은 `github-actions[bot]` 이름으로 리뷰를 게시하고 PR을 머지하지 않습니다.
+워크플로 이름은 `Sol PR review`로 유지합니다.
 
 ## 리뷰 기준
 
@@ -73,17 +74,19 @@ PR의 제목과 본문, 파일 이름과 내용, 패치는 모두 신뢰하지 �
   달 수 있으므로, 표식으로 '이미 리뷰했다'고 판단하지 않습니다. 다시 실행하면 리뷰가 한 번 더 게시됩니다.
 
 **승인을 머지 조건으로 삼기 전에 볼 것.** 같은 저장소의 PR은 자기 워크플로의 `GITHUB_TOKEN`으로 `github-actions[bot]`
-이름의 승인을 직접 달 수 있습니다. 그래서 이 봇의 승인만으로는 Sol이 승인했다고 확인할 수 없습니다. 승인을 머지 조건으로
+이름의 승인을 직접 달 수 있습니다. 그래서 봇 이름만으로는 이 워크플로에서 승인했는지 알 수 없습니다. 승인을 머지 조건으로
 쓰려면 리뷰어에게 따로 GitHub App 같은 고유한 신원을 주고, ruleset에서 새 커밋이 들어오면 이전 승인을 무효로 하도록 해야 합니다.
 GitHub 리뷰 API에는 SHA를 비교해 바꾸는 쓰기가 없어, 마지막 확인과 게시 사이의 경쟁은 게시 뒤 확인과 취소로만 줄입니다.
 
 ## 입력 한도
 
-입력이 모델에 들어가는지는 크기가 아니라 토큰으로 판정합니다. 준비 단계는 바뀐 파일 목록을 페이지마다 모두 읽고
-(GitHub가 돌려주는 최대 3,000개), 전체 문맥 프롬프트와 diff 프롬프트를 둘 다 만듭니다. API 단계는 실제 요청을 OpenAI의 입력 토큰
-계산 API(`POST /v1/responses/input_tokens`)로 세어, 전체 문맥이 gpt-6.1-sol의 프롬프트 한도(922,000 토큰) 안에 들면 그것을 보내고,
-넘으면 diff와 매니페스트만 보내며(`context_mode: diff`) 리뷰 본문에 그 사실을 적습니다. 계산 API는 모델 문맥보다 큰 입력을 세지 않고
-400으로 거부하므로, 전체 문맥에서 400이 오면 들어가지 않는 것으로 봅니다.
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)의 문맥 한도는 1,050,000토큰입니다
+(2026-12-12 기준). 입력은 최대 922,000토큰, 출력은 최대 128,000토큰입니다. 출력 한도를 낮춰도 입력 한도는 그대로입니다.
+
+봇은 바뀐 파일 목록을 마지막 페이지까지 읽고(GitHub가 돌려주는 최대 3,000개), 전체 문맥과 diff로 프롬프트를 하나씩 만듭니다.
+OpenAI의 입력 토큰 계산 API(`POST /v1/responses/input_tokens`)로 전체 문맥의 토큰 수를 세어 922,000개 이하면 그대로 보냅니다.
+한도를 넘으면 diff와 매니페스트만 보내고(`context_mode: diff`) 리뷰 본문에 그 사실을 적습니다. 계산 API는 문맥 한도를 넘는 요청에
+400을 반환하므로, 전체 문맥을 보냈을 때 400이 와도 diff로 다시 시도합니다.
 
 남은 한도는 바깥 API가 정한 것입니다. Responses API가 받는 입력 문자열이 10,485,760자까지라 프롬프트와 지시를 합쳐 10 MB를 넘지
 않아야 합니다. `GITHUB_TOKEN`의 REST 요청은 저장소당 시간당 1,000회라 파일 내용 읽기는 600회까지 하고, 넘으면 diff만으로 리뷰합니다.
@@ -93,8 +96,9 @@ OpenAI 연결에는 TCP keepalive를 켭니다. GitHub의 호스팅 러너가 �
 
 ## 프롬프트 캐싱
 
-gpt-6.1-sol에는 명시적 캐싱(`prompt_cache_options.mode: explicit`)을 씁니다. 재사용할 내용부터 보내고,
-`input_text` 블록에 `prompt_cache_breakpoint: {"mode": "explicit"}`를 붙입니다.
+GPT-6.3 Astra에는 [명시적 캐싱](https://developers.openai.com/api/docs/guides/prompt-caching)을 씁니다.
+봇은 요청에 `prompt_cache_options.mode: explicit`을 지정하고 재사용할 내용부터 보냅니다.
+캐시 지점을 둘 `input_text` 블록마다 `prompt_cache_breakpoint: {"mode": "explicit"}`를 붙입니다.
 
 1. `developer` 메시지에는 main의 정책·지침·저장소 규칙만 넣고, 블록 끝에 캐시 지점을 둡니다.
 2. `user` 메시지의 PART 1에는 merge base 쪽 파일 내용만, PART 2에는 head 쪽 파일 내용만 넣고 각각 캐시 지점을 둡니다.
@@ -106,10 +110,7 @@ gpt-6.1-sol에는 명시적 캐싱(`prompt_cache_options.mode: explicit`)을 씁
 PART 1까지 재사용할 수 있습니다. 각 캐시 접두에는 눈에 보이는 입력 토큰이 1,024개 이상 있어야 합니다.
 PR의 글은 user 메시지에만 넣으며, 캐시를 써도 신뢰 경계는 바뀌지 않습니다.
 
-`SOL_REVIEW_CACHE_TTL`은 `30m`(기본값)과 `12h`만 허용합니다. 요청의 `prompt_cache_options.ttl`로 보내며,
-캐시 쓰기 요금은 각각 일반 입력 요금의 1.25배와 2.5배이고 읽기는 두 설정 모두 0.05배입니다. 이 배수는
-일반 입력 요금에 더하는 금액이 아니라 해당 토큰에 적용하는 총 요금입니다. 2026-11-04 기준 입력 272,000토큰
-이하인 요청은 100만 토큰당 일반 입력 2달러·캐시 읽기 0.10달러, 이를 넘는 요청은 각각 4달러·0.20달러입니다.
+봇은 `SOL_REVIEW_CACHE_TTL`의 값을 `prompt_cache_options.ttl`로 보냅니다. 허용하는 값은 `30m`(기본값)과 `12h`입니다.
 `prompt_cache_retention`과 `prompt_cache_key`는 보내지 않습니다.
 
 토큰 계산 API에는 같은 메시지 배열과 블록의 캐시 지점을 보내되, 그 API의 최상위 요청 필드에 없는
@@ -129,7 +130,7 @@ PR의 글은 user 메시지에만 넣으며, 캐시를 써도 신뢰 경계는 �
 | --- | --- | --- |
 | SOL_REVIEW_ENABLED | 켜짐 | 문자열 `false`일 때만 전체 실행 제외 |
 | SOL_REVIEW_PUBLISH | 켜짐 | 문자열 `false`일 때만 게시 대신 dry-run |
-| SOL_REVIEW_MODEL | gpt-6.1-sol | 현재 허용 모델 하나; 교체 시 기능/가격과 allowlist 검토 |
+| SOL_REVIEW_MODEL | gpt-6.3-astra | 이 모델만 허용합니다. 다른 모델명을 지정하면 요청 전에 중단합니다. |
 | SOL_REVIEW_EFFORT | xhigh | low/medium/high/xhigh |
 | SOL_REVIEW_CACHE_TTL | 30m | 캐시 최소 보존 시간, 30m/12h |
 | SOL_REVIEW_MAX_OUTPUT_TOKENS | 64000 | 1024–128000, reasoning/output API 한도 |
@@ -138,10 +139,21 @@ PR의 글은 user 메시지에만 넣으며, 캐시를 써도 신뢰 경계는 �
 effort 기본값은 `xhigh`이고(유지보수자 결정 2026-11-02), 생각이 길어지는 만큼 응답 시한 기본값도 허용 최대인 1800초입니다.
 `xhigh`의 추론 토큰도 출력 한도(`SOL_REVIEW_MAX_OUTPUT_TOKENS`)에 들어가므로, 출력 한도에 걸린 불완전 응답이 잦으면 그 값을 올려야 합니다.
 
-실행당 모델 응답 호출은 **1회**이고, 그 앞에 입력 토큰 계산 호출이 프롬프트마다 한 번(많아야 두 번) 있습니다.
-입력 272,000토큰을 넘는 요청은 출력 100만 토큰당 15달러입니다(2026-11-04 기준). 입력 922,000토큰과 출력
-64,000토큰을 모두 쓰고 입력을 전부 새로 캐시에 쓴다고 가정하면, `30m`에서는 약 5.57달러, `12h`에서는 약 10.18달러입니다.
-실제 비용은 일반 입력·캐시 읽기·캐시 쓰기의 토큰 수에 따라 달라집니다.
+## 리뷰 비용
+
+봇은 입력 토큰 수를 프롬프트마다 한 번씩 확인한 뒤 모델에 리뷰를 한 번만 요청합니다.
+아래는 2026-12-12 기준 GPT-6.3 Astra의 [Standard 요금](https://developers.openai.com/api/docs/pricing)입니다.
+단위는 100만 토큰당 미국 달러입니다. 입력이 272,000토큰을 넘으면 요청 전체에 두 번째 행의 단가를 적용합니다.
+캐시를 읽거나 쓴 토큰에는 일반 입력 요금을 따로 더하지 않습니다.
+
+| 요청당 입력 토큰 수 | 일반 입력 | 캐시 읽기 | 캐시 쓰기(30분) | 캐시 쓰기(12시간) | 출력 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 272,000 이하 | 8.00 | 0.40 | 10.00 | 20.00 | 40.00 |
+| 272,000 초과 | 16.00 | 0.80 | 20.00 | 40.00 | 60.00 |
+
+예를 들어 입력 922,000토큰을 모두 캐시에 새로 쓰고 출력 64,000토큰을 쓴다고 가정하면
+`30m`은 22.28달러, `12h`는 40.72달러입니다. 실제로는 마지막 캐시 지점 뒤에 일반 입력 요금이 붙고,
+이전 요청과 일치해 캐시에서 읽은 토큰에는 읽기 요금이 붙습니다.
 
 ## 검증
 
@@ -156,6 +168,7 @@ stale 결과, 게시 오류, 글 다듬기, 자격 증명 분리를 검사합니
 - https://developers.openai.com/api/docs/guides/prompt-caching
 - https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count
 - https://developers.openai.com/api/reference/resources/responses/methods/create
-- https://developers.openai.com/api/docs/models/gpt-6.1-sol
+- https://developers.openai.com/api/docs/models/gpt-6.3-astra
+- https://developers.openai.com/api/docs/pricing
 - https://docs.github.com/en/actions/reference/security/secure-use
 - https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/

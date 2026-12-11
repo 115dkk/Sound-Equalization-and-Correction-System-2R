@@ -1,6 +1,6 @@
 name: Sol PR review
 
-# Reviews a pull request of this repository with Sol through the Responses API
+# Reviews a pull request of this repository with Astra through the Responses API
 # and posts the result as a review (.github/sol-review/README.md). Enabled by
 # default; set SOL_REVIEW_ENABLED=false to opt out.
 #
@@ -48,13 +48,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I trusted/.github/scripts/sol_review.py prepare --directory review-data
-      - name: Review with Sol through Responses API
+      - name: Review through Responses API
         if: steps.prepare.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 32
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          REVIEW_MODEL: ${{ vars.SOL_REVIEW_MODEL || 'gpt-6.1-sol' }}
+          REVIEW_MODEL: ${{ vars.SOL_REVIEW_MODEL || 'gpt-6.3-astra' }}
           REVIEW_EFFORT: ${{ vars.SOL_REVIEW_EFFORT || 'xhigh' }}
           REVIEW_CACHE_TTL: ${{ vars.SOL_REVIEW_CACHE_TTL || '30m' }}
           REVIEW_MAX_OUTPUT_TOKENS: ${{ vars.SOL_REVIEW_MAX_OUTPUT_TOKENS || '64000' }}

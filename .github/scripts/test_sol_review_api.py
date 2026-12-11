@@ -11,6 +11,9 @@ import urllib.error
 import sol_review_api as api
 
 
+MODEL = "gpt-6.3-astra"
+
+
 def completed(text='{"complete":true}'):
     return {"status": "completed", "output": [{"type": "message", "status": "completed",
             "role": "assistant", "content": [{"type": "output_text", "text": text}]}]}
@@ -69,7 +72,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn("Never write what you did not do", policy)
 
     def test_request_is_bounded_and_has_no_tools(self):
-        body = api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "xhigh", 16000)
+        body = api.build_request(prompt(), "trusted", {}, MODEL, "xhigh", 128_000)
         self.assertNotIn("instructions", body)
         self.assertEqual(body["input"][0], {"role": "developer", "content": [
             {"type": "input_text", "text": "trusted", "prompt_cache_breakpoint": {"mode": "explicit"}}]})
@@ -84,7 +87,7 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("prompt_cache_retention", body)
         self.assertNotIn("prompt_cache_key", body)
         self.assertEqual(body["reasoning"], {"effort": "xhigh"})
-        self.assertEqual(body["max_output_tokens"], 16000)
+        self.assertEqual(body["max_output_tokens"], 128_000)
         self.assertTrue(body["text"]["format"]["strict"])
         self.assertFalse(body["store"])
         self.assertNotIn("tools", body)
@@ -94,18 +97,18 @@ class ApiTests(unittest.TestCase):
         for environment, expected in (({}, "30m"), ({"REVIEW_CACHE_TTL": "30m"}, "30m"),
                                       ({"REVIEW_CACHE_TTL": "12h"}, "12h")):
             with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True):
-                body = api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "high", 16000)
+                body = api.build_request(prompt(), "trusted", {}, MODEL, "high", 16000)
                 self.assertEqual(body["prompt_cache_options"], {"mode": "explicit", "ttl": expected})
         for ttl in ("", "24h", "30M", "in-memory"):
             with self.subTest(ttl=ttl), patch.dict(os.environ, {"REVIEW_CACHE_TTL": ttl}), self.assertRaises(ValueError):
-                api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "high", 16000)
+                api.build_request(prompt(), "trusted", {}, MODEL, "high", 16000)
 
     def test_input_budget_sums_utf8_text_not_artifact_json(self):
         value = {"parts": ["가", "나", "다"]}
         with patch.object(api, "MAX_INPUT_BYTES", 12):
-            api.build_request(value, "라", {}, "gpt-6.1-sol", "high", 16000)
+            api.build_request(value, "라", {}, MODEL, "high", 16000)
             with self.assertRaises(ValueError):
-                api.build_request(value, "라x", {}, "gpt-6.1-sol", "high", 16000)
+                api.build_request(value, "라x", {}, MODEL, "high", 16000)
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             prepared(directory)
@@ -118,10 +121,10 @@ class ApiTests(unittest.TestCase):
         for value in ("old prompt", {}, {"parts": ["one"]}, {"parts": ["a", "b", None]},
                       {"parts": ["a", "b", "c"], "developer": "untrusted"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                api.build_request(value, "trusted", {}, "gpt-6.1-sol", "high", 16000)
+                api.build_request(value, "trusted", {}, MODEL, "high", 16000)
 
     def test_count_preserves_input_breakpoints_but_omits_cache_options(self):
-        body = api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "high", 16000)
+        body = api.build_request(prompt(), "trusted", {}, MODEL, "high", 16000)
         seen = []
         api.input_tokens(body, lambda counted_body: seen.append(counted_body) or counted(12))
         self.assertEqual(seen[0]["input"], body["input"])
@@ -172,9 +175,9 @@ class ApiTests(unittest.TestCase):
     def test_invalid_limits_model_and_effort_fail(self):
         cases = [
             (prompt(), "policy", {}, "other", "high", 16000),
-            (prompt(), "policy", {}, "gpt-6.1-sol", "unknown", 16000),
-            (prompt(), "policy", {}, "gpt-6.1-sol", "high", 128001),
-            (prompt("x" * (api.MAX_INPUT_BYTES + 1)), "policy", {}, "gpt-6.1-sol", "high", 16000),
+            (prompt(), "policy", {}, MODEL, "unknown", 16000),
+            (prompt(), "policy", {}, MODEL, "high", 128001),
+            (prompt("x" * (api.MAX_INPUT_BYTES + 1)), "policy", {}, MODEL, "high", 16000),
         ]
         for arguments in cases:
             with self.subTest(arguments=arguments[-3:]), self.assertRaises(ValueError):
@@ -203,7 +206,7 @@ class ApiTests(unittest.TestCase):
             if isinstance(reply, Exception):
                 raise reply
             return reply
-        body = api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "high", 16000)
+        body = api.build_request(prompt(), "trusted", {}, MODEL, "high", 16000)
         with patch.dict(os.environ, {"OPENAI_API_KEY": "secret"}), \
                 patch.object(api.OPENER, "open", urlopen), \
                 patch.object(api.time, "sleep", lambda _: None):
@@ -220,7 +223,7 @@ class ApiTests(unittest.TestCase):
             if isinstance(reply, Exception):
                 raise reply
             return reply
-        body = api.build_request(prompt(), "trusted", {}, "gpt-6.1-sol", "high", 16000)
+        body = api.build_request(prompt(), "trusted", {}, MODEL, "high", 16000)
         with patch.dict(os.environ, {"OPENAI_API_KEY": "secret"}), \
                 patch.object(api.OPENER, "open", urlopen), \
                 patch.object(api.time, "sleep", lambda _: None):
@@ -274,8 +277,8 @@ class ApiTests(unittest.TestCase):
             self.assertIn((api.socket.IPPROTO_TCP, api.socket.TCP_KEEPIDLE, 60), options)
 
     def test_choose_uses_full_then_diff_by_token_count(self):
-        for full_tokens, mode, sent in ((api.MAX_INPUT_TOKENS, "full", "full prompt"),
-                                        (api.MAX_INPUT_TOKENS + 1, "diff", "diff prompt")):
+        for full_tokens, mode, sent in ((922_000, "full", "full prompt"),
+                                        (922_001, "diff", "diff prompt")):
             with self.subTest(full_tokens=full_tokens), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
                 prepared(directory)
@@ -287,6 +290,9 @@ class ApiTests(unittest.TestCase):
                 with patch.dict(os.environ, {}, clear=True):
                     api.run(directory, "trusted", {},
                             lambda body, timeout: calls.append((body, timeout)) or completed(), counter)
+                self.assertEqual(counts[0]["model"], MODEL)
+                self.assertEqual(calls[0][0]["model"], MODEL)
+                self.assertEqual(calls[0][0]["reasoning"], {"effort": "xhigh"})
                 self.assertEqual(last_part(calls[0][0]), sent)
                 meta = json.loads((directory / "metadata.json").read_text())
                 self.assertEqual(meta["context_mode"], mode)
@@ -382,6 +388,7 @@ class ApiTests(unittest.TestCase):
         workflow = (Path(__file__).parents[1] / "workflows/sol-review.yml").read_text(encoding="utf-8")
         self.assertIn("vars.SOL_REVIEW_ENABLED != 'false'", workflow)
         self.assertIn("REVIEW_PUBLISH: ${{ vars.SOL_REVIEW_PUBLISH != 'false' }}", workflow)
+        self.assertIn("REVIEW_MODEL: ${{ vars.SOL_REVIEW_MODEL || '" + MODEL + "' }}", workflow)
         self.assertIn("REVIEW_EFFORT: ${{ vars.SOL_REVIEW_EFFORT || 'xhigh' }}", workflow)
         self.assertIn("REVIEW_TIMEOUT_SECONDS: ${{ vars.SOL_REVIEW_TIMEOUT_SECONDS || '1800' }}", workflow)
 
