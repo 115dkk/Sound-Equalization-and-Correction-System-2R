@@ -33,6 +33,99 @@ struct PlayRequest {
     cancel: crate::measure::CancelToken,
 }
 
+const PLAY_DURATION: Duration = Duration::from_millis(2_500);
+
+#[derive(Clone, Copy)]
+struct SettledLevel {
+    input_dbfs: f64,
+    spl_db: Option<f64>,
+}
+
+enum PlayFinish<'a> {
+    Done(Option<SettledLevel>),
+    Stopped,
+    Failed(&'a IpcError),
+}
+
+struct Monitor<'a> {
+    session: &'a Arc<Mutex<crate::session::Session>>,
+    state: &'a Arc<Mutex<LevelInner>>,
+    ticket: ProjectTicket,
+    job: &'a JobContext,
+    plan: &'a secs_project::MeasurementPlan,
+    handled_generation: u64,
+}
+
+impl<'a> Monitor<'a> {
+    fn new(
+        session: &'a Arc<Mutex<crate::session::Session>>,
+        state: &'a Arc<Mutex<LevelInner>>,
+        ticket: ProjectTicket,
+        job: &'a JobContext,
+        plan: &'a secs_project::MeasurementPlan,
+    ) -> Self {
+        Self {
+            session,
+            state,
+            ticket,
+            job,
+            plan,
+            handled_generation: 0,
+        }
+    }
+
+    fn requested_play(&self) -> Option<PlayRequest> {
+        lock(self.state).play.clone()
+    }
+
+    fn next_play(&self, active_generation: Option<u64>) -> Option<PlayRequest> {
+        let play = self.requested_play().filter(|play| {
+            play.generation != self.handled_generation && active_generation != Some(play.generation)
+        })?;
+        self.job.attach_cancel(play.cancel.clone());
+        Some(play)
+    }
+
+    fn has_unhandled_request(&self) -> bool {
+        self.requested_play()
+            .is_some_and(|play| play.generation != self.handled_generation)
+    }
+
+    fn send_meter(&self, input_dbfs: f64, peak_dbfs: f64, spl_db: Option<f64>, clip: bool) {
+        self.job.send(JobEvent::Meter {
+            job: self.job.id(),
+            rms_dbfs: input_dbfs,
+            peak_dbfs,
+            spl_db,
+            clipping: clip,
+        });
+    }
+
+    fn finish_play(&mut self, play: PlayRequest, finish: PlayFinish<'_>) -> Result<(), IpcError> {
+        match finish {
+            PlayFinish::Done(settled) => {
+                if let Some(settled) = settled {
+                    store_level(
+                        self.session,
+                        self.ticket,
+                        self.job,
+                        &play.role,
+                        settled.input_dbfs,
+                        settled.spl_db,
+                    )?;
+                }
+                send_play_end(self.job, &play.role, "done", None);
+            }
+            PlayFinish::Stopped => send_play_end(self.job, &play.role, "stopped", None),
+            PlayFinish::Failed(error) => {
+                send_play_end(self.job, &play.role, "failed", Some(error));
+            }
+        }
+        self.handled_generation = play.generation;
+        Ok(())
+    }
+}
+
 fn rew_error(error: secs_rew::RewError, rew: &crate::measure::RewLink) -> IpcError {
     rew.observe(&error);
     super::measurement::measure_error(error.into(), "level", secs_audio::SharePreference::Auto)
@@ -60,9 +153,8 @@ impl Service {
         let session = self.session.clone();
         let rew = self.rew.clone();
         self.start_job(JobKind::LevelMonitor, events, move |job| {
-            let outcome = monitor_loop(
-                &deps, &session, &state, &project, ticket, settings, plan, &job, &rew,
-            );
+            let mut monitor = Monitor::new(&session, &state, ticket, &job, &plan);
+            let outcome = monitor_loop(&deps, &project, settings, &mut monitor, &rew);
             lock(&state).play = None;
             outcome
         })
@@ -133,66 +225,58 @@ impl Service {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn monitor_loop(
     deps: &crate::Deps,
-    session: &Arc<Mutex<crate::session::Session>>,
-    state: &Arc<Mutex<LevelInner>>,
     project: &Project,
-    ticket: ProjectTicket,
     settings: MeasurementSettings,
-    plan: secs_project::MeasurementPlan,
-    job: &crate::jobs::JobContext,
+    monitor: &mut Monitor<'_>,
     rew: &crate::measure::RewLink,
 ) -> Result<JobResult, IpcError> {
     match method(project) {
-        "rew" => rew_loop(session, state, &plan, ticket, job, rew),
-        "native" | "mock" => sampled_loop(deps, session, state, ticket, settings, plan, job),
+        "rew" => rew_loop(monitor, rew),
+        sampled @ ("native" | "mock") => sampled_loop(deps, sampled, settings, monitor),
         _ => Err(input("method", "unknown measurement method")),
     }
 }
 
 fn sampled_loop(
     deps: &crate::Deps,
-    session: &Arc<Mutex<crate::session::Session>>,
-    state: &Arc<Mutex<LevelInner>>,
-    ticket: ProjectTicket,
+    method: &str,
     settings: MeasurementSettings,
-    plan: secs_project::MeasurementPlan,
-    job: &crate::jobs::JobContext,
+    monitor: &mut Monitor<'_>,
 ) -> Result<JobResult, IpcError> {
-    let method = method(lock(session).require()?.project()).to_owned();
     let share = settings.share;
-    let mut measurer = match method.as_str() {
+    let mut measurer = match method {
         "native" => SampledMeasurer::Native(Box::new(
             crate::measure::NativeMeasurer::from_backend((deps.audio_backend)(), settings),
         )),
         "mock" => SampledMeasurer::Mock((deps.mock_measurer)()),
         _ => return Err(input("method", "unsupported sampled monitor")),
     };
-    let mut handled_generation = 0;
-    while !job.cancel().is_cancelled() {
-        let play = lock(state).play.clone();
-        let Some(play) = play.filter(|play| play.generation != handled_generation) else {
+    while !monitor.job.cancel().is_cancelled() {
+        let Some(play) = monitor.next_play(None) else {
             match &mut measurer {
                 SampledMeasurer::Native(measurer) => {
                     let metered = measurer.input_meter(
-                        &plan,
-                        job.measurement_cancel(),
+                        monitor.plan,
+                        monitor.job.measurement_cancel(),
                         &mut || {
-                            job.cancel().is_cancelled()
-                                || lock(state)
-                                    .play
-                                    .as_ref()
-                                    .is_some_and(|play| play.generation != handled_generation)
+                            monitor.job.cancel().is_cancelled() || monitor.has_unhandled_request()
                         },
-                        &mut |report| send_meter(job, report),
+                        &mut |report| {
+                            monitor.send_meter(
+                                report.input_dbfs,
+                                report.peak_dbfs,
+                                report.spl_db,
+                                report.clip,
+                            );
+                        },
                     );
                     match metered {
                         Ok(()) => (),
                         Err(crate::measure::MeasureError::Audio(
                             secs_audio::AudioError::Cancelled,
-                        )) if job.cancel().is_cancelled() => break,
+                        )) if monitor.job.cancel().is_cancelled() => break,
                         Err(error) => return Err(level_error(error, "level", share)),
                     }
                 }
@@ -200,35 +284,46 @@ fn sampled_loop(
             }
             continue;
         };
-        job.attach_cancel(play.cancel.clone());
-        let mut play_plan = plan.clone();
+        let mut play_plan = monitor.plan.clone();
         play_plan.sweep_level_db = play.master_dbfs;
-        let report = match measurer.level_check_streaming(
+        let report = measurer.level_check_streaming(
             &play_plan,
             &play.role,
-            2.5,
+            PLAY_DURATION.as_secs_f64(),
             &play.cancel,
-            &mut |report| send_meter(job, report),
-        ) {
-            Ok(report) => Some(report),
-            Err(crate::measure::MeasureError::Audio(secs_audio::AudioError::Cancelled)) => None,
-            Err(error) => return Err(level_error(error, "level", share)),
-        };
-        if let Some(report) = report {
-            send_meter(job, report);
-            store_level(
-                session,
-                ticket,
-                job,
-                &play.role,
-                report.input_dbfs,
-                report.spl_db,
-            )?;
-            send_play_end(job, &play.role, "done", None);
-        } else {
-            send_play_end(job, &play.role, "stopped", None);
+            &mut |report| {
+                monitor.send_meter(
+                    report.input_dbfs,
+                    report.peak_dbfs,
+                    report.spl_db,
+                    report.clip,
+                );
+            },
+        );
+        match report {
+            Ok(report) => {
+                monitor.send_meter(
+                    report.input_dbfs,
+                    report.peak_dbfs,
+                    report.spl_db,
+                    report.clip,
+                );
+                monitor.finish_play(
+                    play,
+                    PlayFinish::Done(Some(SettledLevel {
+                        input_dbfs: report.input_dbfs,
+                        spl_db: report.spl_db,
+                    })),
+                )?;
+            }
+            Err(crate::measure::MeasureError::Audio(secs_audio::AudioError::Cancelled)) => {
+                monitor.finish_play(play, PlayFinish::Stopped)?;
+            }
+            Err(error) => {
+                let error = level_error(error, "level", share);
+                monitor.finish_play(play, PlayFinish::Failed(&error))?;
+            }
         }
-        handled_generation = play.generation;
     }
     Ok(JobResult::Stopped)
 }
@@ -256,16 +351,6 @@ impl SampledMeasurer {
             }
         }
     }
-}
-
-fn send_meter(job: &crate::jobs::JobContext, report: secs_audio::LevelReport) {
-    job.send(JobEvent::Meter {
-        job: job.id(),
-        rms_dbfs: report.input_dbfs,
-        peak_dbfs: report.peak_dbfs,
-        spl_db: report.spl_db,
-        clipping: report.clip,
-    });
 }
 
 /// The wire spelling of an error code (`snake_case`), as the envelope writes it.
@@ -298,11 +383,7 @@ fn send_play_end(
 }
 
 fn rew_loop(
-    session: &Arc<Mutex<crate::session::Session>>,
-    state: &Arc<Mutex<LevelInner>>,
-    plan: &secs_project::MeasurementPlan,
-    ticket: ProjectTicket,
-    job: &crate::jobs::JobContext,
+    monitor: &mut Monitor<'_>,
     rew: &crate::measure::RewLink,
 ) -> Result<JobResult, IpcError> {
     let pending = Arc::new(Mutex::new(Vec::<secs_rew::Level>::new()));
@@ -314,11 +395,10 @@ fn rew_loop(
         Arc::new(move |level| lock(&callback_pending).push(level)),
     )
     .map_err(|error| rew_error(error, link))?;
-    let mut handled_generation = 0;
     let mut active: Option<(PlayRequest, std::time::Instant, Option<secs_rew::Level>)> = None;
     let result = (|| {
-        while !job.cancel().is_cancelled() {
-            let requested = lock(state).play.clone();
+        while !monitor.job.cancel().is_cancelled() {
+            let requested = monitor.requested_play();
             if active.as_ref().is_some_and(|(play, _, _)| {
                 requested
                     .as_ref()
@@ -326,68 +406,55 @@ fn rew_loop(
             }) {
                 secs_rew::LevelMonitor::stop_generator(&mut rew);
                 if let Some((play, _, _)) = active.take() {
-                    send_play_end(job, &play.role, "stopped", None);
-                    handled_generation = play.generation;
+                    monitor.finish_play(play, PlayFinish::Stopped)?;
                 }
             }
-            if let Some(play) = requested.filter(|play| {
-                play.generation != handled_generation
-                    && active
-                        .as_ref()
-                        .is_none_or(|(active, _, _)| active.generation != play.generation)
-            }) {
-                let output = u32::try_from(plan.output_for(&play.role))
-                    .ok()
-                    .filter(|value| *value > 0)
-                    .ok_or_else(|| input("role", "role has no output"))?;
-                job.attach_cancel(play.cancel.clone());
-                match secs_rew::LevelMonitor::play_pink(
-                    &mut rew,
-                    &play.role,
-                    output,
-                    play.master_dbfs,
-                ) {
-                    Ok(()) => active = Some((play, std::time::Instant::now(), None)),
-                    Err(error) => {
-                        // REW may have started the generator before the reply
-                        // was lost, so stop it as the other paths do.
-                        secs_rew::LevelMonitor::stop_generator(&mut rew);
-                        let error = rew_error(error, link);
-                        send_play_end(job, &play.role, "failed", Some(&error));
-                        handled_generation = play.generation;
-                    }
+            let active_generation = active.as_ref().map(|(play, _, _)| play.generation);
+            if let Some(play) = monitor.next_play(active_generation) {
+                let output = if monitor.plan.roles.iter().any(|role| role == &play.role) {
+                    u32::try_from(monitor.plan.output_for(&play.role))
+                        .ok()
+                        .filter(|value| *value > 0)
+                        .ok_or_else(|| input("role", "role has no output"))
+                } else {
+                    Err(input("role", "unknown measurement role"))
+                };
+                match output {
+                    Err(error) => monitor.finish_play(play, PlayFinish::Failed(&error))?,
+                    Ok(output) => match secs_rew::LevelMonitor::play_pink(
+                        &mut rew,
+                        &play.role,
+                        output,
+                        play.master_dbfs,
+                    ) {
+                        Ok(()) => active = Some((play, std::time::Instant::now(), None)),
+                        Err(error) => {
+                            // REW may have started the generator before the reply
+                            // was lost, so stop it as the other paths do.
+                            secs_rew::LevelMonitor::stop_generator(&mut rew);
+                            let error = rew_error(error, link);
+                            monitor.finish_play(play, PlayFinish::Failed(&error))?;
+                        }
+                    },
                 }
             }
             for level in std::mem::take(&mut *lock(&pending)) {
-                job.send(JobEvent::Meter {
-                    job: job.id(),
-                    rms_dbfs: level.input_dbfs,
-                    peak_dbfs: level.peak_dbfs,
-                    spl_db: level.spl_db,
-                    clipping: level.clip,
-                });
+                monitor.send_meter(level.input_dbfs, level.peak_dbfs, level.spl_db, level.clip);
                 if let Some((_, _, settled)) = active.as_mut() {
                     *settled = Some(level);
                 }
             }
             if active
                 .as_ref()
-                .is_some_and(|(_, started, _)| started.elapsed() >= Duration::from_secs_f64(2.5))
+                .is_some_and(|(_, started, _)| started.elapsed() >= PLAY_DURATION)
             {
                 secs_rew::LevelMonitor::stop_generator(&mut rew);
                 if let Some((play, _, settled)) = active.take() {
-                    if let Some(level) = settled {
-                        store_level(
-                            session,
-                            ticket,
-                            job,
-                            &play.role,
-                            level.input_dbfs,
-                            level.spl_db,
-                        )?;
-                    }
-                    send_play_end(job, &play.role, "done", None);
-                    handled_generation = play.generation;
+                    let settled = settled.map(|level| SettledLevel {
+                        input_dbfs: level.input_dbfs,
+                        spl_db: level.spl_db,
+                    });
+                    monitor.finish_play(play, PlayFinish::Done(settled))?;
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -395,11 +462,16 @@ fn rew_loop(
         Ok(JobResult::Stopped)
     })();
     secs_rew::LevelMonitor::stop_generator(&mut rew);
-    if let Some((play, _, _)) = active.take() {
-        send_play_end(job, &play.role, "stopped", None);
-    }
+    let cleanup = if let Some((play, _, _)) = active.take() {
+        monitor.finish_play(play, PlayFinish::Stopped)
+    } else {
+        Ok(())
+    };
     secs_rew::LevelMonitor::stop(&mut rew);
-    result
+    match result {
+        Err(error) => Err(error),
+        Ok(result) => cleanup.map(|()| result),
+    }
 }
 
 /// Stores a settled level in the project the monitor started from. A level
