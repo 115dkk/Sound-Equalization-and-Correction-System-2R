@@ -4203,7 +4203,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secs-apply"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4247,7 +4247,7 @@ dependencies = [
 
 [[package]]
 name = "secs-cuda-sys"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "libloading",
  "thiserror 2.0.21",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "secs-engine-testkit"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "secs-compute",
  "secs-engine",
@@ -4347,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "secs-gpu"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "secs-compute",
  "secs-cuda-sys",
@@ -4384,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "secs-local-api"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -4412,7 +4412,7 @@ dependencies = [
 
 [[package]]
 name = "secs-oracle"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "serde_json",
  "sha2",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "secs-policy"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "secs-types",
  "serde",
@@ -4493,7 +4493,7 @@ dependencies = [
 
 [[package]]
 name = "secs-sys"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "audio_thread_priority",
  "cpal",
@@ -4530,7 +4530,7 @@ dependencies = [
 
 [[package]]
 name = "secs2r"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "secs-gpu",
  "secs-local-api",
@@ -4547,7 +4547,7 @@ dependencies = [
 
 [[package]]
 name = "secs2r-cli"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "clap",
  "rayon",
@@ -4563,7 +4563,7 @@ dependencies = [
 
 [[package]]
 name = "secs2r-host"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -4580,7 +4580,7 @@ dependencies = [
 
 [[package]]
 name = "secs2r-host-shell"
-version = "0.62.0"
+version = "0.62.1"
 dependencies = [
  "secs-sys",
  "secs-types",
