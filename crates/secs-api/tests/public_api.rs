@@ -604,7 +604,12 @@ fn slow_engine_subscriber_counts_dropped_events_and_slow_client_receives_lagged(
         error: None,
     });
     std::thread::sleep(Duration::from_millis(100));
-    let large_stage = "x".repeat(128 * 1024);
+    // Since A38 a full Client queue drops events instead of stopping the pump,
+    // so the pump keeps reading and the server falls behind only when each
+    // event costs it far more than it costs this loop. A control character is
+    // one byte to clone here and six to escape, send and parse ("\u0001"), so
+    // the server serializes 768 KiB per event while this loop copies 128 KiB.
+    let large_stage = "\u{1}".repeat(128 * 1024);
     for _ in 0..1024 {
         hub.send(JobEvent::Progress {
             job: JobId(1),
@@ -628,7 +633,15 @@ fn slow_engine_subscriber_counts_dropped_events_and_slow_client_receives_lagged(
             Err(_) => break,
         }
     }
-    assert!(lagged.is_some_and(|missed| missed >= 5));
+    // The server closes the subscription at the first receive that finds it
+    // behind, and `missed` is how far the sender had passed its buffer
+    // (secs-local-api's EVENT_CAPACITY) at that moment. It can be as small as
+    // 1 when the overrun lands just before that receive, so the contract is a
+    // positive count, not a size.
+    assert!(
+        lagged.is_some_and(|missed| missed >= 1),
+        "lagged: {lagged:?}"
+    );
     server.stop();
     let _ = std::fs::remove_dir_all(root);
 }
