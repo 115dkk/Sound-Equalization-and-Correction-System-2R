@@ -902,6 +902,34 @@ class MainTests(unittest.TestCase):
             self.assertIn("case missing", stderr.getvalue())
 
 
+class FlagContractTests(unittest.TestCase):
+    """A case variant may set every scalar setting the CLI has (audit 2026-12 A57).
+
+    Runs where ci.yml's ART job sets SECS2R_CLI to the release CLI it built.
+    """
+
+    def test_allowed_flags_are_the_cli_scalar_flags(self):
+        if not REAL_CLI:
+            self.skipTest("SECS2R_CLI is not set")
+        cli = Path(REAL_CLI)
+        if not cli.is_file():
+            self.skipTest("SECS2R_CLI does not name a file")
+        listed = subprocess.run(
+            [str(cli), "project", "set", "--list-flags"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=True,
+        )
+        scalar = {"--" + flag for flag, _key in json.loads(listed.stdout)}
+        self.assertEqual(
+            art_gate.ALLOWED_FLAGS - art_gate.NON_SCALAR_FLAGS,
+            scalar,
+            "art_gate.ALLOWED_FLAGS must take each scalar flag of `project set`",
+        )
+
+
 class ResolveCliTests(unittest.TestCase):
     """ci.yml passes the CLI relative to the checkout; stages run elsewhere."""
 
