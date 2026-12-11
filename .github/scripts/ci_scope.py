@@ -33,6 +33,7 @@ LIGHT_SUBJECT = re.compile(r"^(ci|docs)(\([^)]*\))?!?:")
 # The condition every gated job of ci.yml carries.
 GATE = "needs.scope.outputs.heavy == 'true'"
 WORKFLOW = ".github/workflows/ci.yml"
+ACTION_FILES = ("action.yml", "action.yaml")
 JOB_START = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 # `needs: x`, `needs: [x, y]` or a block list under `needs:`.
 NEEDS = re.compile(r"^    needs:[ \t]*(.*)\n((?:      - .*\n)*)", re.MULTILINE)
@@ -83,9 +84,17 @@ def heavy_inputs(workflow: str, root: Path) -> set[str]:
 
     # Files only: a directory a job names (the unittest discover root) or a
     # script's "." is not an input, and taking one in would make every file
-    # under it heavy.
+    # under it heavy. The one exception is a local action
+    # (`uses: ./.github/actions/<name>`), which names its directory: its
+    # action.yml is the input, and the paths that file names are followed like
+    # those of a gated job (audit 2026-12 A59).
     def add(path: Path) -> None:
         path = path.resolve()
+        if path.is_dir() and path.is_relative_to(github):
+            for name in ACTION_FILES:
+                if (path / name).is_file():
+                    add(path / name)
+            return
         if not path.is_file() or not path.is_relative_to(github):
             return
         relative = path.relative_to(root).as_posix()
@@ -93,11 +102,16 @@ def heavy_inputs(workflow: str, root: Path) -> set[str]:
             found.add(relative)
             if path.suffix == ".py":
                 pending.append(path)
+            elif path.name in ACTION_FILES:
+                scan(path.read_text(encoding="utf-8"))
 
-    for text in gated_jobs(workflow).values():
+    def scan(text: str) -> None:
         # Windows steps write the paths with backslashes.
         for token in GITHUB_PATH.findall(text.replace("\\", "/")):
             add(root / token.rstrip("/."))
+
+    for text in gated_jobs(workflow).values():
+        scan(text)
     while pending:
         script = pending.pop()
         text = script.read_text(encoding="utf-8")
