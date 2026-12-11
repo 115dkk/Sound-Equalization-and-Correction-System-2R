@@ -66,6 +66,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _git import git as _shared_git  # noqa: E402
 from _git import run as _run  # noqa: E402
+from workspace_crates import BINDINGS, publish_set, version_set  # noqa: E402
 
 
 def _git(*args):
@@ -119,14 +120,9 @@ FUZZ_LOCK = Path("fuzz/Cargo.lock")
 # public crate's manifest and tagged api-vX.Y.Z when published. Files under
 # these directories of a published crate are not in its package.
 API_MANIFEST = Path("crates/secs-api/Cargo.toml")
-# The packages that wrap the public crate outside crates.io: each binding
-# crate's manifest, which carries the API version, and the directory whose
-# files go into that package (the NuGet package also packs the C# library
-# beside its crate).
-BINDINGS = (
-    (Path("bindings/python/Cargo.toml"), "bindings/python"),
-    (Path("bindings/dotnet/native/Cargo.toml"), "bindings/dotnet"),
-)
+# BINDINGS, imported from workspace_crates, names each binding crate's manifest
+# and the directory whose files go into that package (the NuGet package also
+# packs the C# library beside its crate).
 API_NOT_PACKAGED_DIRS = ("tests", "examples", "benches")
 
 
@@ -254,17 +250,6 @@ def _package_lines(manifest: str):
             continue
         if section == "package":
             yield i, line
-
-
-def manifest_publishes(manifest: str) -> bool:
-    """Whether cargo may publish a crate: its [package] says neither
-    ``publish = false`` nor ``publish.workspace = true`` (the workspace's
-    ``publish`` is false)."""
-    for _, line in _package_lines(manifest):
-        if re.match(r"^\s*publish\s*=\s*false\b", line) or re.match(
-                r"^\s*publish\s*(\.\s*workspace\s*=\s*true|=\s*\{\s*workspace\s*=\s*true)", line):
-            return False
-    return True
 
 
 def package_field(manifest: str, field: str) -> str:
@@ -526,13 +511,13 @@ def main(argv=None) -> int:
     api_action, api_version, api_manifests = "none", None, {}
     if API_MANIFEST.exists():
         api_version = package_field(_read(API_MANIFEST), "version")
-        api_manifests = {
-            package_field(_read(m), "name"): m
-            for m in sorted(Path("crates").glob("*/Cargo.toml"))
-            if manifest_publishes(_read(m))
-        }
-        version_manifests = dict(api_manifests)
-        package_dirs = [manifest.parent.as_posix() for manifest in api_manifests.values()]
+        root = Path.cwd()
+        api_manifests = publish_set(root)
+        version_manifests = version_set(root)
+        package_dirs = [
+            manifest.parent.relative_to(root).as_posix()
+            for manifest in api_manifests.values()
+        ]
         for binding, package_dir in BINDINGS:
             if not binding.exists():
                 continue
@@ -542,7 +527,6 @@ def main(argv=None) -> int:
                 raise SystemExit(
                     f"{binding} version {binding_version} does not match API {api_version}"
                 )
-            version_manifests[package_field(binding_manifest, "name")] = binding
             package_dirs.append(package_dir)
         api_tags = set(_git("tag", "-l", "api-v*").splitlines())
         if not stale and resumes_api(action, version, tags, api_version, api_tags):

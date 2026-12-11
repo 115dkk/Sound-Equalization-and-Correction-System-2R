@@ -231,12 +231,6 @@ class ApiTest(unittest.TestCase):
         'pyo3 = { version = "0.30.1" }\n'
     )
 
-    def test_publishing_follows_the_package_table(self):
-        self.assertTrue(g.manifest_publishes(self.PUBLISHED))
-        self.assertFalse(g.manifest_publishes(self.UNPUBLISHED))
-        self.assertFalse(g.manifest_publishes('[package]\nname = "a"\npublish = false\n'))
-        self.assertFalse(g.manifest_publishes('[package]\nname = "a"\npublish = { workspace = true }\n'))
-
     def test_reads_and_sets_the_literal_version(self):
         self.assertEqual(g.package_field(self.PUBLISHED, "name"), "secs-types")
         self.assertEqual(g.package_field(self.PUBLISHED, "version"), "0.1.0")
