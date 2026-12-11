@@ -1488,13 +1488,13 @@ class WorkflowTests(unittest.TestCase):
         name = re.search(r"^name: (.+)$", self.request, re.MULTILINE).group(1)
         self.assertEqual(name, "ASTRA review request")
         self.assertIn('workflow_run:', self.review)
-        self.assertIn(f'workflows: ["{name}", "Sol review request"]', self.review)
+        self.assertIn(f'workflows: ["{name}"]', self.review)
+        self.assertNotIn("sol-review-request.yml", self.review)
         guard = self.jobs["prepare"].split("runs-on:", 1)[0]
         self.assertIn("vars.ASTRA_REVIEW_ENABLED != 'false' &&", guard)
         self.assertIn("github.event.workflow_run.event == 'pull_request' &&", guard)
         self.assertIn("github.event.workflow_run.conclusion == 'success' &&", guard)
-        self.assertIn("(startsWith(github.event.workflow_run.path, '.github/workflows/astra-review-request.yml') ||\n"
-                      "       startsWith(github.event.workflow_run.path, '.github/workflows/sol-review-request.yml')) &&", guard)
+        self.assertIn("startsWith(github.event.workflow_run.path, '.github/workflows/astra-review-request.yml') &&", guard)
         self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", guard)
         self.assertIn("group: astra-review-${{ github.event.workflow_run.head_repository.full_name }}-"
                       "${{ github.event.workflow_run.head_branch }}", self.review)

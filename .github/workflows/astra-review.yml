@@ -25,8 +25,7 @@ name: ASTRA PR review
 #            prepare job's metadata and posts one review.
 on:
   workflow_run:
-    # TRANSITION: remove once no open PR carries sol-review-request.yml
-    workflows: ["ASTRA review request", "Sol review request"]
+    workflows: ["ASTRA review request"]
     types: [completed]
 
 permissions: {}
@@ -39,13 +38,11 @@ concurrency:
 
 jobs:
   prepare:
-    # TRANSITION: remove once no open PR carries sol-review-request.yml
     if: >-
       vars.ASTRA_REVIEW_ENABLED != 'false' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
-      (startsWith(github.event.workflow_run.path, '.github/workflows/astra-review-request.yml') ||
-       startsWith(github.event.workflow_run.path, '.github/workflows/sol-review-request.yml')) &&
+      startsWith(github.event.workflow_run.path, '.github/workflows/astra-review-request.yml') &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
