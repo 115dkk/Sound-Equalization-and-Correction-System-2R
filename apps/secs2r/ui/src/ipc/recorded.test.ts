@@ -1,4 +1,4 @@
-import { resultFixture } from "./fixtures";
+import { configOf, resultFixture } from "./fixtures";
 import { describe, expect, it } from "vitest";
 import type { Request } from "./bindings/Request";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
@@ -27,6 +27,13 @@ describe("recorded no-input responses", () => {
     const request = (params === null ? { method } : { method, params }) as Request;
     expect(await mock.invoke("secs_call", { request })).toEqual({ ok: true, data: { method, data } });
   }));
+});
+
+describe("recorded configuration fixtures", () => {
+  it.each(RECORDED.config_apply_preset)("rebuilds $params.preset as the service recorded it", ({ data }) => {
+    const { config } = data;
+    expect(configOf(config.preset, config.speakers, config.device)).toEqual(config);
+  });
 });
 
 /** Inputs and opaque engine keys are supplied by the recorder, not a parallel case list. */

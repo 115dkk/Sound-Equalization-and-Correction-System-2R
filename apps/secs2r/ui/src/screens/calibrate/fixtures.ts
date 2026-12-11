@@ -10,7 +10,7 @@ import { resultFixture } from "../../ipc/fixtures";
 import { logGrid, response } from "../../gallery/data";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import type { CalibrationSummary } from "../../ipc/bindings/CalibrationSummary";
-import type { ConfigResult } from "../../ipc/bindings/ConfigResult";
+import type { ConfigSpeaker } from "../../ipc/bindings/ConfigSpeaker";
 import type { MimoSummary } from "../../ipc/bindings/MimoSummary";
 import type { ModeSpecResult } from "../../ipc/bindings/ModeSpecResult";
 import type { Note } from "../../ipc/bindings/Note";
@@ -45,18 +45,14 @@ const RC: [number, number] = [fx.newProjectSettings.rc_lo, RECORDED_SUMMARY.note
 
 /* ── Project ────────────────────────────────────────────────────────────── */
 
-const GROUP_OF: Record<string, string> = { L: "프론트", R: "프론트", C: "센터", Ls: "서라운드", Rs: "서라운드", Lb: "백", Rb: "백", Tfl: "탑", Tfr: "탑", Tbl: "탑", Tbr: "탑" };
-const GROUP_ORDER = ["프론트", "센터", "서브", "서라운드", "백", "와이드", "탑", "하이트", "기타"];
-
-function config(roles: readonly string[], preset: string): ConfigResult {
-  const speakers = roles.map((role, i) => ({ role, size: role.startsWith("SW") ? "sub" : roles.some((r) => r.startsWith("SW")) ? "small" : "large", bands: [{ band: role.startsWith("SW") ? "SUB" : "FULL", out: i + 1, pol: "+" }] }));
-  const groups = GROUP_ORDER.map((key) => ({ id: key, key, speaker_indices: roles.map((r, i) => ((r.startsWith("SW") ? "서브" : GROUP_OF[r]) === key ? i : -1)).filter((i) => i >= 0) })).filter((g) => g.speaker_indices.length);
-  const subs = roles.filter((r) => r.startsWith("SW")).length;
-  return { speakers, preset, device: "MOTU M4", groups, summary: { speaker_count: roles.length, outputs: roles.map((_, i) => i + 1), max_channel: roles.length, duplicate_outputs: [], sub_count: subs } };
+/** This room uses small mains with subs, large mains without; band layout and outputs stay in role order. */
+function speakersOf(roles: readonly string[]): ConfigSpeaker[] {
+  const hasSubs = roles.some((role) => role.startsWith("SW"));
+  return roles.map((role, i) => ({ ...fx.speaker(role, i + 1), size: role.startsWith("SW") ? "sub" : hasSubs ? "small" : "large" }));
 }
 
-const sampleConfig = config(SAMPLE_ROLES, "7.1.4");
-const stereoConfig = config(["L", "R"], "2.0");
+const sampleConfig = fx.configOf("7.1.4", speakersOf(SAMPLE_ROLES), "MOTU M4");
+const stereoConfig = fx.configOf("2.0", speakersOf(["L", "R"]), "MOTU M4");
 
 const HARMAN: [number, number][] = [
   [25, 6],
@@ -235,6 +231,7 @@ const round1 = (value: number) => Math.round(value * 10) / 10;
  * and gives up on others (so the order after MIMO differs).
  */
 const MIMO_SHARE = [4, -10, 6];
+// Synthetic MIMO: no service recording has MIMO results yet.
 const mimoSummary: MimoSummary = {
   ...fx.mimoSummary,
   input_count: MAINS.length,
@@ -342,11 +339,11 @@ export const mainDelayOffViews = {
   on: { ...emptyView, settings: { ...emptyView.settings, main_delay_off: true } },
 } satisfies Record<string, CalibrateView>;
 
-/** Pre-calculation branches: no measurements, singular/plural subs and each mode. */
+/** Synthetic plans cover missing measurements and sub layouts not present in the calibration records. */
 export const planViews: Record<"unmeasured" | "oneSub" | "threeSubs" | "noSubs", CalibrateView> = {
   unmeasured: { ...emptyView, positions: [], measuredRoles: [], channel: null, curves: { ...previewResult(), curves: previewResult().curves.filter((c) => c.kind === "target") }, settings: { ...emptyView.settings, mode: "zero" }, modeSpec: modeSpecs.zero },
-  oneSub: { ...emptyView, positions: emptyView.positions.slice(0, 1), config: config(["L", "R", "SW1"], "2.1"), measuredRoles: ["L", "R", "SW1"] },
-  threeSubs: { ...emptyView, positions: emptyView.positions.slice(0, 1), config: config(["L", "R", "SW1", "SW2", "SW3"], "2.3"), measuredRoles: ["L", "R", "SW1", "SW2", "SW3"], settings: { ...emptyView.settings, mode: "linear" }, modeSpec: modeSpecs.linear },
+  oneSub: { ...emptyView, positions: emptyView.positions.slice(0, 1), config: fx.configOf("2.1", speakersOf(["L", "R", "SW1"]), "MOTU M4"), measuredRoles: ["L", "R", "SW1"] },
+  threeSubs: { ...emptyView, positions: emptyView.positions.slice(0, 1), config: fx.configOf("2.3", speakersOf(["L", "R", "SW1", "SW2", "SW3"]), "MOTU M4"), measuredRoles: ["L", "R", "SW1", "SW2", "SW3"], settings: { ...emptyView.settings, mode: "linear" }, modeSpec: modeSpecs.linear },
   noSubs: { ...emptyView, config: stereoConfig, measuredRoles: ["L", "R"], settings: { ...emptyView.settings, mode: "ultra", ultra_ms: 120 }, modeSpec: modeSpecs.ultra120 },
 };
 
@@ -368,6 +365,7 @@ export const computingMimoView: CalibrateView = { ...readyMimoView, running: "ca
  * has no result, and the failure is the MIMO card's (the screen's view of a
  * `calibrate` error with `stage: "mimo"`).
  */
+// Synthetic failure: exercise a combined run whose MIMO stage fails.
 export const mimoFailedView: CalibrateView = {
   ...base,
   results: resultFixture({ ...base.results, mimo_export: "none" }),
@@ -375,7 +373,7 @@ export const mimoFailedView: CalibrateView = {
   failure: { job: "mimo", error: ipcError("engine_input", "invalid input: MIMO support design produced nonfinite filters") },
 };
 
-/** That failure as the job reports it (the tray's entry). */
+/** Synthetic failure for the job tray, matching the combined-run failure above. */
 export const mimoStageError = ipcError("engine_input", "invalid input: MIMO support design produced nonfinite filters", { stage: "mimo" });
 
 export const splView: CalibrateView = base;
@@ -405,6 +403,7 @@ export const staleView: CalibrateView = {
   staleReason: "settings",
 };
 
+// Synthetic failure: an invalid measurement stops calibration.
 export const failedView: CalibrateView = {
   ...emptyView,
   failure: { job: "calibrate", error: ipcError("engine_input", "invalid input: position 2 SW2: empty or nonfinite IR", { reason: "invalid_measurement", position: "2", role: "SW2" }) },
@@ -422,6 +421,7 @@ export const subsOnlyView: CalibrateView = {
   },
 };
 
+// Synthetic MIMO view: there is no recorded MIMO run to draw.
 export const mimoView: CalibrateView = {
   ...base,
   results: resultFixture({ calibration: summary(), mimo: mimoSummary, mimo_export: "included" }),
@@ -430,7 +430,7 @@ export const mimoView: CalibrateView = {
   settings: { ...baseSettings, mimo_on: true, mimo_max_supports: 4 },
 };
 
-/** MIMO computed on an earlier correction: the scorecard compares before and after only, and the graph draws no MIMO curve. */
+/** Synthetic stale MIMO: no recording covers an earlier correction; its scorecard and curve stay hidden. */
 export const mimoStaleView: CalibrateView = {
   ...mimoView,
   results: resultFixture({ calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }),
@@ -438,7 +438,7 @@ export const mimoStaleView: CalibrateView = {
   curves: splResult(),
 };
 
-/** MIMO behind a stale correction: '다시 보정하기' computes both, and 'MIMO만 계산' is off (`mimoStaleView` has the correction current). */
+/** Synthetic stale correction and MIMO: no recording covers the combined rerun state. */
 export const mimoBehindCorrectionView: CalibrateView = {
   ...mimoStaleView,
   results: resultFixture({ calibration: summary(true), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }),
@@ -447,7 +447,7 @@ export const mimoBehindCorrectionView: CalibrateView = {
   staleReason: "settings",
 };
 
-/** One measured position: the late bass there only, so no positions table (and no MIMO, which needs three). */
+/** Synthetic missing positions: keep one position to omit the positions table and MIMO. */
 export const onePositionView: CalibrateView = {
   ...base,
   positions: [1],
@@ -455,6 +455,7 @@ export const onePositionView: CalibrateView = {
   lines: lines({ ba: { ...baLines, positions: 1 } }),
 };
 
+// Synthetic stereo layout: omit subs to exercise the empty crossover result.
 export const noSubsView: CalibrateView = {
   ...base,
   config: stereoConfig,
@@ -474,12 +475,13 @@ export const ultraView: CalibrateView = {
   resultMode: { mode: "ultra", ultra_ms: 120 },
 };
 
+// Synthetic MIMO rerun: no recording covers its in-progress state.
 export const runningMimoView: CalibrateView = { ...mimoView, results: resultFixture({ calibration: summary(), mimo: { ...mimoSummary, stale: true }, mimo_export: "stale" }), running: "mimo" };
 
 /** R was chosen and its curves are on their way: L's curves are still the ones received. */
 export const loadingView: CalibrateView = { ...base, channel: "R", curvesLoading: true };
 
-/** Positions 2 and 3 measured, position 1 not: no channel to preview, only the target. */
+/** Synthetic missing measurement at position 1: only the target can be previewed. */
 export const noPosition1View: CalibrateView = {
   ...emptyView,
   positions: [2, 3],
@@ -823,6 +825,7 @@ function defaultSub() {
   return { mode: "auto", bundle: "A", gain_db: 0, delay_ms: 0, polarity: 1, allpass: [] as [number, number][], mimo_support: true, hp_hz: 0, lp_hz: 0, peq: [] as [number, number, number][], hp_type: "LR24", lp_type: "LR24", dba_row: "front" };
 }
 
+// Synthetic FIR MIMO: no recording covers FIR supports or their tap budget.
 const firMimoSummary: MimoSummary = {
   ...mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 16000, fir_taps_by_rate: recordedFirTaps(8000, 2),
   input_count: 1,
@@ -834,6 +837,7 @@ const firMimoSummary: MimoSummary = {
  * supports of 3,072 taps at 48 kHz, inside its 4,096 budget at 48 kHz,
  * become 6,144 and go past it.
  */
+// Synthetic MIMO: no recording covers the miniDSP FIR budget overflow.
 export const minidspView: CalibrateView = {
   ...mimoView,
   settings: { ...mimoView.settings, mimo_fir: true },
@@ -842,6 +846,7 @@ export const minidspView: CalibrateView = {
   firTaps: 2048,
   outputRate: 96000,
 };
+// Synthetic MIMO compute variants below cover GPU choices and failures without a recorded MIMO run.
 export const gpuView: CalibrateView = {
   ...mimoView, settings: { ...mimoView.settings, mimo_fir: true }, compute: { ...base.compute, status: fx.gpuComputeStatus },
   results: resultFixture({ ...mimoView.results, mimo: { ...firMimoSummary, compute: {

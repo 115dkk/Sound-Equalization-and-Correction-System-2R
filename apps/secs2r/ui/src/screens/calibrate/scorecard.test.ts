@@ -17,13 +17,14 @@ const line = (role: string, within: [number, number], gd: [number, number]): Cha
   mimo_support_count: null,
 });
 
-// The result lines in configuration order; main_roles below is in another order on purpose.
+// Synthetic role order: result lines and main_roles intentionally differ to test ordering.
 const LINES = [line("L", [38, 64], [88.4, 47.5]), line("R", [41, 65], [85.2, 47.3]), line("C", [36, 62], [90.6, 47.7])];
 
 const late = (role: string, position: number, before_db: number, after_db: number): LateEnergy => ({ role, position, before_db, after_db });
 const mimoLate = (role: string, position: number, after_mimo_db: number): MimoLateEnergy => ({ role, position, after_mimo_db });
 const afterMimo = (role: string, in1_20: number, gd_20: number) => ({ role, after_mimo: { ...ipc.scorecard[0]!.after, in1_20, gd_20 } });
 
+// Synthetic missing measurements: unordered positions and gaps exercise empty scorecard cells.
 const LATE: LateEnergy[] = [
   late("L", 3, -24.5, -15.8),
   late("L", 1, -23.9, -16.3),
@@ -34,6 +35,7 @@ const LATE: LateEnergy[] = [
   late("C", 1, -17.0, -16.0),
 ];
 
+// Synthetic MIMO variants keep incomplete rows and missing positions; no recording has these cases.
 function results({
   lateEnergy = LATE,
   mimo = "fresh",
