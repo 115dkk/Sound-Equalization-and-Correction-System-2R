@@ -4,7 +4,6 @@
 
 pub mod camilla;
 pub mod eqapo;
-pub mod supervise;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {

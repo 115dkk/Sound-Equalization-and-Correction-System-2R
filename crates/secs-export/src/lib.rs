@@ -2,17 +2,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 //! SECS 2's user-visible REW `.mdat` exports.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeMap;
 
 use secs_engine::{Design, EngineError, ExportAxis, StageResponses, input::LayoutKind};
 use secs_graph::emit::grouped;
 use secs_graph::emit::pyfmt::{format_fixed, format_g};
 use secs_mdat::{MdatError, MeasurementInput, SourceInfo, TEMPLATE};
-use secs_types::fs::write_atomic_bytes as atomic_replace;
 use secs_types::{
     calibration::{CalibrationSettings, Mode, RcBand},
     chain::{MimoPaths, SubChannel},
@@ -102,6 +97,12 @@ pub enum ExportError {
     NoResult,
     #[error("missing export response for {0}")]
     MissingResponse(String),
+}
+
+impl From<getrandom::Error> for ExportError {
+    fn from(error: getrandom::Error) -> Self {
+        Self::Random(error.to_string())
+    }
 }
 
 fn chain_text(run: &ExportRun<'_>) -> String {
@@ -391,13 +392,15 @@ fn item(
     }
 }
 
-fn stages(design: &Design, role: &str, position: u32) -> Result<StageResponses, ExportError> {
-    design.stage(role, position).map_err(|error| match error {
-        EngineError::Input(reason) if reason.starts_with("missing stage response ") => {
-            ExportError::MissingResponse(role.into())
-        }
-        error => ExportError::Engine(error),
-    })
+fn stages(
+    design: &Design,
+    view: &secs_engine::ExportView,
+    role: &str,
+    position: u32,
+) -> Result<StageResponses, ExportError> {
+    design
+        .stage_in(view, role, position)
+        .ok_or_else(|| ExportError::MissingResponse(role.into()))
 }
 
 fn stage_items_with_mimo(
@@ -420,7 +423,7 @@ fn stage_items_with_mimo(
             .spectra
             .get(position, &main.role)
             .ok_or_else(|| ExportError::MissingResponse(main.role.clone()))?;
-        let stages = stages(run.design, &main.role, position)?;
+        let stages = stages(run.design, &view, &main.role, position)?;
         let prefix = format!("SECS 보정 설계 · {label} · 청취 위치 {position} · 계산값 — ");
         items.push(item(
             run.design,
@@ -597,6 +600,7 @@ fn before_after_items_with_mimo(
     sources: Option<&Sources>,
     originals: Option<&[Original]>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
+    let view = run.design.export_view()?;
     let position = run.design.main_position();
     let label = run.settings.label();
     let source_env = sources.and_then(|sources| sources.get(&position));
@@ -615,7 +619,7 @@ fn before_after_items_with_mimo(
                 originals,
             ));
         }
-        let final_response = stages(run.design, &main.role, position)?.output;
+        let final_response = stages(run.design, &view, &main.role, position)?.output;
         let fir_taps = run.design.fir(&main.role).map_or(0, <[f64]>::len);
         let fir = if fir_taps > 1 {
             format!("FIR {}탭", grouped(fir_taps))
@@ -810,175 +814,45 @@ pub fn rew_mdat_items(
     Ok(items)
 }
 
+/// Returns the staged REW mdat file name for a calibration label.
+pub fn staged_mdat_filename(label: &str) -> String {
+    format!("SECS 보정 설계 {label}.mdat")
+}
+
+/// Builds one REW mdat from prepared items without writing a file.
+///
+/// UUIDs are obtained before serialization so an injected source cannot fail
+/// after the builder has started. The context reports the mdat builder's work.
 /// `spl_offset_db` is the project's median REW SPL offset
 /// (`secs_project::project_spl_offset`).
-pub fn export_mdat(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-) -> Result<PathBuf, ExportError> {
-    export_mdat_with_mimo(run, folder, None, spl_offset_db, now_ms)
-}
-
-fn export_mdat_with_mimo(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    mimo: Option<&MimoResponses>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-) -> Result<PathBuf, ExportError> {
-    export_mdat_with_mimo_using(run, folder, mimo, spl_offset_db, now_ms, &mut || {
-        random_uuid().map_err(|error| ExportError::Random(error.to_string()))
-    })
-}
-
-/// Writes the staged mdat using an injected UUID source.
-pub fn export_mdat_with_mimo_using(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    mimo: Option<&MimoResponses>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-    uuid: &mut dyn FnMut() -> Result<u128, ExportError>,
-) -> Result<PathBuf, ExportError> {
-    let label = run.settings.label();
-    let items = stage_items_with_mimo(
-        run,
-        mimo.map_or(MimoExport::None, MimoExport::Responses),
-        Some(&label),
-    )?;
-    export_items_using(
-        folder,
-        &format!("SECS 보정 설계 {label}.mdat"),
-        &items,
-        spl_offset_db,
-        now_ms,
-        uuid,
-    )
-}
-
-pub fn export_before_after_mdat(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    sources: Option<&Sources>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-) -> Result<PathBuf, ExportError> {
-    export_before_after_mdat_with_mimo(run, folder, None, sources, spl_offset_db, now_ms)
-}
-
-fn export_before_after_mdat_with_mimo(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    mimo: Option<&MimoResponses>,
-    sources: Option<&Sources>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-) -> Result<PathBuf, ExportError> {
-    export_before_after_mdat_with_mimo_using(
-        run,
-        folder,
-        mimo,
-        sources,
-        spl_offset_db,
-        now_ms,
-        &mut || random_uuid().map_err(|error| ExportError::Random(error.to_string())),
-    )
-}
-
-/// Writes the before/after mdat using an injected UUID source.
-pub fn export_before_after_mdat_with_mimo_using(
-    run: &ExportRun<'_>,
-    folder: &Path,
-    mimo: Option<&MimoResponses>,
-    sources: Option<&Sources>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-    uuid: &mut dyn FnMut() -> Result<u128, ExportError>,
-) -> Result<PathBuf, ExportError> {
-    let label = run.settings.label();
-    let items = before_after_items_with_mimo(
-        run,
-        mimo.map_or(MimoExport::None, MimoExport::Responses),
-        sources,
-        None,
-    )?;
-    export_items_using(
-        folder,
-        &format!("SECS 보정 전후 {label}.mdat"),
-        &items,
-        spl_offset_db,
-        now_ms,
-        uuid,
-    )
-}
-
-/// Writes the selected measurements and correction results to one REW mdat.
-#[allow(clippy::too_many_arguments)] // Signature keeps the existing injected-writer API shape.
-pub fn export_rew_mdat_using(
-    run: Option<&ExportRun<'_>>,
-    scope: MdatScope,
-    originals: &[Original],
-    folder: &Path,
-    mimo: Option<&MimoResponses>,
-    sources: Option<&Sources>,
-    spl_offset_db: Option<f64>,
-    now_ms: i64,
-    uuid: &mut dyn FnMut() -> Result<u128, ExportError>,
-) -> Result<PathBuf, ExportError> {
-    let items = rew_mdat_items(run, scope, originals, mimo, sources)?;
-    let label = run.map(|run| run.settings.label()).unwrap_or_default();
-    export_items_using(
-        folder,
-        &rew_mdat_filename(scope, &label),
-        &items,
-        spl_offset_db,
-        now_ms,
-        uuid,
-    )
-}
-
-fn export_items_using(
-    folder: &Path,
-    filename: &str,
+pub fn mdat_items_to_bytes(
     items: &[MeasurementInput],
     spl_offset_db: Option<f64>,
     now_ms: i64,
     uuid: &mut dyn FnMut() -> Result<u128, ExportError>,
-) -> Result<PathBuf, ExportError> {
+    ctx: &secs_compute::Context,
+) -> Result<Vec<u8>, ExportError> {
     let uuids = (0..items.len())
         .map(|_| uuid())
         .collect::<Result<Vec<_>, _>>()?;
     let mut uuids = uuids.into_iter();
-    let bytes = secs_mdat::build(items, TEMPLATE, spl_offset_db, now_ms, &mut || {
-        uuids
-            .next()
-            .expect("one pre-generated UUID per validated measurement")
-    })?;
-    fs::create_dir_all(folder)?;
-    let destination = folder.join(filename);
-    atomic_replace(&destination, &bytes)?;
-    Ok(destination)
-}
-
-fn random_uuid() -> Result<u128, getrandom::Error> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)?;
-    let mut value = u128::from_be_bytes(bytes);
-    value &= !(0xf_u128 << 76);
-    value |= 4_u128 << 76;
-    value &= !(0x3_u128 << 62);
-    value |= 0x2_u128 << 62;
-    Ok(value)
+    Ok(secs_mdat::build(
+        items,
+        TEMPLATE,
+        spl_offset_db,
+        now_ms,
+        &mut || {
+            uuids
+                .next()
+                .expect("one pre-generated UUID per validated measurement")
+        },
+        ctx,
+    )?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn rc_pieces_from_values_preserves_live_and_legacy_wording() {
@@ -1049,49 +923,6 @@ mod tests {
             lf_correction_pieces(&zero),
             ["극저역 보호(수동) 27 Hz", "방 울림 줄임"]
         );
-    }
-
-    #[test]
-    fn atomic_replace_overwrites_and_cleans_temporary_file() {
-        let root = std::env::temp_dir().join(format!(
-            "secs-export-atomic-{}-{}",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let destination = root.join("SECS 보정 설계 표준 모드.mdat");
-        fs::write(&destination, b"old").unwrap();
-
-        atomic_replace(&destination, b"new").unwrap();
-
-        assert_eq!(fs::read(&destination).unwrap(), b"new");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn atomic_replace_cleans_temporary_file_after_rename_failure() {
-        let root = std::env::temp_dir().join(format!(
-            "secs-export-atomic-failure-{}-{}",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let destination = root.join("occupied");
-        fs::create_dir(&destination).unwrap();
-
-        assert!(atomic_replace(&destination, b"new").is_err());
-
-        assert!(destination.is_dir());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn random_uuid_has_v4_variant() {
-        let uuid = random_uuid().unwrap();
-        assert_eq!((uuid >> 76) & 0xf, 4);
-        assert_eq!((uuid >> 62) & 0x3, 2);
     }
 
     #[test]

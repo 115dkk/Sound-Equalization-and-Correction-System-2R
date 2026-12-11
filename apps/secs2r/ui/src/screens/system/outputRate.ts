@@ -3,6 +3,7 @@
 // that rate: the DSP card's tap choices, the 보정 budget lines and the export
 // rows. 자동 is decided by the service when it exports, so the screens count
 // it as 48 kHz, the rate it falls back to.
+import type { RateTaps } from "../../ipc/bindings/RateTaps";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
 import { DESIGN_RATE, OUTPUT_RATES } from "../../ipc/bindings/rules";
 
@@ -16,14 +17,14 @@ export function countedRate(choice: OutputRateChoice): number {
   return choice === "auto" ? DESIGN_RATE : choice.fixed;
 }
 
-/**
- * A 48 kHz FIR length at `rate`, as the exporter writes it
- * (`secs_dsp::rate::taps_at`): the same time length, rounded half up, at
- * least one tap for a filter that has any.
- */
-export function tapsAt(taps: number, rate: number): number {
-  if (taps <= 0) return 0;
-  return Math.max(1, Math.floor((taps * rate + DESIGN_RATE / 2) / DESIGN_RATE));
+/** Read the service's per-rate count; absent tables carry no FIR taps. */
+export function rateTaps(entries: readonly RateTaps[], rate: number): number {
+  return entries.find((entry) => entry.rate === rate)?.taps ?? 0;
+}
+
+/** A zero budget means unknown, not zero available taps. */
+export function overTapBudget(taps: number, budget: number): boolean {
+  return budget > 0 && taps > budget;
 }
 
 /** The select's value for a choice: `auto`, or the rate in Hz. */

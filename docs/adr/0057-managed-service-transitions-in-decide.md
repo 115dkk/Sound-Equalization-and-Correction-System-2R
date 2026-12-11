@@ -94,3 +94,13 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 - 위험: 콘솔 전환 알림은 Windows가 주는 이벤트라 이 PC의 실측으로만 확인합니다. `ServiceEvent`가 넓어지므로 `secs-sys`의 unsafe 예산(3)은 그대로이고 새 unsafe는 없습니다.
 - 편차 항목은 없습니다. 업스트림에는 관리 서비스가 없습니다.
 - 다음 감사는 `State`와 `Core.camilla`의 분리를 다시 제안하지 않습니다. `Core.camilla`는 화면에 보이는 투영이고 `State`가 정본입니다.
+
+## 보충: 남은 전이도 decide로 옮겼습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A45를 처리했습니다. `decide` 밖에서 상태를 바꾸는 자리가 넷 남아 있었습니다. `main.rs`가 `core.eqapo_include`에 직접 대입했고, 인수 작업 결과의 낡음 검사 뒤에 `pending_takeover`를 지웠으며, `finish_repair`는 `Input`도 `Effect`도 없이 `State`를 바꿨습니다. 그리고 `DriveOutcome.repair_error`는 어디에서도 채우지 않는데 `main.rs`가 그 값을 오류로 옮기는, 닿지 않는 가지였습니다.
+
+- Equalizer APO include 상태와 마지막 repair 시각은 `transitions::State`에 있습니다. `core`는 상태를 보고할 때 그 값을 읽습니다.
+- repair 결과는 `Input::RepairFinished`, 인수 작업의 완료는 `Input::TakeoverWorkFinished`입니다. 낡은 인수 작업이 띄운 자식은 `Effect::StopStartedChild`로 멈추고, `pending_takeover`는 현재 작업일 때만 지웁니다. `finish_repair`는 `RepairFinished` arm이 되었습니다.
+- `repair_error`와 `DriveOutcome`은 지웠습니다. repair는 작업 채널에서 비동기로 돌기 때문에 `SetManaged`의 답은 그 결과를 알 수 없습니다.
+- 재시작 정책은 호스트의 것 한 벌만 남깁니다. 호출자가 없던 `secs-apply::supervise`를 지웠고, `features.toml`의 `apply.supervise`는 호스트의 감독자 시험을 가리킵니다.
+- Session과 Console arm은 합치지 않았습니다. 다른 사용자의 로그오프는 그 세션이 자식이나 대기 중 작업을 가질 때만 멈추고, 콘솔 끊김은 늘 `NoSession`으로 투영하므로 동작이 다릅니다.

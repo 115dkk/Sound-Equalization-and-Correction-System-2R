@@ -21,9 +21,11 @@ import { useNumber, useT, type Translate } from "../../i18n/react";
 import type { CalibrationSummary } from "../../ipc/bindings/CalibrationSummary";
 import type { ExportBlock } from "../../ipc/bindings/ExportBlock";
 import type { ExportKind } from "../../ipc/bindings/ExportKind";
+import type { ExportWarning } from "../../ipc/bindings/ExportWarning";
 import type { MdatScope } from "../../ipc/bindings/MdatScope";
 import type { Mode } from "../../ipc/bindings/Mode";
 import type { Notice } from "../../ipc/bindings/Notice";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import { Advanced, Button, Card, EmptyState, ErrorNotice, Icon, Segmented, Spinner, StatusPill, type PillTone } from "../../ui";
 import type { IconName } from "../../ui/Icon";
 import { roleCode } from "../../ui/maps/geometry";
@@ -43,12 +45,11 @@ import {
   canExport,
   designNameFor,
   designNameRejection,
-  exportBlock,
+  exportAvailability,
   exportStepState,
   filterModeName,
   inputProblem,
   isFilterKind,
-  mdatFileName,
   mdatScopeFor,
   mimoInclusion,
   rateFallback,
@@ -174,6 +175,11 @@ const BLOCK_TEXT: Partial<Record<ExportKind, Partial<Record<ExportBlock, Message
   before_after_mdat: { stale_cache: "export.blocked.mdat.stale_cache" },
 };
 
+/** What an unblocked format leaves out of the result, as the service says (`ExportAvailability.warning`). */
+const WARNING_TEXT: Record<ExportWarning, MessageKey> = {
+  mimo_without_supports: "export.warning.mimo_without_supports",
+};
+
 const SCOPE_TEXT: Record<MdatScope, MessageKey> = {
   all: "export.mdat.scope.all",
   measurements: "export.mdat.scope.measurements",
@@ -192,11 +198,12 @@ function modeText(t: Translate, mode: Mode, ultraMs: number, number: (value: num
 }
 
 /**
- * One RC notice from `result_lines().rc` as a phrase; numbers arrive as
- * strings and are rounded to whole Hz and m³. The upper limit is the 보정
- * screen's RC line: its basis and the evidence for it (ADR 0021).
+ * The typed ceiling or a room-volume notice as a phrase. The upper limit
+ * uses the 보정 screen's sentence, including its basis and evidence (ADR 0021).
+ * Service notice parameters remain strings, rounded to whole Hz and m³.
  */
-export function rcText(t: Translate, notice: Notice, number: (value: number, digits?: number) => string): string {
+export function rcText(t: Translate, notice: RcCeiling | Notice, number: (value: number, digits?: number) => string): string {
+  if ("kind" in notice) return noticeText(t, number, notice) ?? t("jobs.log.unknown");
   const p = notice.params;
   const whole = (value: string | undefined) => (value === undefined || Number.isNaN(Number(value)) ? value ?? "" : number(Number(value)));
   switch (notice.code) {
@@ -608,7 +615,7 @@ function whereText(t: Translate, kind: ExportKind, view: ExportView): string {
   if (kind === "before_after_mdat" && mdatScopeFor(view.results.calibration, view.mdatScope) === "measurements") {
     return t("export.kind.before_after_mdat.where.measurements");
   }
-  const what = mimoInclusion(view).included ? "RC_BA_MIMO" : "RC_BA";
+  const what = view.results.mimo_export === "included" ? "RC_BA_MIMO" : "RC_BA";
   if (kind === "equalizer_apo") return t("export.kind.equalizer_apo.where", { what, mode: view.settings.mode });
   if (kind === "convolution") return t("export.kind.convolution.where", { what, mode: view.settings.mode });
   return t("export.kind.before_after_mdat.where", { what, mode: view.settings.mode });
@@ -690,8 +697,9 @@ function ExportItem({
   const target = view.tutorial ? undefined : APPLY_TARGET[kind];
   const level = target === undefined ? "files" : applyLevel(view, target);
   const titleId = `export.kind.${kind}.title`;
-  const block = exportBlock(view, kind);
+  const { block, warning } = exportAvailability(view, kind);
   const blocked = block ? BLOCK_TEXT[kind]?.[block] : undefined;
+  const warned = !block && warning ? WARNING_TEXT[warning] : undefined;
   const blockedId = useId();
   const recalibrateId = useId();
   const scoped = kind === "before_after_mdat";
@@ -765,6 +773,13 @@ function ExportItem({
           )}
         </div>
       )}
+      {warned && (
+        // The format carries the result but not something the result shows: the warning hue, and the export stays on.
+        <p className="export-item__warning" data-ui={`export.kind.${kind}.warning`}>
+          <Icon name="warning" size={18} />
+          <span>{t(warned)}</span>
+        </p>
+      )}
       {applied && <ApplyOutcome target={target!} run={applied} view={view} actions={actions} />}
       {run && <Outcome kind={kind} run={run} view={view} actions={actions} />}
       {/* How it gets there comes first: 파일만, 적용 or 관리, with what 적용 reaches. */}
@@ -786,7 +801,7 @@ function ExportItem({
           // The file's own name: it says whether the file holds measurements, results or both.
           <p className="export-item__where export-item__file" data-ui="export.mdat.file">
             <Icon name="file" size={16} />
-            <span>{mdatFileName(mdatScopeFor(view.results.calibration, view.mdatScope), view.settings)}</span>
+            <span>{view.results.mdat_file_names.find((entry) => entry.scope === mdatScopeFor(view.results.calibration, view.mdatScope))?.name}</span>
           </p>
         )}
         <RateLine kind={kind} view={view} />

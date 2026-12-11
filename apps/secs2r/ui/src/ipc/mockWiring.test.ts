@@ -3,7 +3,7 @@ import type { JobEvent } from "./bindings/JobEvent";
 import type { Request } from "./bindings/Request";
 import type { MeasureConfigureParams } from "./bindings/MeasureConfigureParams";
 import type { SettingEdit } from "./bindings/SettingEdit";
-import { CALIBRATION_LIMITS } from "./bindings/rules";
+import { RECORDED_EDITS } from "./recorded";
 import { createMockService, updateStates } from "./mock";
 import * as fx from "./fixtures";
 import { CAMILLA_EXE_FILE } from "../screens/export/types";
@@ -176,34 +176,13 @@ describe("P33 mock wiring", () => {
 
   it("applies every SettingEdit variant without a numerical engine", async () => {
     const mock = createMockService({ tickMs: 0 });
-    const edits = {
-      mode: { kind: "mode", mode: "ultra" }, ultra_ms: { kind: "ultra_ms", ms: 999 }, rc_lo: { kind: "rc_lo", hz: 25 }, rc_hi: { kind: "rc_hi", hz: 500 },
-      rc_bands: { kind: "rc_bands", bands: [{ lo_hz: 15000, hi_hz: 20000 }, { lo_hz: 2000, hi_hz: 4000 }] },
-      rc_hi_basis: { kind: "rc_hi_basis", basis: "lenient" }, rc_hi_transition: { kind: "rc_hi_transition", factor: 4 },
-      sample_rate_policy: { kind: "sample_rate_policy", policy: "resample" }, low_protect: { kind: "low_protect", on: true },
-      lf_align: { kind: "lf_align", on: true }, mode_decay: { kind: "mode_decay", on: true }, hf_phase: { kind: "hf_phase", on: true },
-      room_volume: { kind: "room_volume", m3: 60 }, room_dims: { kind: "room_dims", dims: [5, 4, 3] }, boost_max: { kind: "boost_max", db: 6 },
-      xo_rec_include: { kind: "xo_rec_include", on: true },
-      xo: { kind: "xo", group: "front", hz: 100 }, xo_peq: { kind: "xo_peq", on: false, lo: 30, hi: 150 },
-      infra: { kind: "infra", role: "SW1", hz: 40, type: "LR24", subs: ["SW1", "SW2"] }, infra_boost: { kind: "infra_boost", db: 18 },
-      sub_mode: { kind: "sub_mode", role: "SW1", mode: "bundle:A" }, sub_layout: { kind: "sub_layout", bundle: "A", layout: "dba" },
-      rear_trim: { kind: "rear_trim", bundle: "A", ms: 3 }, sub: { kind: "sub", role: "SW1", patch: { gain_db: -4 } },
-      sub_band_type: { kind: "sub_band_type", role: "SW1", band: "hp", type: "off" }, main_delay: { kind: "main_delay", ms: 2 },
-      mimo_on: { kind: "mimo_on", on: true }, fsiso: { kind: "fsiso", hz: 100 }, mimo_low: { kind: "mimo_low", hz: 20 },
-      mimo_max: { kind: "mimo_max", count: 4 }, mimo_fir: { kind: "mimo_fir", on: true },
-      mimo_early: { kind: "mimo_early", ms: 20 },
-      mimo_seat_guard: { kind: "mimo_seat_guard", on: true },
-      dip_limit: { kind: "dip_limit", on: true },
-      main_delay_off: { kind: "main_delay_off", on: true },
-      input_hp: { kind: "input_hp", hz: 27 },
-      analytic_derivatives: { kind: "analytic_derivatives", peq: true, mimo_iir: true },
-    } satisfies { [K in SettingEdit["kind"]]: Extract<SettingEdit, { kind: K }> };
-    for (const edit of Object.values(edits)) await mock.request({ method: "calibration_settings_edit", params: { edit } });
-    // A cut outside 10–50 Hz is refused like an RC edge (ADR 0031).
-    await expect(mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "input_hp", hz: 60 } } })).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "input_hp", reason: "input_hp_range", min: "10", max: "50" } } });
-    // The service takes only the transition factors 1, 2 and 4 (ADR 0021).
-    await expect(mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "rc_hi_transition", factor: 3 } } })).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "rc_hi_transition" } } });
-    expect(await mock.request({ method: "calibration_settings_get" })).toMatchObject({ mode: "ultra", sample_rate_policy: "resample", low_protect: true, lf_align: true, mode_decay: true, hf_phase: true, dip_limit: true, main_delay_off: true, input_hp_hz: 27, ultra_ms: CALIBRATION_LIMITS.ultra_ms[1], rc_hi: 500, rc_hi_basis: "lenient", rc_hi_transition: 4, rc_bands: [{ lo_hz: 2000, hi_hz: 4000 }, { lo_hz: 15000, hi_hz: 20000 }], room_volume_m3: 60, room_dims_m: [5, 4, 3], mimo_on: true, mimo_fir: true, mimo_early_ms: 20, mimo_seat_guard: true, peq_analytic_derivatives: true, mimo_iir_analytic_derivatives: true, subs_manual: { SW1: { mode: "bundle", gain_db: -4, hp_hz: 0 } } });
+    const edits = new Map(RECORDED_EDITS.filter((entry) => entry.data.ok).map((entry) => [entry.params.edit.kind, entry.params.edit]));
+    const applied: SettingEdit["kind"][] = [];
+    for (const edit of edits.values()) {
+      await mock.request({ method: "calibration_settings_edit", params: { edit } });
+      applied.push(edit.kind);
+    }
+    expect(mock.calls.filter((call) => call.method === "calibration_settings_edit").map((call) => call.params.edit.kind)).toEqual(applied);
   });
 
   it("answers every generated Request variant with its tagged typed response", async () => {

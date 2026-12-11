@@ -17,7 +17,10 @@ impl ProgressSink for Sink {
 
 /// The stages whose amount of work cannot be known before they run: they
 /// are announced once with no total, so the screen names them without a bar.
-const UNCOUNTED: [&str; 2] = ["engine.ba", "engine.ba_probe"];
+const UNCOUNTED: [&str; 2] = [
+    secs_types::rules::stage::ENGINE_BA,
+    secs_types::rules::stage::ENGINE_BA_PROBE,
+];
 
 pub(super) fn assert_contract(reports: &[Progress]) -> Vec<&'static str> {
     let mut stages = Vec::new();
@@ -97,13 +100,13 @@ fn calibration_progress_distinguishes_probe_and_final_and_counts_rc_tasks() {
     assert_eq!(
         stages,
         [
-            "engine.ba_probe",
-            "engine.top_probe",
-            "engine.design_probe",
-            "engine.ba",
-            "engine.top",
-            "engine.design",
-            "engine.late_energy"
+            secs_types::rules::stage::ENGINE_BA_PROBE,
+            secs_types::rules::stage::ENGINE_TOP_PROBE,
+            secs_types::rules::stage::ENGINE_DESIGN_PROBE,
+            secs_types::rules::stage::ENGINE_BA,
+            secs_types::rules::stage::ENGINE_TOP,
+            secs_types::rules::stage::ENGINE_DESIGN,
+            secs_types::rules::stage::ENGINE_LATE_ENERGY
         ]
     );
     assert!(
@@ -111,7 +114,10 @@ fn calibration_progress_distinguishes_probe_and_final_and_counts_rc_tasks() {
             .iter()
             .all(|p| UNCOUNTED.contains(&p.stage) || p.total >= 3)
     );
-    for stage in ["engine.design_probe", "engine.design"] {
+    for stage in [
+        secs_types::rules::stage::ENGINE_DESIGN_PROBE,
+        secs_types::rules::stage::ENGINE_DESIGN,
+    ] {
         let counts: BTreeSet<_> = reports
             .iter()
             .filter(|p| p.stage == stage)

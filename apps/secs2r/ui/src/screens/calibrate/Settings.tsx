@@ -47,7 +47,7 @@ import {
   type UpperChoice,
 } from "./settingsView";
 import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeNotices, rangeRejectionText, subRoles, xoGroups } from "./text";
-import { DESIGN_RATE, rateText, tapsAt } from "../system/outputRate";
+import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/outputRate";
 import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
 import { SettingRow } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
@@ -145,8 +145,8 @@ function ModeSection({ view, actions }: Props) {
 function ChannelFirOver({ view }: { view: CalibrateView }) {
   const t = useT();
   const number = useNumber();
-  const taps = tapsAt(view.modeSpec.fir_taps, view.outputRate);
-  if (view.firTaps <= 0 || taps <= view.firTaps) return null;
+  const taps = rateTaps(view.modeSpec.fir_taps_by_rate, view.outputRate);
+  if (!overTapBudget(taps, view.firTaps)) return null;
   const params = { taps: number(taps), limit: number(view.firTaps), rate: rateText(number, view.outputRate), mode: t(MODE_NAME.zero) };
   return (
     <p className="calibrate-hint calibrate-hint--warning calibrate-fir-over" data-ui="calibrate.mode.fir_over">
@@ -366,10 +366,10 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
   const s = view.settings;
   const analytic = analyticScope(s);
   const choice = upperChoice(s);
-  const rcLimit = view.lines.rc.find((n) => n.code === "rc_limit");
-  const resolved = rcLimit ? Number(rcLimit.params.hz) : Number.NaN;
+  const rcLimit = view.lines.rc_limit;
+  const resolved = rcLimit?.kind === "legacy" ? rcLimit.hz : rcLimit?.note.code === "rc_limit" ? rcLimit.note.hz : Number.NaN;
   const shownHi = Number.isFinite(resolved) ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved))) : 500;
-  const notes = rangeNotices(view.lines.rc).map((n) => noticeText(t, number, n)).filter((text): text is string => !!text);
+  const notes = rangeNotices(view.lines.rc, rcLimit).map((n) => noticeText(t, number, n)).filter((text): text is string => !!text);
   // The measured positions the project reports (project_info.positions), as MIMO counts them.
   const count = view.positions.length;
   const short = count < AGREEMENT_MIN_POSITIONS;
@@ -506,17 +506,17 @@ function LowEnd({ view, actions }: Props) {
 function FirTapEstimate({ view }: { view: CalibrateView }) {
   const t = useT();
   const number = useNumber();
-  const each = tapsAt(view.modeSpec.fir_taps, view.outputRate);
+  const each = rateTaps(view.modeSpec.fir_taps_by_rate, view.outputRate);
   const subs = subRoles(view.config);
   const count = each > 0 ? view.measuredRoles.filter((role) => !subs.includes(role)).length : 0;
   const mimo = view.results.mimo;
-  const supports = mimo && view.results.mimo_export === "included" && mimo.kind === "fir" ? tapsAt(mimo.fir_taps_total, view.outputRate) : 0;
+  const supports = mimo && view.results.mimo_export === "included" ? rateTaps(mimo.fir_taps_by_rate, view.outputRate) : 0;
   const total = count * each + supports;
   if (total === 0) return null;
   const params = { total: number(total), count, taps: number(each), supports: number(supports) };
   const parts = [t(count === 0 ? "calibrate.mode.fir_total.supports_only" : supports > 0 ? "calibrate.mode.fir_total.supports" : "calibrate.mode.fir_total", params)];
   if (view.outputRate !== DESIGN_RATE) parts.push(t("calibrate.mode.fir_total.rate", { rate: rateText(number, view.outputRate) }));
-  const over = view.firBudget > 0 && total > view.firBudget;
+  const over = overTapBudget(total, view.firBudget);
   if (view.firBudget > 0) parts.push(t(over ? "calibrate.mode.fir_total.budget_over" : "calibrate.mode.fir_total.budget", { budget: number(view.firBudget) }));
   return (
     <p className={over ? "calibrate-hint calibrate-hint--warning tabular" : "calibrate-line tabular"} data-ui="calibrate.mode.fir_total">
@@ -1013,8 +1013,8 @@ function MimoSection({ view, actions, onSampleRateSettings }: FailureProps) {
     if (s.mimo_max_supports > 0) parts.push(t("calibrate.mimo.state.cap", { cap: s.mimo_max_supports }));
     if (mimo.kind === "fir" && view.firBudget > 0) {
       // The supports are designed at 48 kHz; the DSP's budget counts taps at its output rate.
-      const taps = tapsAt(mimo.fir_taps_total, view.outputRate);
-      const over = taps > view.firBudget;
+      const taps = rateTaps(mimo.fir_taps_by_rate, view.outputRate);
+      const over = overTapBudget(taps, view.firBudget);
       const params = { taps: number(taps), budget: number(view.firBudget), rate: rateText(number, view.outputRate) };
       parts.push(
         view.outputRate === DESIGN_RATE

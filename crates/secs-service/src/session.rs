@@ -59,10 +59,13 @@ impl OpenProject {
     }
 
     pub(crate) fn store_mut(&mut self) -> StoreEdit<'_> {
+        let save_count = self.store.save_count();
         StoreEdit {
             store: &mut self.store,
             dirty: &mut self.dirty,
-            wrote: false,
+            save_count,
+            pending_change: false,
+            saved: false,
         }
     }
 
@@ -97,21 +100,51 @@ impl OpenProject {
     }
 }
 
+/// A measurement-store edit and how its methods affect the project.
+///
+/// | Method | Changes project memory | Saves project file | Side file only |
+/// | --- | --- | --- | --- |
+/// | `start_position` | yes | no | no |
+/// | `clear_position` | when it returns `true` | no | no |
+/// | `record` | on `Ok` or `SaveFailed` | on `Ok` | no |
+/// | `remove_position` | when it returns `Some` | no | no |
+/// | `restore_position` | on `Ok` | no | no |
+/// | `replace_source` | no persisted state | no | yes |
+/// | `save` | no | on `Ok` | no |
+///
+/// `source_of` and `measured_ir` are reads. `measured_ir` needs mutable store
+/// access only because loading an IR fills the store's cache. There is no
+/// method that runs a caller's closure on the store: a closure could save and
+/// then change memory again, and the save count alone cannot tell that order
+/// apart (Sol review on PR #233). Callers make one of the calls above per step.
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
-    wrote: bool,
+    save_count: u64,
+    pending_change: bool,
+    saved: bool,
 }
 
 impl StoreEdit<'_> {
+    fn finish_call(&mut self, changed: bool) {
+        self.pending_change |= changed;
+        let save_count = self.store.save_count();
+        if save_count > self.save_count {
+            self.pending_change = false;
+            self.saved = true;
+        }
+        self.save_count = save_count;
+    }
+
     pub(crate) fn start_position(&mut self, pos: i64) -> secs_project::MeasurementRecord {
-        self.wrote = true;
-        self.store.start_position(pos)
+        let record = self.store.start_position(pos);
+        self.finish_call(true);
+        record
     }
 
     pub(crate) fn clear_position(&mut self, pos: i64) -> bool {
         let changed = self.store.clear_position(pos);
-        self.wrote |= changed;
+        self.finish_call(changed);
         changed
     }
 
@@ -121,16 +154,17 @@ impl StoreEdit<'_> {
         plan_roles: Option<&[String]>,
     ) -> Result<secs_project::MeasurementRecord, secs_project::RecordError> {
         let result = self.store.record(result, plan_roles);
-        self.wrote |= matches!(
+        let changed = matches!(
             &result,
             Ok(_) | Err(secs_project::RecordError::SaveFailed(_))
         );
+        self.finish_call(changed);
         result
     }
 
     pub(crate) fn remove_position(&mut self, pos: i64) -> Option<RemovedPosition> {
         let removed = self.store.remove_position(pos);
-        self.wrote |= removed.is_some();
+        self.finish_call(removed.is_some());
         removed
     }
 
@@ -139,7 +173,7 @@ impl StoreEdit<'_> {
         removed: RemovedPosition,
     ) -> Result<(), secs_project::ProjectError> {
         let result = self.store.restore_position(removed);
-        self.wrote |= result.is_ok();
+        self.finish_call(result.is_ok());
         result
     }
 
@@ -150,16 +184,7 @@ impl StoreEdit<'_> {
         info: Option<&secs_mdat::SourceInfo>,
     ) -> Result<(), secs_project::ProjectError> {
         let result = self.store.replace_source(role, pos, info);
-        self.wrote |= result.is_ok();
-        result
-    }
-
-    pub(crate) fn write_result<T, E>(
-        &mut self,
-        change: impl FnOnce(&mut MeasurementStore) -> Result<T, E>,
-    ) -> Result<T, E> {
-        let result = change(self.store);
-        self.wrote |= result.is_ok();
+        self.finish_call(false);
         result
     }
 
@@ -176,7 +201,9 @@ impl StoreEdit<'_> {
     }
 
     pub(crate) fn save(&mut self) -> Result<(), secs_project::ProjectError> {
-        self.store.save()
+        let result = self.store.save();
+        self.finish_call(false);
+        result
     }
 }
 
@@ -190,8 +217,10 @@ impl std::ops::Deref for StoreEdit<'_> {
 
 impl Drop for StoreEdit<'_> {
     fn drop(&mut self) {
-        if self.wrote {
+        if self.pending_change {
             *self.dirty = true;
+        } else if self.saved {
+            *self.dirty = false;
         }
     }
 }
@@ -903,14 +932,8 @@ impl ProjectSnapshot {
             .filter(|record| record.pos >= 0)
             .map(|record| record.ir.len())
             .sum::<usize>();
-        // Reading is serial and uses the caller's existing memory reservation.
-        let ctx = secs_compute::Context::new(
-            1,
-            secs_compute::MemoryBudget::new(0),
-            job.progress_sink(),
-            job.cancel().clone(),
-        );
-        let progress = (total > 0).then(|| ctx.stage("read_measurements", total as u64));
+        let progress = (total > 0)
+            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
         let loaded = super::calibration::load_measurements_progress(
             &mut store,
             &self.sources,
@@ -959,6 +982,8 @@ impl ProjectSnapshot {
             .sum::<usize>();
         let permit = reserve_measurements(&self.path, &project, job.cancel(), budget)?;
         let mut originals = Vec::with_capacity(total);
+        let progress = (total > 0)
+            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
         for record in records {
             let position = u32::try_from(record.pos).map_err(|_| {
                 IpcError::new(
@@ -988,11 +1013,9 @@ impl ProjectSnapshot {
                 // The bounded WAV reader consumes one whole file. Check on both
                 // sides of every file, so cancellation is delayed by at most one
                 // MAX_IR_BYTES read rather than by the whole measurement set.
-                job.report_progress(
-                    "read_measurements",
-                    originals.len() as u64 + 1,
-                    total as u64,
-                );
+                if let Some(progress) = &progress {
+                    progress.advance(1);
+                }
                 job.cancel()
                     .check()
                     .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
@@ -1152,9 +1175,14 @@ fn write_side_mdat_entry(
         let mut uuids = uuids.into_iter();
         // `secs_mdat::build` consumes exactly one UUID for each validated input.
         Some(
-            secs_mdat::build(&inputs, secs_mdat::TEMPLATE, None, work.now_ms, &mut || {
-                uuids.next().unwrap_or_default()
-            })
+            secs_mdat::build(
+                &inputs,
+                secs_mdat::TEMPLATE,
+                None,
+                work.now_ms,
+                &mut || uuids.next().unwrap_or_default(),
+                &context,
+            )
             .map_err(|error| side_mdat_error(&work.destination, error))?,
         )
     };
@@ -1381,6 +1409,12 @@ mod commit_tests {
                 && stage == "read_measurements"
             {
                 self.reads.store(*done, Ordering::SeqCst);
+                if *done == 0 {
+                    // StageProgress reports a middle value only after 100 ms since
+                    // its last report; waiting past that here makes the report after
+                    // the first file certain, so the cancel lands between files.
+                    std::thread::sleep(Duration::from_millis(150));
+                }
                 if *done == 1 {
                     self.registry.cancel(*job).unwrap();
                 }
@@ -1452,45 +1486,203 @@ mod commit_tests {
         assert!(!open.is_dirty());
     }
 
-    #[test]
-    fn store_mut_marks_dirty_only_when_a_write_method_ran() {
-        let root =
-            std::env::temp_dir().join(format!("secs-service-store-edit-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("room.secs");
-        let mut open = OpenProject {
-            store: MeasurementStore::new(&path, Project::default()),
-            path,
-            dirty: false,
-            tutorial: false,
-            tutorial_folder: None,
-            results: crate::results::ResultBook::default(),
-            identity: next_identity(),
-            undo: Default::default(),
-        };
+    struct StoreEditFixture {
+        open: OpenProject,
+        root: PathBuf,
+    }
 
-        drop(open.store_mut());
-        assert!(!open.is_dirty());
-        open.store_mut()
-            .record(
-                MeasurementResult {
-                    role: "L".into(),
-                    pos: 1,
-                    ir: vec![0.0, 1.0, 0.0],
-                    sample_rate: 48_000,
-                    t0_s: 0.0,
-                    spl_db: None,
-                    spl_offset_db: None,
-                    snr_db: None,
-                    uuid: None,
-                    source: None,
-                    source_info: None,
+    impl StoreEditFixture {
+        fn new(name: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "secs-service-store-edit-{}-{name}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let path = root.join("room.secs");
+            Self {
+                open: OpenProject {
+                    store: MeasurementStore::new(&path, Project::default()),
+                    path,
+                    dirty: false,
+                    tutorial: false,
+                    tutorial_folder: None,
+                    results: crate::results::ResultBook::default(),
+                    identity: next_identity(),
+                    undo: Default::default(),
                 },
-                None,
-            )
+                root,
+            }
+        }
+
+        fn record_direct(&mut self, role: &str, pos: i64) {
+            self.open
+                .store
+                .record(measurement(role, pos), None)
+                .unwrap();
+        }
+    }
+
+    impl Drop for StoreEditFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn measurement(role: &str, pos: i64) -> MeasurementResult {
+        MeasurementResult {
+            role: role.into(),
+            pos,
+            ir: vec![0.0, 1.0, 0.0],
+            sample_rate: 48_000,
+            t0_s: 0.0,
+            spl_db: None,
+            spl_offset_db: None,
+            snr_db: None,
+            uuid: None,
+            source: None,
+            source_info: None,
+        }
+    }
+
+    #[test]
+    fn store_edit_start_position_marks_the_project_dirty() {
+        let mut fixture = StoreEditFixture::new("start-position");
+        fixture.open.store_mut().start_position(1);
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_clear_position_marks_the_project_dirty_only_when_it_changes() {
+        let mut fixture = StoreEditFixture::new("clear-position");
+        fixture.record_direct("L", 1);
+
+        assert!(fixture.open.store_mut().clear_position(1));
+        assert!(fixture.open.is_dirty());
+        fixture.open.mark_saved();
+        assert!(!fixture.open.store_mut().clear_position(99));
+        assert!(!fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_record_saves_the_project_and_leaves_it_clean() {
+        let mut fixture = StoreEditFixture::new("record-saved");
+        fixture.open.edit(|project| project.name = "pending".into());
+        fixture
+            .open
+            .store_mut()
+            .record(measurement("L", 1), None)
             .unwrap();
-        assert!(open.is_dirty());
-        fs::remove_dir_all(root).unwrap();
+        assert!(!fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_record_save_failure_leaves_the_project_dirty() {
+        let mut fixture = StoreEditFixture::new("record-save-failed");
+        fs::create_dir(&fixture.open.path).unwrap();
+
+        let error = fixture
+            .open
+            .store_mut()
+            .record(measurement("L", 1), None)
+            .unwrap_err();
+        assert!(matches!(error, secs_project::RecordError::SaveFailed(_)));
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_remove_position_marks_the_project_dirty() {
+        let mut fixture = StoreEditFixture::new("remove-position");
+        fixture.record_direct("L", 1);
+
+        assert!(fixture.open.store_mut().remove_position(1).is_some());
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_restore_position_marks_the_project_dirty() {
+        let mut fixture = StoreEditFixture::new("restore-position");
+        fixture.record_direct("L", 1);
+        let removed = fixture.open.store.remove_position(1).unwrap();
+
+        fixture.open.store_mut().restore_position(removed).unwrap();
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_replace_source_leaves_the_dirty_flag_unchanged() {
+        let mut fixture = StoreEditFixture::new("replace-source");
+        fixture.record_direct("L", 1);
+        let source = secs_mdat::SourceInfo::default();
+
+        fixture
+            .open
+            .store_mut()
+            .replace_source("L", 1, Some(&source))
+            .unwrap();
+        assert!(!fixture.open.is_dirty());
+
+        fixture.open.edit(|project| project.name = "pending".into());
+        fixture
+            .open
+            .store_mut()
+            .replace_source("L", 1, None)
+            .unwrap();
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_saved_records_then_a_failed_save_leave_the_project_dirty() {
+        // The mdat import records row by row through StoreEdit::record. An
+        // earlier row saves the file; a later row reaches memory but its save
+        // fails, so the project must stay dirty although the save count grew.
+        let mut fixture = StoreEditFixture::new("records-then-save-failed");
+        let path = fixture.open.path.clone();
+        {
+            let mut store = fixture.open.store_mut();
+            store.record(measurement("L", 1), None).unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            let error = store.record(measurement("R", 1), None).unwrap_err();
+            assert!(matches!(error, secs_project::RecordError::SaveFailed(_)));
+        }
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_save_clears_earlier_changes_but_not_later_ones() {
+        let mut fixture = StoreEditFixture::new("save-order");
+        {
+            let mut store = fixture.open.store_mut();
+            store.start_position(1);
+            store.save().unwrap();
+        }
+        assert!(!fixture.open.is_dirty());
+
+        {
+            let mut store = fixture.open.store_mut();
+            store.save().unwrap();
+            store.start_position(2);
+        }
+        assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_reads_leave_the_dirty_flag_unchanged() {
+        let mut fixture = StoreEditFixture::new("reads");
+        fixture.record_direct("L", 1);
+
+        {
+            let mut store = fixture.open.store_mut();
+            assert!(store.source_of("L", 1).is_none());
+            assert_eq!(store.measured_ir("L", 1).unwrap().1, 48_000);
+        }
+        assert!(!fixture.open.is_dirty());
+
+        fixture.open.edit(|project| project.name = "pending".into());
+        assert!(fixture.open.store_mut().source_of("L", 1).is_none());
+        assert!(fixture.open.is_dirty());
     }
 
     #[test]

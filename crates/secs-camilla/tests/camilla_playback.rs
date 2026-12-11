@@ -2,10 +2,15 @@
 
 use secs_apply::camilla::{Camilla, WsTransport};
 use secs_camilla::pyfmt::round_ndigits;
-use secs_camilla::{DesignLabels, Device, DeviceValue, Options, round_ties_even_i64, write_config};
+use secs_camilla::{
+    CamillaError, DesignLabels, Device, DeviceValue, Options,
+    prepare_config as prepare_config_with_graph, round_ties_even_i64,
+};
+use secs_compute::Context;
 use secs_dsp::Complex64;
 use secs_dsp::fft::rfft;
 use secs_filters::{FilterPlan, Op, headroom_db, make_plan, plan_responses, render_paths};
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::Fixture;
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, SignalChain, SubChannel,
@@ -52,6 +57,40 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn write_config(
+    chain: &SignalChain,
+    out: &Path,
+    name: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<Vec<PathBuf>, CamillaError> {
+    let lfe = options
+        .lfe_gain_db
+        .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
+            gain_db,
+            lp_hz: options.lfe_lp_hz,
+        });
+    let graph = ExportGraph::build(chain, mimo, lfe)?;
+    let safe = secs_graph::emit::guard::safe_component(name)?;
+    let prepared = prepare_config_with_graph(
+        &graph,
+        out,
+        &out.join("configs"),
+        name,
+        &format!("{safe}_"),
+        options,
+        &Context::serial(),
+        &|_| {},
+    )?;
+    Ok(secs_graph::files::install_bundle(
+        out,
+        prepared.into_bundle(),
+        &Context::serial(),
+        &|_, _| Ok(()),
+    )?
+    .files)
 }
 
 fn number(value: &Value) -> f64 {

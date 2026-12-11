@@ -309,7 +309,7 @@ impl Service {
             ));
         }
         if let Some(repetitions) = params.repetitions {
-            if ![1, 2, 4, 8].contains(&repetitions) {
+            if !secs_types::rules::REPETITIONS.contains(&repetitions) {
                 return Err(input("repetitions", "unsupported repetition count"));
             }
             values.push(("repetitions".into(), PyJson::Int(repetitions.to_string())));
@@ -515,12 +515,10 @@ impl Service {
                                 )
                             })?;
                         done += 1;
-                        ctx.role_progress(role, done, total);
+                        ctx.report_progress(role, done, total);
                     }
                 }
                 drop(store);
-                // Each record is written to disk as it is made.
-                open.mark_saved();
                 Ok((session::info(open), false))
             })?;
             Ok(JobResult::Measurement(info))
@@ -562,7 +560,7 @@ impl Service {
             let mut seconds_passed = 0;
             while seconds_passed < delay {
                 if ctx.cancel().is_cancelled() {
-                    ctx.role_progress("cancelled", 0, 100);
+                    ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                     return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
                 }
                 let next = std::time::Duration::from_secs(seconds_passed + 1);
@@ -572,10 +570,10 @@ impl Service {
                     continue;
                 }
                 seconds_passed += 1;
-                ctx.report_progress("countdown", seconds_passed, delay);
+                ctx.report_progress(secs_types::rules::stage::COUNTDOWN, seconds_passed, delay);
             }
             if ctx.cancel().is_cancelled() {
-                ctx.role_progress("cancelled", 0, 100);
+                ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let mut count = 0;
@@ -615,8 +613,6 @@ impl Service {
                                     .map_err(|e| measure_error(e.into(), "record", share))
                             };
                             outcome?;
-                            // Each record is written to disk as it is made.
-                            open.mark_saved();
                             Ok(((), false))
                         };
                         // An atomic method's position becomes non-cancellable
@@ -639,7 +635,7 @@ impl Service {
                             )?;
                         }
                         count += 1;
-                        ctx.role_progress(&role, count, p.roles.len() as u64);
+                        ctx.report_progress(&role, count, p.roles.len() as u64);
                         if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
                             ctx.log(Notice {
                                 code: "measurement_low_snr".into(),
@@ -668,7 +664,7 @@ impl Service {
                 rew_link.confirm_license();
             }
             if ctx.cancel().is_cancelled() {
-                ctx.role_progress("cancelled", 0, 100);
+                ctx.report_progress(secs_types::rules::stage::CANCELLED, 0, 100);
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let info = session::commit(
@@ -704,7 +700,6 @@ impl Service {
         }
         drop(store);
         let token = session::push_position_undo(open, removed);
-        open.mark_saved();
         Ok(UndoResult {
             token,
             project: session::info(open),
@@ -739,7 +734,6 @@ impl Service {
                     ));
                 }
                 drop(store);
-                open.mark_saved();
             }
             session::UndoPayload::Measurements(measurements) => {
                 if !measurement_entries(open.project()).is_empty() {
@@ -1060,18 +1054,21 @@ impl Service {
                 &ctx,
                 session::Finality::Final,
                 move |open| {
-                    let count = open
-                        .store_mut()
-                        .write_result(move |store| {
-                            measurement_file::record(store, prepared, &plan.roles)
-                        })
-                        .map_err(path_error)?;
-                    // The import writes its records to disk.
-                    open.mark_saved();
+                    let mut store = open.store_mut();
+                    let count =
+                        measurement_file::record_with(prepared, &plan.roles, |result, roles| {
+                            store.record(result, Some(roles)).map(drop)
+                        });
+                    drop(store);
+                    let count = count.map_err(path_error)?;
                     Ok(((count, session::info(open)), false))
                 },
             )?;
-            ctx.report_progress("mdat_import", count as u64, count as u64);
+            ctx.report_progress(
+                secs_types::rules::stage::MDAT_IMPORT,
+                count as u64,
+                count as u64,
+            );
             Ok(JobResult::MdatImport(info))
         })
     }

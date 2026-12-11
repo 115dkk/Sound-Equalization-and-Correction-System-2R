@@ -6,7 +6,7 @@ import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings
 import type { Note } from "../../ipc/bindings/Note";
 import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/fixtures";
 import { createMockService } from "../../ipc/mock";
-import { recordKey, recordedCalibration } from "../../ipc/recorded";
+import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
 import { SessionProvider } from "../../state/react";
 import { createSession } from "../../state/session";
 import { installFakeCanvas } from "../../test/canvas";
@@ -452,20 +452,20 @@ describe("useCalibrateScreen", () => {
     await recordedRoom();
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
-    const recordedRc = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordKey({ ...newProjectSettings, ...patch })).lines.rc;
+    const recordedRc = (patch: Partial<CalibrationSettings>) => recordedCalibration(recordedEngineKey({ ...newProjectSettings, ...patch })).lines.rc_limit;
     await perform(() => a.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => a.changeSetting({ kind: "rc_hi_transition", factor: 2 }));
     expect(result.current.view?.settings).toMatchObject({ rc_hi: null, rc_hi_basis: "strict", rc_hi_transition: 2 });
     await perform(a.calibrate);
     await perform(mock.drain);
-    expect(result.current.view?.lines.rc).toEqual(recordedRc({ rc_hi_transition: 2 }));
+    expect(result.current.view?.lines.rc_limit).toEqual(recordedRc({ rc_hi_transition: 2 }));
     // Agreement at nine measured positions: its evidence, and no room volume line.
     await perform(() => a.changeSetting({ kind: "rc_hi_transition", factor: 1 }));
     await perform(() => a.changeSetting({ kind: "rc_hi_basis", basis: "agreement" }));
     await perform(a.calibrate);
     await perform(mock.drain);
-    expect(result.current.view?.lines.rc).toEqual(recordedRc({ rc_hi_basis: "agreement" }));
-    expect(result.current.view?.lines.rc).toHaveLength(1);
+    expect(result.current.view?.lines.rc_limit).toEqual(recordedRc({ rc_hi_basis: "agreement" }));
+    expect(result.current.view?.lines.rc).toHaveLength(0);
     // With two, the run fails the way the service fails it.
     for (const position of [3, 4, 5, 6, 7, 8, 9]) await perform(() => session.call({ method: "position_clear", params: { position } }));
     expect(result.current.view?.positions).toEqual([1, 2]);

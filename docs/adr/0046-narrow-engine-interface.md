@@ -54,7 +54,7 @@ impl Design {
     pub fn sub_roles(&self) -> impl Iterator<Item = &str>;
     pub fn fir(&self, role: &str) -> Option<&[f64]>;
     /// The stage responses of one main at one position (today's free `stage_responses`).
-    pub fn stage(&self, role: &str, position: u32) -> Result<StageResponses, EngineError>;
+    pub fn stage_in(&self, view: &ExportView, role: &str, position: u32) -> Option<StageResponses>;
     /// The exported IR of a spectrum on the export axis (today's `replay.export_ir`).
     pub fn export_ir(&self, spectrum: &[C], axis: ExportAxis) -> (Vec<f32>, f64);
 }
@@ -92,3 +92,11 @@ impl Design {
 - 계산과 파일은 바뀌지 않으므로 편차 항목은 없습니다.
 - 위험: `secs-engine`은 게시 크레이트이므로 공개 항목을 지우는 것은 라이브러리 판의 변경입니다. 0.x이고 ADR 0016이 긴 이름 크레이트 하나에만 호환을 약속하므로 허용되지만, CHANGELOG에 지운 항목을 적습니다. npm 바인딩 브랜치(ADR 0040)가 엔진 항목을 쓴다면 그 브랜치가 main을 병합할 때 같은 메서드로 옮겨야 합니다.
 - 다음 감사는 `crates/secs-engine/src/tests/*`의 단계 안쪽 시험과 `lib.rs`의 남은 `#[allow(dead_code)]`를 다시 제안하지 않아야 합니다. 골든이 업스트림 함수 단위라(ADR 0004) 단계 interface로 들어가야 하고, 이 ADR은 바깥 interface만 좁힙니다.
+
+## 보충: 단계 응답은 호출자가 만든 내보내기 뷰에서 읽습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A47을 처리하며 위 메서드 목록의 `stage`를 `stage_in`으로 바꿨습니다. `stage`는 부를 때마다 내보내기 뷰(IR 셀마다 2^17 rfft)를 다시 만들었고, `secs-export`는 메인마다 그것을 불렀습니다. 그리고 응답이 없을 때의 `EngineError::Input` 문구를 `secs-export`가 `starts_with`로 대조해 회복했으므로 오류 문구가 interface의 일부였습니다.
+
+- `Design::export_view()`로 뷰를 한 번 만들고 `stage_in(&view, role, position)`이 `Option<StageResponses>`를 돌려줍니다. 응답이 없으면 `None`입니다.
+- 그래서 `ExportView`는 다시 공개 타입이 됩니다. 공개 필드는 `secs-export`가 읽는 `spectra`와 `has_sub_filters` 둘이고, 시험만 쓰는 `base_s`는 크레이트 안의 시험 전용입니다. `crates/secs-engine/tests/surface.rs`의 목록에 추가했습니다.
+- 내보낸 바이트와 엔진 골든은 바뀌지 않습니다.

@@ -1862,6 +1862,266 @@
   {
     "params": {
       "edit": {
+        "kind": "mimo_max",
+        "count": 2.5
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 2,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_max",
+        "count": 3.5
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 4,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "input_hp",
+        "hz": null
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi",
+        "hz": null
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_low",
+        "hz": null
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
         "kind": "mimo_fir",
         "on": false
       }
@@ -3022,6 +3282,1671 @@
         },
         "retryable": false,
         "detail": "MIMO early interval is outside its range"
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode",
+        "mode": "zero"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "zero",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode",
+        "mode": "mixed"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode",
+        "mode": "linear"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "linear",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode",
+        "mode": "ultra"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "ultra",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "sample_rate_policy",
+        "policy": "reject"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "sample_rate_policy",
+        "policy": "resample"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "resample",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "low_protect",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "low_protect",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": true,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "lf_align",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "lf_align",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": true,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode_decay",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mode_decay",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": true,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "hf_phase",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "hf_phase",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": true,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "dip_limit",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "dip_limit",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": true,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "main_delay_off",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "main_delay_off",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": true,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_basis",
+        "basis": "strict"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_basis",
+        "basis": "lenient"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "lenient",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_basis",
+        "basis": "agreement"
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "agreement",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_transition",
+        "factor": 1
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_transition",
+        "factor": 2
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 2,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "rc_hi_transition",
+        "factor": 4
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 4,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "xo_rec_include",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "xo_rec_include": false,
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "xo_rec_include",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_on",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_on",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": true,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_fir",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": false,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_fir",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_seat_guard",
+        "on": false
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "mimo_seat_guard",
+        "on": true
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_protect": false,
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": false,
+          "main_delay_off": false,
+          "input_hp_hz": null,
+          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 0,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": true,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
       }
     }
   }

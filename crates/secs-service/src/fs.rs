@@ -3,20 +3,7 @@ use std::path::Path;
 use secs_types::ipc::{ErrorCode, IpcError};
 
 pub(crate) fn is_link_or_junction(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        // Win32 FILE_ATTRIBUTE_REPARSE_POINT (audit #155 TD-110).
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    secs_graph::files::is_link_or_reparse(metadata)
 }
 
 pub(crate) fn io_failure(path: &Path, error: &std::io::Error, code: ErrorCode) -> IpcError {

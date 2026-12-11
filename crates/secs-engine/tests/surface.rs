@@ -50,7 +50,10 @@ fn design_methods_reproduce_the_values_secs_export_reads() {
             .sample_rate,
         48_000
     );
-    let stages = design.stage("L", 1).expect("Dolby L stages");
+    let view: secs_engine::ExportView = design.export_view().expect("Dolby export view");
+    let stages = design.stage_in(&view, "L", 1).expect("Dolby L stages");
+    assert!(design.stage_in(&view, "missing", 1).is_none());
+    assert!(design.stage_in(&view, "L", u32::MAX).is_none());
     let (samples, t0) = design.export_ir(&stages.output, secs_engine::ExportAxis::Corrected);
     assert_eq!(t0.to_bits(), (-0.005125325520833356_f64).to_bits());
     assert_eq!(samples.len(), 131_072);
@@ -112,6 +115,7 @@ fn public_surface_is_the_adr_0046_list() {
         "use EngineConfig".to_owned(),
         "use EngineError".to_owned(),
         "use ExportAxis".to_owned(),
+        "use ExportView".to_owned(),
         "use GuardCause".to_owned(),
         "use Measurement".to_owned(),
         "use MeasurementSet".to_owned(),
@@ -121,7 +125,6 @@ fn public_surface_is_the_adr_0046_list() {
         "use MimoRun".to_owned(),
         "use Note".to_owned(),
         "use NoteRecord".to_owned(),
-        "use NoteRecords".to_owned(),
         "use ProjectView".to_owned(),
         "use RidgeBackend".to_owned(),
         "use RoleLateEnergy".to_owned(),

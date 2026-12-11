@@ -555,12 +555,12 @@ pub(crate) fn assemble_prepared(
     let _cache_permit = crate::memory::reserve(ctx, cache_bytes, prepared.reserved)?;
     let total = design.spectra.positions.len() * (support_roles.len() + design.chain.mains.len())
         + supports.iter().map(|(_, paths)| paths.len()).sum::<usize>();
-    let progress = (total > 0).then(|| ctx.stage("engine.mimo_responses", total as u64));
-    let advance = || {
-        if let Some(progress) = &progress {
-            progress.advance(1);
-        }
-    };
+    let progress = (total > 0).then(|| {
+        ctx.stage(
+            secs_types::rules::stage::ENGINE_MIMO_RESPONSES,
+            total as u64,
+        )
+    });
     let mut path_spectra = Vec::with_capacity(design.spectra.positions.len());
     for &position in &design.spectra.positions {
         let mut paths = Vec::with_capacity(support_roles.len());
@@ -576,7 +576,9 @@ pub(crate) fn assemble_prepared(
                     &prepared.align_delay_ms,
                 )?,
             ));
-            advance();
+            if let Some(progress) = progress.as_ref() {
+                progress.advance(1);
+            }
         }
         path_spectra.push((position, paths));
     }
@@ -591,7 +593,9 @@ pub(crate) fn assemble_prepared(
                         Support::Iir(support) => support.response(f),
                         Support::Fir { taps, fs_low } => fir_response(taps, *fs_low, f),
                     };
-                    advance();
+                    if let Some(progress) = progress.as_ref() {
+                        progress.advance(1);
+                    }
                     Ok((support.clone(), response))
                 })
                 .collect::<Result<Vec<_>, EngineError>>()?;
@@ -635,7 +639,9 @@ pub(crate) fn assemble_prepared(
                 final_resp.push((role.clone(), base));
                 applied.push((role.clone(), sum));
             }
-            advance();
+            if let Some(progress) = progress.as_ref() {
+                progress.advance(1);
+            }
         }
     }
     check(ctx)?;

@@ -5,6 +5,7 @@ import type { Translate } from "../../i18n/react";
 import type { ErrorCode } from "../../ipc/bindings/ErrorCode";
 import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { JobKind } from "../../ipc/bindings/JobKind";
+import { JOB_STAGES } from "../../ipc/bindings/rules";
 import { roleCode } from "../../ui/maps/geometry";
 
 export const JOB_NAME: Record<JobKind, MessageKey> = {
@@ -131,7 +132,7 @@ function withSubscribe(t: Translate, error: IpcError, cause: string): string {
 }
 
 /** The phases a measurement's progress names (secs-service measure/native.rs, rew.rs); any other measure stage is a role. */
-export const MEASURE_PHASES: ReadonlySet<string> = new Set(["sweep", "running", "process", "done", "cancelled"]);
+export const MEASURE_PHASES: ReadonlySet<string> = new Set(JOB_STAGES.filter((stage) => stage.measure_phase).map((stage) => stage.id));
 
 /** What a progress stage is doing. Measurement stages are role ids. */
 export function stageText(t: Translate, kind: JobKind, stage: string | null): string | null {
@@ -142,8 +143,8 @@ export function stageText(t: Translate, kind: JobKind, stage: string | null): st
   return null;
 }
 
-/** The stages the service counts in bytes (secs-service `export.rs`: the files an export writes). */
-const BYTE_STAGES: ReadonlySet<string> = new Set(["export.write"]);
+/** Units are declared alongside the service's stable stage ids (ADR 0047). */
+const STAGE_UNITS = new Map<string, typeof JOB_STAGES[number]["unit"]>(JOB_STAGES.map((stage) => [stage.id, stage.unit]));
 
 const KIB = 1024;
 const SIZE_UNITS = [
@@ -160,9 +161,15 @@ export function sizeProgressText(done: number, total: number): string {
   return `${size(done)} / ${size(total)} ${scale.unit}`;
 }
 
-/** How much of a stage is done, in the stage's own units: a count of items, or the bytes written as sizes. */
+/** How much of a stage is done, in the unit declared by its producer. */
 export function progressText(t: Translate, stage: string | null, done: number, total: number): string {
-  return stage !== null && BYTE_STAGES.has(stage) ? sizeProgressText(done, total) : t("jobs.progress", { done, total });
+  switch (stage === null ? undefined : STAGE_UNITS.get(stage)) {
+    case "bytes": return sizeProgressText(done, total);
+    case "seconds": return `${t("measure.options.delay.seconds", { n: done })} / ${t("measure.options.delay.seconds", { n: total })}`;
+    case "percent": return t("calibrate.unit.percent", { value: done });
+    case "untotalled": return "";
+    default: return t("jobs.progress", { done, total });
+  }
 }
 
 /** Diagnostic settings belong in the app log, not the user-facing job history. */

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use secs_graph::{ExportGraph, LfeChoice};
@@ -13,6 +14,7 @@ use crate::{APP_NAME, LogLevel, LogSink};
 
 pub(crate) const MANIFEST_NAME: &str = "secs-design.json";
 const INDEX_NAME: &str = "designs.json";
+#[cfg(test)]
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
@@ -46,8 +48,7 @@ pub(crate) struct DesignMetadata {
     pub latency_ms: f64,
     pub output_rate: u32,
     pub output_rate_auto: bool,
-    pub chain: SignalChain,
-    pub mimo: Option<MimoPaths>,
+    pub graph: ExportGraph,
     pub bypass_config: Option<String>,
 }
 
@@ -112,7 +113,17 @@ pub(crate) struct DesignIndexEntry {
     mimo: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
+pub(crate) struct DesignManifest {
+    pub design_id: String,
+    design_name: Option<String>,
+    export_kind: Option<String>,
+    created_utc: Option<String>,
+    mode: Option<String>,
+    stages: Option<ManifestStages>,
+}
+
+#[derive(Debug)]
 struct ManifestIndexFields {
     design_name: String,
     design_id: String,
@@ -122,16 +133,80 @@ struct ManifestIndexFields {
     stages: ManifestStages,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct ManifestStages {
     mimo: String,
+}
+
+impl DesignManifest {
+    fn into_index_fields(self) -> Result<ManifestIndexFields, &'static str> {
+        Ok(ManifestIndexFields {
+            design_name: self.design_name.ok_or("missing design_name")?,
+            design_id: self.design_id,
+            export_kind: self.export_kind.ok_or("missing export_kind")?,
+            created_utc: self.created_utc.ok_or("missing created_utc")?,
+            mode: self.mode.ok_or("missing mode")?,
+            stages: self.stages.ok_or("missing stages")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DesignFolderState {
+    Design,
+    Missing,
+    Unsafe,
+    ManifestNotFile,
+}
+
+pub(crate) fn design_folder_state(folder: &Path) -> std::io::Result<DesignFolderState> {
+    let metadata = match fs::symlink_metadata(folder) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DesignFolderState::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    if is_link_or_junction(&metadata) || !metadata.is_dir() {
+        return Ok(DesignFolderState::Unsafe);
+    }
+    let manifest = folder.join(MANIFEST_NAME);
+    let metadata = match fs::symlink_metadata(&manifest) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DesignFolderState::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    if is_link_or_junction(&metadata) {
+        return Ok(DesignFolderState::Unsafe);
+    }
+    if !metadata.is_file() {
+        return Ok(DesignFolderState::ManifestNotFile);
+    }
+    Ok(DesignFolderState::Design)
+}
+
+pub(crate) fn read_manifest(folder: &Path) -> Result<Option<DesignManifest>, DesignExportError> {
+    if design_folder_state(folder)? != DesignFolderState::Design {
+        return Ok(None);
+    }
+    let bytes = fs::read(folder.join(MANIFEST_NAME))?;
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+pub(crate) fn design_id(
+    chain: &SignalChain,
+    mimo: Option<&MimoPaths>,
+) -> Result<String, serde_json::Error> {
+    secs_graph::design::design_id(chain, mimo, LfeChoice::DOLBY)
 }
 
 pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>, String> {
     let Some(value) = value else { return Ok(None) };
     let value = value.trim();
     let count = value.chars().count();
-    if !(1..=64).contains(&count) {
+    if !(1..=secs_types::rules::DESIGN_NAME_MAX_CHARS).contains(&count) {
         return Err("design_name_length".into());
     }
     if value.chars().any(char::is_control) {
@@ -139,7 +214,7 @@ pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>
     }
     if value
         .chars()
-        .any(|ch| matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .any(|ch| secs_types::rules::DESIGN_NAME_FORBIDDEN.contains(ch))
     {
         return Err("design_name_character".into());
     }
@@ -151,13 +226,7 @@ pub(crate) fn validate_design_name(value: Option<&str>) -> Result<Option<String>
         .next()
         .unwrap_or(value)
         .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || stem
-            .strip_prefix("COM")
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"))
-        || stem
-            .strip_prefix("LPT")
-            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"));
+    let reserved = secs_types::rules::DESIGN_NAME_RESERVED.contains(&stem.as_str());
     if reserved {
         return Err("design_name_reserved".into());
     }
@@ -168,31 +237,16 @@ pub(crate) fn created_utc(unix_ms: i64) -> Result<String, DesignExportError> {
     crate::clock::utc_rfc3339_millis(unix_ms).ok_or(DesignExportError::Timestamp)
 }
 
-pub(crate) fn kind_name(kind: ExportKind) -> &'static str {
-    match kind {
-        ExportKind::CamillaDsp => "camilla_dsp",
-        ExportKind::StagedMdat => "staged_mdat",
-        ExportKind::BeforeAfterMdat => "before_after_mdat",
-        ExportKind::FilterText => "filter_text",
-        ExportKind::EqualizerApo => "equalizer_apo",
-        ExportKind::Convolution => "convolution",
-    }
-}
-
 pub(crate) fn named_folder(base: &Path, kind: ExportKind, name: &str) -> PathBuf {
-    base.join(format!("SECS_{}_{}", kind_name(kind), name))
+    base.join(format!(
+        "SECS_{}_{}",
+        crate::export_folder::kind_facts(kind).kind_name,
+        name
+    ))
 }
 
 pub(crate) fn staging_folder(destination: &Path) -> PathBuf {
-    let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
-    let name = destination
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    destination
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!(".{name}.stage-{}-{id}", std::process::id()))
+    secs_graph::files::staging_folder(destination)
 }
 
 #[cfg(test)]
@@ -229,15 +283,7 @@ where
         rename(staged, destination)?;
         return Ok(());
     }
-    let backup = destination.with_file_name(format!(
-        ".{}.backup-{}-{}",
-        destination
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy(),
-        std::process::id(),
-        TEMP_ID.fetch_add(1, Ordering::Relaxed)
-    ));
+    let backup = secs_graph::files::backup_folder(destination);
     rename(destination, &backup)?;
     if let Err(install) = rename(staged, destination) {
         return match rename(&backup, destination) {
@@ -262,29 +308,18 @@ where
     Ok(())
 }
 
-#[cfg(test)]
+/// Writes the design manifest. Reading every exported file back is where this
+/// step's time goes, so non-empty work is reported as `export.manifest` through
+/// the compute context.
 pub(crate) fn write_manifest(
     folder: &Path,
     metadata: &DesignMetadata,
+    ctx: &secs_compute::Context,
 ) -> Result<(PathBuf, String), DesignExportError> {
-    write_manifest_reported(folder, metadata, &|_, _| {})
-}
-
-/// Writes the design manifest, calling `hashed(done, total)` in files:
-/// `(0, total)` before the first exported file is read and after each one
-/// has been read and hashed. Reading every file back is where this step's
-/// time goes (a bundle of hundreds of files takes seconds), so that is what
-/// the export job counts.
-pub(crate) fn write_manifest_reported(
-    folder: &Path,
-    metadata: &DesignMetadata,
-    hashed: &dyn Fn(u64, u64),
-) -> Result<(PathBuf, String), DesignExportError> {
-    let graph = ExportGraph::build(&metadata.chain, metadata.mimo.as_ref(), LfeChoice::DOLBY)?;
-    let design_id =
-        secs_graph::design::design_id(&metadata.chain, metadata.mimo.as_ref(), LfeChoice::DOLBY)?;
+    let graph = &metadata.graph;
+    let design_id = design_id(graph.chain(), graph.mimo())?;
     let headroom_db = (secs_graph::headroom_db(graph.plan())? * 2.0).ceil() / 2.0;
-    let mimo = match metadata.mimo.as_ref() {
+    let mimo = match graph.mimo() {
         None => "none",
         Some(paths) if paths.paths.is_empty() => "none",
         Some(paths)
@@ -300,20 +335,20 @@ pub(crate) fn write_manifest_reported(
         Some(_) => "iir",
     };
     let stages = Stages {
-        rc: metadata
-            .chain
+        rc: graph
+            .chain()
             .mains
             .iter()
             .any(|main| !main.input_peq.is_empty() || main.fir.as_slice() != [1.0]),
-        ba: !metadata.chain.subs.is_empty(),
-        xo: metadata
-            .chain
+        ba: !graph.chain().subs.is_empty(),
+        xo: graph
+            .chain()
             .mains
             .iter()
             .any(|main| main.xo_hz.is_some_and(|hz| hz != 0.0)),
         mimo,
     };
-    let mut files = collect_files(folder, hashed)?;
+    let mut files = collect_files(folder, ctx)?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let source = crate::upstream();
     let manifest = Manifest {
@@ -330,7 +365,7 @@ pub(crate) fn write_manifest_reported(
             commit: &source.commit,
         },
         created_utc: &metadata.created_utc,
-        export_kind: kind_name(metadata.export_kind),
+        export_kind: crate::export_folder::kind_facts(metadata.export_kind).kind_name,
         mode: &metadata.mode,
         latency_ms: metadata.latency_ms,
         stages,
@@ -352,7 +387,7 @@ pub(crate) fn write_manifest_reported(
 
 fn collect_files(
     folder: &Path,
-    hashed: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
 ) -> Result<Vec<FileRecord>, DesignExportError> {
     // The names first, so the count is known before the first file is read.
     fn visit(at: &Path, out: &mut Vec<PathBuf>) -> Result<(), DesignExportError> {
@@ -368,10 +403,9 @@ fn collect_files(
     }
     let mut paths = Vec::new();
     visit(folder, &mut paths)?;
-    let total = paths.len() as u64;
-    if total != 0 {
-        hashed(0, total);
-    }
+    let total = u64::try_from(paths.len()).expect("manifest file count fits in u64");
+    let progress =
+        (total != 0).then(|| ctx.stage(secs_types::rules::stage::EXPORT_MANIFEST, total));
     let mut out = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let bytes = fs::read(path)?;
@@ -387,7 +421,9 @@ fn collect_files(
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
         });
-        hashed(index as u64 + 1, total);
+        if let Some(progress) = &progress {
+            progress.set(u64::try_from(index + 1).expect("manifest file index fits in u64"));
+        }
     }
     Ok(out)
 }
@@ -437,65 +473,39 @@ fn rebuild_index_from(
         skip_unreadable: bool,
         log: &LogSink,
     ) -> Result<Option<DesignIndexEntry>, DesignExportError> {
-        let metadata = match fs::symlink_metadata(at) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        let manifest = match read_manifest(at) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => return Ok(None),
+            Err(DesignExportError::Json(error)) => {
+                warn(
+                    log,
+                    format!(
+                        "could not parse design manifest {}; skipping it: {error}",
+                        at.join(MANIFEST_NAME).display()
+                    ),
+                );
+                return Ok(None);
+            }
             Err(error) if skip_unreadable => {
                 warn(
                     log,
                     format!(
-                        "could not inspect design index folder {}; skipping it: {error}",
+                        "could not read design folder {}; skipping it: {error}",
                         at.display()
                     ),
                 );
                 return Ok(None);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
-        if is_link_or_junction(&metadata) || !metadata.is_dir() {
-            return Ok(None);
-        }
-        let manifest = at.join(MANIFEST_NAME);
-        let metadata = match fs::symlink_metadata(&manifest) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) if skip_unreadable => {
-                warn(
-                    log,
-                    format!(
-                        "could not inspect design manifest {}; skipping it: {error}",
-                        manifest.display()
-                    ),
-                );
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if is_link_or_junction(&metadata) || !metadata.is_file() {
-            return Ok(None);
-        }
-        let bytes = match fs::read(&manifest) {
-            Ok(bytes) => bytes,
-            Err(error) if skip_unreadable => {
-                warn(
-                    log,
-                    format!(
-                        "could not read design manifest {}; skipping it: {error}",
-                        manifest.display()
-                    ),
-                );
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let fields = match serde_json::from_slice::<ManifestIndexFields>(&bytes) {
+        let fields = match manifest.into_index_fields() {
             Ok(fields) => fields,
             Err(error) => {
                 warn(
                     log,
                     format!(
                         "could not parse design manifest {}; skipping it: {error}",
-                        manifest.display()
+                        at.join(MANIFEST_NAME).display()
                     ),
                 );
                 return Ok(None);
@@ -610,11 +620,15 @@ fn rebuild_index_from(
             return IndexedManifest::Unsafe;
         }
         let mut at = base.to_owned();
-        for component in relative.components() {
+        let mut components = relative.components().peekable();
+        while let Some(component) = components.next() {
             let std::path::Component::Normal(component) = component else {
                 return IndexedManifest::Unsafe;
             };
             at.push(component);
+            if components.peek().is_none() {
+                break;
+            }
             let metadata = match fs::symlink_metadata(&at) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -631,43 +645,40 @@ fn rebuild_index_from(
                 return IndexedManifest::Unsafe;
             }
         }
-        let manifest = at.join(MANIFEST_NAME);
-        let metadata = match fs::symlink_metadata(&manifest) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return IndexedManifest::Missing;
+        let manifest_path = at.join(MANIFEST_NAME);
+        match design_folder_state(&at) {
+            Ok(DesignFolderState::Design) => {}
+            Ok(DesignFolderState::Missing) => return IndexedManifest::Missing,
+            Ok(DesignFolderState::Unsafe) => return IndexedManifest::Unsafe,
+            Ok(DesignFolderState::ManifestNotFile) => {
+                return IndexedManifest::Unreadable(format!(
+                    "manifest is not a regular file: {}",
+                    manifest_path.display()
+                ));
             }
             Err(error) => {
                 return IndexedManifest::Unreadable(format!(
                     "cannot inspect {}: {error}",
-                    manifest.display()
+                    at.display()
                 ));
             }
-        };
-        if is_link_or_junction(&metadata) {
-            return IndexedManifest::Unsafe;
         }
-        if !metadata.is_file() {
-            return IndexedManifest::Unreadable(format!(
-                "manifest is not a regular file: {}",
-                manifest.display()
-            ));
-        }
-        let bytes = match fs::read(&manifest) {
-            Ok(bytes) => bytes,
+        let manifest = match read_manifest(&at) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => return IndexedManifest::Missing,
             Err(error) => {
                 return IndexedManifest::Unreadable(format!(
                     "cannot read {}: {error}",
-                    manifest.display()
+                    manifest_path.display()
                 ));
             }
         };
-        let fields = match serde_json::from_slice::<ManifestIndexFields>(&bytes) {
+        let fields = match manifest.into_index_fields() {
             Ok(fields) => fields,
             Err(error) => {
                 return IndexedManifest::Unreadable(format!(
                     "cannot parse {}: {error}",
-                    manifest.display()
+                    manifest_path.display()
                 ));
             }
         };
@@ -766,10 +777,84 @@ mod tests {
             latency_ms: 1.0,
             output_rate: 48_000,
             output_rate_auto: false,
-            chain: chain(),
-            mimo: None,
+            graph: ExportGraph::build(&chain(), None, LfeChoice::DOLBY).unwrap(),
             bypass_config: None,
         }
+    }
+
+    #[test]
+    fn design_folder_requires_a_real_folder_and_regular_manifest() {
+        let root = std::env::temp_dir().join(format!(
+            "secs-design-folder-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let real = root.join("real");
+        let missing = root.join("missing");
+        let manifest_directory = root.join("manifest-directory");
+        let linked = root.join("linked");
+        let linked_manifest = root.join("linked-manifest");
+        let outside = root.join("outside");
+        let outside_manifest = root.join("outside.json");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&missing).unwrap();
+        fs::create_dir_all(manifest_directory.join(MANIFEST_NAME)).unwrap();
+        fs::create_dir_all(&linked_manifest).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(real.join(MANIFEST_NAME), br#"{"design_id":"real"}"#).unwrap();
+        fs::write(outside.join(MANIFEST_NAME), br#"{"design_id":"outside"}"#).unwrap();
+        fs::write(&outside_manifest, br#"{"design_id":"outside-file"}"#).unwrap();
+
+        assert_eq!(
+            design_folder_state(&real).unwrap(),
+            DesignFolderState::Design
+        );
+        assert_eq!(read_manifest(&real).unwrap().unwrap().design_id, "real");
+        assert_eq!(
+            design_folder_state(&missing).unwrap(),
+            DesignFolderState::Missing
+        );
+        assert_eq!(
+            design_folder_state(&manifest_directory).unwrap(),
+            DesignFolderState::ManifestNotFile
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &linked).unwrap();
+            std::os::unix::fs::symlink(&outside_manifest, linked_manifest.join(MANIFEST_NAME))
+                .unwrap();
+            assert_eq!(
+                design_folder_state(&linked).unwrap(),
+                DesignFolderState::Unsafe
+            );
+            assert_eq!(
+                design_folder_state(&linked_manifest).unwrap(),
+                DesignFolderState::Unsafe
+            );
+        }
+        #[cfg(windows)]
+        {
+            match std::os::windows::fs::symlink_dir(&outside, &linked) {
+                Ok(()) => assert_eq!(
+                    design_folder_state(&linked).unwrap(),
+                    DesignFolderState::Unsafe
+                ),
+                Err(error) => eprintln!("skipping Windows directory-link half: {error}"),
+            }
+            match std::os::windows::fs::symlink_file(
+                &outside_manifest,
+                linked_manifest.join(MANIFEST_NAME),
+            ) {
+                Ok(()) => assert_eq!(
+                    design_folder_state(&linked_manifest).unwrap(),
+                    DesignFolderState::Unsafe
+                ),
+                Err(error) => eprintln!("skipping Windows manifest-link half: {error}"),
+            }
+        }
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -871,7 +956,8 @@ mod tests {
         let first = staging_folder(&destination);
         fs::create_dir_all(first.join("nested")).unwrap();
         fs::write(first.join("nested/a.txt"), b"first").unwrap();
-        let (_, first_id) = write_manifest(&first, &metadata()).unwrap();
+        let (_, first_id) =
+            write_manifest(&first, &metadata(), &secs_compute::Context::serial()).unwrap();
         replace_folder(&first, &destination).unwrap();
         fs::write(base.join(INDEX_NAME), b"corrupt").unwrap();
         rebuild_index(&base).unwrap();
@@ -890,7 +976,8 @@ mod tests {
         let second = staging_folder(&destination);
         fs::create_dir_all(&second).unwrap();
         fs::write(second.join("new.txt"), b"second").unwrap();
-        let (_, second_id) = write_manifest(&second, &metadata()).unwrap();
+        let (_, second_id) =
+            write_manifest(&second, &metadata(), &secs_compute::Context::serial()).unwrap();
         assert_eq!(first_id, second_id);
         replace_folder(&second, &destination).unwrap();
         rebuild_index(&base).unwrap();

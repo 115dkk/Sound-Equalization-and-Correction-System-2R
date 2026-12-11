@@ -145,7 +145,7 @@ fn dsp_result(project: &Project) -> DspResult {
     let fields = dsp_fields(&project.dsp);
     let taps = project.dsp.fir_taps;
     let output_rate = match project.dsp.output_rate {
-        OutputRateChoice::Auto => 48_000,
+        OutputRateChoice::Auto => secs_types::rules::DESIGN_RATE,
         OutputRateChoice::Fixed(rate) => rate,
     };
     DspResult {
@@ -730,9 +730,10 @@ impl Service {
         &self,
         params: CalibrationSettingsParams,
     ) -> Result<CalibrationSettings, IpcError> {
+        let settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
-        open.edit(|project| store_calibration(project, &params.settings));
+        open.edit(|project| store_calibration(project, &settings));
         Ok(calibration_from_project(open.project()))
     }
 
@@ -745,6 +746,13 @@ impl Service {
                 "iir_fir".into()
             },
             fir_taps: values.taps,
+            fir_taps_by_rate: secs_types::rules::OUTPUT_RATES
+                .into_iter()
+                .map(|rate| RateTaps {
+                    rate,
+                    taps: secs_dsp::rate::taps_at(values.taps, rate),
+                })
+                .collect(),
             peq_bands: values.peq_bands,
             mimo_filter: if params.mimo_fir == Some(true) {
                 "fir".into()
@@ -811,6 +819,75 @@ fn is_release_version(version: &str) -> bool {
                     .split('.')
                     .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
         })
+}
+
+#[cfg(test)]
+mod calibration_settings_tests {
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::{Deps, NoEvents};
+
+    fn call(service: &Service, request: Request) -> Envelope {
+        service.call(request, Arc::new(NoEvents))
+    }
+
+    #[test]
+    fn calibration_settings_set_refuses_out_of_range_without_marking_dirty() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "secs-calibration-settings-set-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let service = Service::new(Deps::default());
+        assert!(matches!(
+            call(
+                &service,
+                Request::ProjectNew(ProjectNewParams {
+                    path: root.join("room.secs").to_string_lossy().into_owned(),
+                    preset: "2.0".into(),
+                    sub_count: 0,
+                    sample: false,
+                    tutorial: false,
+                })
+            ),
+            Envelope::Ok(_)
+        ));
+
+        let settings = CalibrationSettings {
+            rc_lo: secs_types::rules::CALIBRATION_LIMITS.rc_lo.0 - 1.0,
+            ..Default::default()
+        };
+        let Envelope::Err(error) = call(
+            &service,
+            Request::CalibrationSettingsSet(CalibrationSettingsParams { settings }),
+        ) else {
+            panic!("out-of-range settings must be refused")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params.get("field").map(String::as_str), Some("rc_lo"));
+
+        let Envelope::Ok(response) = call(&service, Request::ProjectInfo) else {
+            panic!("project info must succeed")
+        };
+        let Response::ProjectInfo(info) = *response else {
+            panic!("project info response expected")
+        };
+        assert!(!info.dirty);
+        let Envelope::Ok(response) = call(&service, Request::CalibrationSettingsGet) else {
+            panic!("settings get must succeed")
+        };
+        let Response::CalibrationSettingsGet(stored) = *response else {
+            panic!("settings response expected")
+        };
+        assert_eq!(stored.rc_lo, CalibrationSettings::default().rc_lo);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]

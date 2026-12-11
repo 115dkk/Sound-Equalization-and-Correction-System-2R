@@ -21,12 +21,11 @@ impl Service {
         let camilla = match self.deps.apply.camilla_status(&address, TIMEOUT) {
             Ok(status) => {
                 let design = match (&current, &status.title, &status.description) {
-                    (Some((design_id, expected_title)), Some(title), Some(description))
-                        if title == expected_title
-                            && description.contains(&format!("secs-design {design_id}")) =>
+                    (Some(identity), Some(title), Some(description))
+                        if secs_camilla::config_carries_design(title, description, identity) =>
                     {
                         DesignMatch::This {
-                            design_id: design_id.clone(),
+                            design_id: identity.design_id.clone(),
                         }
                     }
                     (_, Some(title), _) => DesignMatch::Other {
@@ -61,7 +60,7 @@ impl Service {
             eqapo: self.eqapo_status()?,
             host,
             host_status,
-            current_design_id: current.map(|(design_id, _)| design_id),
+            current_design_id: current.map(|identity| identity.design_id),
         })
     }
 
@@ -281,7 +280,10 @@ impl Service {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(io_error(&entry, &error)),
             };
-            let previous_generation = previous_entry.as_deref().and_then(entry_generation);
+            let previous_generation = previous_entry
+                .as_deref()
+                .and_then(secs_filters::generation_from_entry)
+                .map(str::to_owned);
             if let Err(error) = apply.before_generation_install(&final_for_job, &stage) {
                 if let Err(cleanup) = remove_stage(&stage) {
                     log(
@@ -415,16 +417,16 @@ impl Service {
             Err(error) => return Err(io_error(&config, &error)),
         };
         let bundle = root.join(EQAPO_FOLDER);
-        let applied_manifest = fs::read_to_string(bundle.join("SECS.txt"))
+        let applied_manifest = fs::read(bundle.join("SECS.txt"))
             .ok()
             .and_then(|entry| {
-                let generation = entry_generation(entry.as_bytes())?;
-                fs::read(bundle.join(generation).join("secs-design.json")).ok()
+                let generation = secs_filters::generation_from_entry(&entry)?;
+                crate::design_export::read_manifest(&bundle.join(generation))
+                    .ok()
+                    .flatten()
             })
-            .or_else(|| fs::read(bundle.join("secs-design.json")).ok());
-        let applied_design_id = applied_manifest
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|value| value.get("design_id")?.as_str().map(str::to_owned));
+            .or_else(|| crate::design_export::read_manifest(&bundle).ok().flatten());
+        let applied_design_id = applied_manifest.map(|manifest| manifest.design_id);
         Ok(EqApoApplyStatus {
             installed: true,
             variant: install.variant,
@@ -434,7 +436,7 @@ impl Service {
         })
     }
 
-    fn current_design_identity(&self) -> Option<(String, String)> {
+    fn current_design_identity(&self) -> Option<secs_camilla::DesignLabels> {
         self.read_open(|open, compute| {
             let project = open.project();
             let chain = open
@@ -447,17 +449,17 @@ impl Service {
                 Some(MimoView::Cached(cache)) => cache.mimo_paths.as_ref(),
                 None => None,
             };
-            let design_id =
-                secs_graph::design::design_id(chain, mimo, secs_graph::LfeChoice::DOLBY).ok()?;
+            let design_id = crate::design_export::design_id(chain, mimo).ok()?;
             let description =
                 crate::export_run::describe(&open.results, project, compute, (self.deps.clock)())
                     .ok()?;
-            let project_name = (!project.name.trim().is_empty()).then(|| project.name.trim());
-            let title = project_name.map_or_else(
-                || format!("SECS 2R · {}", description.label()),
-                |name| format!("SECS 2R · {name} · {}", description.label()),
-            );
-            Some((design_id, title))
+            Some(secs_camilla::DesignLabels {
+                project_name: (!project.name.trim().is_empty())
+                    .then(|| project.name.trim().to_owned()),
+                design_name: description.label().to_owned(),
+                design_id,
+                bypass: false,
+            })
         })
         .ok()
         .flatten()
@@ -546,14 +548,6 @@ fn design_folder(design_id: &str) -> &str {
     design_id.get(..16).unwrap_or(design_id)
 }
 
-fn entry_generation(bytes: &[u8]) -> Option<String> {
-    let entry = std::str::from_utf8(bytes).ok()?;
-    let include = entry
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Include: "))?;
-    include.split(['\\', '/']).next().map(str::to_owned)
-}
-
 fn applied_generation(root: &Path, config: &Path) -> Option<String> {
     let relative = config.strip_prefix(root).ok()?;
     let mut components = relative.components();
@@ -566,15 +560,13 @@ fn applied_generation(root: &Path, config: &Path) -> Option<String> {
         return None;
     }
     let generation = root.join(name);
-    let metadata = fs::symlink_metadata(&generation).ok()?;
-    if crate::fs::is_link_or_junction(&metadata) || !metadata.is_dir() {
-        return None;
+    if crate::design_export::design_folder_state(&generation).ok()?
+        == crate::design_export::DesignFolderState::Design
+    {
+        name.to_str().map(str::to_owned)
+    } else {
+        None
     }
-    let manifest = fs::symlink_metadata(generation.join("secs-design.json")).ok()?;
-    if crate::fs::is_link_or_junction(&manifest) || !manifest.is_file() {
-        return None;
-    }
-    name.to_str().map(str::to_owned)
 }
 
 fn mark_generation_uncertain(path: &Path, generation: &str, log: &LogSink) {
@@ -598,13 +590,9 @@ fn marker_generation(root: &Path, marker: &Path) -> Option<String> {
         return None;
     }
     let folder = root.join(name);
-    let metadata = fs::symlink_metadata(&folder).ok()?;
-    let manifest = fs::symlink_metadata(folder.join("secs-design.json")).ok()?;
-    (!crate::fs::is_link_or_junction(&metadata)
-        && metadata.is_dir()
-        && !crate::fs::is_link_or_junction(&manifest)
-        && manifest.is_file())
-    .then(|| name.to_owned())
+    (crate::design_export::design_folder_state(&folder).ok()?
+        == crate::design_export::DesignFolderState::Design)
+        .then(|| name.to_owned())
 }
 
 fn valid_generation_name(name: &str) -> bool {

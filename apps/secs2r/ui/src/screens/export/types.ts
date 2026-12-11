@@ -21,11 +21,12 @@ import type { ExportKind } from "../../ipc/bindings/ExportKind";
 import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { MdatScope } from "../../ipc/bindings/MdatScope";
 import type { MeasureDevice } from "../../ipc/bindings/MeasureDevice";
-import type { Mode } from "../../ipc/bindings/Mode";
 import type { Notice } from "../../ipc/bindings/Notice";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
 import type { ResultsSummary } from "../../ipc/bindings/ResultsSummary";
-import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
+import { DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED } from "../../ipc/bindings/rules";
+import type { ExportAvailability } from "../../ipc/bindings/ExportAvailability";
 
 /**
  * The order the export kinds appear in: the filters for the DSP or player
@@ -111,8 +112,8 @@ export type ExportView = {
   positions: number;
   /** The REW mdat's chosen contents (session host, `all` until changed; a new project starts at `all`). */
   mdatScope: MdatScope;
-  /** `result_lines().rc`: how the RC upper limit was set (`rc_limit`, `rc_room_volume`, `rc_no_room_volume`, `rc_auto_cap`). */
-  rc: Notice[];
+  /** The typed `result_lines().rc_limit` followed by its room-volume notices (`rc`). */
+  rc: (RcCeiling | Notice)[];
   /** `export_folder_get`; null until it arrives. */
   folder: ExportFolderResult | null;
   /** A `calibrate` job runs (job events): the result is about to change. */
@@ -283,6 +284,7 @@ export type AddressProblem = "format" | "port";
 /** Rust's `u16::from_str`: ASCII digits after an optional `+`. */
 const PORT = /^\+?\d+$/;
 
+/** Live hint only. The service's validate_address decides; its refusal is shown in the row after submission. */
 export function addressProblem(text: string): AddressProblem | null {
   const value = text.trim();
   let host: string;
@@ -460,47 +462,27 @@ export type ExportActions = {
   stopManaging: (target: ApplyTarget) => void;
 };
 
-/** Whether MIMO goes into the export, and if not, why (upstream `show_mimo`: on, computed, current, three positions or more). */
+/** The MIMO result shown in the export summary; exports carry support paths only when mimo_export is included. */
 export type MimoInclusion =
   | { included: true; kind: string; supports: number; channels: number }
   | { included: false; reason: "off" | "positions" | "none" | "stale" };
 
 export function mimoInclusion(view: ExportView): MimoInclusion {
-  switch (view.results.mimo_export) {
-    case "off": return { included: false, reason: "off" };
-    case "too_few_positions": return { included: false, reason: "positions" };
-    case "none": return { included: false, reason: "none" };
-    case "stale": return { included: false, reason: "stale" };
-    // The existing screen shows current MIMO even when it has no support paths.
-    case "no_supports":
-    case "included": {
-      const mimo = view.results.mimo!;
-      return { included: true, kind: mimo.kind, supports: mimo.support_count, channels: mimo.input_count };
-    }
-  }
+  const { mimo, mimo_shown, mimo_export } = view.results;
+  if (mimo_shown && mimo) return { included: true, kind: mimo.kind, supports: mimo.support_count, channels: mimo.input_count };
+  return { included: false, reason: mimo_export === "too_few_positions" ? "positions" : mimo_export === "off" || mimo_export === "stale" ? mimo_export : "none" };
 }
 
-/**
- * Why `kind` cannot carry the current result, or null when it can (and when
- * there is no result). Follows the service's `filter_export_block`
- * (crates/secs-types/src/ipc.rs, upstream `calibration.filter_export_block`):
- * the filter text carries RC only, so subs block it first and MIMO next;
- * CamillaDSP, Equalizer APO, the convolution IR (subs, LFE and MIMO in its
- * paths) and the mdat exports carry everything (upstream stops MIMO at
- * Equalizer APO too; DEVIATIONS F12). MIMO counts
- * only when it goes into the export (`mimoInclusion`).
- */
+/** The service's decision for this kind, with the selected measurements-only scope applied. */
+export function exportAvailability(view: ExportView, kind: ExportKind): ExportAvailability {
+  if (kind === "before_after_mdat" && mdatScopeFor(view.results.calibration, view.mdatScope) === "measurements") {
+    return { kind, block: null, warning: null };
+  }
+  return view.results.exports.find((entry) => entry.kind === kind) ?? { kind, block: null, warning: null };
+}
+
 export function exportBlock(view: ExportView, kind: ExportKind): ExportBlock | null {
-  const result = view.results.calibration;
-  if (!result) return null;
-  // The original measurements need no design, so an old cache does not stop them.
-  if (kind === "before_after_mdat" && mdatScopeFor(result, view.mdatScope) === "measurements") return null;
-  if ((kind === "staged_mdat" || kind === "before_after_mdat") && result.cached && result.stale) return "stale_cache";
-  const subs = result.sub_roles.length > 0;
-  const mimo = mimoInclusion(view).included;
-  if (kind === "filter_text" && subs) return "subs";
-  if (kind === "filter_text" && mimo) return "mimo";
-  return null;
+  return exportAvailability(view, kind).block;
 }
 
 /**
@@ -520,21 +502,6 @@ export function filterModeName(settings: Pick<CalibrationSettings, "mode" | "ult
  */
 export function mdatScopeFor(result: CalibrationSummary | null | undefined, chosen: MdatScope): MdatScope {
   return result ? chosen : "measurements";
-}
-
-const MODE_LABEL: Record<Mode, string> = { zero: "최소 지연 모드", mixed: "저지연 모드", linear: "표준 모드", ultra: "초고지연 모드" };
-
-/**
- * The REW mdat's file name (`secs_export::rew_mdat_filename`, DEVIATIONS
- * F19): `원 측정` when it holds measurements, `보정 결과` when it holds
- * computed responses, then the mode as `CalibrationSettings::label` writes
- * it. The service writes Korean names in every language.
- */
-export function mdatFileName(scope: MdatScope, settings: Pick<CalibrationSettings, "mode" | "ultra_ms">): string {
-  if (scope === "measurements") return "SECS 원 측정.mdat";
-  const [lo, hi] = CALIBRATION_LIMITS.ultra_ms;
-  const label = settings.mode === "ultra" ? `${MODE_LABEL.ultra} ${Number(Math.min(hi, Math.max(lo, settings.ultra_ms)).toPrecision(6))} ms` : MODE_LABEL[settings.mode];
-  return `SECS ${scope === "results" ? "보정 결과" : "원 측정+보정 결과"} ${label}.mdat`;
 }
 
 /**
@@ -562,8 +529,6 @@ export type DesignNameProblem = "length" | "control" | "character" | "trailing" 
 /** Rust's `str::trim`: Unicode White_Space at both ends (JS `trim` also strips U+FEFF and keeps U+0085). */
 const EDGE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 const CONTROL = /\p{Cc}/u;
-const FORBIDDEN = /[\\/:*?"<>|]/;
-const RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/;
 
 /**
  * What is wrong with the design name field's text, or null when it can
@@ -586,13 +551,13 @@ export function designNameProblem(name: string): DesignNameProblem | null {
   if (name === "") return null;
   const value = name.replace(EDGE_SPACE, "");
   const count = [...value].length;
-  if (count < 1 || count > 64) return "length";
+  if (count < 1 || count > DESIGN_NAME_MAX_CHARS) return "length";
   if (CONTROL.test(value)) return "control";
-  if (FORBIDDEN.test(value)) return "character";
+  if ([...value].some((ch) => DESIGN_NAME_FORBIDDEN.includes(ch))) return "character";
   if (value.endsWith(".") || value.endsWith(" ")) return "trailing";
   // `to_ascii_uppercase`: only a–z change case.
   const stem = (value.split(".")[0] ?? value).replace(/[a-z]/g, (ch) => ch.toUpperCase());
-  if (RESERVED.test(stem)) return "reserved";
+  if ((DESIGN_NAME_RESERVED as readonly string[]).includes(stem)) return "reserved";
   return null;
 }
 

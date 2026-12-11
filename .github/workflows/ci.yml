@@ -520,8 +520,8 @@ jobs:
           generated=bindings/dotnet/Secs2R/NativeMethods.g.cs
           git diff --exit-code -- "$generated"
           count=$(grep -c 'EntryPoint = "secs_' "$generated" || true)
-          if [ "$count" != 15 ]; then
-            echo "::error::$generated declares $count native functions, expected 15 (docs/adr/0032)"
+          if [ "$count" != 16 ]; then
+            echo "::error::$generated declares $count native functions, expected 16 (docs/adr/0032)"
             exit 1
           fi
 

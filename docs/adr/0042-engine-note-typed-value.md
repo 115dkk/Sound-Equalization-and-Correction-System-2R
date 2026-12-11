@@ -105,3 +105,11 @@ pub struct Band { pub lo_hz: f64, pub hi_hz: f64 }
 - 계산 결과와 내보낸 파일은 바뀌지 않으므로 편차 항목은 없습니다. `CHANGELOG.md`에는 로컬 API 응답의 메모 모양이 바뀐다고 적습니다.
 - 위험: `Note`의 `f64`가 JSON에서 NaN이 될 수 없으므로 엔진이 유한하지 않은 값을 메모에 넣지 않는다는 불변식이 생깁니다. `record()` 시험과 `secs-types`의 직렬화 시험이 이것을 확인합니다.
 - 다음 감사는 `Notice { code, params }`가 서비스 알림에 남아 있는 것을 다시 제안하지 않아야 합니다. 그것은 엔진 밖에서 생기는 알림의 자리이고 이 ADR이 일부러 남긴 것입니다.
+
+## 보충: 2단계의 남은 일을 마쳤습니다(2026-12-10)
+
+2026-12 아키텍처 리뷰 A42를 처리했습니다. `Note`는 wire 타입이 되었지만 화면의 `noteRecords`가 variant를 문자열 매개변수의 기록으로 되돌리고 `runKey`가 연속한 기록을 다시 묶었습니다. 엔진의 `NoteRecords::record`를 TypeScript로 옮긴 사본이었으므로, `noteRecords`에서 빠진 variant는 컴파일러가 잡지 못하고 조용히 사라졌습니다. 서비스에는 `scalar_notice`가 남아 RC 상한을 `Notice`로 보냈고 화면은 `Number(params.hz)`로 문자열을 수로 되돌렸습니다.
+
+- 화면의 문구 함수(`screens/calibrate/text.ts`)가 `Note`와 `MimoNote`의 필드를 직접 읽습니다. `never` 검사가 있어 새 variant를 빠뜨리면 타입 오류입니다. `noteRecords`, `noticeRecords`, `runKey`는 지웠습니다. 바꾸기 전의 구현으로 모든 variant의 문구를 스냅샷 76개로 고정한 뒤 바꿨고, 문구는 그대로입니다.
+- `ResultLinesResult.rc_limit`은 `RcCeiling`입니다. 설계에 `rc_limit` 메모가 있으면 그 메모를, 메모가 없는 옛 설계이면 상한 숫자(`rc_hi`, `rc_auto`, `schroeder_hz`)를 싣습니다. `rc`에는 서비스의 방 부피 알림만 남고, 이 알림은 위 결정대로 `Notice`입니다. 보정 화면과 내보내기 화면이 같은 문구 함수로 상한 문장을 만듭니다.
+- `scalar_notice`는 지웠고, 생산 호출자가 없어진 `NoteRecords`는 엔진 안의 시험 전용입니다. ADR 0046의 공개 목록에서도 빠집니다.

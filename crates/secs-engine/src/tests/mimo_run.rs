@@ -708,11 +708,18 @@ fn mimo_run_compute_fir_and_iir_end_to_end() {
             }
             let events = events.0.lock().unwrap();
             let stages = super::progress::assert_contract(&events);
-            assert!(stages.contains(&"engine.mimo"));
-            assert_eq!(stages.last(), Some(&"engine.mimo_responses"));
+            assert!(stages.contains(&secs_types::rules::stage::ENGINE_MIMO));
+            assert_eq!(
+                stages.last(),
+                Some(&secs_types::rules::stage::ENGINE_MIMO_RESPONSES)
+            );
             assert!(events.iter().all(|p| p.total >= 3));
             if fir {
-                assert!(!events.iter().any(|p| p.stage == "engine.mimo_iir"));
+                assert!(
+                    !events
+                        .iter()
+                        .any(|p| p.stage == secs_types::rules::stage::ENGINE_MIMO_IIR)
+                );
             }
         }
     }

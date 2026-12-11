@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use secs_compute::CancelToken;
+use secs_compute::{CancelToken, StageProgress};
 use secs_types::compute::{
     ComputeBackend, ComputePreference, ComputeReason, ComputeReport, ComputeStage, ComputeStatus,
 };
@@ -247,11 +247,25 @@ pub(crate) struct SweepResult {
     pub trajectory: Vec<LambdaStep>,
 }
 
+pub(crate) const INITIAL_EVALUATIONS: usize = 1;
+pub(crate) const BISECTION_STEPS: usize = 18;
+pub(crate) const SWEEP_EVALUATIONS: usize = INITIAL_EVALUATIONS + BISECTION_STEPS;
+
+fn advance_search(progress: Option<&StageProgress<'_>>, completed: &mut usize, done: usize) {
+    while *completed < done {
+        *completed += 1;
+        if let Some(progress) = progress {
+            progress.advance(1);
+        }
+    }
+}
+
 fn search(
     problem: &RidgeProblem<'_>,
     system: &mut dyn ShiftedSystem,
     cancel: &CancelToken,
-    advance: &dyn Fn(usize),
+    progress: Option<&StageProgress<'_>>,
+    completed: &mut usize,
 ) -> Result<SweepResult, AccelerationError> {
     let mut evaluate = |log: f64| -> Result<(Vec<f64>, f64), AccelerationError> {
         cancelled(cancel)?;
@@ -280,16 +294,16 @@ fn search(
     };
     let (mut lo, mut hi) = (-8.0, 4.0);
     let (mut u, mut ratio) = evaluate(hi)?;
-    advance(1);
+    advance_search(progress, completed, INITIAL_EVALUATIONS);
     let mut trajectory = vec![LambdaStep {
         mid: hi,
         ratio,
         accepted: ratio <= problem.target,
     }];
-    for step in 0..18 {
+    for step in 0..BISECTION_STEPS {
         let mid = (lo + hi) / 2.0;
         let (trial, r) = evaluate(mid)?;
-        advance(step + 2);
+        advance_search(progress, completed, INITIAL_EVALUATIONS + step + 1);
         trajectory.push(LambdaStep {
             mid,
             ratio: r,
@@ -318,24 +332,18 @@ pub(crate) fn run_sweep(
     cancel: &CancelToken,
     acceleration: Option<&RunAcceleration<'_>>,
 ) -> Result<SweepResult, EngineError> {
-    run_sweep_progress(problem, cancel, acceleration, &|| {})
+    run_sweep_progress(problem, cancel, acceleration, None)
 }
 
 pub(crate) fn run_sweep_progress(
     problem: RidgeProblem<'_>,
     cancel: &CancelToken,
     acceleration: Option<&RunAcceleration<'_>>,
-    advance: &dyn Fn(),
+    progress: Option<&StageProgress<'_>>,
 ) -> Result<SweepResult, EngineError> {
     // A GPU failure can replay already solved shifts on CPU. Count each index
     // once, without changing either attempt or the fallback's arithmetic.
-    let completed = std::cell::Cell::new(0);
-    let report = |done| {
-        while completed.get() < done {
-            completed.set(completed.get() + 1);
-            advance();
-        }
-    };
+    let mut completed = 0;
     let mut fallback: Option<(ComputeReason, String)> = None;
     let mut small = false;
     if let Some(run) = acceleration
@@ -347,9 +355,12 @@ pub(crate) fn run_sweep_progress(
             && problem.atb.len() < backend.minimum_dimension();
         if !small {
             // The prepared GPU object/lease is dropped before a CPU restart.
-            let attempt = backend
-                .factor(problem.ata, problem.atb, cancel)
-                .and_then(|mut system| search(&problem, &mut *system, cancel, &report));
+            let attempt =
+                backend
+                    .factor(problem.ata, problem.atb, cancel)
+                    .and_then(|mut system| {
+                        search(&problem, &mut *system, cancel, progress, &mut completed)
+                    });
             match attempt {
                 Ok(result) => {
                     run.completed(true, None, false);
@@ -365,7 +376,7 @@ pub(crate) fn run_sweep_progress(
     let cpu = CpuRidgeBackend;
     let result = cpu
         .factor(problem.ata, problem.atb, cancel)
-        .and_then(|mut system| search(&problem, &mut *system, cancel, &report))
+        .and_then(|mut system| search(&problem, &mut *system, cancel, progress, &mut completed))
         .map_err(|error| match error {
             AccelerationError::Cancelled => EngineError::Cancelled,
             AccelerationError::Failed { detail, .. } => EngineError::Solver(detail),
@@ -488,12 +499,34 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let selection = selection(ComputePreference::Gpu, calls.clone(), 3, false, 0);
         let run = RunAcceleration::new(&selection);
-        let completed = std::cell::Cell::new(0);
-        let actual = run_sweep_progress(problem(), &cancel, Some(&run), &|| {
-            completed.set(completed.get() + 1);
-        })
-        .unwrap();
-        assert_eq!(completed.get(), 19, "CPU retries must not count twice");
+        #[derive(Debug, Default)]
+        struct Sink(Mutex<Vec<secs_compute::Progress>>);
+        impl secs_compute::ProgressSink for Sink {
+            fn report(&self, progress: &secs_compute::Progress) {
+                self.0.lock().unwrap().push(progress.clone());
+            }
+        }
+        let sink = Arc::new(Sink::default());
+        let ctx = secs_compute::Context::new(
+            1,
+            secs_compute::MemoryBudget::new(u64::MAX),
+            sink.clone(),
+            cancel.clone(),
+        );
+        // Leave one step for a sentinel so saturation cannot hide double counts.
+        let total = SWEEP_EVALUATIONS as u64 + 1;
+        let progress = ctx.stage("engine.test_sweep", total);
+        let actual = run_sweep_progress(problem(), &cancel, Some(&run), Some(&progress)).unwrap();
+        assert!(
+            sink.0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|report| report.done < total),
+            "CPU retries must not count twice"
+        );
+        progress.advance(1);
+        assert_eq!(sink.0.lock().unwrap().last().unwrap().done, total);
         assert_eq!(actual.trajectory.len(), 19);
         assert_eq!(actual.trajectory, expected.trajectory);
         assert_eq!(actual.u, expected.u);
@@ -671,7 +704,7 @@ pub fn replay_ridge(
         direct_energy: decay::energy(input.direct).max(1e-30),
     };
     let mut system = backend.factor(input.ata, input.atb, cancel)?;
-    let result = search(&problem, &mut *system, cancel, &|_| {})?;
+    let result = search(&problem, &mut *system, cancel, None, &mut 0)?;
     Ok(RidgeReplayOutput {
         u: result.u,
         ratio: result.ratio,

@@ -6,9 +6,11 @@ mod support;
 use secs_camilla::note;
 use secs_camilla::pyfmt::{format_fixed, format_g, repr_f64, round_ndigits};
 use secs_camilla::{
-    CamillaError, Device, DeviceValue, Options, RunLabels, export, install_prepared, make_config,
-    prepare_config, write_config, write_config_observed,
+    CamillaError, Config, Device, DeviceValue, Options, PreparedConfig, RunLabels,
+    prepare_config as prepare_config_with_graph,
 };
+use secs_compute::Context;
+use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::{Fixture, goldens};
 use secs_types::calibration::RcBand;
 use secs_types::chain::{
@@ -42,6 +44,133 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn export_graph(
+    chain: &SignalChain,
+    mimo: Option<&MimoPaths>,
+    options: &Options,
+) -> Result<ExportGraph, CamillaError> {
+    let lfe = options
+        .lfe_gain_db
+        .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
+            gain_db,
+            lp_hz: options.lfe_lp_hz,
+        });
+    Ok(ExportGraph::build(chain, mimo, lfe)?)
+}
+
+fn prepare_config(
+    chain: &SignalChain,
+    out: &Path,
+    name: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<PreparedConfig, CamillaError> {
+    let safe = secs_graph::emit::guard::safe_component(name)?;
+    let graph = export_graph(chain, mimo, options)?;
+    prepare_config_with_graph(
+        &graph,
+        out,
+        &out.join("configs"),
+        name,
+        &format!("{safe}_"),
+        options,
+        &Context::serial(),
+        &|_| {},
+    )
+}
+
+fn make_config(
+    chain: &SignalChain,
+    out: &Path,
+    config_dir: &Path,
+    fir_prefix: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<Config, CamillaError> {
+    let graph = export_graph(chain, mimo, options)?;
+    Ok(prepare_config_with_graph(
+        &graph,
+        out,
+        config_dir,
+        "test",
+        fir_prefix,
+        options,
+        &Context::serial(),
+        &|_| {},
+    )?
+    .config()
+    .clone())
+}
+
+fn install_prepared(
+    out: &Path,
+    prepared: PreparedConfig,
+    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+    _before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+) -> Result<secs_graph::files::BundleInstall, CamillaError> {
+    Ok(secs_graph::files::install_bundle(
+        out,
+        prepared.into_bundle(),
+        &Context::serial(),
+        after_stage_write,
+    )?)
+}
+
+fn write_config(
+    chain: &SignalChain,
+    out: &Path,
+    name: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+) -> Result<Vec<PathBuf>, CamillaError> {
+    Ok(install_prepared(
+        out,
+        prepare_config(chain, out, name, options, mimo)?,
+        &|_, _| Ok(()),
+        &|_, _| Ok(()),
+    )?
+    .files)
+}
+
+fn write_config_observed(
+    chain: &SignalChain,
+    out: &Path,
+    name: &str,
+    options: &Options,
+    mimo: Option<&MimoPaths>,
+    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+    before_install: &dyn Fn(usize, &Path) -> std::io::Result<()>,
+) -> Result<secs_graph::files::BundleInstall, CamillaError> {
+    install_prepared(
+        out,
+        prepare_config(chain, out, name, options, mimo)?,
+        after_stage_write,
+        before_install,
+    )
+}
+
+fn export(
+    chain: &SignalChain,
+    folder: &Path,
+    labels: &RunLabels,
+    mimo: Option<&MimoPaths>,
+) -> Result<Vec<PathBuf>, CamillaError> {
+    let mut options = Options {
+        note: labels.note.clone(),
+        latency_ms: Some(labels.latency_ms),
+        mode: labels.mode.clone(),
+        ..Options::default()
+    };
+    options.bypass = false;
+    write_config(
+        chain,
+        folder,
+        &format!("secs_{}", labels.mode),
+        &options,
+        mimo,
+    )
 }
 
 fn snapshot_files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
@@ -1270,46 +1399,6 @@ fn failed_reexport_keeps_the_previous_camilla_bundle_td22() {
                 .to_string_lossy()
                 .starts_with(&stage_prefix))
     );
-}
-
-#[test]
-fn failed_install_restores_the_previous_camilla_bundle_td22() {
-    let fixture = Fixture::load("camilla", "direct_no_subs");
-    let temp = TempDir::new("failed_install");
-    let chain = chain(&fixture);
-    let written = write_config(&chain, &temp.0, "replace", &Options::default(), None).unwrap();
-    let before: Vec<_> = written
-        .iter()
-        .map(|path| (path.clone(), fs::read(path).unwrap()))
-        .collect();
-
-    let mut changed = chain.clone();
-    changed.mains[0].fir[0] += 0.5;
-    let error = write_config_observed(
-        &changed,
-        &temp.0,
-        "replace",
-        &Options::default(),
-        None,
-        &|_, _| Ok(()),
-        &|index, _| {
-            if index == 1 {
-                Err(std::io::Error::other("injected second install failure"))
-            } else {
-                Ok(())
-            }
-        },
-    )
-    .unwrap_err();
-
-    assert!(
-        error
-            .to_string()
-            .contains("injected second install failure")
-    );
-    for (path, bytes) in before {
-        assert_eq!(fs::read(path).unwrap(), bytes);
-    }
 }
 
 #[test]

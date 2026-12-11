@@ -1,0 +1,842 @@
+[
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "included"
+    },
+    "data": {
+      "mimo_shown": true,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "mimo",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "off"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "none"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "stale"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "too_few_positions"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": false,
+      "mimo_export": "no_supports"
+    },
+    "data": {
+      "mimo_shown": true,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": "mimo_without_supports"
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": true,
+      "mimo_export": "stale"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": true,
+      "mimo_export": "off"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": true,
+      "mimo_export": "none"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": false,
+      "stale_cache": true,
+      "mimo_export": "too_few_positions"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "included"
+    },
+    "data": {
+      "mimo_shown": true,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "off"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "none"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "stale"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "too_few_positions"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": false,
+      "mimo_export": "no_supports"
+    },
+    "data": {
+      "mimo_shown": true,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "staged_mdat",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": "mimo_without_supports"
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": "mimo_without_supports"
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": true,
+      "mimo_export": "stale"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": true,
+      "mimo_export": "off"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": true,
+      "mimo_export": "none"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  },
+  {
+    "params": {
+      "has_subs": true,
+      "stale_cache": true,
+      "mimo_export": "too_few_positions"
+    },
+    "data": {
+      "mimo_shown": false,
+      "exports": [
+        {
+          "kind": "camilla_dsp",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "staged_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "before_after_mdat",
+          "block": "stale_cache",
+          "warning": null
+        },
+        {
+          "kind": "filter_text",
+          "block": "subs",
+          "warning": null
+        },
+        {
+          "kind": "equalizer_apo",
+          "block": null,
+          "warning": null
+        },
+        {
+          "kind": "convolution",
+          "block": null,
+          "warning": null
+        }
+      ]
+    }
+  }
+]

@@ -404,7 +404,7 @@ enum HostWorkResult {
     },
     Repair {
         target: Option<secs_types::ipc::ManagedEqApo>,
-        result: Result<RepairWorkResult, IpcError>,
+        result: Result<transitions::RepairWork, IpcError>,
     },
 }
 
@@ -421,22 +421,6 @@ enum TakeoverWorkResult {
         detail: String,
     },
     NoSession,
-}
-
-#[cfg(windows)]
-#[derive(Debug)]
-struct RepairWorkResult {
-    include_state: IncludeState,
-    repaired: Option<RepairRecord>,
-}
-
-#[cfg(windows)]
-#[derive(Debug)]
-struct RepairRecord {
-    path: String,
-    design_id: String,
-    timestamp: String,
-    helper_pid: u32,
 }
 
 #[cfg(windows)]
@@ -882,10 +866,6 @@ impl TransitionPlatform for RealTransitionPlatform<'_> {
         self.core.camilla = Default::default();
     }
 
-    fn clear_eqapo_status(&mut self) {
-        self.core.eqapo_include = IncludeState::Absent;
-    }
-
     fn launch_child(
         &mut self,
         session: u32,
@@ -919,7 +899,7 @@ fn drive_transition(
     config_sender: &mpsc::Sender<()>,
     work_sender: &mpsc::Sender<HostWorkResult>,
     paths: &Paths,
-) -> Result<transitions::DriveOutcome, IpcError> {
+) -> Result<(), IpcError> {
     core.managed = state.managed.clone();
     let mut platform = RealTransitionPlatform {
         core,
@@ -929,11 +909,7 @@ fn drive_transition(
         work_sender,
         paths,
     };
-    let outcome = transitions::drive(state, effects, &mut platform)?;
-    if state.eqapo_error.is_some() {
-        platform.core.eqapo_include = IncludeState::Damaged;
-    }
-    Ok(outcome)
+    transitions::drive(state, effects, &mut platform)
 }
 
 #[cfg(windows)]
@@ -974,7 +950,7 @@ fn handle_request(
                 },
             );
             *transition_state = next;
-            let outcome = drive_transition(
+            drive_transition(
                 transition_state,
                 effects,
                 core,
@@ -984,16 +960,13 @@ fn handle_request(
                 work_sender,
                 paths,
             )?;
-            Ok(outcome
-                .repair_error
-                .map_or(HostResponse::Ok, HostResponse::Error))
+            Ok(HostResponse::Ok)
         }
         HostRequest::StopManaging => {
             authorize_mutation(identity)?;
             let (next, effects) =
                 transitions::decide(transition_state, TransitionInput::StopManaging);
             *transition_state = next;
-            core.eqapo_include = IncludeState::Absent;
             drive_transition(
                 transition_state,
                 effects,
@@ -1033,7 +1006,7 @@ fn handle_request(
             *stop_after_response = true;
             Ok(HostResponse::Ok)
         }
-        other => Ok(core.handle(other)),
+        other => Ok(core.handle(other, transition_state)),
     }
 }
 
@@ -1347,13 +1320,35 @@ fn finish_takeover_work(
     work_sender: &mpsc::Sender<HostWorkResult>,
     paths: &Paths,
 ) -> Result<(), IpcError> {
-    if transition_state.pending_takeover.as_ref() != Some(&pending) {
-        if let Ok(TakeoverWorkResult::Started { child, .. }) = result {
+    let started_child = matches!(&result, Ok(TakeoverWorkResult::Started { .. }));
+    let (next, disposition) = transitions::decide(
+        transition_state,
+        TransitionInput::TakeoverWorkFinished {
+            pending: pending.clone(),
+            started_child,
+        },
+    );
+    *transition_state = next;
+    let finish_current = match disposition.as_slice() {
+        [transitions::Effect::FinishCurrentTakeover] => true,
+        [transitions::Effect::StopStartedChild] | [] => false,
+        _ => {
+            return Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                "unexpected takeover work transition effects",
+            ));
+        }
+    };
+    if !finish_current {
+        if matches!(
+            disposition.as_slice(),
+            [transitions::Effect::StopStartedChild]
+        ) && let Ok(TakeoverWorkResult::Started { child, .. }) = result
+        {
             let _ = child.stop();
         }
         return Ok(());
     }
-    transition_state.pending_takeover = None;
 
     match result {
         Ok(TakeoverWorkResult::Started {
@@ -1515,36 +1510,19 @@ fn finish_host_work(
             if transition_state.managed.eqapo != target {
                 return Ok(());
             }
-            let transition_result = match result {
-                Ok(work) => {
-                    core.eqapo_include = work.include_state;
-                    if let Some(repaired) = work.repaired {
-                        core.last_repair = Some(repaired.timestamp.clone());
-                        record(
-                            core,
-                            paths,
-                            rules::log_line(
-                                "repair",
-                                [
-                                    ("path".to_owned(), repaired.path),
-                                    ("design_id".to_owned(), repaired.design_id),
-                                    ("timestamp".to_owned(), repaired.timestamp),
-                                    ("helper_pid".to_owned(), repaired.helper_pid.to_string()),
-                                ],
-                            ),
-                        )?;
-                    }
-                    Ok(())
-                }
-                Err(error) => {
-                    core.eqapo_include = IncludeState::Damaged;
-                    Err(error)
-                }
-            };
-            if let Some(line) = transitions::finish_repair(transition_state, &transition_result) {
-                record(core, paths, line)?;
-            }
-            Ok(())
+            let (next, effects) =
+                transitions::decide(transition_state, TransitionInput::RepairFinished { result });
+            *transition_state = next;
+            drive_transition(
+                transition_state,
+                effects,
+                core,
+                child,
+                watcher,
+                config_sender,
+                work_sender,
+                paths,
+            )
         }
     }
 }
@@ -1553,9 +1531,9 @@ fn finish_host_work(
 fn repair_eqapo_work(
     managed: Option<secs_types::ipc::ManagedEqApo>,
     session: u32,
-) -> Result<RepairWorkResult, IpcError> {
+) -> Result<transitions::RepairWork, IpcError> {
     let Some(managed) = managed else {
-        return Ok(RepairWorkResult {
+        return Ok(transitions::RepairWork {
             include_state: IncludeState::Absent,
             repaired: None,
         });
@@ -1570,7 +1548,7 @@ fn repair_eqapo_work(
     })?;
     let state = include_state(&text);
     if rules::repair_text(&text).is_none() {
-        return Ok(RepairWorkResult {
+        return Ok(transitions::RepairWork {
             include_state: state,
             repaired: None,
         });
@@ -1606,9 +1584,9 @@ fn repair_eqapo_work(
         )
     })?;
     let timestamp = secs_service::utc_rfc3339(std::time::SystemTime::now());
-    Ok(RepairWorkResult {
+    Ok(transitions::RepairWork {
         include_state: include_state(&repaired),
-        repaired: Some(RepairRecord {
+        repaired: Some(transitions::RepairRecord {
             path: config.to_string_lossy().into_owned(),
             design_id: managed.design_id,
             timestamp,

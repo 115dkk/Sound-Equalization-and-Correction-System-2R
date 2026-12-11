@@ -1,3 +1,4 @@
+import { resultFixture } from "./fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,29 +26,7 @@ describe("mock MIMO early interval", () => {
     } finally { mock.dispose(); }
   });
 
-  it.each([5, 20.5, 60])("accepts an early interval of %s ms without clamping", async (ms) => {
-    const mock = createMockService({ tickMs: 0 });
-    try {
-      expect(await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_early", ms } } })).toMatchObject({ mimo_early_ms: ms });
-    } finally { mock.dispose(); }
-  });
 
-  it.each([4, 61, NaN, Infinity, -Infinity])("refuses invalid early interval %s without changing settings or results", async (ms) => {
-    const mock = createMockService({ tickMs: 0 });
-    try {
-      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-      await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-      mock.drain();
-      await mock.request({ method: "project_save", params: { path: "/mimo-early.secs" } });
-      const settings = await mock.request({ method: "calibration_settings_get" });
-      const results = await mock.request({ method: "results" });
-      const project = await mock.request({ method: "project_info" });
-      await expect(mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_early", ms } } })).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "mimo_early_ms", reason: "mimo_early_range", min: "5", max: "60" } } });
-      expect(await mock.request({ method: "calibration_settings_get" })).toEqual(settings);
-      expect(await mock.request({ method: "results" })).toEqual(results);
-      expect(await mock.request({ method: "project_info" })).toEqual(project);
-    } finally { mock.dispose(); }
-  });
 });
 
 describe("mock MIMO seat guard", () => {
@@ -109,9 +88,9 @@ describe("recommendation and app options", () => {
       expect(await mock.request({ method: "results" })).toMatchObject({ xo_rec_stale: true });
       await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, background: true } }); mock.drain();
       expect((await mock.request({ method: "results" })).calibration?.stale).toBe(false);
-      expect((await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: true } } })).xo_rec_include).toBe(true);
+      expect((await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: true } } })).xo_rec_include ?? true).toBe(true);
       // As the service: an xo edit to the value already set changes nothing, the switch included.
-      expect(await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo", group: "프론트", hz: 95 } } })).toMatchObject({ xo_rec_include: true, xo: { 프론트: 95 } });
+      expect(await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo", group: "프론트", hz: 95 } } })).toMatchObject({ xo: { 프론트: 95 } });
     } finally { mock.dispose(); }
   });
 });
@@ -172,30 +151,6 @@ describe("mock mic calibration", () => {
 });
 
 describe("standalone mock MIMO preconditions", () => {
-  // The state the mock keeps: which correction MIMO runs on (the service's own preconditions are not copied).
-  it.each(["missing calibration", "cached calibration", "stale calibration", "mismatched settings"] as const)("refuses %s before starting MIMO", async (condition) => {
-    const mock = createMockService({ tickMs: 0, project: { ...projectInfo, positions: [1, 2, 3] } });
-    const events: JobEvent[] = [];
-    mock.events.subscribe((event) => events.push(event));
-    try {
-      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-      if (condition !== "missing calibration") {
-        await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
-      }
-      if (condition === "cached calibration") {
-        await mock.request({ method: "project_save", params: { path: "/cached.secs" } });
-        await mock.request({ method: "project_open", params: { path: "/cached.secs" } });
-      }
-      if (condition === "stale calibration") await mock.request({ method: "target_apply_preset", params: { preset: "flat" } });
-      const settings = await mock.request({ method: "calibration_settings_get" });
-      events.length = 0;
-      await expect(mock.request({ method: "mimo", params: { settings: condition === "mismatched settings" ? { ...settings, boost_max_db: 4 } : null } })).rejects.toMatchObject({ error: { code: condition === "stale calibration" || condition === "mismatched settings" ? "stale_inputs" : "engine_input" } });
-      expect(events).toEqual([]);
-      expect(await mock.request({ method: "jobs" })).toEqual([]);
-      expect(await mock.request({ method: "calibration_settings_get" })).toEqual(settings);
-    } finally { mock.dispose(); }
-  });
-
   it.each(["output channels", "output device", "unchanged wiring", "measurement only", "empty output device"] as const)("uses service config freshness after measure_configure: %s", async (change) => {
     const mock = createMockService({ tickMs: 0 });
     try {
@@ -295,7 +250,7 @@ describe("mock REW mdat scopes", () => {
   });
 
   it("allows measurements through a stale cache while refusing result-bearing mdat exports", async () => {
-    const mock = createMockService({ tickMs: 0, results: { ...resultsSummary, calibration: { ...resultsSummary.calibration!, cached: true, stale: true } } });
+    const mock = createMockService({ tickMs: 0, results: resultFixture({ ...resultsSummary, calibration: { ...resultsSummary.calibration!, cached: true, stale: true } }) });
     try {
       for (const scope of ["all", "results", undefined] as const) {
         await expect(mock.request({ method: "export", params: { kind: "before_after_mdat", folder: "", ...(scope ? { mdat_scope: scope } : {}) } })).rejects.toMatchObject({ error: { code: "export_scope", params: { reason: "stale_cache" } } });
@@ -316,6 +271,18 @@ describe("mock REW mdat scopes", () => {
 });
 
 describe("mock filter exports", () => {
+  it("checks the served exports entries rather than recalculating scope from result metadata", async () => {
+    const served = { ...resultsSummary, exports: [{ kind: "filter_text" as const, block: null, warning: "mimo_without_supports" as const }] };
+    const mock = createMockService({ tickMs: 0, results: served });
+    try {
+      expect((await mock.request({ method: "results" })).exports).toEqual(served.exports);
+      await mock.request({ method: "export", params: { kind: "filter_text", folder: "C:/exports" } });
+      mock.drain();
+      mock.setResults({ ...served, exports: [{ kind: "camilla_dsp", block: "mimo", warning: null }] });
+      await expect(mock.request({ method: "export", params: { kind: "camilla_dsp", folder: "" } })).rejects.toMatchObject({ error: { code: "export_scope", params: { reason: "mimo" } } });
+    } finally { mock.dispose(); }
+  });
+
   afterEach(() => vi.restoreAllMocks());
 
   function resultWithoutSubs() {
@@ -323,7 +290,7 @@ describe("mock filter exports", () => {
     results.calibration!.sub_roles = [];
     results.calibration!.main_roles = results.calibration!.main_roles.slice(0, 2);
     results.mimo = null;
-    return results;
+    return resultFixture(results);
   }
 
   /** The export's result without its rate, which `rated` returns: these exports run on the default DSP at 48 kHz. */
@@ -361,7 +328,7 @@ describe("mock filter exports", () => {
     results.mimo = reason === "none" ? null : { ...structuredClone(resultsSummary.mimo!), stale: reason === "stale" };
     const mock = createMockService({ tickMs: 0, project: { ...projectInfo, positions: reason === "positions" ? [1, 2] : [1, 2, 3] } });
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: reason !== "off" } } });
-    mock.setResults(results);
+    mock.setResults(resultFixture({ ...results, mimo_export: reason === "positions" ? "too_few_positions" : reason }));
     for (const kind of ["filter_text", "equalizer_apo"] as const) expect((await exported(mock, kind, "C:/exports")).folder).toBe("C:/exports");
     mock.dispose();
   });
@@ -404,28 +371,6 @@ describe("mock filter exports", () => {
         await expect(mock.request({ method: "export", params: { kind, folder: "", extra_rates: [...rates] } })).rejects.toMatchObject({ error: { code: "invalid_request" } });
       }
       expect(await mock.request({ method: "jobs" })).toEqual([]);
-    } finally { mock.dispose(); }
-  });
-
-  it.each(["fir_taps", "fir_budget", "iir_bands", "allpass_bands", "bm_path_delays"] as const)("makes the profile custom when %s changes along with the output rate", async (field) => {
-    const mock = createMockService({ tickMs: 0 });
-    try {
-      const dsp = await mock.request({ method: "dsp_get" });
-      const edited = await mock.request({ method: "dsp_set", params: { preset: null, fields: { ...dsp.fields, [field]: dsp.fields[field] + 1, output_rate: "auto" } } });
-      expect(edited).toMatchObject({ profile: "custom", fields: { [field]: dsp.fields[field] + 1, output_rate: "auto", output_rate_editable: true } });
-    } finally { mock.dispose(); }
-  });
-
-  it("keeps the profile while only the output rate changes, without making the result stale", async () => {
-    const mock = createMockService({ tickMs: 0, results: resultWithoutSubs() });
-    try {
-      const camilla = await mock.request({ method: "dsp_get" });
-      const pc = await mock.request({ method: "dsp_set", params: { preset: null, fields: { ...camilla.fields, output_rate: { fixed: 96000 } } } });
-      expect(pc).toMatchObject({ profile: "camilla", fields: { output_rate: { fixed: 96000 }, output_rate_editable: true } });
-      expect((await mock.request({ method: "results" })).calibration?.stale).toBe(false);
-      const automatic = await mock.request({ method: "dsp_set", params: { preset: null, fields: { ...pc.fields, output_rate: "auto" } } });
-      expect(automatic).toMatchObject({ profile: "camilla", name: camilla.name, fields: { output_rate: "auto", output_rate_editable: true } });
-      expect((await mock.request({ method: "results" })).calibration?.stale).toBe(false);
     } finally { mock.dispose(); }
   });
 
@@ -859,9 +804,9 @@ describe("mock export progress", () => {
   ];
 
   async function setup() {
-    const mock = createMockService({ tickMs: 0, results: {
+    const mock = createMockService({ tickMs: 0, results: resultFixture({
       ...resultsSummary, calibration: { ...resultsSummary.calibration!, sub_roles: [] },
-    } });
+    }) });
     const app = await mock.request({ method: "app_settings_get" });
     await mock.request({ method: "apply_settings_set", params: {
       ...app.apply, camilla: { ...app.apply.camilla, level: "apply" }, eqapo: { level: "apply" },

@@ -239,5 +239,5 @@ pub(crate) fn emit(context: Option<&JobContext>, role: &str, pos: i64, phase: &s
 
 pub(crate) fn report(context: &JobContext, progress: Progress) {
     let done = progress.percent.clamp(0.0, 100.0).round() as u64;
-    context.role_progress(&progress.phase, done, 100);
+    context.report_progress(&progress.phase, done, 100);
 }

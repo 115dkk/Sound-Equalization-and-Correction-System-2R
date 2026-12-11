@@ -4,6 +4,7 @@ import type { MimoChannelScore } from "./MimoChannelScore";
 import type { MimoLateEnergy } from "./MimoLateEnergy";
 import type { Note } from "./Note";
 import type { Notice } from "./Notice";
+import type { RateTaps } from "./RateTaps";
 
 /**
  * The screen-facing summary of one MIMO run.
@@ -33,6 +34,11 @@ support_count: number,
  * Total FIR-tap budget across all generated paths.
  */
 fir_taps_total: number, 
+/**
+ * FIR support taps at each output rate, rounding each path separately.
+ * Empty for IIR. Recomputed from paths when restoring an older cache.
+ */
+fir_taps_by_rate: Array<RateTaps>, 
 /**
  * Typed engine notes translated by the screen.
  */

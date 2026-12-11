@@ -121,31 +121,7 @@ pub const JOB_HISTORY_MAX: usize = 32;
 
 /// Calibration fields read directly by `engine_key`; manual-sub fields are in
 /// [`MANUAL_KEY_FIELDS`] because `engine_key` includes `manual_key`.
-pub const ENGINE_KEY_FIELDS: &[&str] = &[
-    "mode",
-    "rc_lo",
-    "rc_hi",
-    "room_volume_m3",
-    "xo",
-    "ultra_ms",
-    "infra_boost_max_db",
-    "xo_peq_on",
-    "xo_peq_lo",
-    "xo_peq_hi",
-    "boost_max_db",
-    "rc_hi_basis",
-    "rc_hi_transition",
-    "rc_bands",
-    "sample_rate_policy",
-    "low_protect",
-    "lf_align",
-    "mode_decay",
-    "hf_phase",
-    "dip_limit",
-    "input_hp_hz",
-    "peq_analytic_derivatives",
-    "main_delay_off",
-];
+pub use crate::calibration::ENGINE_KEY_FIELDS;
 
 /// Calibration fields read by `manual_key`.
 pub const MANUAL_KEY_FIELDS: &[&str] = &["subs_manual", "bundle_layouts", "sub_main_delay_ms"];
@@ -173,12 +149,92 @@ pub const JOB_GROUPS: &[(&str, &[&str])] = &[
     ("status_watch", &["status_watch"]),
 ];
 
+/// What a stage's `done` and `total` count (ADR 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageUnit {
+    Items,
+    Bytes,
+    Seconds,
+    Percent,
+    Untotalled,
+}
+
+/// One progress stage that reaches the screen. Measurement role ids are not stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StageRule {
+    pub id: &'static str,
+    pub unit: StageUnit,
+    pub measure_phase: bool,
+}
+
+macro_rules! job_stages {
+    ($($name:ident => ($id:literal, $unit:ident, $phase:literal)),+ $(,)?) => {
+        /// Stable progress ids shared by the producers and the stage table.
+        pub mod stage {
+            $(pub const $name: &str = $id;)+
+        }
+        pub const JOB_STAGES: &[StageRule] = &[
+            $(StageRule {
+                id: stage::$name,
+                unit: StageUnit::$unit,
+                measure_phase: $phase,
+            },)+
+        ];
+        #[cfg(test)]
+        const STAGE_IDS: &[(&str, &str)] = &[$((stringify!($name), stage::$name),)+];
+    };
+}
+
+job_stages! {
+    READ_MEASUREMENTS => ("read_measurements", Items, false),
+    ENGINE_RESAMPLE => ("engine.resample", Items, false),
+    ENGINE_BA_PROBE => ("engine.ba_probe", Untotalled, false),
+    ENGINE_TOP_PROBE => ("engine.top_probe", Items, false),
+    ENGINE_DESIGN_PROBE => ("engine.design_probe", Items, false),
+    ENGINE_BA => ("engine.ba", Untotalled, false),
+    ENGINE_TOP => ("engine.top", Items, false),
+    ENGINE_DESIGN => ("engine.design", Items, false),
+    ENGINE_LATE_ENERGY => ("engine.late_energy", Items, false),
+    ENGINE_XO_RECOMMENDATION => ("engine.xo_recommendation", Items, false),
+    ENGINE_MIMO_PATHS => ("engine.mimo_paths", Items, false),
+    ENGINE_MIMO => ("engine.mimo", Items, false),
+    ENGINE_MIMO_IIR => ("engine.mimo_iir", Items, false),
+    ENGINE_MIMO_RESPONSES => ("engine.mimo_responses", Items, false),
+    FILTERS_CONVOLUTION => ("filters.convolution", Items, false),
+    EXPORT_RESPONSES => ("export.responses", Untotalled, false),
+    EXPORT_PREPARE => ("export.prepare", Items, false),
+    EXPORT_WRITE => ("export.write", Bytes, false),
+    EXPORT_INSTALL => ("export.install", Items, false),
+    EXPORT_MANIFEST => ("export.manifest", Items, false),
+    MDAT_IMPORT => ("mdat_import", Items, false),
+    COUNTDOWN => ("countdown", Seconds, false),
+    SWEEP => ("sweep", Percent, true),
+    RUNNING => ("running", Percent, true),
+    PROCESS => ("process", Percent, true),
+    DONE => ("done", Percent, true),
+    CANCELLED => ("cancelled", Percent, true),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScalarEditValue {
+    Number,
+    OptionalNumber,
+    Boolean,
+    Enum { values: &'static [&'static str] },
+    NumberEnum { values: &'static [u8] },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ScalarEditRule {
     pub kind: &'static str,
     pub field: &'static str,
     pub limit: &'static str,
     pub policy: &'static str,
+    pub round: bool,
+    pub payload: &'static str,
+    pub value: ScalarEditValue,
 }
 
 /// Scalar edit rules the mock can apply without copying the service match.
@@ -192,6 +248,14 @@ pub const EXPORT_FOLDER_TAGS: &[(&str, &str)] = &[
     ("filter_text", "text"),
     ("equalizer_apo", "eqapo"),
     ("convolution", "convolution"),
+];
+
+/// Portable design-folder name limits, shared with live typing hints.
+pub const DESIGN_NAME_MAX_CHARS: usize = 64;
+pub const DESIGN_NAME_FORBIDDEN: &str = r#"\/:*?"<>|"#;
+pub const DESIGN_NAME_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 pub const MIMO_MIN_POSITIONS: usize = 3;
@@ -299,9 +363,21 @@ mod typescript {
             constant("MANUAL_KEY_FIELDS", None, &MANUAL_KEY_FIELDS),
             constant("MIMO_KEY_FIELDS", None, &MIMO_KEY_FIELDS),
             constant("JOB_GROUPS", None, &JOB_GROUPS),
+            constant("JOB_STAGES", None, &JOB_STAGES),
+            constant(
+                "STAGE",
+                None,
+                &STAGE_IDS
+                    .iter()
+                    .map(|(name, id)| ((*name).to_owned(), Value::String((*id).to_owned())))
+                    .collect::<serde_json::Map<_, _>>(),
+            ),
             constant("SCALAR_EDITS", None, &SCALAR_EDITS),
             constant("KNOWN_KEYS", None, &KNOWN_KEYS),
             constant("EXPORT_FOLDER_TAGS", None, &EXPORT_FOLDER_TAGS),
+            constant("DESIGN_NAME_MAX_CHARS", None, &DESIGN_NAME_MAX_CHARS),
+            constant("DESIGN_NAME_FORBIDDEN", None, &DESIGN_NAME_FORBIDDEN),
+            constant("DESIGN_NAME_RESERVED", None, &DESIGN_NAME_RESERVED),
             constant("MIMO_MIN_POSITIONS", None, &MIMO_MIN_POSITIONS),
             constant("DESIGN_RATE", None, &DESIGN_RATE),
             constant("OUTPUT_RATES", None, &OUTPUT_RATES),
@@ -322,6 +398,16 @@ mod typescript {
 mod tests {
     use super::typescript::{constant, rules_ts};
     use super::*;
+
+    #[test]
+    fn stage_ids_are_unique_and_measurement_phases_count_percent() {
+        let mut ids = std::collections::BTreeSet::new();
+        for rule in JOB_STAGES {
+            assert!(ids.insert(rule.id), "duplicate stage: {}", rule.id);
+            assert_eq!(rule.measure_phase, rule.unit == StageUnit::Percent);
+        }
+        assert_eq!(ids.len(), STAGE_IDS.len());
+    }
 
     #[test]
     fn renders_constants_as_typescript() {
@@ -362,6 +448,8 @@ mod tests {
             "MANUAL_KEY_FIELDS",
             "MIMO_KEY_FIELDS",
             "JOB_GROUPS",
+            "JOB_STAGES",
+            "STAGE",
             "SCALAR_EDITS",
             "KNOWN_KEYS",
             "EXPORT_FOLDER_TAGS",

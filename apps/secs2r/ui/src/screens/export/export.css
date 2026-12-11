@@ -450,6 +450,26 @@
   margin-left: var(--space-2);
 }
 
+/* A format that carries the result but leaves out something the result shows
+   (MIMO without support paths): the same box as .export-item__blocked, full
+   text colour, and the warning hue on the icon, since the export stays on. */
+.export-item__warning {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--text);
+}
+
+.export-item__warning .ui-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warning);
+}
+
 .export-outcome {
   display: flex;
   align-items: center;

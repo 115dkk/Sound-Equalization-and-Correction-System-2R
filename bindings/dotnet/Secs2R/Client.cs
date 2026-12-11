@@ -46,6 +46,23 @@ public sealed class Client : IDisposable
         return CallCore(requestJson).GetRawText();
     }
 
+    /// <summary>Waits for a job's terminal event.</summary>
+    /// <param name="jobId">The service-assigned job identifier.</param>
+    /// <param name="timeout">The maximum time to wait.</param>
+    /// <returns>The terminal job event.</returns>
+    public JsonElement WaitJob(ulong jobId, TimeSpan timeout)
+    {
+        ulong handle = GetHandle();
+        try
+        {
+            return Native.ClientWaitJob(handle, jobId, TimeoutMilliseconds(timeout));
+        }
+        finally
+        {
+            GC.KeepAlive(this);
+        }
+    }
+
     /// <summary>Reads the running application's aggregate local-API status.</summary>
     /// <returns>The status JSON value.</returns>
     public JsonElement Status()
@@ -133,6 +150,15 @@ public sealed class Client : IDisposable
         {
             Native.ClientFree(unchecked((ulong)handle));
         }
+    }
+
+    private static ulong TimeoutMilliseconds(TimeSpan timeout)
+    {
+        if (timeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "The timeout cannot be negative.");
+        }
+        return checked((ulong)(timeout.Ticks / TimeSpan.TicksPerMillisecond));
     }
 
     /// <summary>Releases the native handle if the client was not disposed.</summary>

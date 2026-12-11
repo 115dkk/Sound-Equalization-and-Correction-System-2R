@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 secs-dsp.workspace = true
 secs-graph.workspace = true
+secs-compute.workspace = true
 secs-types.workspace = true
 thiserror.workspace = true
 

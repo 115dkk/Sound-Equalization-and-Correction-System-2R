@@ -35,7 +35,7 @@ await foreach (JsonElement jobEvent in events)
 }
 ```
 
-An `EventStream` can be enumerated once; open another one for a second reader. Each stream queues up to 1024 events. A reader that falls further behind loses the newest ones, and `EventStream.DroppedEvents` counts them; when it grows, ask for the job's state with `WaitJob`. The local API server has a separate 256-event queue. Falling behind that queue produces a `lagged` event with the missed count, followed by a WebSocket close with code 1013.
+An `EventStream` can be enumerated once; open another one for a second reader. Each stream has a queue with capacity 1024. A full queue drops new non-terminal events. Terminal job events, `lagged`, and `closed` evict the oldest non-terminal event instead, and `EventStream.DroppedEvents` counts both kinds of loss. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for a reader to make room. When the dropped count grows, ask for the job's state with `WaitJob`. The local API server has a separate 256-event queue. Falling behind that queue produces a `lagged` event with the missed count, followed by a WebSocket close with code 1013.
 
 ## Typed calculation notes
 
@@ -62,7 +62,7 @@ JsonElement status = client.Status();
 Console.WriteLine(status.GetProperty("app_name"));
 ```
 
-Pass `token` directly or use `tokenPath` for another token file. `Client.Events` connects to the running application's event socket on the calling thread; `Client.EventsAsync` connects on the thread pool and can be cancelled, for a UI thread.
+Pass `token` directly or use `tokenPath` for another token file. Like `Engine`, `Client` provides `WaitJob(ulong jobId, TimeSpan timeout)`. It returns the terminal job event or throws `SecsException` with code `timeout` or `job_not_found`; a timeout does not cancel the job. `Client.Events` connects to the running application's event socket on the calling thread; `Client.EventsAsync` connects on the thread pool and can be cancelled, for a UI thread.
 
 ## Errors
 

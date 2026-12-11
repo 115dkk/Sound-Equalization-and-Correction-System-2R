@@ -1,0 +1,297 @@
+[
+  {
+    "params": {
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      }
+    },
+    "data": {
+      "result": {
+        "kind": "xo",
+        "data": {
+          "best": [
+            [
+              "프론트",
+              100.0
+            ],
+            [
+              "센터",
+              100.0
+            ],
+            [
+              "서라운드",
+              80.0
+            ],
+            [
+              "백",
+              100.0
+            ],
+            [
+              "탑",
+              100.0
+            ]
+          ],
+          "candidates": [
+            60.0,
+            80.0,
+            100.0,
+            120.0
+          ],
+          "table": [
+            {
+              "group": "프론트",
+              "rows": [
+                {
+                  "hz": 60.0,
+                  "flat_pct": 69.87179487179488,
+                  "gd_ms": 75.48175881111364,
+                  "late_db": -11.16692388512255,
+                  "score": 28.3432078710409
+                },
+                {
+                  "hz": 80.0,
+                  "flat_pct": 86.6869918699187,
+                  "gd_ms": 48.056477234622655,
+                  "late_db": -14.351433011915624,
+                  "score": 62.05555478420328
+                },
+                {
+                  "hz": 100.0,
+                  "flat_pct": 88.16447779862413,
+                  "gd_ms": 44.422454511850106,
+                  "late_db": -14.954631480319708,
+                  "score": 65.95325054269908
+                },
+                {
+                  "hz": 120.0,
+                  "flat_pct": 77.23577235772359,
+                  "gd_ms": 58.837702462760156,
+                  "late_db": -13.160668030947816,
+                  "score": 46.02295767697162
+                }
+              ]
+            },
+            {
+              "group": "센터",
+              "rows": [
+                {
+                  "hz": 60.0,
+                  "flat_pct": 85.03752345215761,
+                  "gd_ms": 75.68683686402333,
+                  "late_db": -10.873161983866499,
+                  "score": 44.373185260866606
+                },
+                {
+                  "hz": 80.0,
+                  "flat_pct": 85.69418386491557,
+                  "gd_ms": 51.62762190791749,
+                  "late_db": -11.888474193809511,
+                  "score": 58.0747653616205
+                },
+                {
+                  "hz": 100.0,
+                  "flat_pct": 87.80487804878047,
+                  "gd_ms": 43.166413045479416,
+                  "late_db": -13.69408174314584,
+                  "score": 66.22167152604075
+                },
+                {
+                  "hz": 120.0,
+                  "flat_pct": 88.61788617886178,
+                  "gd_ms": 60.219217942749395,
+                  "late_db": -12.454175102293998,
+                  "score": 57.26837056663524
+                }
+              ]
+            },
+            {
+              "group": "서라운드",
+              "rows": [
+                {
+                  "hz": 60.0,
+                  "flat_pct": 90.14227642276421,
+                  "gd_ms": 74.08574571526876,
+                  "late_db": -11.49790787489946,
+                  "score": 51.16769097405981
+                },
+                {
+                  "hz": 80.0,
+                  "flat_pct": 86.3821138211382,
+                  "gd_ms": 49.10760351045107,
+                  "late_db": -12.577586447351342,
+                  "score": 60.97627804729453
+                },
+                {
+                  "hz": 100.0,
+                  "flat_pct": 81.94965603502187,
+                  "gd_ms": 44.08845263883222,
+                  "late_db": -13.429620465969483,
+                  "score": 59.90542971560576
+                },
+                {
+                  "hz": 120.0,
+                  "flat_pct": 81.19918699186991,
+                  "gd_ms": 57.69163177578447,
+                  "late_db": -12.808582928027208,
+                  "score": 51.73233356603539
+                }
+              ]
+            },
+            {
+              "group": "백",
+              "rows": [
+                {
+                  "hz": 60.0,
+                  "flat_pct": 69.41056910569104,
+                  "gd_ms": 70.96699246663093,
+                  "late_db": -11.050440597123636,
+                  "score": 30.846890810691974
+                },
+                {
+                  "hz": 80.0,
+                  "flat_pct": 77.7439024390244,
+                  "gd_ms": 46.563313151427664,
+                  "late_db": -14.130622658807239,
+                  "score": 54.462245863310564
+                },
+                {
+                  "hz": 100.0,
+                  "flat_pct": 78.5569105691057,
+                  "gd_ms": 42.92170152682971,
+                  "late_db": -13.944060189668056,
+                  "score": 56.90949733655166
+                },
+                {
+                  "hz": 120.0,
+                  "flat_pct": 74.1869918699187,
+                  "gd_ms": 57.90917772485368,
+                  "late_db": -12.736021907479888,
+                  "score": 43.83780225616451
+                }
+              ]
+            },
+            {
+              "group": "탑",
+              "rows": [
+                {
+                  "hz": 60.0,
+                  "flat_pct": 85.90525328330205,
+                  "gd_ms": 74.1371445263593,
+                  "late_db": -11.959141431216059,
+                  "score": 46.592075063151476
+                },
+                {
+                  "hz": 80.0,
+                  "flat_pct": 85.44793621013133,
+                  "gd_ms": 46.900453607048576,
+                  "late_db": -13.665148370450176,
+                  "score": 61.45911038887024
+                },
+                {
+                  "hz": 100.0,
+                  "flat_pct": 86.73780487804879,
+                  "gd_ms": 43.425133663187324,
+                  "late_db": -14.20374738818698,
+                  "score": 65.02523804645513
+                },
+                {
+                  "hz": 120.0,
+                  "flat_pct": 88.97357723577235,
+                  "gd_ms": 56.47933649048892,
+                  "late_db": -12.75901234922016,
+                  "score": 59.289173951561075
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_protect": false,
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": false,
+        "main_delay_off": false,
+        "input_hp_hz": null,
+        "rc_lo": 20.0,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 0,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {
+          "프론트": 100.0,
+          "센터": 100.0,
+          "서라운드": 80.0,
+          "백": 100.0,
+          "탑": 100.0
+        },
+        "xo_rec": {
+          "프론트": 100.0,
+          "센터": 100.0,
+          "서라운드": 80.0,
+          "백": 100.0,
+          "탑": 100.0
+        },
+        "xo_rec_key": "[MeasurementSignatureEntry { pos: \"1\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"2\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"3\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"4\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"5\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"6\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"7\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"8\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }, MeasurementSignatureEntry { pos: \"9\", roles: [\"C\", \"L\", \"Lb\", \"Ls\", \"R\", \"Rb\", \"Rs\", \"SW1\", \"SW2\", \"SW3\", \"Tbl\", \"Tbr\", \"Tfl\", \"Tfr\"], t0: [(\"C\", \"0.0\"), (\"L\", \"0.0\"), (\"Lb\", \"0.0\"), (\"Ls\", \"0.0\"), (\"R\", \"0.0\"), (\"Rb\", \"0.0\"), (\"Rs\", \"0.0\"), (\"SW1\", \"0.0\"), (\"SW2\", \"0.0\"), (\"SW3\", \"0.0\"), (\"Tbl\", \"0.0\"), (\"Tbr\", \"0.0\"), (\"Tfl\", \"0.0\"), (\"Tfr\", \"0.0\")] }]:[Some(Object([(\"L\", Str(\"sample-L-1\")), (\"R\", Str(\"sample-R-1\")), (\"C\", Str(\"sample-C-1\")), (\"Ls\", Str(\"sample-Ls-1\")), (\"Rs\", Str(\"sample-Rs-1\")), (\"Lb\", Str(\"sample-Lb-1\")), (\"Rb\", Str(\"sample-Rb-1\")), (\"Tfl\", Str(\"sample-Tfl-1\")), (\"Tfr\", Str(\"sample-Tfr-1\")), (\"Tbl\", Str(\"sample-Tbl-1\")), (\"Tbr\", Str(\"sample-Tbr-1\")), (\"SW1\", Str(\"sample-SW1-1\")), (\"SW2\", Str(\"sample-SW2-1\")), (\"SW3\", Str(\"sample-SW3-1\"))])), Some(Object([(\"L\", Str(\"sample-L-2\")), (\"R\", Str(\"sample-R-2\")), (\"C\", Str(\"sample-C-2\")), (\"Ls\", Str(\"sample-Ls-2\")), (\"Rs\", Str(\"sample-Rs-2\")), (\"Lb\", Str(\"sample-Lb-2\")), (\"Rb\", Str(\"sample-Rb-2\")), (\"Tfl\", Str(\"sample-Tfl-2\")), (\"Tfr\", Str(\"sample-Tfr-2\")), (\"Tbl\", Str(\"sample-Tbl-2\")), (\"Tbr\", Str(\"sample-Tbr-2\")), (\"SW1\", Str(\"sample-SW1-2\")), (\"SW2\", Str(\"sample-SW2-2\")), (\"SW3\", Str(\"sample-SW3-2\"))])), Some(Object([(\"L\", Str(\"sample-L-3\")), (\"R\", Str(\"sample-R-3\")), (\"C\", Str(\"sample-C-3\")), (\"Ls\", Str(\"sample-Ls-3\")), (\"Rs\", Str(\"sample-Rs-3\")), (\"Lb\", Str(\"sample-Lb-3\")), (\"Rb\", Str(\"sample-Rb-3\")), (\"Tfl\", Str(\"sample-Tfl-3\")), (\"Tfr\", Str(\"sample-Tfr-3\")), (\"Tbl\", Str(\"sample-Tbl-3\")), (\"Tbr\", Str(\"sample-Tbr-3\")), (\"SW1\", Str(\"sample-SW1-3\")), (\"SW2\", Str(\"sample-SW2-3\")), (\"SW3\", Str(\"sample-SW3-3\"))])), Some(Object([(\"L\", Str(\"sample-L-4\")), (\"R\", Str(\"sample-R-4\")), (\"C\", Str(\"sample-C-4\")), (\"Ls\", Str(\"sample-Ls-4\")), (\"Rs\", Str(\"sample-Rs-4\")), (\"Lb\", Str(\"sample-Lb-4\")), (\"Rb\", Str(\"sample-Rb-4\")), (\"Tfl\", Str(\"sample-Tfl-4\")), (\"Tfr\", Str(\"sample-Tfr-4\")), (\"Tbl\", Str(\"sample-Tbl-4\")), (\"Tbr\", Str(\"sample-Tbr-4\")), (\"SW1\", Str(\"sample-SW1-4\")), (\"SW2\", Str(\"sample-SW2-4\")), (\"SW3\", Str(\"sample-SW3-4\"))])), Some(Object([(\"L\", Str(\"sample-L-5\")), (\"R\", Str(\"sample-R-5\")), (\"C\", Str(\"sample-C-5\")), (\"Ls\", Str(\"sample-Ls-5\")), (\"Rs\", Str(\"sample-Rs-5\")), (\"Lb\", Str(\"sample-Lb-5\")), (\"Rb\", Str(\"sample-Rb-5\")), (\"Tfl\", Str(\"sample-Tfl-5\")), (\"Tfr\", Str(\"sample-Tfr-5\")), (\"Tbl\", Str(\"sample-Tbl-5\")), (\"Tbr\", Str(\"sample-Tbr-5\")), (\"SW1\", Str(\"sample-SW1-5\")), (\"SW2\", Str(\"sample-SW2-5\")), (\"SW3\", Str(\"sample-SW3-5\"))])), Some(Object([(\"L\", Str(\"sample-L-6\")), (\"R\", Str(\"sample-R-6\")), (\"C\", Str(\"sample-C-6\")), (\"Ls\", Str(\"sample-Ls-6\")), (\"Rs\", Str(\"sample-Rs-6\")), (\"Lb\", Str(\"sample-Lb-6\")), (\"Rb\", Str(\"sample-Rb-6\")), (\"Tfl\", Str(\"sample-Tfl-6\")), (\"Tfr\", Str(\"sample-Tfr-6\")), (\"Tbl\", Str(\"sample-Tbl-6\")), (\"Tbr\", Str(\"sample-Tbr-6\")), (\"SW1\", Str(\"sample-SW1-6\")), (\"SW2\", Str(\"sample-SW2-6\")), (\"SW3\", Str(\"sample-SW3-6\"))])), Some(Object([(\"L\", Str(\"sample-L-7\")), (\"R\", Str(\"sample-R-7\")), (\"C\", Str(\"sample-C-7\")), (\"Ls\", Str(\"sample-Ls-7\")), (\"Rs\", Str(\"sample-Rs-7\")), (\"Lb\", Str(\"sample-Lb-7\")), (\"Rb\", Str(\"sample-Rb-7\")), (\"Tfl\", Str(\"sample-Tfl-7\")), (\"Tfr\", Str(\"sample-Tfr-7\")), (\"Tbl\", Str(\"sample-Tbl-7\")), (\"Tbr\", Str(\"sample-Tbr-7\")), (\"SW1\", Str(\"sample-SW1-7\")), (\"SW2\", Str(\"sample-SW2-7\")), (\"SW3\", Str(\"sample-SW3-7\"))])), Some(Object([(\"L\", Str(\"sample-L-8\")), (\"R\", Str(\"sample-R-8\")), (\"C\", Str(\"sample-C-8\")), (\"Ls\", Str(\"sample-Ls-8\")), (\"Rs\", Str(\"sample-Rs-8\")), (\"Lb\", Str(\"sample-Lb-8\")), (\"Rb\", Str(\"sample-Rb-8\")), (\"Tfl\", Str(\"sample-Tfl-8\")), (\"Tfr\", Str(\"sample-Tfr-8\")), (\"Tbl\", Str(\"sample-Tbl-8\")), (\"Tbr\", Str(\"sample-Tbr-8\")), (\"SW1\", Str(\"sample-SW1-8\")), (\"SW2\", Str(\"sample-SW2-8\")), (\"SW3\", Str(\"sample-SW3-8\"))])), Some(Object([(\"L\", Str(\"sample-L-9\")), (\"R\", Str(\"sample-R-9\")), (\"C\", Str(\"sample-C-9\")), (\"Ls\", Str(\"sample-Ls-9\")), (\"Rs\", Str(\"sample-Rs-9\")), (\"Lb\", Str(\"sample-Lb-9\")), (\"Rb\", Str(\"sample-Rb-9\")), (\"Tfl\", Str(\"sample-Tfl-9\")), (\"Tfr\", Str(\"sample-Tfr-9\")), (\"Tbl\", Str(\"sample-Tbl-9\")), (\"Tbr\", Str(\"sample-Tbr-9\")), (\"SW1\", Str(\"sample-SW1-9\")), (\"SW2\", Str(\"sample-SW2-9\")), (\"SW3\", Str(\"sample-SW3-9\"))]))]|[(FloatKey(25.0), FloatKey(2.0)), (FloatKey(80.0), FloatKey(2.0)), (FloatKey(200.0), FloatKey(0.0)), (FloatKey(1000.0), FloatKey(0.0)), (FloatKey(16000.0), FloatKey(-2.0))]|SpeakerConfig { speakers: [Speaker { role: \"L\", size: \"small\", bands: [Band { band: \"FULL\", out: 1, pol: \"+\" }] }, Speaker { role: \"R\", size: \"small\", bands: [Band { band: \"FULL\", out: 2, pol: \"+\" }] }, Speaker { role: \"C\", size: \"small\", bands: [Band { band: \"FULL\", out: 3, pol: \"+\" }] }, Speaker { role: \"SW1\", size: \"sub\", bands: [Band { band: \"SUB\", out: 4, pol: \"+\" }] }, Speaker { role: \"SW2\", size: \"sub\", bands: [Band { band: \"SUB\", out: 5, pol: \"+\" }] }, Speaker { role: \"SW3\", size: \"sub\", bands: [Band { band: \"SUB\", out: 6, pol: \"+\" }] }, Speaker { role: \"Ls\", size: \"small\", bands: [Band { band: \"FULL\", out: 7, pol: \"+\" }] }, Speaker { role: \"Rs\", size: \"small\", bands: [Band { band: \"FULL\", out: 8, pol: \"+\" }] }, Speaker { role: \"Lb\", size: \"small\", bands: [Band { band: \"FULL\", out: 9, pol: \"+\" }] }, Speaker { role: \"Rb\", size: \"small\", bands: [Band { band: \"FULL\", out: 10, pol: \"+\" }] }, Speaker { role: \"Tfl\", size: \"small\", bands: [Band { band: \"FULL\", out: 11, pol: \"+\" }] }, Speaker { role: \"Tfr\", size: \"small\", bands: [Band { band: \"FULL\", out: 12, pol: \"+\" }] }, Speaker { role: \"Tbl\", size: \"small\", bands: [Band { band: \"FULL\", out: 13, pol: \"+\" }] }, Speaker { role: \"Tbr\", size: \"small\", bands: [Band { band: \"FULL\", out: 14, pol: \"+\" }] }], device: \"\", preset: \"7.1.4\", biamp_default: false }:[]|Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000",
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      }
+    }
+  }
+]

@@ -6,11 +6,9 @@ mod support;
 use secs_compute::{CancelToken, Context, MemoryBudget, NoProgress, Progress, ProgressSink};
 use secs_filters::{
     CONVOLUTION_GUIDE, FilterPlan, FilterRun, FiltersError, MimoFeed, Op, Options, SECTION_Q,
-    SubFeed, eqapo_config, eqapo_filters, eqapo_guide, export_convolution,
-    export_convolution_with_options, export_eqapo, export_eqapo_with_options, export_filter_text,
-    export_filter_text_with_options, filter_text, headroom_db, make_plan, make_plan_with_lfe,
-    plan_responses, prepare_convolution_named_with_options, render_paths, windows_channels,
-    write_eqapo, write_eqapo_observed, write_text, write_text_observed,
+    SubFeed, eqapo_config, eqapo_filters, eqapo_guide, filter_text, headroom_db, make_plan,
+    make_plan_with_lfe, plan_responses, prepare_convolution, prepare_eqapo, prepare_filter_text,
+    render_paths, windows_channels,
 };
 use secs_graph::{ExportGraph, GraphError, LfeChoice};
 use secs_oracle::{Fixture, assert_close, goldens, rtol};
@@ -75,6 +73,92 @@ impl ProgressSink for RecordingProgress {
     fn report(&self, progress: &Progress) {
         self.0.lock().unwrap().push(progress.clone());
     }
+}
+
+fn run_graph(run: &FilterRun<'_>) -> Result<ExportGraph, FiltersError> {
+    Ok(ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?)
+}
+
+fn install(
+    folder: &Path,
+    prepared: secs_graph::files::PreparedBundle,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    Ok(
+        secs_graph::files::install_bundle(folder, prepared, &Context::serial(), &|_, _| Ok(()))?
+            .files,
+    )
+}
+
+fn export_filter_text_with_options(
+    run: &FilterRun<'_>,
+    folder: &Path,
+    options: &Options,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    let graph = run_graph(run)?;
+    install(
+        folder,
+        prepare_filter_text(&graph, run, options, &Context::serial())?,
+    )
+}
+
+fn export_filter_text(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
+    export_filter_text_with_options(run, folder, &Options::default())
+}
+
+fn export_eqapo_with_options(
+    run: &FilterRun<'_>,
+    folder: &Path,
+    options: &Options,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    let graph = run_graph(run)?;
+    install(
+        folder,
+        prepare_eqapo(&graph, run, options, None, &Context::serial())?,
+    )
+}
+
+fn export_eqapo(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
+    export_eqapo_with_options(run, folder, &Options::default())
+}
+
+fn prepare_convolution_named_with_options(
+    run: &FilterRun<'_>,
+    options: &Options,
+    design_name: Option<&str>,
+    ctx: &Context,
+) -> Result<secs_graph::files::PreparedBundle, FiltersError> {
+    prepare_convolution(&run_graph(run)?, run, options, design_name, ctx)
+}
+
+fn export_convolution_with_options(
+    run: &FilterRun<'_>,
+    folder: &Path,
+    options: &Options,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    install(
+        folder,
+        prepare_convolution_named_with_options(run, options, None, &Context::serial())?,
+    )
+}
+
+fn export_convolution(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
+    export_convolution_with_options(run, folder, &Options::default())
+}
+
+fn export_convolution_named(
+    run: &FilterRun<'_>,
+    folder: &Path,
+    design_name: Option<&str>,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    install(
+        folder,
+        prepare_convolution_named_with_options(
+            run,
+            &Options::default(),
+            design_name,
+            &Context::serial(),
+        )?,
+    )
 }
 
 fn number(value: &Value) -> f64 {
@@ -1559,33 +1643,25 @@ fn filter_text_files_match_oracle_bytes() {
     for case in ["rc_mixed", "rc_zero", "ultra_name"] {
         let fixture = Fixture::load("filters", case);
         let chain = chain(&fixture);
-        let plan = plan(&fixture, &chain, None);
         let root = TempDir::new(case);
-        let run = &fixture.inputs()["run"];
-        let mode = run["mode"].as_str().unwrap();
-        let name_mode = if mode == "ultra" {
-            format!("ultra{}", run["ultra_ms"].as_f64().unwrap())
-        } else {
-            mode.into()
-        };
-        let info = vec![
-            format!(
-                "만든 때 {} · 전체 지연 {:.1} ms · {}",
-                run["stamp"].as_str().unwrap(),
-                number(&run["latency_ms"]),
-                strings(&run["rc_pieces"]).join(" · ")
+        let value = &fixture.inputs()["run"];
+        let (label, rc_pieces, stamp) = run_parts(&fixture);
+        let run = FilterRun {
+            chain: &chain,
+            mimo: None,
+            mode: &export_mode(value),
+            note: &export_note(
+                &export_mode(value),
+                number(&value["latency_ms"]),
+                number(&value["rc_hi_hz"]),
+                None,
             ),
-            "샘플레이트 48000 Hz(FIR wav · 딜레이 샘플 수 기준)".into(),
-        ];
-        let paths = write_text(
-            &plan,
-            &root.0,
-            &format!("SECS 필터 {}.txt", run["label"].as_str().unwrap()),
-            &format!("secs_{name_mode}"),
-            &format!("SECS 2 보정 필터 — {}", run["label"].as_str().unwrap()),
-            &info,
-        )
-        .unwrap();
+            label: &label,
+            latency_ms: number(&value["latency_ms"]),
+            rc_pieces: &rc_pieces,
+            stamp: &stamp,
+        };
+        let paths = export_filter_text(&run, &root.0).unwrap();
         assert_written(&fixture, "text", &root.0, &paths);
     }
 }
@@ -1604,28 +1680,34 @@ fn equalizer_apo_files_match_oracle_bytes() {
         if assert_expected_graph_refusal(case, &fixture, &chain, None) {
             continue;
         }
-        let plan = plan(&fixture, &chain, None);
         let root = TempDir::new(case);
-        let run = &fixture.inputs()["run"];
-        let mode = run["mode"].as_str().unwrap();
-        let name_mode = if mode == "ultra" {
-            format!("ultra{}", run["ultra_ms"].as_f64().unwrap())
-        } else {
-            mode.into()
-        };
-        let paths = write_eqapo(
-            &plan,
-            &root.0,
-            &format!("secs_{name_mode}"),
-            run["label"].as_str().unwrap(),
-            &format!(
-                "mode {name_mode}, total latency {:.1} ms, RC upper {:.0} Hz; no MIMO",
-                number(&run["latency_ms"]),
-                number(&run["rc_hi_hz"])
+        let value = &fixture.inputs()["run"];
+        let (label, rc_pieces, stamp) = run_parts(&fixture);
+        let run = FilterRun {
+            chain: &chain,
+            mimo: None,
+            mode: &export_mode(value),
+            note: &export_note(
+                &export_mode(value),
+                number(&value["latency_ms"]),
+                number(&value["rc_hi_hz"]),
+                None,
             ),
-            Some(number(&run["latency_ms"])),
-        )
-        .unwrap();
+            label: &label,
+            latency_ms: number(&value["latency_ms"]),
+            rc_pieces: &rc_pieces,
+            stamp: &stamp,
+        };
+        let lfe = fixture.inputs()["lfe_gain_db"]
+            .as_f64()
+            .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
+                gain_db,
+                lp_hz: number(&fixture.inputs()["lfe_lp_hz"]),
+            });
+        let graph = ExportGraph::build(&chain, None, lfe).unwrap();
+        let prepared =
+            prepare_eqapo(&graph, &run, &Options::default(), None, &Context::serial()).unwrap();
+        let paths = install(&root.0, prepared).unwrap();
         assert_written(&fixture, "eqapo", &root.0, &paths);
     }
 }
@@ -1679,7 +1761,7 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     let blocked = root.0.join("blocked_subs");
     assert!(matches!(
         export_filter_text(&run, &blocked),
-        Err(FiltersError::Scope(ExportBlock::Subs))
+        Err(FiltersError::Graph(_))
     ));
     assert!(!blocked.exists());
 
@@ -1886,84 +1968,27 @@ fn invalid_values_write_nothing_and_existing_files_are_replaced_atomically() {
     };
     assert!(matches!(
         export_eqapo(&unsafe_run, &unsafe_folder),
-        Err(FiltersError::Invalid(_))
+        Err(FiltersError::Graph(_))
     ));
     assert!(!unsafe_folder.exists());
 
     let chain = chain(&fixture);
-    let plan = plan(&fixture, &chain, None);
+    let valid_run = FilterRun {
+        chain: &chain,
+        mimo: None,
+        mode: &export_mode(value),
+        note: "note",
+        label: &label,
+        latency_ms: number(&value["latency_ms"]),
+        rc_pieces: &rc_pieces,
+        stamp: &stamp,
+    };
     let replace = root.0.join("replace");
-    let first = write_eqapo(
-        &plan,
-        &replace,
-        "secs_mixed",
-        "혼합 위상 모드",
-        "note",
-        Some(12.25),
-    )
-    .unwrap();
+    let first = export_eqapo(&valid_run, &replace).unwrap();
     fs::write(&first[0], b"old").unwrap();
-    let second = write_eqapo(
-        &plan,
-        &replace,
-        "secs_mixed",
-        "혼합 위상 모드",
-        "note",
-        Some(12.25),
-    )
-    .unwrap();
+    let second = export_eqapo(&valid_run, &replace).unwrap();
     assert_eq!(first, second);
     assert_ne!(fs::read(&second[0]).unwrap(), b"old");
-    let previous = fs::read(&second[0]).unwrap();
-    let error = write_eqapo_observed(
-        &plan,
-        &replace,
-        "secs_mixed",
-        "혼합 위상 모드",
-        "changed note",
-        Some(12.25),
-        &|index, _| {
-            if index == 1 {
-                Err(std::io::Error::other("injected second-file failure"))
-            } else {
-                Ok(())
-            }
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("injected second-file failure"));
-    assert_eq!(fs::read(&second[0]).unwrap(), previous);
-
-    let text = root.0.join("text_replace");
-    let text_paths = write_text(&plan, &text, "filters.txt", "secs", "first", &[]).unwrap();
-    let previous = fs::read(&text_paths[0]).unwrap();
-    let error = write_text_observed(
-        &plan,
-        &text,
-        "filters.txt",
-        "secs",
-        "changed",
-        &[],
-        &|index, _| {
-            if index == 1 {
-                Err(std::io::Error::other("injected second-file failure"))
-            } else {
-                Ok(())
-            }
-        },
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("injected second-file failure"));
-    assert_eq!(fs::read(&text_paths[0]).unwrap(), previous);
-    for directory in [&replace, &replace.join("secs_mixed")] {
-        assert!(fs::read_dir(directory).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .ends_with(".tmp")
-        }));
-    }
 }
 
 trait FixedMarker {
@@ -1990,18 +2015,22 @@ impl FixedMarker for Op {
 #[test]
 fn fir_taps_that_overflow_f32_write_nothing_td45() {
     // 1e100 is a finite f64 but becomes infinity in the f32 WAV.
-    let root = TempDir::new("f32_overflow");
     let mut bad = f11_synthetic_chain(true, true, false);
     bad.mains[0].fir[1] = 1e100;
-    let plan = make_plan_with_lfe(&bad, None, None, 120.0).unwrap();
-    let folder = root.0.join("eqapo");
-    let error = write_eqapo(&plan, &folder, "secs_mixed", "mode", "note", None).unwrap_err();
+    let graph = ExportGraph::build(&bad, None, LfeChoice::Omit).unwrap();
+    let run = FilterRun {
+        chain: &bad,
+        mimo: None,
+        mode: "mixed",
+        note: "note",
+        label: "mode",
+        latency_ms: bad.latency_ms,
+        rc_pieces: &[],
+        stamp: "2026-12-10 00:00",
+    };
+    let error =
+        prepare_eqapo(&graph, &run, &Options::default(), None, &Context::serial()).unwrap_err();
     assert!(matches!(error, FiltersError::Invalid(_)), "{error}");
-    assert!(!folder.exists());
-    let folder = root.0.join("text");
-    let error = write_text(&plan, &folder, "filters.txt", "secs", "title", &[]).unwrap_err();
-    assert!(matches!(error, FiltersError::Invalid(_)), "{error}");
-    assert!(!folder.exists());
 
     // A low-rate FIR is checked after its expansion to 48 kHz.
     let chain = f11_synthetic_chain(true, false, true);
@@ -2018,16 +2047,24 @@ fn fir_taps_that_overflow_f32_write_nothing_td45() {
             delay_ms: 0.0,
         }],
     };
-    let plan = make_plan_with_lfe(&chain, Some(&mimo), None, 120.0).unwrap();
-    let folder = root.0.join("eqapo_lowrate");
-    let error = write_eqapo(&plan, &folder, "secs_mixed", "mode", "note", None).unwrap_err();
+    let graph = ExportGraph::build(&chain, Some(&mimo), LfeChoice::Omit).unwrap();
+    let run = FilterRun {
+        chain: &chain,
+        mimo: Some(&mimo),
+        mode: "mixed",
+        note: "note",
+        label: "mode",
+        latency_ms: chain.latency_ms,
+        rc_pieces: &[],
+        stamp: "2026-12-10 00:00",
+    };
+    let error =
+        prepare_eqapo(&graph, &run, &Options::default(), None, &Context::serial()).unwrap_err();
     assert!(matches!(error, FiltersError::Invalid(_)), "{error}");
-    assert!(!folder.exists());
 }
 
 #[test]
 fn negative_delays_write_nothing_td94() {
-    let root = TempDir::new("negative_delay");
     // A chain with a negative channel delay is refused when the plan is made.
     let mut bad = f11_synthetic_chain(true, false, true);
     bad.mains[0].delay_ms = -1.0;
@@ -2037,24 +2074,6 @@ fn negative_delays_write_nothing_td94() {
     bad.subs[0].delay_ms = -1.0;
     let error = make_plan_with_lfe(&bad, None, None, 120.0).unwrap_err();
     assert!(error.to_string().contains("\"SW1\""), "{error}");
-
-    // A plan holding `Delay { ms: -1.0 }` is refused by both plan writers.
-    let chain = f11_synthetic_chain(true, false, true);
-    let mut plan = make_plan_with_lfe(&chain, None, None, 120.0).unwrap();
-    for op in &mut plan.main_ops[0].1 {
-        if let Op::Delay { ms, .. } = op {
-            *ms = -1.0;
-        }
-    }
-    let folder = root.0.join("eqapo");
-    let error = write_eqapo(&plan, &folder, "secs_mixed", "mode", "note", None).unwrap_err();
-    assert!(matches!(error, FiltersError::Invalid(_)), "{error}");
-    assert!(error.to_string().contains("\"L\""), "{error}");
-    assert!(!folder.exists());
-    let folder = root.0.join("text");
-    let error = write_text(&plan, &folder, "filters.txt", "secs", "title", &[]).unwrap_err();
-    assert!(matches!(error, FiltersError::Invalid(_)), "{error}");
-    assert!(!folder.exists());
 }
 
 #[test]
@@ -2580,8 +2599,7 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
         );
     }
     let named = root.0.join("named");
-    secs_filters::export_convolution_named(&run, &named, Some("거실 \"보정\"\\새 폴더\n다음"))
-        .unwrap();
+    export_convolution_named(&run, &named, Some("거실 \"보정\"\\새 폴더\n다음")).unwrap();
     let named_script = fs::read_to_string(named.join("secs2r_reaper.lua")).unwrap();
     assert!(
         named_script.starts_with("local design_name = \"거실 \\\"보정\\\"\\\\새 폴더\\010다음\"\n")

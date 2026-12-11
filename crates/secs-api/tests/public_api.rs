@@ -21,7 +21,7 @@ fn temp_root(name: &str) -> PathBuf {
 #[test]
 fn engine_bootstrap_and_invalid_json() {
     use sound_equalization_and_correction_system_rust_api::{
-        Engine, ErrorCode, Request, Response, Secs, types,
+        Engine, Error, ErrorCode, Request, Response, Secs,
     };
 
     let engine = Engine::new();
@@ -30,8 +30,7 @@ fn engine_bootstrap_and_invalid_json() {
     };
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
 
-    let types::ipc::Envelope::Err(error) =
-        engine.call_json(serde_json::json!({"method": "not_a_method"}))
+    let Err(Error::Api(error)) = engine.call_json(serde_json::json!({"method": "not_a_method"}))
     else {
         panic!("an unknown method must be an error envelope")
     };
@@ -697,10 +696,14 @@ fn assert_closer(api: &dyn sound_equalization_and_correction_system_rust_api::Se
     let started = Instant::now();
     closer.close();
     let result = reader.join().unwrap();
-    assert!(matches!(
+    assert_eq!(
         result,
-        Err(_) | Ok(sound_equalization_and_correction_system_rust_api::Event::Closed { .. })
-    ));
+        Ok(
+            sound_equalization_and_correction_system_rust_api::Event::Closed {
+                reason: "subscription closed".into()
+            }
+        )
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
@@ -744,4 +747,148 @@ fn engine_builder_from_deps_keeps_every_field() {
         panic!("bootstrap has one response variant")
     };
     assert_eq!(info.version, "from-deps");
+}
+
+#[cfg(feature = "engine")]
+#[test]
+fn call_and_wait_returns_no_event_for_a_non_job_request() {
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, Request, Response, call_and_wait,
+    };
+    let completed = call_and_wait(
+        &Engine::new(),
+        Request::Bootstrap,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    assert!(matches!(completed.response, Response::Bootstrap(_)));
+    assert!(completed.finished.is_none());
+}
+
+#[cfg(feature = "engine")]
+#[test]
+fn call_and_wait_finishes_a_job_and_the_saves_side_mdat() {
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        JobStatus, ProjectNewParams, ProjectSaveParams, SampleLoadParams,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, JobEvent, Request, Response, Secs, call_and_wait,
+    };
+    use std::time::Duration;
+
+    let root = temp_root("call-and-wait");
+    std::fs::create_dir_all(&root).unwrap();
+    let project = root.join("room.secs");
+    let engine = Engine::new();
+    engine
+        .call(Request::ProjectNew(ProjectNewParams {
+            path: project.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: true,
+            tutorial: false,
+        }))
+        .unwrap();
+    let completed = call_and_wait(
+        &engine,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        Duration::from_secs(120),
+    )
+    .unwrap();
+    let job = completed.response.finite_job().unwrap();
+    assert!(
+        matches!(completed.finished, Some(JobEvent::Finished { job: found, status: JobStatus::Succeeded, .. }) if found == job)
+    );
+    let saved = call_and_wait(
+        &engine,
+        Request::ProjectSave(ProjectSaveParams::default()),
+        Duration::from_secs(120),
+    )
+    .unwrap();
+    assert!(matches!(saved.response, Response::ProjectSave(_)));
+    assert!(matches!(
+        saved.finished,
+        Some(JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            ..
+        })
+    ));
+    assert!(project.with_extension("mdat").is_file());
+    drop(engine);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(feature = "engine")]
+#[test]
+fn call_and_wait_reports_timeout_without_cancelling_the_job() {
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        CalibrateParams, JobCancelParams, ProjectPathParams,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        EngineBuilder, Error, JobEvent, Request, Secs, call_and_wait,
+    };
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    #[derive(Debug, Default)]
+    struct HoldJob(Mutex<bool>, Condvar);
+    impl secs_service::EventSink for HoldJob {
+        fn send(&self, event: JobEvent) {
+            if matches!(event, JobEvent::Progress { .. } | JobEvent::Finished { .. }) {
+                let guard = self.0.lock().unwrap();
+                drop(self.1.wait_while(guard, |released| !*released).unwrap());
+            }
+        }
+    }
+    let root = temp_root("call-and-wait-timeout");
+    std::fs::create_dir_all(&root).unwrap();
+    let (project, settings) = case_project::write(&root, "dolby");
+    let hold = Arc::new(HoldJob::default());
+    let engine = EngineBuilder::default().observer(hold.clone()).build();
+    engine
+        .call(Request::ProjectOpen(ProjectPathParams {
+            path: project.to_string_lossy().into_owned(),
+        }))
+        .unwrap();
+    let outcome = call_and_wait(
+        &engine,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            ..Default::default()
+        }),
+        Duration::ZERO,
+    );
+    // Always release the worker before any assertion, including on a regression.
+    *hold.0.lock().unwrap() = true;
+    hold.1.notify_all();
+    let Err(Error::Timeout { job }) = outcome else {
+        panic!("expected timeout, got {outcome:?}");
+    };
+    engine
+        .call(Request::JobCancel(JobCancelParams { job }))
+        .unwrap();
+    engine.wait_job(job, Duration::from_secs(120)).unwrap();
+    drop(engine);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(feature = "engine", feature = "client"))]
+#[test]
+fn untyped_calls_share_the_secs_trait_and_wire_error() {
+    use sound_equalization_and_correction_system_rust_api::{Engine, Secs, WireError};
+    let engine = Engine::new();
+    let (client, server, _hub, root) = local_client("untyped-calls");
+    for request in [
+        serde_json::json!({"method": "results"}),
+        serde_json::json!({"method": "not_a_method"}),
+    ] {
+        let direct: &dyn Secs = &engine;
+        let remote: &dyn Secs = &client;
+        assert_eq!(
+            WireError::from(&direct.call_json(request.clone()).unwrap_err()),
+            WireError::from(&remote.call_json(request).unwrap_err())
+        );
+    }
+    server.stop();
+    std::fs::remove_dir_all(root).unwrap();
 }

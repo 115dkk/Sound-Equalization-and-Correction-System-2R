@@ -19,6 +19,7 @@ secs-mdat = { path = "../crates/secs-mdat" }
 secs-dirac = { path = "../crates/secs-dirac" }
 secs-project = { path = "../crates/secs-project" }
 secs-audio = { path = "../crates/secs-audio" }
+secs-compute = { path = "../crates/secs-compute" }
 
 [[bin]]
 name = "cal_parse"

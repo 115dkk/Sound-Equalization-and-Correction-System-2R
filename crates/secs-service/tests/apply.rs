@@ -2663,6 +2663,54 @@ fn eqapo_status_reads_injected_install_and_applied_manifest() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn eqapo_status_refuses_a_junction_design_folder() {
+    let root = root("status-junction-design");
+    let bundle = root.join("SECS2R");
+    let outside = root.join("outside");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("config.txt"), b"").unwrap();
+    fs::write(bundle.join("SECS.txt"), b"Include: linked\\config.txt\r\n").unwrap();
+    fs::write(
+        outside.join("secs-design.json"),
+        br#"{"design_id":"outside"}"#,
+    )
+    .unwrap();
+    let junction = bundle.join("linked");
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&outside)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "mklink /J failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let install = EqApoInstall {
+        config_path: root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO/current".into(),
+        variant: EqApoVariant::Official,
+    };
+    let service = Service::new(Deps {
+        eqapo_install: Arc::new(move || Some(install.clone())),
+        apply: Arc::new(NativeApply),
+        ..Deps::default()
+    });
+
+    let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
+        panic!()
+    };
+    assert_eq!(status.eqapo.applied_design_id, None);
+
+    fs::remove_dir(&junction).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn revert_eqapo_removes_only_the_managed_pair_and_keeps_bundle() {
     let root = root("revert");

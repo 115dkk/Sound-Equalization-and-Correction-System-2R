@@ -1,3 +1,4 @@
+import { resultFixture } from "../../ipc/fixtures";
 // Export views for every state the specimens and tests draw: the sample
 // 7.1.4 room (src/ipc/fixtures.ts) with two subs, nine positions measured,
 // and the same room without subs for the filter formats' scope.
@@ -50,6 +51,7 @@ const exportMimo: MimoSummary = {
   support_count: SAMPLE_MAINS.length * SAMPLE_SUBS.length,
   // IIR supports carry no FIR taps.
   fir_taps_total: 0,
+  fir_taps_by_rate: [],
   notes: [],
   notices: [],
   input_count: SAMPLE_MAINS.length,
@@ -97,7 +99,7 @@ const applyIdle: ApplyView = {
 /** A current result with MIMO, nothing exported yet. */
 export const exportReady: ExportView = {
   tab: "camilla_dsp",
-  results: { calibration: calibrationSummary, mimo: exportMimo, mimo_export: "included" },
+  results: resultFixture({ calibration: calibrationSummary, mimo: exportMimo, mimo_export: "included" }),
   settings: { mode: "mixed", ultra_ms: 200, mimo_on: true },
   positions: 9,
   mdatScope: "all",
@@ -116,13 +118,13 @@ export const exportReady: ExportView = {
   apply: applyIdle,
 };
 
-export const exportNoResult: ExportView = { ...exportReady, results: { ...noResults, mimo_export: "none" }, rc: [] };
+export const exportNoResult: ExportView = { ...exportReady, results: resultFixture({ ...noResults, mimo_export: "none" }), rc: [] };
 
 export const exportComputingFirst: ExportView = { ...exportNoResult, computing: true, recalibrating: true };
 
 export const exportStale: ExportView = {
   ...exportReady,
-  results: { calibration: { ...calibrationSummary, stale: true }, mimo: { ...exportMimo, stale: true }, mimo_export: "stale" },
+  results: resultFixture({ calibration: { ...calibrationSummary, stale: true }, mimo: { ...exportMimo, stale: true }, mimo_export: "stale" }),
 };
 
 /**
@@ -133,7 +135,7 @@ export const exportStale: ExportView = {
 export const exportStaleCache: ExportView = {
   ...exportStale,
   tab: "rew",
-  results: { ...exportStale.results, calibration: { ...calibrationSummary, stale: true, cached: true } },
+  results: resultFixture({ ...exportStale.results, calibration: { ...calibrationSummary, stale: true, cached: true } }),
 };
 
 /** The same, with the correction 재보정 started running. */
@@ -203,14 +205,14 @@ const rcOnlySummary = { ...calibrationSummary, sub_roles: [] };
 /** No subs, MIMO off: all three filter formats are on. */
 export const exportRcOnly: ExportView = {
   ...exportReady,
-  results: { calibration: rcOnlySummary, mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: rcOnlySummary, mimo: null, mimo_export: "off" }),
   settings: { mode: "mixed", ultra_ms: 200, mimo_on: false },
 };
 
 /** No subs, the mains supporting their neighbours: MIMO goes in, so the text and Equalizer APO cannot carry it. */
 export const exportMimoNoSubs: ExportView = {
   ...exportRcOnly,
-  results: {
+  results: resultFixture({
     calibration: rcOnlySummary,
     mimo_export: "included",
     mimo: {
@@ -218,7 +220,7 @@ export const exportMimoNoSubs: ExportView = {
       support_count: SAMPLE_MAINS.length * 2,
       input_count: SAMPLE_MAINS.length,
     },
-  },
+  }),
   settings: { mode: "mixed", ultra_ms: 200, mimo_on: true },
 };
 
@@ -228,7 +230,7 @@ const EQAPO = "D:/Audio/거실 보정/SECS_eqapo_RC_BA_mixed_20261014-142233";
 export const exportEqapoDone: ExportView = {
   ...exportReady,
   tab: "equalizer_apo",
-  results: { calibration: calibrationSummary, mimo: null, mimo_export: "off" },
+  results: resultFixture({ calibration: calibrationSummary, mimo: null, mimo_export: "off" }),
   settings: { mode: "mixed", ultra_ms: 200, mimo_on: false },
   folder: { folder: "D:/Audio/거실 보정", stored: true },
   runs: {
@@ -357,7 +359,7 @@ export const exportDevicesAsioUnnamed: ExportView = {
 };
 
 /** Fewer than three positions: MIMO is left out and the mdat folder says RC_BA. */
-export const exportNoMimo: ExportView = { ...exportReady, positions: 1, results: { calibration: calibrationSummary, mimo: null, mimo_export: "off" }, settings: { mode: "linear", ultra_ms: 200, mimo_on: false } };
+export const exportNoMimo: ExportView = { ...exportReady, positions: 1, results: resultFixture({ calibration: calibrationSummary, mimo: null, mimo_export: "off" }), settings: { mode: "linear", ultra_ms: 200, mimo_on: false } };
 
 export const exportTutorial: ExportView = {
   ...exportNoMimo,

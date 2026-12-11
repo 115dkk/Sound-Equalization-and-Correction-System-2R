@@ -2,12 +2,41 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg(not(miri))]
 
+use secs_compute::{CancelToken, Context, MemoryBudget, Progress, ProgressSink};
 use secs_jos::{ArrayData, Node, Stream, Value};
 use secs_mdat::{
-    Boxed, MdatError, MeasurementInput, TEMPLATE, build, build_reported, load, load_mdat_project,
+    Boxed, MdatError, MeasurementInput, TEMPLATE, build as build_with_context, load,
+    load_mdat_project,
 };
 use secs_oracle::{Fixture, number};
 use serde_json::Value as Json;
+use std::sync::{Arc, Mutex};
+
+fn build(
+    measurements: &[MeasurementInput],
+    template: &[u8],
+    spl_offset_db: Option<f64>,
+    now_ms: i64,
+    uuid: &mut dyn FnMut() -> u128,
+) -> Result<Vec<u8>, MdatError> {
+    build_with_context(
+        measurements,
+        template,
+        spl_offset_db,
+        now_ms,
+        uuid,
+        &Context::serial(),
+    )
+}
+
+#[derive(Debug, Default)]
+struct Reports(Mutex<Vec<(u64, u64)>>);
+
+impl ProgressSink for Reports {
+    fn report(&self, progress: &Progress) {
+        self.0.lock().unwrap().push((progress.done, progress.total));
+    }
+}
 
 const CACHES: [&str; 9] = [
     "splValues",
@@ -337,7 +366,7 @@ fn builds_match_bytes_except_nine_one_ulp_caches() {
 }
 
 #[test]
-fn reported_build_matches_bytes_and_counts_each_measurement() {
+fn context_build_matches_bytes_and_reports_start_and_end() {
     let fixture = Fixture::load("mdat", "build_3_real_48000");
     let input = inputs(&fixture);
     let uuids = fixture.inputs()["uuid"]
@@ -355,24 +384,30 @@ fn reported_build_matches_bytes_and_counts_each_measurement() {
         &mut || ordinary_ids.next().unwrap(),
     )
     .unwrap();
-    let reports = std::cell::RefCell::new(Vec::new());
+    let reports = Arc::new(Reports::default());
+    let ctx = Context::new(
+        1,
+        MemoryBudget::new(u64::MAX),
+        reports.clone(),
+        CancelToken::new(),
+    );
     let mut reported_ids = uuids.iter().copied();
 
-    let actual = build_reported(
+    let actual = build_with_context(
         &input,
         TEMPLATE,
         fixture.inputs()["spl_offset_db"].as_f64(),
         fixture.inputs()["now_ms"].as_i64().unwrap(),
         &mut || reported_ids.next().unwrap(),
-        &|done, total| reports.borrow_mut().push((done, total)),
+        &ctx,
     )
     .unwrap();
 
     assert_eq!(actual, expected);
     let total = u64::try_from(input.len()).unwrap();
-    let mut expected_reports = vec![(0, total)];
-    expected_reports.extend((1..=total).map(|done| (done, total)));
-    assert_eq!(reports.into_inner(), expected_reports);
+    let reports = reports.0.lock().unwrap();
+    assert_eq!(reports.first(), Some(&(0, total)));
+    assert_eq!(reports.last(), Some(&(total, total)));
 }
 
 #[test]

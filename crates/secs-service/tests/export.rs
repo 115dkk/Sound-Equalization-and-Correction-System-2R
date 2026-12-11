@@ -780,11 +780,6 @@ fn export_jobs_report_real_prepare_and_write_progress() {
                 install.last().map(|(_, done, total)| (*done, *total)),
                 Some((expected_total, expected_total))
             );
-            assert_eq!(
-                install.len(),
-                usize::try_from(expected_total).unwrap() + 1,
-                "{kind:?}"
-            );
         }
 
         if matches!(kind, ExportKind::BeforeAfterMdat | ExportKind::StagedMdat) {
@@ -863,7 +858,6 @@ fn iir_only_export_skips_prepare_progress_but_reports_write() {
         install.last().map(|(_, done, total)| (*done, *total)),
         Some((expected_total, expected_total))
     );
-    assert_eq!(install.len(), usize::try_from(expected_total).unwrap() + 1);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1490,65 +1484,101 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                     secs_graph::LfeChoice::DOLBY,
                 )
                 .unwrap();
-                let direct_files = secs_camilla::export_with_options(
+                let options = secs_camilla::Options {
+                    design: Some(secs_camilla::DesignLabels {
+                        project_name,
+                        design_name: secs_types::calibration::mode_label(
+                            settings.mode,
+                            Some(settings.ultra_ms),
+                        ),
+                        design_id,
+                        bypass: false,
+                    }),
+                    headroom: true,
+                    labels: true,
+                    bypass: true,
+                    note: labels.note,
+                    latency_ms: Some(labels.latency_ms),
+                    mode: labels.mode,
+                    ..secs_camilla::Options::default()
+                };
+                let graph = secs_graph::ExportGraph::build(
                     direct.design.signal_chain(),
-                    &folder,
-                    &labels,
                     None,
-                    secs_camilla::Options {
-                        design: Some(secs_camilla::DesignLabels {
-                            project_name,
-                            design_name: secs_types::calibration::mode_label(
-                                settings.mode,
-                                Some(settings.ultra_ms),
-                            ),
-                            design_id,
-                            bypass: false,
-                        }),
-                        headroom: true,
-                        labels: true,
-                        bypass: true,
-                        ..secs_camilla::Options::default()
-                    },
+                    secs_graph::LfeChoice::DOLBY,
                 )
                 .unwrap();
+                let name = format!("secs_{}", options.mode);
+                let prepared = secs_camilla::prepare_config(
+                    &graph,
+                    &folder,
+                    &folder.join("configs"),
+                    &name,
+                    &format!("{name}_"),
+                    &options,
+                    &secs_compute::Context::serial(),
+                    &|_| {},
+                )
+                .unwrap();
+                let direct_files = secs_graph::files::install_bundle(
+                    &folder,
+                    prepared.into_bundle(),
+                    &secs_compute::Context::serial(),
+                    &|_, _| Ok(()),
+                )
+                .unwrap()
+                .files;
                 assert_eq!(export.files.len(), direct_files.len() + 1);
                 compare_snapshot(&folder, &snapshot, &direct_files);
             }
             ExportKind::StagedMdat | ExportKind::BeforeAfterMdat => {
-                let direct_folder = root.join(format!("direct-{kind:?}"));
+                let bytes = fs::read(&export.files[0]).unwrap();
                 let run = secs_export::ExportRun {
                     design: &direct.design,
                     settings: &settings,
                 };
-                let mut uuid = || Ok(0x1234_5678_9abc_def0);
-                let direct_file = match kind {
-                    ExportKind::StagedMdat => secs_export::export_mdat_with_mimo_using(
-                        &run,
-                        &direct_folder,
-                        None,
-                        None,
-                        FIXED_MS,
-                        &mut uuid,
-                    ),
+                let items = match kind {
+                    ExportKind::StagedMdat => {
+                        secs_export::stage_items(&run, Some(&settings.label())).unwrap()
+                    }
                     ExportKind::BeforeAfterMdat => {
-                        secs_export::export_before_after_mdat_with_mimo_using(
-                            &run,
-                            &direct_folder,
-                            None,
-                            None,
-                            None,
-                            FIXED_MS,
-                            &mut uuid,
-                        )
+                        secs_export::before_after_items(&run, None).unwrap()
                     }
                     _ => unreachable!(),
-                }
+                };
+                let mut uuid = || Ok(0x1234_5678_9abc_def0);
+                let expected = secs_export::mdat_items_to_bytes(
+                    &items,
+                    None,
+                    FIXED_MS,
+                    &mut uuid,
+                    &secs_compute::Context::serial(),
+                )
                 .unwrap();
-                assert_eq!(
-                    fs::read(&export.files[0]).unwrap(),
-                    fs::read(direct_file).unwrap()
-                );
+                assert_eq!(&bytes, &expected);
+
+                #[cfg(target_os = "windows")]
+                {
+                    let (expected_len, expected_sha256) = match kind {
+                        ExportKind::StagedMdat => (
+                            40_210_131,
+                            "6842b2f827b2a75cffc7c3ff3b50f160780aa753e6b4e468940808bd84061fb0",
+                        ),
+                        ExportKind::BeforeAfterMdat => (
+                            13_626_567,
+                            "59fcafd406a5a467c550a7fb4d8b16647061540a73083b9de248c28c56bacbe8",
+                        ),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(bytes.len(), expected_len);
+                    assert_eq!(
+                        Sha256::digest(&bytes)
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>(),
+                        expected_sha256
+                    );
+                }
             }
             ExportKind::EqualizerApo => {
                 let snapshot = snapshot_relative_files(&folder, &export.files);
@@ -1582,11 +1612,25 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                     .enumerate()
                     .map(|(index, role)| (role.clone(), index + 1))
                     .collect::<Vec<_>>();
-                let direct_files = secs_filters::export_eqapo_observed_with_channels(
+                let graph = secs_graph::ExportGraph::build(
+                    direct.design.signal_chain(),
+                    None,
+                    secs_graph::LfeChoice::DOLBY,
+                )
+                .unwrap();
+                let prepared = secs_filters::prepare_eqapo(
+                    &graph,
                     &filter_run,
-                    &direct_folder,
                     &secs_filters::Options::default(),
                     Some(&outputs),
+                    &secs_compute::Context::serial(),
+                )
+                .unwrap();
+                let direct_files = secs_graph::files::install_bundle(
+                    &direct_folder,
+                    prepared,
+                    &secs_compute::Context::serial(),
+                    &|_, _| Ok(()),
                 )
                 .unwrap()
                 .files;

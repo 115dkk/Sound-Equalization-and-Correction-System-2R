@@ -78,7 +78,7 @@ export { START_DELAYS };
 export type StartDelay = (typeof START_DELAYS)[number];
 
 /** Sweep repetitions REW and the native path accept (upstream `REPETITIONS`). */
-export const REPETITIONS = [1, 2, 4, 8] as const;
+export { REPETITIONS } from "../../ipc/bindings/rules";
 
 export type MeasureView = {
   /** `project_info`. `path` is "" while the project has never been saved: the primary action asks for one first. */

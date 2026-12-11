@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use secs::types::ipc::{Envelope, JobId};
-use secs::{Client, Engine, EngineBuilder, Error};
+use secs::types::ipc::JobId;
+use secs::{Client, Engine, EngineBuilder, Error, Secs};
 use serde_json::{Value, json};
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -97,20 +97,7 @@ pub(crate) fn engine_call(handle: u64, request: &[u8]) -> u64 {
         Some(engine) => engine,
         None => return invalid_handle("engine", handle),
     };
-    let request = match serde_json::from_slice::<Value>(request) {
-        Ok(request) => request,
-        Err(error) => {
-            return binding_error(
-                "invalid_request",
-                "request is not valid JSON",
-                error.to_string(),
-            );
-        }
-    };
-    match engine.call_json(request) {
-        Envelope::Ok(response) => success!(response),
-        Envelope::Err(error) => api_error(Error::Api(error)),
-    }
+    call_json(engine.as_ref(), request)
 }
 
 pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 {
@@ -118,11 +105,15 @@ pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 
         Some(engine) => engine,
         None => return invalid_handle("engine", handle),
     };
+    wait_job(engine.as_ref(), job_id, timeout_ms)
+}
+
+fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
     let timeout = match timeout(timeout_ms) {
         Ok(timeout) => timeout,
         Err(detail) => return invalid_argument(detail),
     };
-    match engine.wait_job(JobId(job_id), timeout) {
+    match secs.wait_job(JobId(job_id), timeout) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }
@@ -183,6 +174,10 @@ pub(crate) fn client_call(handle: u64, request: &[u8]) -> u64 {
         Some(client) => client,
         None => return invalid_handle("client", handle),
     };
+    call_json(client.as_ref(), request)
+}
+
+fn call_json(secs: &impl Secs, request: &[u8]) -> u64 {
     let request = match serde_json::from_slice::<Value>(request) {
         Ok(request) => request,
         Err(error) => {
@@ -193,10 +188,18 @@ pub(crate) fn client_call(handle: u64, request: &[u8]) -> u64 {
             );
         }
     };
-    match client.call_json(request) {
+    match secs.call_json(request) {
         Ok(response) => success!(response),
         Err(error) => api_error(error),
     }
+}
+
+pub(crate) fn client_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 {
+    let client = match get(clients(), handle) {
+        Some(client) => client,
+        None => return invalid_handle("client", handle),
+    };
+    wait_job(client.as_ref(), job_id, timeout_ms)
 }
 
 pub(crate) fn client_status(handle: u64) -> u64 {

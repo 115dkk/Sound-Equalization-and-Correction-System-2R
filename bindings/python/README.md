@@ -51,13 +51,13 @@ status = client.status()
 print(status["app_name"], status["app_version"])
 ```
 
-You may pass `token` directly or use `token_path` for another token file.
+You may pass `token` directly or use `token_path` for another token file. Like `Engine`, `Client` provides `wait_job(job_id, timeout)` with the timeout in seconds. It returns the terminal job event or raises `SecsError` with code `timeout` or `job_not_found`; a timeout does not cancel the job.
 
 ## Stopping event iteration
 
 Both `Engine.events(timeout=None)` and `Client.events(timeout=None)` return iterators with `close()` and a `closed` property. Call `close()` from another thread to end a blocked `next()`. A finite, nonnegative timeout raises `TimeoutError` after that many seconds without an event; `None` waits indefinitely. Waiting checks Python signals every 100 ms, so `KeyboardInterrupt` can interrupt an idle iterator. Close a client iterator when finished to release its socket and reader thread.
 
-Each public iterator queues 1024 events. When that queue is full, it drops new non-terminal events and `dropped_events()` reports the count. The local API server has a separate 256-event queue. If a client falls behind that server queue, it receives a `lagged` event with the missed count, followed by a close whose WebSocket code is 1013.
+Each public iterator has a queue with capacity 1024. When full, it drops new non-terminal events. Terminal job events, `lagged`, and `closed` evict the oldest non-terminal event instead; `dropped_events()` counts both kinds of loss. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for the iterator to make room. The local API server has a separate 256-event queue. If a client falls behind that server queue, it receives a `lagged` event with the missed count, followed by a close whose WebSocket code is 1013.
 
 ## Licence
 

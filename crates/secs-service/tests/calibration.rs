@@ -600,6 +600,189 @@ fn cancelled_calibration_preserves_previous_results() {
 }
 
 #[test]
+fn representative_jobs_report_declared_stages_and_units() {
+    use secs_types::ipc::{
+        MdatAssignment, MdatImportParams, MdatScanParams, MeasureConfigureParams,
+        MeasurePositionParams,
+    };
+    use secs_types::rules::{JOB_STAGES, StageUnit, stage};
+    use std::collections::BTreeSet;
+
+    let root = temp_root("declared-job-stages");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room_dba");
+    settings.rc_hi = None;
+    settings.rc_hi_basis = secs_types::calibration::RcHiBasis::Agreement;
+    settings.mimo_fir = false;
+    settings.mimo_on = true;
+    settings.mimo_max_supports = 1;
+    let service = deterministic_service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let Response::Calibrate(started) = call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            mimo: true,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!("combined calibration must start")
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(180)));
+    for kind in [
+        ExportKind::CamillaDsp,
+        ExportKind::EqualizerApo,
+        ExportKind::Convolution,
+        ExportKind::BeforeAfterMdat,
+        ExportKind::StagedMdat,
+    ] {
+        export_scope_and_wait(
+            &service,
+            kind,
+            &root.join(format!("export-{kind:?}")),
+            (kind == ExportKind::BeforeAfterMdat).then_some(MdatScope::All),
+            events.clone(),
+        );
+    }
+    let Response::RecommendXo(started) =
+        call_ok(&service, Request::RecommendXo(None), events.clone())
+    else {
+        panic!("XO recommendation must start")
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(180)));
+
+    // Job ids belong to one service registry; keep each registry's waiters apart.
+    let calibration_events = events;
+    let events = Arc::new(Events::default());
+    // Filter text accepts main-only designs. The same project exercises the
+    // native measurement phases through the mock room, then mdat import.
+    let measured_path = root.join("measured.secs");
+    let mut project = Project::from_preset("2.0").unwrap();
+    project.extra.push((
+        "start_delay".into(),
+        secs_project::PyJson::Str("1 seconds".into()),
+    ));
+    fs::write(&measured_path, project.save_text()).unwrap();
+    let measured_service = deterministic_service();
+    open(&measured_service, &measured_path);
+    call_ok(
+        &measured_service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "mock".into(),
+            sweep_length: Some(65536),
+            timing: Some("none".into()),
+            ..Default::default()
+        }),
+        Arc::new(NoEvents),
+    );
+    let Response::MeasurePosition(started) = call_ok(
+        &measured_service,
+        Request::MeasurePosition(MeasurePositionParams { position: 1 }),
+        events.clone(),
+    ) else {
+        panic!("mock measurement must start")
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(180)));
+    let Response::Calibrate(started) = call_ok(
+        &measured_service,
+        Request::Calibrate(CalibrateParams::default()),
+        events.clone(),
+    ) else {
+        panic!("main-only calibration must start")
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(180)));
+    export_and_wait(
+        &measured_service,
+        ExportKind::FilterText,
+        &root.join("export-text"),
+        events.clone(),
+    );
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin")
+        .to_string_lossy()
+        .into_owned();
+    let Response::MdatScan(scan) = call_ok(
+        &measured_service,
+        Request::MdatScan(MdatScanParams {
+            path: source.clone(),
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("mdat must scan")
+    };
+    let measurement = &scan.measurements[0];
+    let Response::MdatImport(started) = call_ok(
+        &measured_service,
+        Request::MdatImport(MdatImportParams {
+            path: source,
+            assignments: vec![MdatAssignment {
+                measurement: measurement.title.clone(),
+                role: "L".into(),
+                index: Some(measurement.index),
+                position: Some(1),
+            }],
+            position: 1,
+        }),
+        events.clone(),
+    ) else {
+        panic!("mdat import must start")
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+
+    let mut seen = BTreeSet::new();
+    let calibration_values = lock(&calibration_events.values);
+    let measurement_values = lock(&events.values);
+    for event in calibration_values.iter().chain(measurement_values.iter()) {
+        let JobEvent::Progress {
+            stage: id,
+            done,
+            total,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        let Some(rule) = JOB_STAGES.iter().find(|rule| rule.id == id) else {
+            assert!(
+                secs_types::role::ROLES.contains(&id.as_str()),
+                "undeclared stage: {id}"
+            );
+            assert!(done <= total && *total > 0, "role progress: {event:?}");
+            continue;
+        };
+        seen.insert(rule.id);
+        assert!(done <= total, "progress exceeds total: {event:?}");
+        match rule.unit {
+            StageUnit::Untotalled => assert_eq!((*done, *total), (0, 0), "{id}"),
+            StageUnit::Percent => assert_eq!(*total, 100, "{id}"),
+            StageUnit::Seconds => assert_eq!(*total, 1, "mock start delay: {id}"),
+            StageUnit::Items | StageUnit::Bytes => assert!(*total > 0, "{id}"),
+        }
+    }
+    // These jobs use 48 kHz measurements and run to completion. Resampling
+    // requires a foreign sample rate; cancellation requires an interrupted job.
+    let rare = [stage::ENGINE_RESAMPLE, stage::CANCELLED];
+    assert!(
+        rare.iter()
+            .all(|id| JOB_STAGES.iter().any(|rule| rule.id == *id))
+    );
+    for rule in JOB_STAGES {
+        assert!(
+            seen.contains(rule.id) || rare.contains(&rule.id),
+            "unseen stage: {}",
+            rule.id
+        );
+    }
+    println!(
+        "collected job stages: {}",
+        seen.into_iter().collect::<Vec<_>>().join(", ")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn calibrate_with_mimo_matches_separate_runs_and_orders_progress() {
     let root = temp_root("calibrate-with-mimo");
     fs::create_dir_all(&root).unwrap();

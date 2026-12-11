@@ -45,5 +45,12 @@ fuzz_target!(|data: &[u8]| {
         source_info: Some(source),
         ..plain.clone()
     };
-    let _ = build(&[plain, measured], data, None, 1, &mut || 0x0123_4567_89ab_cdef);
+    let _ = build(
+        &[plain, measured],
+        data,
+        None,
+        1,
+        &mut || 0x0123_4567_89ab_cdef,
+        &secs_compute::Context::serial(),
+    );
 });

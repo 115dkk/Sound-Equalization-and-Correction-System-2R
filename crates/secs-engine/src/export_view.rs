@@ -8,7 +8,8 @@ use crate::{EngineError, MeasurementSet, Spectra, measurement, setup::SubFilter}
 #[derive(Debug)]
 pub struct ExportView {
     pub spectra: Spectra,
-    pub base_s: f64,
+    #[cfg(test)]
+    pub(crate) base_s: f64,
     pub has_sub_filters: bool,
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn export_view_prepared(
     }
     Ok(ExportView {
         spectra,
+        #[cfg(test)]
         base_s: prepared.base_s,
         // The export tail must not reuse unfiltered design spectra (ADR 0031).
         has_sub_filters: !sub_filters.is_empty() || design.chain.input_hp_hz.is_some(),

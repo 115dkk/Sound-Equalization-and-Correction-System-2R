@@ -7,6 +7,7 @@ import { SessionProvider } from "../../state/react";
 import { createSession } from "../../state/session";
 import { CAMILLA_EXE_FILE, EXPORT_KINDS, FILTER_KINDS, MDAT_SCOPES, canApply, canExport, exportBlock } from "./types";
 import type { CamillaDevices } from "../../ipc/bindings/CamillaDevices";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import * as fx from "../../ipc/fixtures";
 import { measureMethods } from "../../ipc/fixtures";
 import { IpcFailure } from "../../ipc/client";
@@ -25,6 +26,23 @@ beforeEach(async () => {
 afterEach(async () => { cleanup(); await session.monitor(false); session.dispose(); mock.dispose(); vi.restoreAllMocks(); });
 
 describe("useExportScreen", () => {
+  it("passes the typed ceiling before room-volume notices, including legacy results", async () => {
+    await session.stores.lines.load();
+    const base = session.stores.lines.getSnapshot()!;
+    const volume = { code: "rc_room_volume", params: { volume_m3: "62.5" } };
+    const ceilings: RcCeiling[] = [
+      { kind: "note", note: { code: "rc_limit", hz: 308, auto: true, schroeder_hz: 154, basis: "strict", factor: 2, band_hz: null, band_t60_s: null, positions: null } },
+      { kind: "legacy", hz: 310.4, auto: true, schroeder_hz: 310.4 },
+    ];
+    const { result } = renderHook(useExportScreen, { wrapper });
+    for (const ceiling of ceilings) {
+      await perform(() => session.stores.lines.set({ ...base, rc_limit: ceiling, rc: [volume] }));
+      expect(result.current.view?.rc).toEqual([ceiling, volume]);
+    }
+    await perform(() => session.stores.lines.set({ ...base, rc_limit: null, rc: [] }));
+    expect(result.current.view?.rc).toEqual([]);
+  });
+
   it.each(["address", "executable", "camilla level", "eqapo level"] as const)("does not apply when saving the %s failed", async (field) => {
     const { result } = renderHook(useExportScreen, { wrapper });
     mock.failNext("apply_settings_set", "project_io");

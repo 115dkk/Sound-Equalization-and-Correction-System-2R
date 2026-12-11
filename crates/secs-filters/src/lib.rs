@@ -20,7 +20,7 @@ use secs_dsp::Complex64;
 use secs_graph::emit::guard::find_ops;
 use secs_graph::emit::pyfmt::{format_fixed, round_ndigits};
 use secs_graph::emit::{grouped, guard};
-use secs_graph::files::{wav_bytes, write_bundle_observed, write_bundle_reported};
+use secs_graph::files::{PreparedBundle, wav_bytes};
 use secs_graph::{
     ExportGraph, GraphError, LFE_GAIN_DB, LFE_LP_HZ, LfeChoice, SAMPLE_RATE, is_negative_delay,
 };
@@ -29,7 +29,7 @@ use secs_types::chain::{BandType, MimoPaths, SignalChain};
 use secs_types::ipc::{ExportBlock, ExportKind, filter_export_block};
 use std::borrow::Cow;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Equalizer APO application guide filename.
 pub const EQAPO_GUIDE: &str = "EqAPO 적용 방법.txt";
@@ -41,6 +41,21 @@ pub const CONVOLUTION_GUIDE: &str = "컨볼루션 적용 방법.txt";
 pub fn generation_entry(name: &str) -> String {
     format!("Include: {name}\\config.txt\r\n")
 }
+
+/// Read the generation name from an entry written by [`generation_entry`].
+#[must_use]
+pub fn generation_from_entry(entry: &[u8]) -> Option<&str> {
+    let entry = std::str::from_utf8(entry).ok()?;
+    let generation = entry
+        .strip_suffix("\r\n")?
+        .strip_prefix("Include: ")?
+        .strip_suffix("\\config.txt")?;
+    (!generation.is_empty()
+        && !matches!(generation, "." | "..")
+        && !generation.contains(['\\', '/', '\0', '\r', '\n']))
+    .then_some(generation)
+}
+
 /// Maximum impulse-response length of a convolution export.
 pub const CONVOLUTION_MAX_LEN: usize = 1 << 20;
 
@@ -155,13 +170,6 @@ impl Default for Options {
             extra_rates: Vec::new(),
         }
     }
-}
-
-/// Files installed by an observed writer and any backup it could not remove.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Installed {
-    pub files: Vec<PathBuf>,
-    pub leftover_backup: Option<(PathBuf, String)>,
 }
 
 /// Values read by upstream's calibration-level filter export wrappers.
@@ -1480,13 +1488,13 @@ fn filter_text_at(
 type FirNames = Vec<(String, String)>;
 type ExportFiles = Vec<(String, Vec<u8>)>;
 
-fn fir_files_reported(
+fn fir_files(
     plan: &FilterPlan,
     prefix: &str,
     output_rate: u32,
-    made: &dyn Fn(u64, u64),
+    ctx: &secs_compute::Context,
 ) -> Result<(FirNames, ExportFiles), FiltersError> {
-    let files = secs_graph::emit::fir_files_reported(plan, prefix, output_rate, made)
+    let files = secs_graph::emit::fir_files(plan, prefix, output_rate, ctx)
         .map_err(|error| FiltersError::Invalid(error.to_string()))?;
     let names = plan
         .firs()
@@ -1502,130 +1510,21 @@ fn utf8_bom(text: &str) -> Vec<u8> {
     bytes.extend_from_slice(text.as_bytes());
     bytes
 }
+
 fn ensure_safe_component(name: &str) -> Result<String, FiltersError> {
     guard::safe_component(name).map_err(|error| FiltersError::Invalid(error.to_string()))
 }
 
-fn write_bundle_observed_reported(
-    root: &Path,
-    files: &[(PathBuf, Vec<u8>)],
-    entry: &Path,
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-    written: &dyn Fn(u64, u64),
-    installed: &dyn Fn(u64, u64),
-) -> Result<secs_graph::files::BundleInstall, std::io::Error> {
-    let total = files.iter().fold(0_u64, |total, (_, bytes)| {
-        total
-            .checked_add(u64::try_from(bytes.len()).expect("one file length fits in u64"))
-            .expect("resident bundle bytes fit in u64")
-    });
-    if total != 0 {
-        written(0, total);
-    }
-    let done = std::cell::Cell::new(0_u64);
-    let install_total =
-        u64::try_from(files.len()).expect("the resident bundle file count fits in u64");
-    let installation = write_bundle_observed(
-        root,
-        files,
-        entry,
-        &|index, path| {
-            after_stage_write(index, path)?;
-            if total != 0 {
-                let next = done
-                    .get()
-                    .checked_add(
-                        u64::try_from(files[index].1.len()).expect("one file length fits in u64"),
-                    )
-                    .expect("staged bundle bytes do not exceed the total");
-                done.set(next);
-                written(next, total);
-            }
-            Ok(())
-        },
-        &|index, _| {
-            if install_total != 0 {
-                installed(
-                    u64::try_from(index).expect("the installed file count fits in u64"),
-                    install_total,
-                );
-            }
-            Ok(())
-        },
-    )?;
-    if install_total != 0 {
-        installed(install_total, install_total);
-    }
-    Ok(installation)
-}
-
-/// Write a filter-value text file and its FIR WAV files.
-///
-/// This plain variant returns the files and discards a leftover-backup warning.
-pub fn write_text(
-    plan: &FilterPlan,
-    out: &Path,
-    file_name: &str,
-    wav_prefix: &str,
-    title: &str,
-    info: &[String],
-) -> Result<Vec<PathBuf>, FiltersError> {
-    Ok(write_text_observed_at(
-        plan,
-        out,
-        file_name,
-        wav_prefix,
-        title,
-        info,
-        SAMPLE_RATE,
-        &|_, _| {},
-        &|_, _| {},
-        &|_, _| Ok(()),
-        &|_, _| {},
-    )?
-    .files)
-}
-
-/// Audit-only staging seam invoked after each complete staged file.
-#[doc(hidden)]
-pub fn write_text_observed(
-    plan: &FilterPlan,
-    out: &Path,
-    file_name: &str,
-    wav_prefix: &str,
-    title: &str,
-    info: &[String],
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-) -> Result<Installed, FiltersError> {
-    write_text_observed_at(
-        plan,
-        out,
-        file_name,
-        wav_prefix,
-        title,
-        info,
-        SAMPLE_RATE,
-        &|_, _| {},
-        &|_, _| {},
-        after_stage_write,
-        &|_, _| {},
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn write_text_observed_at(
+fn prepare_text_at(
     plan: &FilterPlan,
-    out: &Path,
     file_name: &str,
     wav_prefix: &str,
     title: &str,
     info: &[String],
     output_rate: u32,
-    made: &dyn Fn(u64, u64),
-    written: &dyn Fn(u64, u64),
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-    installed: &dyn Fn(u64, u64),
-) -> Result<Installed, FiltersError> {
+    ctx: &secs_compute::Context,
+) -> Result<PreparedBundle, FiltersError> {
     if file_name.contains(['/', '\\', '\0']) || matches!(file_name, "." | "..") {
         return Err(FiltersError::Invalid(format!(
             "unsafe text filename {file_name:?}"
@@ -1633,105 +1532,36 @@ fn write_text_observed_at(
     }
     let prefix = format!("{}_", ensure_safe_component(wav_prefix)?);
     validate_plan_delays(plan)?;
-    let (firs, wavs) = fir_files_reported(plan, &prefix, output_rate, made)?;
+    ctx.cancel().check()?;
+    let (firs, wavs) = fir_files(plan, &prefix, output_rate, ctx)?;
     let text = utf8_bom(&filter_text_at(plan, &firs, title, info, output_rate)?);
+    ctx.cancel().check()?;
     let entry = PathBuf::from(file_name);
-    let mut bundle = wavs
+    let mut files = wavs
         .iter()
         .map(|(name, bytes)| (PathBuf::from(name), bytes.clone()))
         .collect::<Vec<_>>();
-    bundle.push((entry.clone(), text));
-    let installed = write_bundle_observed_reported(
-        out,
-        &bundle,
-        &entry,
-        after_stage_write,
-        written,
-        installed,
-    )?;
-    let path = out.join(file_name);
-    let mut written = vec![path];
-    written.extend(wavs.into_iter().map(|(name, _)| out.join(name)));
-    Ok(Installed {
-        files: written,
-        leftover_backup: installed.leftover_backup,
-    })
-}
-
-/// Write a complete Equalizer APO folder.
-///
-/// This plain variant returns the files and discards a leftover-backup warning.
-pub fn write_eqapo(
-    plan: &FilterPlan,
-    out: &Path,
-    name: &str,
-    mode_label: &str,
-    note: &str,
-    latency_ms: Option<f64>,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    Ok(write_eqapo_observed_at(
-        plan,
-        out,
-        name,
-        mode_label,
-        note,
-        latency_ms,
-        SAMPLE_RATE,
-        None,
-        &|_, _| {},
-        &|_, _| {},
-        &|_, _| Ok(()),
-        &|_, _| {},
-    )?
-    .files)
-}
-
-/// Audit-only staging seam invoked after each complete staged file.
-#[doc(hidden)]
-pub fn write_eqapo_observed(
-    plan: &FilterPlan,
-    out: &Path,
-    name: &str,
-    mode_label: &str,
-    note: &str,
-    latency_ms: Option<f64>,
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-) -> Result<Installed, FiltersError> {
-    write_eqapo_observed_at(
-        plan,
-        out,
-        name,
-        mode_label,
-        note,
-        latency_ms,
-        SAMPLE_RATE,
-        None,
-        &|_, _| {},
-        &|_, _| {},
-        after_stage_write,
-        &|_, _| {},
-    )
+    files.push((entry.clone(), text));
+    let mut reported = vec![entry.clone()];
+    reported.extend(wavs.into_iter().map(|(name, _)| PathBuf::from(name)));
+    Ok(PreparedBundle::new(files, entry, reported))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_eqapo_observed_at(
+fn prepare_eqapo_at(
     plan: &FilterPlan,
-    out: &Path,
     name: &str,
     mode_label: &str,
     note: &str,
     latency_ms: Option<f64>,
     output_rate: u32,
     device: Option<&DeviceChannels>,
-    made: &dyn Fn(u64, u64),
-    written: &dyn Fn(u64, u64),
-    after_stage_write: &dyn Fn(usize, &Path) -> std::io::Result<()>,
-    installed: &dyn Fn(u64, u64),
-) -> Result<Installed, FiltersError> {
+    ctx: &secs_compute::Context,
+) -> Result<PreparedBundle, FiltersError> {
     let safe = ensure_safe_component(name)?;
     validate_plan_delays(plan)?;
-    let sub = out.join(&safe);
-    let (firs, wavs) = fir_files_reported(plan, &format!("{safe}_"), output_rate, made)?;
+    ctx.cancel().check()?;
+    let (firs, wavs) = fir_files(plan, &format!("{safe}_"), output_rate, ctx)?;
     let body = eqapo_filters(plan, &firs, note)?.into_bytes();
     let fallback = device
         .is_none()
@@ -1769,86 +1599,43 @@ fn write_eqapo_observed_at(
         output_rate,
         device,
     ));
+    ctx.cancel().check()?;
     let body_relative = PathBuf::from(&safe).join(format!("{safe}.txt"));
     let guide_relative = PathBuf::from(EQAPO_GUIDE);
-    let config_relative = PathBuf::from("config.txt");
-    let mut bundle = wavs
+    let entry = PathBuf::from("config.txt");
+    let mut files = wavs
         .iter()
         .map(|(filename, bytes)| (PathBuf::from(&safe).join(filename), bytes.clone()))
         .collect::<Vec<_>>();
-    bundle.extend([
+    files.extend([
         (body_relative.clone(), body),
         (guide_relative.clone(), guide),
-        (config_relative.clone(), config),
+        (entry.clone(), config),
     ]);
-    let installed = write_bundle_observed_reported(
-        out,
-        &bundle,
-        &config_relative,
-        after_stage_write,
-        written,
-        installed,
-    )?;
-    let config_path = out.join(&config_relative);
-    let body_path = out.join(&body_relative);
-    let guide_path = out.join(&guide_relative);
-    let mut written = vec![config_path, body_path, guide_path];
-    written.extend(wavs.into_iter().map(|(name, _)| sub.join(name)));
-    Ok(Installed {
-        files: written,
-        leftover_backup: installed.leftover_backup,
-    })
+    let mut reported = vec![entry.clone(), body_relative, guide_relative];
+    reported.extend(
+        wavs.into_iter()
+            .map(|(name, _)| PathBuf::from(&safe).join(name)),
+    );
+    Ok(PreparedBundle::new(files, entry, reported))
 }
 
-/// Calibration-level filter-value export wrapper.
-pub fn export_filter_text(
+/// Prepares a filter-value text file and all referenced FIR WAV files in memory.
+pub fn prepare_filter_text(
+    graph: &ExportGraph,
     run: &FilterRun<'_>,
-    folder: &Path,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    export_filter_text_with_options(run, folder, &Options::default())
-}
-
-/// Export filter values at an explicit output rate.
-///
-/// This plain variant returns the files and discards a leftover-backup warning.
-pub fn export_filter_text_with_options(
-    run: &FilterRun<'_>,
-    folder: &Path,
     options: &Options,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    Ok(export_filter_text_observed_with_options(run, folder, options)?.files)
-}
-
-/// Export filter values and report an undeletable backup.
-pub fn export_filter_text_observed_with_options(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-) -> Result<Installed, FiltersError> {
-    export_filter_text_reported(run, folder, options, &|_, _| {}, &|_, _| {}, &|_, _| {})
-}
-
-/// Exports filter values while reporting FIR files made, staged bytes written,
-/// and files moved into place.
-pub fn export_filter_text_reported(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-    made: &dyn Fn(u64, u64),
-    written: &dyn Fn(u64, u64),
-    installed: &dyn Fn(u64, u64),
-) -> Result<Installed, FiltersError> {
+    ctx: &secs_compute::Context,
+) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
     if let Some(block) = filter_export_block(
         ExportKind::FilterText,
-        !run.chain.subs.is_empty(),
-        run.mimo.is_some(),
+        !graph.chain().subs.is_empty(),
+        graph.mimo().is_some(),
     ) {
         return Err(FiltersError::Scope(block));
     }
-    validate_run(run)?;
-    let graph = ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?;
-    let mode = run.mode;
+    validate_run(run, graph)?;
     let info = vec![
         format!(
             "만든 때 {} · 전체 지연 {} ms · {}",
@@ -1861,106 +1648,47 @@ pub fn export_filter_text_reported(
             options.output_rate
         ),
     ];
-    write_text_observed_at(
+    prepare_text_at(
         graph.plan(),
-        folder,
         &format!("SECS 필터 {}.txt", run.label),
-        &format!("secs_{mode}"),
+        &format!("secs_{}", run.mode),
         &format!("SECS 2 보정 필터 — {}", run.label),
         &info,
         options.output_rate,
-        made,
-        written,
-        &|_, _| Ok(()),
-        installed,
+        ctx,
     )
 }
 
-/// Calibration-level Equalizer APO export wrapper.
-pub fn export_eqapo(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-    export_eqapo_with_options(run, folder, &Options::default())
-}
-
-/// Export Equalizer APO files at an explicit output rate.
-///
-/// This plain variant returns the files and discards a leftover-backup warning.
-pub fn export_eqapo_with_options(
+/// Prepares a complete Equalizer APO bundle in memory.
+pub fn prepare_eqapo(
+    graph: &ExportGraph,
     run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    Ok(export_eqapo_observed_with_options(run, folder, options)?.files)
-}
-
-/// Export Equalizer APO files and report an undeletable backup.
-pub fn export_eqapo_observed_with_options(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-) -> Result<Installed, FiltersError> {
-    export_eqapo_observed_with_channels(run, folder, options, None)
-}
-
-/// Export Equalizer APO files with optional system-stage output channels.
-///
-/// Invalid, incomplete, or unrepresentable output tables retain the same
-/// channel numbers and text as [`export_eqapo_observed_with_options`].
-pub fn export_eqapo_observed_with_channels(
-    run: &FilterRun<'_>,
-    folder: &Path,
     options: &Options,
     outputs: Option<&[(String, usize)]>,
-) -> Result<Installed, FiltersError> {
-    export_eqapo_reported(
-        run,
-        folder,
-        options,
-        outputs,
-        &|_, _| {},
-        &|_, _| {},
-        &|_, _| {},
-    )
-}
-
-/// Exports Equalizer APO files while reporting FIR files made, staged bytes
-/// written, and files moved into place.
-pub fn export_eqapo_reported(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-    outputs: Option<&[(String, usize)]>,
-    made: &dyn Fn(u64, u64),
-    written: &dyn Fn(u64, u64),
-    installed: &dyn Fn(u64, u64),
-) -> Result<Installed, FiltersError> {
+    ctx: &secs_compute::Context,
+) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
     if let Some(block) = filter_export_block(
         ExportKind::EqualizerApo,
-        !run.chain.subs.is_empty(),
-        run.mimo.is_some(),
+        !graph.chain().subs.is_empty(),
+        graph.mimo().is_some(),
     ) {
         return Err(FiltersError::Scope(block));
     }
-    validate_run(run)?;
-    let graph = ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?;
+    validate_run(run, graph)?;
     let device = outputs
         .map(|outputs| device_channels(graph.plan(), outputs))
         .transpose()?
         .flatten();
-    let mode = run.mode;
-    write_eqapo_observed_at(
+    prepare_eqapo_at(
         graph.plan(),
-        folder,
-        &format!("secs_{mode}"),
+        &format!("secs_{}", run.mode),
         run.label,
         run.note,
         Some(run.latency_ms),
         options.output_rate,
         device.as_ref(),
-        made,
-        written,
-        &|_, _| Ok(()),
-        installed,
+        ctx,
     )
 }
 
@@ -2170,91 +1898,24 @@ fn convolution_reaper(routing: &ConvolutionRouting<'_>, design_name: Option<&str
     script
 }
 
-/// Write complete per-path convolution WAV, CSV, routing, ReaScript and guide files.
-pub fn export_convolution(
-    run: &FilterRun<'_>,
-    folder: &Path,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    export_convolution_with_options(run, folder, &Options::default())
-}
-
-/// Write a convolution bundle with an optional display name for its REAPER folder.
-/// The name is quoted as Lua data, never interpreted as script or a filename.
-pub fn export_convolution_named(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    design_name: Option<&str>,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    export_convolution_named_with_options(run, folder, &Options::default(), design_name)
-}
-
-/// Export convolution bundles at the main and additional output rates.
-pub fn export_convolution_with_options(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    export_convolution_named_with_options(run, folder, options, None)
-}
-
-/// A complete convolution bundle held in memory until its caller starts the
-/// non-cancellable installation phase.
-#[derive(Debug)]
-pub struct PreparedConvolution {
-    files: Vec<(PathBuf, Vec<u8>)>,
-}
-
-impl PreparedConvolution {
-    /// Install every prepared file, switching `routing.json` last.
-    ///
-    /// This plain variant returns the files and discards a leftover-backup warning.
-    pub fn install(self, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-        Ok(self.install_observed(folder)?.files)
-    }
-
-    /// Install every prepared file and report an undeletable backup.
-    pub fn install_observed(self, folder: &Path) -> Result<Installed, FiltersError> {
-        self.install_reported(folder, &|_, _| {}, &|_, _| {})
-    }
-
-    /// Installs every prepared file, reporting staged and synced bytes and files
-    /// moved into place.
-    pub fn install_reported(
-        self,
-        folder: &Path,
-        written: &dyn Fn(u64, u64),
-        installed: &dyn Fn(u64, u64),
-    ) -> Result<Installed, FiltersError> {
-        let entry = PathBuf::from("routing.json");
-        let installed = write_bundle_reported(folder, &self.files, &entry, written, installed)?;
-        Ok(Installed {
-            files: self
-                .files
-                .into_iter()
-                .map(|(relative, _)| folder.join(relative))
-                .collect(),
-            leftover_backup: installed.leftover_backup,
-        })
-    }
-}
-
-/// Compute convolution bundles without changing the filesystem.
-pub fn prepare_convolution_named_with_options(
+/// Prepares complete per-path convolution WAV, CSV, routing, ReaScript and
+/// guide files in memory. The optional display name is quoted as Lua data.
+pub fn prepare_convolution(
+    graph: &ExportGraph,
     run: &FilterRun<'_>,
     options: &Options,
     design_name: Option<&str>,
     ctx: &secs_compute::Context,
-) -> Result<PreparedConvolution, FiltersError> {
+) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, true)?;
     if let Some(block) = filter_export_block(
         ExportKind::Convolution,
-        !run.chain.subs.is_empty(),
-        run.mimo.is_some(),
+        !graph.chain().subs.is_empty(),
+        graph.mimo().is_some(),
     ) {
         return Err(FiltersError::Scope(block));
     }
-    validate_run(run)?;
-    let graph = ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?;
+    validate_run(run, graph)?;
     let plan = graph.plan();
     let headroom_db = secs_graph::headroom_db_half_db(plan)?;
     let attenuation = 10_f64.powf(-headroom_db / 20.0);
@@ -2270,7 +1931,8 @@ pub fn prepare_convolution_named_with_options(
         .checked_mul(2)
         .and_then(|count| count.checked_mul(pairs))
         .ok_or_else(|| FiltersError::Invalid("convolution progress count overflow".into()))?;
-    let progress = (total != 0).then(|| ctx.stage("filters.convolution", total));
+    let progress =
+        (total != 0).then(|| ctx.stage(secs_types::rules::stage::FILTERS_CONVOLUTION, total));
     ctx.cancel().check()?;
     let mut files = Vec::new();
     for (rate, prefix) in std::iter::once((options.output_rate, PathBuf::new())).chain(
@@ -2362,24 +2024,12 @@ pub fn prepare_convolution_named_with_options(
         routing_bytes.push(b'\n');
         files.push((entry, routing_bytes));
     }
-    Ok(PreparedConvolution { files })
-}
-
-/// Export convolution bundles at the main and additional output rates, each
-/// rate folder with its own REAPER script named after `design_name`.
-pub fn export_convolution_named_with_options(
-    run: &FilterRun<'_>,
-    folder: &Path,
-    options: &Options,
-    design_name: Option<&str>,
-) -> Result<Vec<PathBuf>, FiltersError> {
-    prepare_convolution_named_with_options(
-        run,
-        options,
-        design_name,
-        &secs_compute::Context::serial(),
-    )?
-    .install(folder)
+    let reported = files.iter().map(|(path, _)| path.clone()).collect();
+    Ok(PreparedBundle::new(
+        files,
+        PathBuf::from("routing.json"),
+        reported,
+    ))
 }
 
 fn finite(name: &str, value: f64) -> Result<(), FiltersError> {
@@ -2454,9 +2104,9 @@ fn plain_roles(chain: &SignalChain, mimo: Option<&MimoPaths>) -> Result<(), Filt
     }
     Ok(())
 }
-fn validate_run(run: &FilterRun<'_>) -> Result<(), FiltersError> {
+fn validate_run(run: &FilterRun<'_>, graph: &ExportGraph) -> Result<(), FiltersError> {
     identifier("mode", run.mode)?;
-    plain_roles(run.chain, run.mimo)?;
+    plain_roles(graph.chain(), graph.mimo())?;
     finite("latency_ms", run.latency_ms)?;
     guard::no_line_breaks("note", run.note)
         .map_err(|_| FiltersError::Invalid(format!("unsafe note {:?}", run.note)))?;
@@ -2478,10 +2128,20 @@ fn validate_run(run: &FilterRun<'_>) -> Result<(), FiltersError> {
 #[cfg(test)]
 mod generation_entry_tests {
     #[test]
-    fn uses_a_relative_nested_include_with_crlf() {
+    fn generation_entry_round_trips_and_rejects_a_foreign_line() {
+        let entry = super::generation_entry("design-2");
+        assert_eq!(entry, "Include: design-2\\config.txt\r\n");
         assert_eq!(
-            super::generation_entry("design-2"),
-            "Include: design-2\\config.txt\r\n"
+            super::generation_from_entry(entry.as_bytes()),
+            Some("design-2")
+        );
+        assert_eq!(
+            super::generation_from_entry(b"Include: design-2\\foreign.txt\r\n"),
+            None
+        );
+        assert_eq!(
+            super::generation_from_entry(b"Include: ..\\config.txt\r\n"),
+            None
         );
     }
 
@@ -2786,9 +2446,22 @@ mod device_channel_tests {
             ("SW1".into(), 3),
             ("SW2".into(), 4),
         ];
-        let installed =
-            export_eqapo_observed_with_channels(&run, &root, &Options::default(), Some(&outputs))
-                .unwrap();
+        let graph = ExportGraph::build(&chain, None, LfeChoice::DOLBY).unwrap();
+        let prepared = prepare_eqapo(
+            &graph,
+            &run,
+            &Options::default(),
+            Some(&outputs),
+            &secs_compute::Context::serial(),
+        )
+        .unwrap();
+        let installed = secs_graph::files::install_bundle(
+            &root,
+            prepared,
+            &secs_compute::Context::serial(),
+            &|_, _| Ok(()),
+        )
+        .unwrap();
         assert!(!installed.files.is_empty());
         let config = std::fs::read_to_string(root.join("config.txt")).unwrap();
         assert!(config.contains("Eval: inLFE = 4"));

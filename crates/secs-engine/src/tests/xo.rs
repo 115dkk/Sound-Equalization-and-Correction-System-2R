@@ -175,13 +175,14 @@ fn xo_parallel_order_progress_and_cancellation() {
     assert_eq!(done.last(), Some(&total), "{done:?}");
     assert_eq!(
         super::progress::assert_contract(&reports),
-        ["engine.xo_recommendation"]
+        [secs_types::rules::stage::ENGINE_XO_RECOMMENDATION]
     );
     assert!(done.windows(2).all(|w| w[0] <= w[1]), "{done:?}");
     assert!(
         reports
             .iter()
-            .all(|p| p.total == total && p.stage == "engine.xo_recommendation")
+            .all(|p| p.total == total
+                && p.stage == secs_types::rules::stage::ENGINE_XO_RECOMMENDATION)
     );
     cancel.cancel();
     assert!(matches!(

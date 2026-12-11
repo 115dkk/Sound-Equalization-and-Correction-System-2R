@@ -73,13 +73,6 @@ ignore = [
     # global-min-publish-age. This entry goes when 0.2.19 is old enough, from
     # 2026-12-10, together with `cargo update -p pin-project-lite`.
     { crate = "pin-project-lite@0.2.17", reason = "yanked; the fixed 0.2.19 is younger than the seven-day publish age" },
-    # serde, serde_core and serde_derive 1.0.229 were yanked; 1.0.230 came out
-    # on 2026-12-08 and is younger than the seven-day publish age. These entries
-    # go when 1.0.230 is old enough, from 2026-12-16, together with
-    # `cargo update -p serde`.
-    { crate = "serde@1.0.229", reason = "yanked; 1.0.230 is younger than the seven-day publish age" },
-    { crate = "serde_core@1.0.229", reason = "yanked; 1.0.230 is younger than the seven-day publish age" },
-    { crate = "serde_derive@1.0.229", reason = "yanked; 1.0.230 is younger than the seven-day publish age" },
 ]
 
 [bans]

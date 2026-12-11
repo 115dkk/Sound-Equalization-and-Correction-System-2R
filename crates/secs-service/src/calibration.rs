@@ -402,6 +402,7 @@ fn summarize_mimo(run: &secs_engine::MimoRun) -> MimoSummary {
             .iter()
             .map(|path| path.filter.fir_len_48k())
             .sum(),
+        fir_taps_by_rate: crate::results::mimo_taps_by_rate(&run.paths, run.fir),
         notes: run.notes.clone(),
         notices: Vec::new(),
         input_count: run
@@ -482,14 +483,15 @@ fn check_rc_agreement(
                 .any(|(role, m)| mains.contains(role) && !m.samples.is_empty())
         })
         .count();
-    if measured < 3 {
+    let required = secs_types::rules::AGREEMENT_MIN_POSITIONS;
+    if measured < required {
         return Err(IpcError::new(
             ErrorCode::EngineInput,
-            "RC agreement requires at least 3 measured positions",
+            format!("RC agreement requires at least {required} measured positions"),
         )
         .with_param("reason", "rc_agreement_positions")
         .with_param("measured", measured.to_string())
-        .with_param("required", "3"));
+        .with_param("required", required.to_string()));
     }
     Ok(())
 }
@@ -828,27 +830,6 @@ fn summarize(
         main_roles: design.main_roles().map(str::to_owned).collect(),
         sub_roles: design.sub_roles().map(str::to_owned).collect(),
     }
-}
-
-fn notice_from_record(record: secs_engine::NoteRecord) -> Notice {
-    Notice {
-        code: record.code.into(),
-        params: record
-            .params
-            .into_iter()
-            .map(|(key, value)| (key.into(), value))
-            .collect(),
-    }
-}
-
-// `curves.rs` is outside P188's allowed files and still calls this adapter.
-pub(crate) fn scalar_notice(note: &secs_engine::Note) -> Notice {
-    notice_from_record(
-        secs_engine::NoteRecords::record(note)
-            .into_iter()
-            .next()
-            .expect("scalar note records one notice"),
-    )
 }
 
 fn metrics(value: Metrics) -> MetricsSummary {

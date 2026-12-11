@@ -1,6 +1,122 @@
 use super::*;
 use secs_oracle::{Fixture, number};
 
+fn lines_for_design(design: Design) -> ResultLinesResult {
+    use crate::results::{CalibrationRun, ProjectKeys};
+
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "secs-rc-ceiling-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let service = Service::new(crate::Deps::default());
+    let response = service.call(
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("ceiling.secs").to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(crate::NoEvents),
+    );
+    assert!(matches!(response, Envelope::Ok(_)), "{response:?}");
+    assert_eq!(service.result_lines().unwrap().rc_limit, None);
+    {
+        let mut session = lock(&service.session);
+        let open = session.require_mut().unwrap();
+        let settings = calibration_from_project(open.project());
+        let keys = ProjectKeys::of(open.project());
+        let run_key = keys.run(&settings);
+        let summary = CalibrationSummary {
+            cached: false,
+            stale: false,
+            stale_reason: None,
+            mode: settings.mode,
+            ultra_ms: settings.ultra_ms,
+            verdict: VerdictSummary {
+                within_1db_before_pct: 0.0,
+                within_1db_after_pct: 0.0,
+                low_band_time_spread_before_ms: 0.0,
+                low_band_time_spread_after_ms: 0.0,
+                added_delay_ms: design.latency_ms(),
+                position_spread_db: 0.0,
+            },
+            scorecard: vec![],
+            late_energy: vec![],
+            latency_ms: design.latency_ms(),
+            notes: design.notes.clone(),
+            notices: vec![],
+            main_roles: design.main_roles().map(str::to_owned).collect(),
+            sub_roles: design.sub_roles().map(str::to_owned).collect(),
+        };
+        open.results.commit_calibration(
+            CalibrationRun::new(
+                summary,
+                settings,
+                keys.signature,
+                keys.target,
+                keys.config,
+                run_key,
+                Arc::new(design),
+            ),
+            false,
+        );
+    }
+    let lines = service.result_lines().unwrap();
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+    lines
+}
+
+#[test]
+fn result_lines_legacy_ceiling_uses_the_design_numbers_without_a_note() {
+    for (auto, schroeder_hz) in [(false, None), (true, Some(172.8125))] {
+        let mut design = secs_engine_testkit::replay_case("dolby").design;
+        design
+            .notes
+            .retain(|note| !matches!(note, secs_engine::Note::RcLimit { .. }));
+        design.rc_hi = 345.625;
+        design.rc_auto = auto;
+        design.schroeder_hz = schroeder_hz;
+        let expected = RcCeiling::Legacy {
+            hz: design.rc_hi,
+            auto: design.rc_auto,
+            schroeder_hz: design.schroeder_hz,
+        };
+        let lines = lines_for_design(design);
+        assert_eq!(lines.rc_limit, Some(expected));
+        assert!(lines.rc.iter().all(|notice| notice.code != "rc_limit"));
+    }
+}
+
+#[test]
+fn result_lines_typed_ceiling_preserves_the_design_note_and_its_evidence() {
+    let mut design = secs_engine_testkit::replay_case("dolby").design;
+    design
+        .notes
+        .retain(|note| !matches!(note, secs_engine::Note::RcLimit { .. }));
+    let note = secs_engine::Note::RcLimit {
+        hz: 308.5,
+        auto: true,
+        schroeder_hz: Some(154.25),
+        basis: secs_types::calibration::RcHiBasis::Strict,
+        factor: 2,
+        band_hz: None,
+        band_t60_s: None,
+        positions: Some(9),
+    };
+    design.notes.push(note.clone());
+    // Distinct legacy fields prove that the note is carried, not reconstructed.
+    design.rc_hi = 400.0;
+    design.rc_auto = false;
+    design.schroeder_hz = None;
+    let lines = lines_for_design(design);
+    assert_eq!(lines.rc_limit, Some(RcCeiling::Note { note }));
+    assert!(lines.rc.iter().all(|notice| notice.code != "rc_limit"));
+}
+
 fn compare(label: &str, actual: &[f64], expected: &[f64]) {
     // ADR 0004: 1.5 × measured maximum (GD: 1.2522605175036006e-10),
     // with a 2e-10 absolute floor; optimizer variability is gated by the engine.

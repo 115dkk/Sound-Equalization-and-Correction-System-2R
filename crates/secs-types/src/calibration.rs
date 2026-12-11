@@ -28,25 +28,40 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+// The enum's wire values also describe scalar edits; adding a choice changes both.
+macro_rules! scalar_choices {
+    ($(#[$attr:meta])* pub enum $name:ident { $( $(#[$variant_attr:meta])* $variant:ident => $wire:literal, )* }) => {
+        $(#[$attr])*
+        pub enum $name { $( $(#[$variant_attr])* #[serde(rename = $wire)] $variant, )* }
+        impl ScalarKind for $name {
+            const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Enum { values: &[$($wire,)*] };
+        }
+    };
+}
+
+scalar_choices! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Mode {
-    Zero,
-    Mixed,
-    Linear,
-    Ultra,
+    Zero => "zero",
+    Mixed => "mixed",
+    Linear => "linear",
+    Ultra => "ultra",
+}
 }
 
+scalar_choices! {
 /// Evidence used to choose an automatic room-correction ceiling (ADR 0021).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum RcHiBasis {
     #[default]
-    Strict,
-    Lenient,
-    Agreement,
+    Strict => "strict",
+    Lenient => "lenient",
+    Agreement => "agreement",
+}
 }
 
 impl RcHiBasis {
@@ -82,24 +97,23 @@ pub fn calibration_curve_is_valid(frequencies: &[f64], gains: &[f64]) -> bool {
         && frequencies.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-/// The extra bands a calculation may use: finite, inside
-/// `CALIBRATION_LIMITS.rc_band` with `lo < hi`, sorted by `lo_hz`, at most
-/// `rc_bands_max` (ADR 0024). Settings that did not pass the service's edit
-/// checks (a request carrying its own settings) go through this.
+/// Whether one extra room-correction band has finite, ordered edges inside the
+/// declared range (ADR 0024).
+pub fn rc_band_is_valid(band: &RcBand) -> bool {
+    let edge = CALIBRATION_LIMITS.rc_band.0..=CALIBRATION_LIMITS.rc_band.1;
+    band.lo_hz.is_finite()
+        && band.hi_hz.is_finite()
+        && edge.contains(&band.lo_hz)
+        && edge.contains(&band.hi_hz)
+        && band.lo_hz < band.hi_hz
+}
+
+/// The extra bands a calculation may use: valid bands sorted by `lo_hz`, at
+/// most `rc_bands_max` (ADR 0024). Settings that did not pass the service's
+/// edit checks (a request carrying its own settings) go through this.
 pub fn valid_rc_bands(bands: &[RcBand]) -> Vec<RcBand> {
     let limits = crate::rules::CALIBRATION_LIMITS;
-    let edge = limits.rc_band.0..=limits.rc_band.1;
-    let mut kept: Vec<_> = bands
-        .iter()
-        .copied()
-        .filter(|band| {
-            band.lo_hz.is_finite()
-                && band.hi_hz.is_finite()
-                && edge.contains(&band.lo_hz)
-                && edge.contains(&band.hi_hz)
-                && band.lo_hz < band.hi_hz
-        })
-        .collect();
+    let mut kept: Vec<_> = bands.iter().copied().filter(rc_band_is_valid).collect();
     kept.sort_by(|a, b| {
         a.lo_hz
             .total_cmp(&b.lo_hz)
@@ -109,6 +123,7 @@ pub fn valid_rc_bands(bands: &[RcBand]) -> Vec<RcBand> {
     kept
 }
 
+scalar_choices! {
 /// How non-48 kHz measurement responses are prepared for calculation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -116,9 +131,10 @@ pub fn valid_rc_bands(bands: &[RcBand]) -> Vec<RcBand> {
 pub enum SampleRatePolicy {
     /// Preserve the existing validation error for mismatched measurements.
     #[default]
-    Reject,
+    Reject => "reject",
     /// Resample calculation copies to 48 kHz, leaving stored measurements intact.
-    Resample,
+    Resample => "resample",
+}
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -175,7 +191,120 @@ impl Default for BundleLayoutEntry {
     }
 }
 
-// One declaration retains both wire orders: settings fields and edit variants.
+macro_rules! engine_key_fields {
+    ($( $field:ident => $writer:ident; )*) => {
+        engine_key_fields!(@collect [] $( $field => $writer; )*)
+    };
+    (@collect [$($fields:expr,)*]) => {
+        &[$($fields,)*]
+    };
+    (@collect [$($fields:expr,)*] manual_key => manual; $($rest:tt)*) => {
+        engine_key_fields!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => $writer:ident; $($rest:tt)*) => {
+        engine_key_fields!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+}
+
+macro_rules! optional_project_scalar_keys {
+    ($( $field:ident => $writer:ident; )*) => {
+        optional_project_scalar_keys!(@collect [] $( $field => $writer; )*)
+    };
+    (@collect [$($fields:expr,)*]) => {
+        &[$($fields,)*]
+    };
+    (@collect [$($fields:expr,)*] $field:ident => true_only; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => present_number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => non_default_number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => non_default_integer; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => basis; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => policy; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => $writer:ident; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+}
+
+macro_rules! write_engine_key_part {
+    ($out:ident, $settings:ident, $field:ident, mode) => {
+        write!(&mut $out, "{:?}", $settings.$field).unwrap();
+    };
+    ($out:ident, $settings:ident, $field:ident, scalar_separated) => {
+        $out.push('|');
+        $out.push_str(&$settings.scalar_engine_key(stringify!($field)));
+    };
+    ($out:ident, $settings:ident, $field:ident, optional_number) => {
+        $out.push('|');
+        optional_number(&mut $out, $settings.$field);
+    };
+    ($out:ident, $settings:ident, $field:ident, sorted_f64_map) => {
+        $out.push('|');
+        sorted_f64_map(&mut $out, &$settings.$field);
+    };
+    ($out:ident, $settings:ident, $field:ident, ultra) => {
+        $out.push('|');
+        if $settings.mode == Mode::Ultra {
+            $out.push_str(&number($settings.$field));
+        } else {
+            $out.push('-');
+        }
+    };
+    ($out:ident, $settings:ident, manual_key, manual) => {
+        $out.push('|');
+        $out.push_str(&$settings.manual_key());
+    };
+    ($out:ident, $settings:ident, $field:ident, boolean) => {
+        write!(&mut $out, "|{}", $settings.$field).unwrap();
+    };
+    ($out:ident, $settings:ident, $field:ident, basis) => {
+        if $settings.$field != RcHiBasis::Strict {
+            write!(&mut $out, "|rc_hi_basis={}", $settings.$field.as_str()).unwrap();
+        }
+    };
+    ($out:ident, $settings:ident, $field:ident, transition) => {
+        if $settings.$field != 1 {
+            write!(&mut $out, "|rc_hi_transition={}", $settings.$field).unwrap();
+        }
+    };
+    ($out:ident, $settings:ident, $field:ident, rc_bands) => {
+        if !$settings.$field.is_empty() {
+            let mut bands = $settings.$field.clone();
+            bands.sort_by(|a, b| {
+                a.lo_hz
+                    .total_cmp(&b.lo_hz)
+                    .then(a.hi_hz.total_cmp(&b.hi_hz))
+            });
+            $out.push_str("|rc_bands=");
+            for (index, band) in bands.iter().enumerate() {
+                if index > 0 {
+                    $out.push(',');
+                }
+                write!(&mut $out, "{}-{}", number(band.lo_hz), number(band.hi_hz)).unwrap();
+            }
+        }
+    };
+    ($out:ident, $settings:ident, $field:ident, sample_rate_policy) => {
+        if $settings.$field == SampleRatePolicy::Resample {
+            $out.push_str("|sample_rate_policy=resample");
+        }
+    };
+    ($out:ident, $settings:ident, $field:ident, scalar) => {
+        $out.push_str(&$settings.scalar_engine_key(stringify!($field)));
+    };
+}
+
+// One declaration retains the settings, edit, project and engine-key wire orders.
 macro_rules! calibration_settings {
     (
         fields { $( $(#[$attr:meta])* $field:ident: $ty:ty = $default:expr;
@@ -185,6 +314,7 @@ macro_rules! calibration_settings {
         } $( [ $kind:literal, $rule_field:ident ] )?
             => |$settings:ident| $apply:block; )* }
         project_order { $( $project_key:literal ),* $(,)? }
+        engine_key { $( $engine_field:ident => $engine_writer:ident; )* }
     ) => {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
         #[ts(export)]
@@ -210,14 +340,26 @@ macro_rules! calibration_settings {
         }
         #[allow(non_upper_case_globals)]
         mod scalar_rules {
-            $( pub const $field: (&str, &str) = scalar_policy!($check($($args)*)); )*
-            pub const rear_trim_ms: (&str, &str) = ("rear_trim", "clamp");
+            $( pub const $field: (&str, &str, bool) = scalar_policy!($check($($args)*)); )*
+            pub const rear_trim_ms: (&str, &str, bool) = ("rear_trim", "clamp", false);
+        }
+        #[allow(non_upper_case_globals, dead_code)]
+        mod scalar_values {
+            use super::*;
+            $( pub const $variant: (&str, crate::rules::ScalarEditValue) = scalar_edit_value!([$($kind)?], { $($payload: $payload_ty),* }); )*
         }
         pub const SCALAR_EDITS: &[crate::rules::ScalarEditRule] = &[
-            $( $( crate::rules::ScalarEditRule { kind: $kind, field: stringify!($rule_field), limit: scalar_rules::$rule_field.0, policy: scalar_rules::$rule_field.1 }, )? )*
+            $( $( crate::rules::ScalarEditRule { kind: $kind, field: stringify!($rule_field), limit: scalar_rules::$rule_field.0, policy: scalar_rules::$rule_field.1, round: scalar_rules::$rule_field.2, payload: scalar_values::$variant.0, value: scalar_values::$variant.1 }, )? )*
         ];
         /// Project-file order, including the hand-written structured entries.
         pub const KNOWN_KEYS: &[&str] = &[ $( $project_key, )* ];
+        /// Declared scalar project keys omitted when they hold their default value.
+        pub const OPTIONAL_PROJECT_SCALAR_KEYS: &[&str] =
+            optional_project_scalar_keys!($( $field => $write; )*);
+        /// Calibration fields read directly by [`CalibrationSettings::engine_key`].
+        /// Fields folded into `manual_key` remain in `MANUAL_KEY_FIELDS`.
+        pub const ENGINE_KEY_FIELDS: &[&str] =
+            engine_key_fields!($( $engine_field => $engine_writer; )*);
         impl CalibrationSettings {
             $( fn $field(value: $ty) -> Result<$ty, SettingsRefusal> {
                 check_scalar!(value, stringify!($field), $check($($args)*))
@@ -258,7 +400,45 @@ macro_rules! calibration_settings {
             fn scalar_engine_key(&self, field: &str) -> String {
                 match field { $( stringify!($field) => scalar_key!(&self.$field, $field, $key), )* _ => unreachable!("declared field") }
             }
+            /// Stable staleness fingerprint with the same inclusions and exclusions as upstream.
+            pub fn engine_key(&self) -> String {
+                let mut out = String::new();
+                $( write_engine_key_part!(out, self, $engine_field, $engine_writer); )*
+                out
+            }
         }
+    };
+}
+trait ScalarKind {
+    const KIND: crate::rules::ScalarEditValue;
+}
+impl ScalarKind for bool {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Boolean;
+}
+impl ScalarKind for f64 {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Number;
+}
+impl ScalarKind for Option<f64> {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::OptionalNumber;
+}
+impl ScalarKind for u8 {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::NumberEnum {
+        values: &crate::rules::TRANSITION_FACTORS,
+    };
+}
+macro_rules! scalar_edit_value {
+    ([], { $($payload:ident: $ty:ty),* }) => {
+        ("", crate::rules::ScalarEditValue::Number)
+    };
+    // XO and rear trim have a structural selector before their numeric payload.
+    ([$kind:literal], { $payload:ident: $ty:ty }) => {
+        (stringify!($payload), <$ty as ScalarKind>::KIND)
+    };
+    ([$kind:literal], { $first:ident: $first_ty:ty, $payload:ident: $ty:ty }) => {
+        (stringify!($payload), crate::rules::ScalarEditValue::Number)
+    };
+    ({ $($payload:ident: $ty:ty),* }) => {
+        ("", crate::rules::ScalarEditValue::Number)
     };
 }
 macro_rules! scalar_edit_constructor {
@@ -294,25 +474,28 @@ macro_rules! scalar_key {
 }
 macro_rules! scalar_policy {
     (identity()) => {
-        ("-", "-")
+        ("-", "-", false)
     };
     (volume()) => {
-        ("volume", "clamp")
+        ("volume", "clamp", false)
     };
     (transition()) => {
-        ("-", "refuse")
+        ("-", "refuse", false)
     };
     (xo()) => {
-        ("xo", "clamp")
+        ("xo", "clamp", true)
     };
     (refuse($limit:ident, $($rest:tt)*)) => {
-        (stringify!($limit), "refuse")
+        (stringify!($limit), "refuse", false)
     };
     (optional_refuse($limit:ident, $($rest:tt)*)) => {
-        (stringify!($limit), "refuse")
+        (stringify!($limit), "refuse", false)
+    };
+    (integer($limit:ident)) => {
+        (stringify!($limit), "clamp", true)
     };
     ($policy:ident($limit:ident)) => {
-        (stringify!($limit), "clamp")
+        (stringify!($limit), "clamp", false)
     };
 }
 macro_rules! check_scalar {
@@ -758,6 +941,32 @@ calibration_settings! {
             if let Some(v) = mimo_iir { s.mimo_iir_analytic_derivatives = *v; } Ok(Applied::Applied) };
     }
     project_order { "mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "input_hp_hz", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include" }
+    engine_key {
+        mode => mode;
+        rc_lo => scalar_separated;
+        rc_hi => optional_number;
+        room_volume_m3 => optional_number;
+        xo => sorted_f64_map;
+        ultra_ms => ultra;
+        manual_key => manual;
+        infra_boost_max_db => scalar_separated;
+        xo_peq_on => boolean;
+        xo_peq_lo => scalar_separated;
+        xo_peq_hi => scalar_separated;
+        boost_max_db => scalar_separated;
+        rc_hi_basis => basis;
+        rc_hi_transition => transition;
+        rc_bands => rc_bands;
+        sample_rate_policy => sample_rate_policy;
+        low_protect => scalar;
+        lf_align => scalar;
+        mode_decay => scalar;
+        hf_phase => scalar;
+        dip_limit => scalar;
+        input_hp_hz => scalar;
+        peq_analytic_derivatives => scalar;
+        main_delay_off => scalar;
+    }
 }
 
 /// Whether an edit belongs to the scalar declaration.
@@ -842,19 +1051,7 @@ impl CalibrationSettings {
             ));
         }
         for band in &self.rc_bands {
-            refuse_value(
-                band.lo_hz,
-                CALIBRATION_LIMITS.rc_band,
-                "rc_bands",
-                "rc_band_range",
-            )?;
-            refuse_value(
-                band.hi_hz,
-                CALIBRATION_LIMITS.rc_band,
-                "rc_bands",
-                "rc_band_range",
-            )?;
-            if band.lo_hz >= band.hi_hz {
+            if !rc_band_is_valid(band) {
                 return Err(SettingsRefusal::new(
                     "rc_bands",
                     "rc_band_range",
@@ -893,79 +1090,6 @@ impl CalibrationSettings {
     /// Korean user-visible name of the selected calibration mode.
     pub fn label(&self) -> String {
         mode_label(self.mode, Some(self.ultra_ms))
-    }
-
-    /// Stable staleness fingerprint with the same inclusions and exclusions as upstream.
-    pub fn engine_key(&self) -> String {
-        let mut out = String::new();
-        write!(
-            &mut out,
-            "{:?}|{}|",
-            self.mode,
-            self.scalar_engine_key("rc_lo")
-        )
-        .unwrap();
-        optional_number(&mut out, self.rc_hi);
-        out.push('|');
-        optional_number(&mut out, self.room_volume_m3);
-        out.push('|');
-        sorted_f64_map(&mut out, &self.xo);
-        out.push('|');
-        if self.mode == Mode::Ultra {
-            out.push_str(&number(self.ultra_ms));
-        } else {
-            out.push('-');
-        }
-        out.push('|');
-        out.push_str(&self.manual_key());
-        write!(
-            &mut out,
-            "|{}|{}|{}|{}|{}",
-            self.scalar_engine_key("infra_boost_max_db"),
-            self.xo_peq_on,
-            self.scalar_engine_key("xo_peq_lo"),
-            self.scalar_engine_key("xo_peq_hi"),
-            self.scalar_engine_key("boost_max_db")
-        )
-        .unwrap();
-        // Preserve upstream keys for strict ×1, including existing caches.
-        if self.rc_hi_basis != RcHiBasis::Strict {
-            write!(&mut out, "|rc_hi_basis={}", self.rc_hi_basis.as_str()).unwrap();
-        }
-        if self.rc_hi_transition != 1 {
-            write!(&mut out, "|rc_hi_transition={}", self.rc_hi_transition).unwrap();
-        }
-        // ADR 0024: only a project with extra bands gets a new key. Sorted, so
-        // a list the service stored and the same list in another order match.
-        if !self.rc_bands.is_empty() {
-            let mut bands = self.rc_bands.clone();
-            bands.sort_by(|a, b| {
-                a.lo_hz
-                    .total_cmp(&b.lo_hz)
-                    .then(a.hi_hz.total_cmp(&b.hi_hz))
-            });
-            out.push_str("|rc_bands=");
-            for (index, band) in bands.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write!(&mut out, "{}-{}", number(band.lo_hz), number(band.hi_hz)).unwrap();
-            }
-        }
-        // Keep existing cache fingerprints unchanged for the default policy.
-        if self.sample_rate_policy == SampleRatePolicy::Resample {
-            out.push_str("|sample_rate_policy=resample");
-        }
-        out.push_str(&self.scalar_engine_key("low_protect"));
-        out.push_str(&self.scalar_engine_key("lf_align"));
-        out.push_str(&self.scalar_engine_key("mode_decay"));
-        out.push_str(&self.scalar_engine_key("hf_phase"));
-        out.push_str(&self.scalar_engine_key("dip_limit"));
-        // ADR 0031: the chain is a calibration output, so the cut joins this key.
-        out.push_str(&self.scalar_engine_key("input_hp_hz"));
-        out.push_str(&self.scalar_engine_key("peq_analytic_derivatives"));
-        out.push_str(&self.scalar_engine_key("main_delay_off"));
-        out
     }
 
     /// Stable fingerprint of the sub settings which affect the correction engine.
@@ -1455,7 +1579,80 @@ mod tests {
     }
 
     #[test]
-    fn engine_key_reads_exactly_the_exported_fields() {
+    fn engine_key_reads_every_exported_field() {
+        type Change = (
+            &'static str,
+            fn(&mut CalibrationSettings),
+            fn(&mut CalibrationSettings),
+        );
+        fn unchanged(_: &mut CalibrationSettings) {}
+        fn ultra_mode(settings: &mut CalibrationSettings) {
+            settings.mode = Mode::Ultra;
+        }
+
+        let changes: &[Change] = &[
+            ("mode", unchanged, |s| s.mode = Mode::Zero),
+            ("rc_lo", unchanged, |s| s.rc_lo = 21.0),
+            ("rc_hi", unchanged, |s| s.rc_hi = Some(100.0)),
+            ("room_volume_m3", unchanged, |s| {
+                s.room_volume_m3 = Some(50.0)
+            }),
+            ("xo", unchanged, |s| s.xo = vec![("프론트".into(), 80.0)]),
+            ("ultra_ms", ultra_mode, |s| s.ultra_ms = 100.0),
+            ("infra_boost_max_db", unchanged, |s| {
+                s.infra_boost_max_db = 23.0
+            }),
+            ("xo_peq_on", unchanged, |s| s.xo_peq_on = false),
+            ("xo_peq_lo", unchanged, |s| s.xo_peq_lo = 1.0),
+            ("xo_peq_hi", unchanged, |s| s.xo_peq_hi = 2.0),
+            ("boost_max_db", unchanged, |s| s.boost_max_db = 9.0),
+            ("rc_hi_basis", unchanged, |s| {
+                s.rc_hi_basis = RcHiBasis::Lenient
+            }),
+            ("rc_hi_transition", unchanged, |s| s.rc_hi_transition = 2),
+            ("rc_bands", unchanged, |s| {
+                s.rc_bands = vec![band(100.0, 200.0)]
+            }),
+            ("sample_rate_policy", unchanged, |s| {
+                s.sample_rate_policy = SampleRatePolicy::Resample
+            }),
+            ("low_protect", unchanged, |s| s.low_protect = true),
+            ("lf_align", unchanged, |s| s.lf_align = true),
+            ("mode_decay", unchanged, |s| s.mode_decay = true),
+            ("hf_phase", unchanged, |s| s.hf_phase = true),
+            ("dip_limit", unchanged, |s| s.dip_limit = true),
+            ("input_hp_hz", unchanged, |s| s.input_hp_hz = Some(25.0)),
+            ("peq_analytic_derivatives", unchanged, |s| {
+                s.peq_analytic_derivatives = true
+            }),
+            ("main_delay_off", unchanged, |s| s.main_delay_off = true),
+        ];
+
+        for &field in crate::rules::ENGINE_KEY_FIELDS {
+            let &(_, prepare, mutate) = changes
+                .iter()
+                .find(|(name, ..)| *name == field)
+                .unwrap_or_else(|| panic!("missing engine-key mutation for {field}"));
+            let mut before = CalibrationSettings::default();
+            prepare(&mut before);
+            let mut after = before.clone();
+            mutate(&mut after);
+            assert_ne!(before, after, "mutation did not change {field}");
+            assert_ne!(
+                before.engine_key(),
+                after.engine_key(),
+                "engine_key did not read {field}"
+            );
+        }
+        let mutation_names = changes
+            .iter()
+            .map(|(name, ..)| *name)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            mutation_names,
+            crate::rules::ENGINE_KEY_FIELDS.iter().copied().collect()
+        );
+
         let settings = serde_json::to_value(CalibrationSettings::default()).unwrap();
         let fields = settings
             .as_object()
@@ -1472,6 +1669,7 @@ mod tests {
         let excluded = ["room_dims_m", "mimo_on", "xo_rec"]
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
+        assert!(keyed.is_disjoint(&excluded));
         assert_eq!(fields, keyed.union(&excluded).copied().collect());
     }
 

@@ -2,7 +2,7 @@
 
 use crate::args::ComputeChoice;
 use crate::commands::print_json;
-use secs_api::{Engine, Error, Event, Secs};
+use secs_api::{Engine, Error, call_and_wait};
 use secs_service::{Deps, EventSink, LocalTime};
 use secs_types::ipc::*;
 use std::path::Path;
@@ -37,54 +37,25 @@ impl Runner {
         if !self.ok {
             return None;
         }
-        let side_events = matches!(request, Request::ProjectSave(_))
-            .then(|| self.engine.subscribe().expect("embedded subscription"));
-        let response = match self.engine.call(request) {
-            Ok(response) => response,
+        let completed = match call_and_wait(&self.engine, request, JOB_TIMEOUT) {
+            Ok(completed) => completed,
             Err(error) => {
                 self.fail(error);
                 return None;
             }
         };
-        if let Some(started) = response_job(&response) {
-            match self.engine.wait_job(started.job, JOB_TIMEOUT) {
-                Ok(event) => self.finish_job(event).then_some(response),
-                Err(error) => {
-                    self.fail(error);
-                    None
+        let response = completed.response;
+        if let Some(event) = completed.finished {
+            if matches!(response, Response::ProjectSave(_)) {
+                if !self.finish_side_mdat(event) {
+                    return None;
                 }
+            } else {
+                return self.finish_job(event).then_some(response);
             }
-        } else if matches!(response, Response::ProjectSave(_)) {
-            // The save reply returns before the side mdat job has written the
-            // file (TD-149); this process ends with the command, so wait for
-            // that job and report its failure.
-            let events = side_events.expect("project save subscription");
-            loop {
-                match events.receiver.recv_timeout(JOB_TIMEOUT) {
-                    Ok(Event::Job(event @ JobEvent::Finished { .. })) => {
-                        if self.finish_side_mdat(event) {
-                            print_json(
-                                &serde_json::json!({"reply": Envelope::Ok(Box::new(response.clone()))}),
-                            );
-                            break Some(response);
-                        }
-                        break None;
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        self.ok = false;
-                        print_json(&serde_json::json!({"reply": {
-                            "ok": false,
-                            "error": IpcError::new(ErrorCode::Internal, error.to_string()),
-                        }}));
-                        break None;
-                    }
-                }
-            }
-        } else {
-            print_json(&serde_json::json!({"reply": Envelope::Ok(Box::new(response.clone()))}));
-            Some(response)
         }
+        print_json(&serde_json::json!({"reply": Envelope::Ok(Box::new(response.clone()))}));
+        Some(response)
     }
 
     pub(crate) fn fail(&mut self, error: Error) {
@@ -206,21 +177,6 @@ fn absolute_folder(folder: &Path) -> String {
         .unwrap_or_else(|_| folder.to_path_buf())
         .to_string_lossy()
         .into_owned()
-}
-
-fn response_job(response: &Response) -> Option<JobStarted> {
-    match response {
-        Response::SampleLoad(value)
-        | Response::Calibrate(value)
-        | Response::RecommendXo(value)
-        | Response::Mimo(value)
-        | Response::Export(value)
-        | Response::ApplyCamilla(value)
-        | Response::ApplyEqapo(value)
-        | Response::MeasurePosition(value)
-        | Response::MdatImport(value) => Some(value.clone()),
-        _ => None,
-    }
 }
 
 pub(crate) fn deps(deterministic: bool, compute: Option<ComputeChoice>) -> Deps {

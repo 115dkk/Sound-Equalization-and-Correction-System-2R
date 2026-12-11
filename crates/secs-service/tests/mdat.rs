@@ -517,10 +517,17 @@ fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
         })
         .collect::<Vec<_>>();
     let mut uuid = 0_u128;
-    let bytes = secs_mdat::build(&rows, secs_mdat::TEMPLATE, None, 0, &mut || {
-        uuid += 1;
-        uuid
-    })
+    let bytes = secs_mdat::build(
+        &rows,
+        secs_mdat::TEMPLATE,
+        None,
+        0,
+        &mut || {
+            uuid += 1;
+            uuid
+        },
+        &secs_compute::Context::serial(),
+    )
     .unwrap();
     std::fs::write(&path, bytes).unwrap();
     let roles = ["L", "R", "SW1", "SW2"].map(String::from);

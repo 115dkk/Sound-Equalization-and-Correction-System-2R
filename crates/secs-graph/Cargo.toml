@@ -21,6 +21,7 @@ num-traits = "0.2.19"
 ryu = "=1.0.20"
 secs-types.workspace = true
 secs-dsp.workspace = true
+secs-compute.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

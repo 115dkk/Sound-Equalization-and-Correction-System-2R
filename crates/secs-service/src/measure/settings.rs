@@ -169,12 +169,15 @@ pub fn plan_for(project: &Project, settings: &MeasurementSettings) -> Measuremen
     plan.sweep_length = string(get("sweep_length"), "256k");
     (plan.timing_reference, plan.timing_ref_output) = secs_project::timing_settings(project);
     let repeats = number(get("repetitions"), 1.0) as i64;
-    plan.repetitions =
-        if plan.timing_reference == TimingReference::Acoustic || ![1, 2, 4, 8].contains(&repeats) {
-            1
-        } else {
-            repeats
-        };
+    plan.repetitions = if plan.timing_reference == TimingReference::Acoustic
+        || !secs_types::rules::REPETITIONS
+            .iter()
+            .any(|&value| i64::from(value) == repeats)
+    {
+        1
+    } else {
+        repeats
+    };
     // U1 connects the previously disconnected level control. Rate/frequency
     // options are applied here so native and REW receive the same values.
     plan.sweep_level_db = number(get("sweep_level_db"), -20.0);

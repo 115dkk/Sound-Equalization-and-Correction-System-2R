@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use secs_types::ipc::{
-    ErrorCode, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus, IncludeState,
-    IpcError, ManagedProcess,
+    ErrorCode, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus, IpcError,
+    ManagedProcess,
 };
+
+use crate::transitions::State as TransitionState;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -263,8 +265,6 @@ pub struct Core {
     version: String,
     pub managed: HostManaged,
     pub camilla: ManagedProcess,
-    pub eqapo_include: IncludeState,
-    pub last_repair: Option<String>,
     logs: Vec<HostLogLine>,
 }
 
@@ -309,25 +309,23 @@ impl Core {
             version: version.into(),
             managed,
             camilla: ManagedProcess::default(),
-            eqapo_include: IncludeState::Absent,
-            last_repair: None,
             logs: Vec::new(),
         }
     }
 
-    pub fn status(&self) -> HostStatus {
+    pub fn status(&self, transitions: &TransitionState) -> HostStatus {
         HostStatus {
             version: self.version.clone(),
-            managed: self.managed.clone(),
+            managed: transitions.managed.clone(),
             camilla: self.camilla.clone(),
-            eqapo_include: self.eqapo_include,
-            last_repair: self.last_repair.clone(),
+            eqapo_include: transitions.eqapo_include,
+            last_repair: transitions.last_repair.clone(),
         }
     }
 
-    pub fn handle(&mut self, request: HostRequest) -> HostResponse {
+    pub fn handle(&mut self, request: HostRequest, transitions: &TransitionState) -> HostResponse {
         match request {
-            HostRequest::Status => HostResponse::Status(Box::new(self.status())),
+            HostRequest::Status => HostResponse::Status(Box::new(self.status(transitions))),
             HostRequest::SetManaged(_) | HostRequest::StopManaging => {
                 HostResponse::Error(IpcError::new(
                     ErrorCode::Unsupported,
@@ -411,7 +409,7 @@ pub fn log_line(event: &str, fields: impl IntoIterator<Item = (String, String)>)
 #[cfg(test)]
 mod tests {
 
-    use secs_types::ipc::{ManagedCamilla, ManagedEqApo};
+    use secs_types::ipc::{IncludeState, ManagedCamilla, ManagedEqApo};
 
     use super::*;
 
@@ -430,6 +428,10 @@ mod tests {
             owner_session_id: Some(7),
             owner_user_sid: Some("sid-a".into()),
         }
+    }
+
+    fn transition_state(managed: HostManaged) -> TransitionState {
+        TransitionState::new(managed, None)
     }
 
     #[test]
@@ -503,17 +505,32 @@ mod tests {
     fn core_rejects_mutating_requests_without_transition_context() {
         let managed = managed();
         let mut core = Core::new("1", managed.clone());
+        let transitions = transition_state(managed.clone());
 
         for request in [
             HostRequest::SetManaged(HostManaged::default()),
             HostRequest::StopManaging,
         ] {
-            let HostResponse::Error(error) = core.handle(request) else {
+            let HostResponse::Error(error) = core.handle(request, &transitions) else {
                 panic!("Core accepted a mutating request without transition context")
             };
             assert_eq!(error.code, ErrorCode::Unsupported);
         }
-        assert_eq!(core.status().managed, managed);
+        assert_eq!(core.status(&transitions).managed, managed);
+    }
+
+    #[test]
+    fn status_reads_eqapo_state_and_last_repair_from_transitions() {
+        let managed = managed();
+        let core = Core::new("1", managed.clone());
+        let mut transitions = transition_state(managed);
+        transitions.eqapo_include = IncludeState::Present;
+        transitions.last_repair = Some("2026-12-10T00:00:00Z".into());
+
+        let status = core.status(&transitions);
+
+        assert_eq!(status.eqapo_include, IncludeState::Present);
+        assert_eq!(status.last_repair.as_deref(), Some("2026-12-10T00:00:00Z"));
     }
 
     #[test]
@@ -578,10 +595,12 @@ mod tests {
     #[test]
     fn core_keeps_one_thousand_logs_and_bounds_the_serialized_response() {
         let mut core = Core::new("1", HostManaged::default());
+        let transitions = transition_state(HostManaged::default());
         for index in 0..1_005 {
             core.record(log_line(&index.to_string(), []));
         }
-        let HostResponse::Log(lines) = core.handle(HostRequest::Log { lines: 2_000 }) else {
+        let HostResponse::Log(lines) = core.handle(HostRequest::Log { lines: 2_000 }, &transitions)
+        else {
             panic!("expected log response");
         };
         assert_eq!(lines.len(), 1_000);
@@ -595,7 +614,7 @@ mod tests {
                 [("detail".to_owned(), large.clone())],
             ));
         }
-        let response = core.handle(HostRequest::Log { lines: 2_000 });
+        let response = core.handle(HostRequest::Log { lines: 2_000 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();
         assert!(encoded.len() <= 960 * 1024, "{} bytes", encoded.len());
         let HostResponse::Log(lines) = response else {
@@ -607,12 +626,13 @@ mod tests {
     #[test]
     fn oversized_latest_log_is_truncated_instead_of_omitted() {
         let mut core = Core::new("1", HostManaged::default());
+        let transitions = transition_state(HostManaged::default());
         core.record(log_line(
             "latest",
             [("detail".to_owned(), "🙂".repeat(524_289))],
         ));
 
-        let response = core.handle(HostRequest::Log { lines: 1 });
+        let response = core.handle(HostRequest::Log { lines: 1 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();
         assert!(encoded.len() <= 960 * 1024, "{} bytes", encoded.len());
         let HostResponse::Log(lines) = response else {

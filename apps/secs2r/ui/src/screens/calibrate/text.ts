@@ -10,7 +10,8 @@ import type { Mode } from "../../ipc/bindings/Mode";
 import type { ModeSpecResult } from "../../ipc/bindings/ModeSpecResult";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
-import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
+import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
 import { roleCode } from "../../ui/maps/geometry";
 import type { RangeRejection, RejectionPlace } from "./settingsView";
 import type { CalibrateJob } from "./types";
@@ -102,156 +103,235 @@ export function groupOf(config: ConfigResult, role: string): string | null {
 
 const num = (value: string | undefined) => (value === undefined ? Number.NaN : Number(value));
 
-type NoticeValue = string | number | boolean | null | undefined;
+// ADR 0031 / secs-types::chain::SignalChain::input_hp_hz: the common Butterworth cut
+// is eighth order. rules.ts exports no order constant; the catalog names it.
+const INPUT_HP_ORDER = 8;
 
-const record = (code: string, values: Record<string, NoticeValue>): Notice => ({
-  code,
-  params: Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null && value !== undefined).map(([key, value]) => [key, String(value)])),
-});
+type PhaseNote = Extract<Note, { code: "phase_strength" | "phase_band" }>;
 
-function guardValues(cause: GuardCause): Record<string, NoticeValue> {
-  return {
-    rejected_db: cause.rejected_db,
-    band_position: cause.band_position,
-    tail_position: cause.tail_position,
-    band_lo_hz: cause.band?.lo_hz,
-    band_hi_hz: cause.band?.hi_hz,
-    band_db: cause.band?.db,
-    mode_hz: cause.tail?.hz,
-    tail_db: cause.tail?.db,
-  };
+/** phase_band's `hz` is the same fraction as phase_strength, not hertz
+ * (secs-engine rc.rs). Adjacent phase notes share a line; a null band says off.
+ */
+function phaseText(t: Translate, number: FormatNumber, notes: readonly PhaseNote[]): string[] {
+  const values = new Map<string, { strength?: number; band?: number | null }>();
+  for (const note of notes) {
+    if (note.code === "phase_strength") {
+      for (const { role, value } of note.values) {
+        const entry = values.get(role) ?? {};
+        entry.strength ??= value;
+        values.set(role, entry);
+      }
+    } else {
+      for (const { role, hz } of note.values) {
+        const entry = values.get(role) ?? {};
+        if (entry.band === undefined) entry.band = hz;
+        values.set(role, entry);
+      }
+    }
+  }
+  if (values.size === 0) return [];
+  return [t("notice.phase_strength", { values: [...values].map(([role, { strength, band }]) => `${roleCode(role)} ${band === null ? t("notice.phase_strength.off") : number(strength ?? band ?? Number.NaN, 2)}`).join(", ") })];
 }
 
-/** Projects one typed engine note to the scalar records the catalog renderer consumes. */
-function noteRecords(note: Note): Notice[] {
+function guardText(t: Translate, number: FormatNumber, cause: GuardCause, action: string): string {
+  const at = (position: number | null) => position === null ? "" : t("notice.mimo_guard.position", { position: number(position) });
+  const causes: string[] = [];
+  if (cause.band) causes.push(at(cause.band_position) + t("notice.mimo_guard.band", { lo: number(cause.band.lo_hz), hi: number(cause.band.hi_hz), db: signedNumber(number, cause.band.db, 1) }));
+  if (cause.tail) causes.push(at(cause.tail_position) + t("notice.mimo_guard.tail", { hz: number(cause.tail.hz), db: signedNumber(number, cause.tail.db, 1) }));
+  return [...causes, action].join(" · ");
+}
+
+/** A typed engine note reads its own values and lists, never Notice.params. */
+export function noteTexts(t: Translate, number: FormatNumber, note: Note): (string | null)[] {
+  const signed = (value: number, digits = 1) => signedNumber(number, value, digits);
+  // Some MIMO codes have no catalog sentence today. Keep the existing unknown
+  // notice rather than adding copy as part of this wire-only change.
+  const catalog = (key: string, params: MessageParams = {}) => isMessageKey(key) ? t(key, params) : null;
   switch (note.code) {
-    case "polarity_reversed": return [record(note.code, note)];
-    case "polarity_split": return [record(note.code, { a: note.groups.a.join(","), b: note.groups.b.join(","), confidence: note.confidence })];
-    case "pair_phase": return note.bands.map((band, index) => record(note.code, { a: note.a, b: note.b, index, ...band }));
-    case "lift_capped": return [record(note.code, note)];
-    case "sub_filters": return note.filters.flatMap(({ role, value }) => [
-      record(note.code, { role, hp_hz: value.hp_hz, hp_type: value.hp_type, lp_hz: value.lp_hz, lp_type: value.lp_type, peq_count: value.peq.length }),
-      ...value.peq.map((peq, index) => record("sub_filter_peq", { role, index, ...peq })),
-    ]);
-    case "low_protect": return [record(note.code, note)];
-    case "rc_limit": return [record(note.code, note)];
-    case "rc_bands": return note.bands.map((band, index) => record(note.code, { index, ...band }));
-    case "lf_align": return [record(note.code, note)];
-    case "mode_decay": return note.modes.length === 0
-      ? [record("mode_decay_none", { role: note.role, target_s: note.target_t60_s })]
-      : note.modes.map((mode) => record(note.code, { role: note.role, hz: mode.hz, t60_s: mode.t60_s, target_s: note.target_t60_s, depth_db: mode.cut_db }));
-    case "hf_phase": return [record(note.rotation_deg === null ? "hf_phase_none" : note.code, { role: note.role, rotation_deg: note.rotation_deg, limited: note.limited })];
-    case "dip_limit": return note.dips.map((dip, index) => record(note.code, { role: note.role, index, ...dip }));
-    case "input_hp": return [record(note.code, { hz: note.hz, order: 8 })];
-    case "latency": return [record(note.code, note)];
-    case "phase_strength": return note.values.map(({ role, value }) => record(note.code, { role, strength: value }));
-    case "phase_band": return note.values.map(({ role, hz }) => record(note.code, { role, enabled: hz !== null, hz }));
-    case "long_mode_boost": return note.modes.map((mode) => record(note.code, { cap_db: note.cap_db, ...mode }));
-    case "gd_cuts": return note.cuts.map((peq, index) => record(note.code, { role: note.role, index, ...peq }));
-    case "ba_cost": return [record(note.code, { value: note.value })];
-    case "ba_bus_pass": return [record(note.code, note)];
-    case "ba_manual": return [record(note.code, {})];
-    case "layout_fallback": return [record(note.code, { value: note.value })];
-    case "layout": return [record(note.code, { value: note.value })];
-    case "two_way": return note.roles.map((role) => record(note.code, { role, gain_db: note.gain_db, xo_hz: note.xo_hz }));
-    case "bus_gain_anchored": return [record(note.code, { value: note.value })];
+    case "polarity_reversed":
+      return [t("notice.polarity_reversed", { code: roleCode(note.role), compared: number(note.compared), opposite: number(note.opposite), confidence: number(note.confidence, 2) })];
+    case "polarity_split":
+      return [t("notice.polarity_split", { a: note.groups.a.map(roleCode).join("·"), b: note.groups.b.map(roleCode).join("·"), confidence: number(note.confidence, 2) })];
+    case "pair_phase": {
+      const spans: { lo: number; hi: number; phase: number; loss: number }[] = [];
+      for (const { lo_hz: lo, hi_hz: hi, phase_deg: phase, loss_db: loss } of note.bands) {
+        const previous = spans.at(-1);
+        if (previous && Math.abs(previous.hi - lo) <= 1) {
+          previous.hi = hi;
+          if (loss < previous.loss) {
+            previous.phase = phase;
+            previous.loss = loss;
+          }
+        } else spans.push({ lo, hi, phase, loss });
+      }
+      return spans.length === 0 ? [] : [t("notice.pair_phase", {
+        a: roleCode(note.a), b: roleCode(note.b),
+        spans: spans.map(({ lo, hi, phase, loss }) => t("notice.pair_phase.span", { lo: number(lo), hi: number(hi), phase: number(phase), loss: number(loss) })).join(", "),
+      })];
+    }
+    case "lift_capped":
+      return [t("notice.lift_capped", { from_ms: number(note.from_ms, 1), taps: number(note.taps), lift_ms: number(note.lift_ms, 1) })];
+    case "sub_filters":
+      return note.filters.map(({ role, value }) => t("notice.sub_filters", {
+        code: roleCode(role), filters: filterSpec(t, number, [value.hp_hz, value.hp_type], [value.lp_hz, value.lp_type], value.peq.map(({ hz, q, gain_db }) => [hz, q, gain_db])),
+      }));
+    case "low_protect": {
+      const params = { code: note.role.split(" + ").map(roleCode).join(" + "), rolloff_hz: number(note.rolloff_hz), hp_hz: note.hp_hz === null ? "" : number(note.hp_hz) };
+      const text = t(!note.limited ? "notice.low_protect.limited" : note.hp_hz !== null ? "notice.low_protect.hp" : "notice.low_protect", params);
+      const changes: string[] = [];
+      if (note.reduced > 0) changes.push(t("notice.low_protect.reduced", { count: number(note.reduced) }));
+      if (note.cuts > 0) changes.push(t("notice.low_protect.cuts", { count: number(note.cuts) }));
+      return [[text, ...changes].join(" · ")];
+    }
+    case "rc_limit":
+      return [rcCeilingText(t, number, note)];
+    case "rc_bands":
+      return note.bands.length === 0 ? [] : [t("notice.rc_bands", { bands: note.bands.map(({ lo_hz, hi_hz }) => t("notice.rc_bands.band", { lo: number(lo_hz), hi: number(hi_hz) })).join(", ") })];
+    case "lf_align": {
+      const params = { role: roleCode(note.role), strength: t("calibrate.unit.percent", { value: number(note.strength * 100) }), arrival: note.arrival_ms === null ? "" : signed(note.arrival_ms) };
+      const text = t(note.arrival_ms === null ? "notice.lf_align.no_arrival" : "notice.lf_align", params);
+      return [note.limited ? `${text}, ${t("notice.lf_align.limited")}` : text];
+    }
+    case "mode_decay":
+      // The old renderer prints a separate sentence for each cut mode.
+      return note.modes.length === 0
+        ? [t("notice.mode_decay_none", { role: roleCode(note.role), target_s: number(note.target_t60_s, 2) })]
+        : note.modes.map((mode) => t("notice.mode_decay", { role: roleCode(note.role), hz: number(mode.hz), t60_s: number(mode.t60_s, 2), target_s: number(note.target_t60_s, 2), depth_db: number(Math.abs(mode.cut_db), 1) }));
+    case "hf_phase": {
+      if (note.rotation_deg === null) return [t("notice.hf_phase_none", { role: roleCode(note.role) })];
+      const text = t("notice.hf_phase", { role: roleCode(note.role), rotation: signed(note.rotation_deg, 0) });
+      return [note.limited ? `${text}, ${t("notice.hf_phase.limited")}` : text];
+    }
+    case "dip_limit":
+      return note.dips.length === 0 ? [] : [t("notice.dip_limit", { code: roleCode(note.role), dips: note.dips.map(({ hz, depth_db, fill_db }) => t("notice.dip_limit.dip", { hz: number(hz), depth: number(depth_db, 1), fill: number(fill_db, 1) })).join(", ") })];
+    case "input_hp":
+      return [t("notice.input_hp", { hz: number(note.hz), order: INPUT_HP_ORDER })];
+    case "latency":
+      return [t("notice.latency", { latency_ms: number(note.latency_ms, 1), lift_ms: number(note.lift_ms, 1), main_extra_ms: number(note.main_extra_ms, 1) })];
+    case "phase_strength":
+    case "phase_band":
+      return phaseText(t, number, [note]);
+    case "long_mode_boost":
+      return note.modes.length === 0 ? [] : [t("notice.long_mode_boost", { cap_db: number(note.cap_db, 1), modes: note.modes.map(({ hz }) => `${number(hz)} Hz`).join(", "), count: note.modes.length })];
+    case "gd_cuts":
+      return note.cuts.length === 0 ? [] : [t("notice.gd_cuts", { code: roleCode(note.role), count: note.cuts.length })];
+    case "ba_cost":
+      return [t("notice.ba_cost", { value: number(note.value, 2) })];
+    case "ba_bus_pass":
+      return [t(note.kept_first ? "notice.ba_bus_pass.kept_first" : "notice.ba_bus_pass", { first: number(note.first, 2), second: number(note.kept_first ? note.first : note.second, 2) })];
+    case "ba_manual":
+      return [t("notice.ba_manual")];
+    case "layout_fallback":
+      return [t("notice.layout_fallback", { value: note.value })];
+    case "layout":
+      return [t("notice.layout", { value: note.value })];
+    case "two_way":
+      return note.roles.length === 0 ? [] : [t("notice.two_way", { roles: note.roles.map(roleCode).join("·"), gain_db: signed(note.gain_db), xo_hz: number(note.xo_hz) })];
+    case "bus_gain_anchored":
+      return [t("notice.bus_gain_anchored", { value: signed(note.value) })];
     case "mimo": {
       const mimo = note.note;
       switch (mimo.code) {
-        case "iir_seed_fallback": return [record("mimo_iir_seed_fallback", { input: mimo.support, status: mimo.status })];
-        case "insufficient_positions": return [record("mimo_insufficient_positions", { measured: mimo.measured, required: 3 })];
-        case "excluded_supports": return mimo.roles.map((role) => record("mimo_support_excluded", { role }));
-        case "support_ranges": return mimo.ranges.map(({ role, value }) => record("mimo_support_range", { role, enabled: value !== null, lo_hz: value?.lo_hz, hi_hz: value?.hi_hz }));
-        case "guard_reduced": return [record("mimo_guard_reduced", { role: mimo.role, gain_db: mimo.gain_db, ...guardValues(mimo.cause) })];
-        case "guard_disabled": return [record("mimo_guard_disabled", { role: mimo.role, ...guardValues(mimo.cause) })];
-        case "support_limit": return [record("mimo_support_limit", { max_supports: mimo.max_supports })];
-        case "fir_budget": return [record("mimo_fir_budget", { support_count: mimo.support_count, taps_total: mimo.taps_total, sample_rate_hz: 48000 })];
+        case "iir_seed_fallback": return [t("notice.mimo_iir_seed_fallback", { code: roleCode(mimo.support) })];
+        case "insufficient_positions": return [catalog("notice.mimo_insufficient_positions", { measured: number(mimo.measured), required: number(MIMO_MIN_POSITIONS) })];
+        case "excluded_supports": return mimo.roles.map((role) => catalog("notice.mimo_support_excluded", { code: roleCode(role) }));
+        case "support_ranges": return mimo.ranges.map(({ role, value }) => catalog("notice.mimo_support_range", { code: roleCode(role), enabled: String(value !== null), lo_hz: value === null ? "" : number(value.lo_hz), hi_hz: value === null ? "" : number(value.hi_hz) }));
+        case "guard_reduced": return [guardText(t, number, mimo.cause, t("notice.mimo_guard_reduced", { code: roleCode(mimo.role), gain_db: signed(mimo.gain_db) }))];
+        case "guard_disabled": return [guardText(t, number, mimo.cause, t("notice.mimo_guard_disabled", { code: roleCode(mimo.role) }))];
+        case "support_limit": return [catalog("notice.mimo_support_limit", { max_supports: number(mimo.max_supports) })];
+        case "fir_budget": return [catalog("notice.mimo_fir_budget", { support_count: number(mimo.support_count), taps_total: number(mimo.taps_total), sample_rate_hz: number(DESIGN_RATE) })];
+        default: {
+          const exhaustive: never = mimo;
+          return exhaustive;
+        }
       }
+    }
+    default: {
+      const exhaustive: never = note;
+      return exhaustive;
     }
   }
 }
 
-const noticeRecords = (notice: Notice | Note): Notice[] => "params" in notice ? [notice] : noteRecords(notice);
-
-/**
- * The service sends collection notes as one record per role, filter, mode,
- * dip or band (secs-engine `NoteRecords::record`, scalar params only, ADR
- * 0042). Records of one note that follow each other read as one line, as
- * upstream prints them: the phase correction of every main, the long room
- * modes, a channel's GD cuts, the two-way subs, a sub's fixed filters with
- * their PEQs, a channel's limited dips, the bands of a pair's phase and the
- * correction bands.
- *
- * phase_band carries the same value as phase_strength (upstream
- * correction_engine.py sets both from one `frac`, and the engine's rc.rs
- * `phase_band: Some(strength)`; the `hz` param is a fraction despite its
- * name), so its records join the strength line and only say where there is
- * no phase correction.
+/** Calculation notes read typed lists. Adjacent long-mode, GD-cut and two-way
+ * notes retain their existing shared sentence, as does the explicit phase pair.
  */
-function runKey(notice: Notice): string | null {
-  switch (notice.code) {
-    case "phase_strength":
-    case "phase_band":
-      return "phase";
-    case "long_mode_boost":
-    case "two_way":
-      return notice.code;
-    case "gd_cuts":
-      return `gd_cuts:${notice.params.role ?? ""}`;
-    case "sub_filters":
-    case "sub_filter_peq":
-      return `sub_filters:${notice.params.role ?? ""}`;
-    case "dip_limit":
-      return `dip_limit:${notice.params.role ?? ""}`;
-    case "pair_phase":
-      return `pair_phase:${notice.params.a ?? ""}:${notice.params.b ?? ""}`;
-    case "rc_bands":
-      return notice.code;
-    default:
-      return null;
-  }
-}
-
-/** Codes whose records count from `index` 0: a record at 0 starts the next note's run. */
-const INDEXED: ReadonlySet<string> = new Set(["dip_limit", "pair_phase", "rc_bands"]);
-
-/** The notices as runs of one note's records (`runKey`). */
-function noteRuns(notices: readonly Notice[]): Notice[][] {
-  const runs: Notice[][] = [];
-  for (let i = 0; i < notices.length; ) {
-    const key = runKey(notices[i]!);
-    let end = i + 1;
-    while (key !== null && end < notices.length && runKey(notices[end]!) === key && notices[end]!.code !== "sub_filters"
-      && !(INDEXED.has(notices[end]!.code) && notices[end]!.params.index === "0")) end += 1;
-    runs.push(notices.slice(i, end));
-    i = end;
-  }
-  return runs;
-}
-
-/** Each run of `noteRuns` as its sentence, or null when the screen has none for its code. */
-function runTexts(t: Translate, number: FormatNumber, notices: readonly Notice[]): (string | null)[] {
-  return noteRuns(notices).map((run) => noticeText(t, number, run[0]!, run));
-}
-
-/** Calculation notes as lines: runs of one collection note joined (`runKey`), every line a catalog sentence. */
 export function noteLines(t: Translate, number: FormatNumber, notes: readonly (Notice | Note)[], lfAlign: boolean, lfAlignAvailable = true): string[] {
-  const notices = notes.flatMap(noticeRecords);
-  const lines = runTexts(t, number, notices).map((line) => line ?? t("jobs.log.unknown"));
+  const texts: (string | null)[] = [];
+  let phase: PhaseNote[] = [];
+  const pending: { collection: Extract<Note, { code: "long_mode_boost" | "gd_cuts" | "two_way" }> | null } = { collection: null };
+  const flushPhase = () => {
+    texts.push(...phaseText(t, number, phase));
+    phase = [];
+  };
+  const flushCollection = () => {
+    if (pending.collection) texts.push(...noteTexts(t, number, pending.collection));
+    pending.collection = null;
+  };
+  for (const note of notes) {
+    if (!("params" in note)) {
+      if (note.code === "phase_strength" || note.code === "phase_band") {
+        if (note.values.length > 0) {
+          flushCollection();
+          phase.push(note);
+        }
+        continue;
+      }
+      const lines = noteTexts(t, number, note);
+      // Empty lists previously emitted no records and did not split a shared sentence.
+      if (lines.length === 0) continue;
+      flushPhase();
+      const collection = pending.collection;
+      if (note.code === "long_mode_boost" && collection?.code === "long_mode_boost") {
+        pending.collection = { ...collection, modes: [...collection.modes, ...note.modes] };
+      } else if (note.code === "gd_cuts" && collection?.code === "gd_cuts" && note.role === collection.role) {
+        pending.collection = { ...collection, cuts: [...collection.cuts, ...note.cuts] };
+      } else if (note.code === "two_way" && collection?.code === "two_way") {
+        pending.collection = { ...collection, roles: [...collection.roles, ...note.roles] };
+      } else {
+        flushCollection();
+        if (note.code === "long_mode_boost" || note.code === "gd_cuts" || note.code === "two_way") pending.collection = note;
+        else texts.push(...lines);
+      }
+    } else {
+      flushPhase();
+      flushCollection();
+      texts.push(noticeRecordText(t, number, note, [note]));
+    }
+  }
+  flushPhase();
+  flushCollection();
+  const lines = texts.map((line) => line ?? t("jobs.log.unknown"));
   // The hint names a setting the mode must allow: zero mode has no bass arrival alignment.
-  if (!lfAlign && lfAlignAvailable && notices.some((notice) => notice.code === "pair_phase")) lines.push(t("notice.pair_phase.hint"));
+  if (!lfAlign && lfAlignAvailable && notes.some((note) => note.code === "pair_phase" && ("params" in note || note.bands.length > 0))) lines.push(t("notice.pair_phase.hint"));
   return lines;
 }
 
-/**
- * A service notice as a sentence in the current language, or null when the
- * screen has no sentence for its code. `run` is the notice with the records
- * of the same note that follow it (`noteLines`); a single notice reads alone.
- */
-export function noticeText(t: Translate, number: FormatNumber, note: Notice | Note, run: readonly (Notice | Note)[] = [note]): string | null {
-  const notice = noticeRecords(note)[0];
-  if (!notice) return null;
-  return noticeRecordText(t, number, notice, run.flatMap(noticeRecords));
+/** Service notices remain scalar; engine notes and the RC ceiling read typed fields. */
+export function noticeText(t: Translate, number: FormatNumber, note: Notice | Note | RcCeiling, run: readonly (Notice | Note)[] = []): string | null {
+  if ("kind" in note) return note.kind === "note" ? noteTexts(t, number, note.note)[0] ?? null : rcCeilingText(t, number, note);
+  if (!("params" in note)) return noteTexts(t, number, note)[0] ?? null;
+  const records = run.filter((value): value is Notice => "params" in value);
+  return noticeRecordText(t, number, note, records.length === 0 ? [note] : records);
+}
+
+/** Basis evidence is present only on a typed rc_limit note; legacy ceilings keep their catalog keys. */
+function rcCeilingText(t: Translate, number: FormatNumber, limit: Extract<Note, { code: "rc_limit" }> | Extract<RcCeiling, { kind: "legacy" }>): string {
+  const params: MessageParams = { hz: number(limit.hz) };
+  if (!limit.auto) return t("notice.rc_limit.manual", params);
+  if ("code" in limit) {
+    const times = limit.factor > 1;
+    if (times) params.factor = number(limit.factor);
+    if (limit.basis === "agreement" && limit.positions !== null) return t("notice.rc_limit.agreement", { ...params, positions: number(limit.positions) });
+    if (limit.basis === "lenient" && limit.band_hz !== null && (limit.schroeder_hz === null || limit.band_hz >= limit.schroeder_hz)) {
+      return t(times ? "notice.rc_limit.lenient.factor" : "notice.rc_limit.lenient", { ...params, band_hz: number(limit.band_hz), t60: limit.band_t60_s === null ? "" : number(limit.band_t60_s, 2) });
+    }
+    if (limit.schroeder_hz === null) return t("notice.rc_limit.auto", params);
+    params.schroeder_hz = number(limit.schroeder_hz);
+    if (limit.basis === "lenient") return t(times ? "notice.rc_limit.lenient_strict.factor" : "notice.rc_limit.lenient_strict", params);
+    if (limit.basis === "strict") return t(times ? "notice.rc_limit.strict.factor" : "notice.rc_limit.strict", params);
+  }
+  return limit.schroeder_hz === null ? t("notice.rc_limit.auto", params) : t("notice.rc_limit.schroeder", { ...params, schroeder_hz: number(limit.schroeder_hz) });
 }
 
 function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, run: readonly Notice[]): string | null {
@@ -528,10 +608,10 @@ const VOLUME_LINES: ReadonlySet<string> = new Set(["rc_room_volume", "rc_no_room
  * The range card's RC lines. The agreement basis uses no room volume, so the
  * volume lines that follow an automatic limit do not apply to it.
  */
-export function rangeNotices(rc: readonly Notice[]): Notice[] {
-  const limit = rc.find((n) => n.code === "rc_limit");
-  const agreement = limit?.params.auto === "true" && limit.params.basis === "agreement";
-  return agreement ? rc.filter((n) => !VOLUME_LINES.has(n.code)) : [...rc];
+export function rangeNotices(rc: readonly Notice[], limit: RcCeiling | null): (Notice | RcCeiling)[] {
+  const note = limit?.kind === "note" ? limit.note : null;
+  const agreement = note?.code === "rc_limit" && note.auto && note.basis === "agreement";
+  return [...(limit ? [limit] : []), ...(agreement ? rc.filter((n) => !VOLUME_LINES.has(n.code)) : rc)];
 }
 
 /**

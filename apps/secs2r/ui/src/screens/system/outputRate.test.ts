@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DESIGN_RATE, OUTPUT_RATES, countedRate, extraRatesFor, rateChoice, rateText, rateValue, sameRate, tapsAt } from "./outputRate";
+import { DESIGN_RATE, OUTPUT_RATES, countedRate, extraRatesFor, rateChoice, rateText, rateValue, sameRate, rateTaps, overTapBudget } from "./outputRate";
 
 const number = (value: number, digits = 0) => value.toFixed(digits);
 
@@ -9,18 +9,14 @@ describe("output rate", () => {
     for (const rate of OUTPUT_RATES) expect(countedRate({ fixed: rate })).toBe(rate);
   });
 
-  it("converts 48 kHz taps to the output rate like the exporter (round half up, at least one)", () => {
-    expect(tapsAt(2048, 48_000)).toBe(2048);
-    expect(tapsAt(2048, 96_000)).toBe(4096);
-    expect(tapsAt(2048, 192_000)).toBe(8192);
-    // 2048 × 44100 / 48000 = 1881.6
-    expect(tapsAt(2048, 44_100)).toBe(1882);
-    // 1001 × 44100 / 48000 = 919.66; 3 × 88200 / 48000 = 5.5 rounds up
-    expect(tapsAt(1001, 44_100)).toBe(920);
-    expect(tapsAt(3, 88_200)).toBe(6);
-    expect(tapsAt(65_536, 176_400)).toBe(240_845);
-    expect(tapsAt(1, 44_100)).toBe(1);
-    expect(tapsAt(0, 96_000)).toBe(0);
+  it("reads the reported tap count without scaling or rounding it", () => {
+    const entries = [{ rate: 48000, taps: 2048 }, { rate: 96000, taps: 4321 }];
+    expect(rateTaps(entries, 96000)).toBe(4321);
+    expect(rateTaps(entries, 48000)).toBe(2048);
+    expect(rateTaps([], 96000)).toBe(0);
+    expect(overTapBudget(4321, 4096)).toBe(true);
+    expect(overTapBudget(4096, 4096)).toBe(false);
+    expect(overTapBudget(4321, 0)).toBe(false);
   });
 
   it("round-trips the select's values", () => {

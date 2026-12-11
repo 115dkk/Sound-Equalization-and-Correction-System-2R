@@ -34,149 +34,434 @@ export const ENGINE_KEY_FIELDS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "x
 export const MANUAL_KEY_FIELDS = ["subs_manual", "bundle_layouts", "sub_main_delay_ms"] as const;
 export const MIMO_KEY_FIELDS = ["fsiso", "mimo_low", "subs_manual", "mimo_max_supports", "mimo_fir", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms"] as const;
 export const JOB_GROUPS = [["device", ["measure", "sample_load", "mdat_import", "level_monitor"]], ["compute", ["calibrate", "recommend_xo", "mimo"]], ["export", ["export", "apply"]], ["status_watch", ["status_watch"]]] as const;
+export const JOB_STAGES = [{
+  id: "read_measurements",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.resample",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.ba_probe",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "engine.top_probe",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.design_probe",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.ba",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "engine.top",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.design",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.late_energy",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.xo_recommendation",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_paths",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_iir",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "engine.mimo_responses",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "filters.convolution",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.responses",
+  unit: "untotalled",
+  measure_phase: false,
+}, {
+  id: "export.prepare",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.write",
+  unit: "bytes",
+  measure_phase: false,
+}, {
+  id: "export.install",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "export.manifest",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "mdat_import",
+  unit: "items",
+  measure_phase: false,
+}, {
+  id: "countdown",
+  unit: "seconds",
+  measure_phase: false,
+}, {
+  id: "sweep",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "running",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "process",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "done",
+  unit: "percent",
+  measure_phase: true,
+}, {
+  id: "cancelled",
+  unit: "percent",
+  measure_phase: true,
+}] as const;
+export const STAGE = {
+  READ_MEASUREMENTS: "read_measurements",
+  ENGINE_RESAMPLE: "engine.resample",
+  ENGINE_BA_PROBE: "engine.ba_probe",
+  ENGINE_TOP_PROBE: "engine.top_probe",
+  ENGINE_DESIGN_PROBE: "engine.design_probe",
+  ENGINE_BA: "engine.ba",
+  ENGINE_TOP: "engine.top",
+  ENGINE_DESIGN: "engine.design",
+  ENGINE_LATE_ENERGY: "engine.late_energy",
+  ENGINE_XO_RECOMMENDATION: "engine.xo_recommendation",
+  ENGINE_MIMO_PATHS: "engine.mimo_paths",
+  ENGINE_MIMO: "engine.mimo",
+  ENGINE_MIMO_IIR: "engine.mimo_iir",
+  ENGINE_MIMO_RESPONSES: "engine.mimo_responses",
+  FILTERS_CONVOLUTION: "filters.convolution",
+  EXPORT_RESPONSES: "export.responses",
+  EXPORT_PREPARE: "export.prepare",
+  EXPORT_WRITE: "export.write",
+  EXPORT_INSTALL: "export.install",
+  EXPORT_MANIFEST: "export.manifest",
+  MDAT_IMPORT: "mdat_import",
+  COUNTDOWN: "countdown",
+  SWEEP: "sweep",
+  RUNNING: "running",
+  PROCESS: "process",
+  DONE: "done",
+  CANCELLED: "cancelled",
+} as const;
 export const SCALAR_EDITS = [{
   kind: "mode",
   field: "mode",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "mode",
+  value: {
+  kind: "enum",
+  values: ["zero", "mixed", "linear", "ultra"],
+},
 }, {
   kind: "sample_rate_policy",
   field: "sample_rate_policy",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "policy",
+  value: {
+  kind: "enum",
+  values: ["reject", "resample"],
+},
 }, {
   kind: "ultra_ms",
   field: "ultra_ms",
   limit: "ultra_ms",
   policy: "clamp",
+  round: false,
+  payload: "ms",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "low_protect",
   field: "low_protect",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "lf_align",
   field: "lf_align",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "mode_decay",
   field: "mode_decay",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "hf_phase",
   field: "hf_phase",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "dip_limit",
   field: "dip_limit",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "main_delay_off",
   field: "main_delay_off",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "input_hp",
   field: "input_hp_hz",
   limit: "input_hp",
   policy: "refuse",
+  round: false,
+  payload: "hz",
+  value: {
+  kind: "optional_number",
+},
 }, {
   kind: "rc_lo",
   field: "rc_lo",
   limit: "rc_lo",
   policy: "refuse",
+  round: false,
+  payload: "hz",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "rc_hi",
   field: "rc_hi",
   limit: "rc_hi",
   policy: "refuse",
+  round: false,
+  payload: "hz",
+  value: {
+  kind: "optional_number",
+},
 }, {
   kind: "rc_hi_basis",
   field: "rc_hi_basis",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "basis",
+  value: {
+  kind: "enum",
+  values: ["strict", "lenient", "agreement"],
+},
 }, {
   kind: "rc_hi_transition",
   field: "rc_hi_transition",
   limit: "-",
   policy: "refuse",
+  round: false,
+  payload: "factor",
+  value: {
+  kind: "number_enum",
+  values: [1, 2, 4],
+},
 }, {
   kind: "room_volume",
   field: "room_volume_m3",
   limit: "volume",
   policy: "clamp",
+  round: false,
+  payload: "m3",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "boost_max",
   field: "boost_max_db",
   limit: "boost",
   policy: "clamp",
+  round: false,
+  payload: "db",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "xo",
   field: "xo",
   limit: "xo",
   policy: "clamp",
+  round: true,
+  payload: "hz",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "xo_rec_include",
   field: "xo_rec_include",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "infra_boost",
   field: "infra_boost_max_db",
   limit: "infra_boost",
   policy: "clamp",
+  round: false,
+  payload: "db",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "rear_trim",
   field: "rear_trim_ms",
   limit: "rear_trim",
   policy: "clamp",
+  round: false,
+  payload: "ms",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "main_delay",
   field: "sub_main_delay_ms",
   limit: "main_delay",
   policy: "clamp",
+  round: false,
+  payload: "ms",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "mimo_on",
   field: "mimo_on",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "fsiso",
   field: "fsiso",
   limit: "fsiso",
   policy: "clamp",
+  round: false,
+  payload: "hz",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "mimo_low",
   field: "mimo_low",
   limit: "mimo_low",
   policy: "clamp",
+  round: false,
+  payload: "hz",
+  value: {
+  kind: "optional_number",
+},
 }, {
   kind: "mimo_max",
   field: "mimo_max_supports",
   limit: "mimo_max",
   policy: "clamp",
+  round: true,
+  payload: "count",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "mimo_fir",
   field: "mimo_fir",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }, {
   kind: "mimo_early",
   field: "mimo_early_ms",
   limit: "mimo_early_ms",
   policy: "refuse",
+  round: false,
+  payload: "ms",
+  value: {
+  kind: "number",
+},
 }, {
   kind: "mimo_seat_guard",
   field: "mimo_seat_guard",
   limit: "-",
   policy: "-",
+  round: false,
+  payload: "on",
+  value: {
+  kind: "boolean",
+},
 }] as const;
 export const KNOWN_KEYS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "input_hp_hz", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include"] as const;
 export const EXPORT_FOLDER_TAGS = [["camilla_dsp", "camilla"], ["before_after_mdat", "mdat"], ["staged_mdat", "mdat"], ["filter_text", "text"], ["equalizer_apo", "eqapo"], ["convolution", "convolution"]] as const;
+export const DESIGN_NAME_MAX_CHARS = 64;
+export const DESIGN_NAME_FORBIDDEN = "\\/:*?\"<>|";
+export const DESIGN_NAME_RESERVED = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"] as const;
 export const MIMO_MIN_POSITIONS = 3;
 export const DESIGN_RATE = 48000;
 export const OUTPUT_RATES = [44100, 48000, 88200, 96000, 176400, 192000] as const;

@@ -15,9 +15,8 @@ pub struct NoteRecord {
 }
 
 /// Every stable record code that [`NoteRecords::record`] produces for [`Note`] and [`MimoNote`].
-#[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(not(test), allow(dead_code))]
-pub const RECORD_CODES: &[&str] = &[
+#[cfg(test)]
+const RECORD_CODES: &[&str] = &[
     "polarity_reversed",
     "polarity_split",
     "pair_phase",
@@ -56,16 +55,19 @@ pub const RECORD_CODES: &[&str] = &[
     "mimo_fir_budget",
 ];
 
+#[cfg(test)]
 fn record(code: &'static str, params: Vec<(&'static str, String)>) -> NoteRecord {
     NoteRecord { code, params }
 }
 
-/// Stable scalar-record projection for typed engine notes.
-pub trait NoteRecords {
+/// Legacy scalar-record projection retained only for the engine's regression tests.
+#[cfg(test)]
+pub(crate) trait NoteRecords {
     /// Expands the note into records in producer order. Every value is scalar.
     fn record(&self) -> Vec<NoteRecord>;
 }
 
+#[cfg(test)]
 impl NoteRecords for Note {
     fn record(&self) -> Vec<NoteRecord> {
         match self {
@@ -406,6 +408,7 @@ impl NoteRecords for Note {
     }
 }
 
+#[cfg(test)]
 impl NoteRecords for MimoNote {
     fn record(&self) -> Vec<NoteRecord> {
         match self {
@@ -470,6 +473,7 @@ impl NoteRecords for MimoNote {
     }
 }
 
+#[cfg(test)]
 fn guard_cause_params(cause: &GuardCause) -> Vec<(&'static str, String)> {
     let mut params = vec![("rejected_db", cause.rejected_db.to_string())];
     if let Some(position) = cause.band_position {

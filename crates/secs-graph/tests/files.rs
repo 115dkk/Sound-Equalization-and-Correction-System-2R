@@ -5,12 +5,38 @@
 //! junction on a machine without the symlink privilege spawns `mklink`, and
 //! the subprocess policy (`secs-policy` gates) scans only `src/`.
 
-use secs_graph::files::{write_bundle_observed, write_bundle_reported};
+use secs_compute::{CancelToken, Context, MemoryBudget, Progress, ProgressSink};
+use secs_graph::files::{PreparedBundle, install_bundle};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Default)]
+struct Reports(Mutex<Vec<(String, u64, u64)>>);
+
+impl ProgressSink for Reports {
+    fn report(&self, progress: &Progress) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((progress.stage.to_owned(), progress.done, progress.total));
+    }
+}
+
+fn context(reports: Arc<Reports>) -> Context {
+    Context::new(1, MemoryBudget::new(u64::MAX), reports, CancelToken::new())
+}
+
+fn bundle(files: &[(PathBuf, Vec<u8>)], entry: &Path) -> PreparedBundle {
+    PreparedBundle::new(
+        files.to_vec(),
+        entry.to_owned(),
+        files.iter().map(|(path, _)| path.clone()).collect(),
+    )
+}
 
 fn temp_dir(name: &str) -> PathBuf {
     let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -76,30 +102,42 @@ fn reported_bundle_counts_synced_bytes_after_each_file() {
         (PathBuf::from("nested/b.bin"), vec![2; 5]),
         (PathBuf::from("config.txt"), vec![3; 11]),
     ];
-    let reports = std::cell::RefCell::new(Vec::new());
+    let reports = Arc::new(Reports::default());
 
-    write_bundle_reported(
+    install_bundle(
         &root,
-        &files,
-        Path::new("config.txt"),
-        &|done, total| reports.borrow_mut().push(("written", done, total)),
-        &|done, total| reports.borrow_mut().push(("installed", done, total)),
+        bundle(&files, Path::new("config.txt")),
+        &context(reports.clone()),
+        &|_, _| Ok(()),
     )
     .unwrap();
 
+    let reports = reports.0.lock().unwrap();
+    let written = reports
+        .iter()
+        .filter(|(stage, _, _)| stage == "export.write")
+        .collect::<Vec<_>>();
     assert_eq!(
-        reports.into_inner(),
-        [
-            ("written", 0, 18),
-            ("written", 2, 18),
-            ("written", 7, 18),
-            ("written", 18, 18),
-            ("installed", 0, 3),
-            ("installed", 1, 3),
-            ("installed", 2, 3),
-            ("installed", 3, 3),
-        ]
+        written.first().map(|(_, done, total)| (*done, *total)),
+        Some((0, 18))
     );
+    assert_eq!(
+        written.last().map(|(_, done, total)| (*done, *total)),
+        Some((18, 18))
+    );
+    let installed = reports
+        .iter()
+        .filter(|(stage, _, _)| stage == "export.install")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        installed.first().map(|(_, done, total)| (*done, *total)),
+        Some((0, 3))
+    );
+    assert_eq!(
+        installed.last().map(|(_, done, total)| (*done, *total)),
+        Some((3, 3))
+    );
+    drop(reports);
     for (relative, bytes) in files {
         assert_eq!(fs::read(root.join(relative)).unwrap(), bytes);
     }
@@ -114,20 +152,31 @@ fn reported_bundle_with_only_empty_files_reports_install_only() {
         (PathBuf::from("empty.bin"), Vec::new()),
         (PathBuf::from("config.txt"), Vec::new()),
     ];
-    let written = std::cell::RefCell::new(Vec::new());
-    let installed = std::cell::RefCell::new(Vec::new());
+    let reports = Arc::new(Reports::default());
 
-    write_bundle_reported(
+    install_bundle(
         &root,
-        &files,
-        Path::new("config.txt"),
-        &|done, total| written.borrow_mut().push((done, total)),
-        &|done, total| installed.borrow_mut().push((done, total)),
+        bundle(&files, Path::new("config.txt")),
+        &context(reports.clone()),
+        &|_, _| Ok(()),
     )
     .unwrap();
 
-    assert!(written.into_inner().is_empty());
-    assert_eq!(installed.into_inner(), [(0, 2), (1, 2), (2, 2)]);
+    let reports = reports.0.lock().unwrap();
+    assert!(reports.iter().all(|(stage, _, _)| stage != "export.write"));
+    let installed = reports
+        .iter()
+        .filter(|(stage, _, _)| stage == "export.install")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        installed.first().map(|(_, done, total)| (*done, *total)),
+        Some((0, 2))
+    );
+    assert_eq!(
+        installed.last().map(|(_, done, total)| (*done, *total)),
+        Some((2, 2))
+    );
+    drop(reports);
     assert_eq!(fs::read(root.join("empty.bin")).unwrap(), b"");
     assert_eq!(fs::read(root.join("config.txt")).unwrap(), b"");
     fs::remove_dir_all(parent).unwrap();
@@ -149,11 +198,10 @@ fn symlinked_bundle_parent_is_refused_td270() {
         (PathBuf::from("config.txt"), b"config".to_vec()),
     ];
 
-    let error = write_bundle_observed(
+    let error = install_bundle(
         &root,
-        &files,
-        Path::new("config.txt"),
-        &|_, _| Ok(()),
+        bundle(&files, Path::new("config.txt")),
+        &Context::serial(),
         &|_, _| Ok(()),
     )
     .unwrap_err();

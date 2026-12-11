@@ -3,7 +3,8 @@ import { createMockService } from "../ipc/mock";
 import { createSession } from "./session";
 import { RULES, effectsOf, type ResourceKey, type Trigger } from "./effects";
 import type { Request } from "../ipc/bindings/Request";
-import { MOCK_DESIGN_ID, applyStatus, eqapoXt, xoRecommendation } from "../ipc/fixtures";
+import { MOCK_DESIGN_ID, applyStatus, eqapoXt } from "../ipc/fixtures";
+import { RECORDED_XO } from "../ipc/recorded";
 import { PROJECT_HOST_DEFAULTS } from "./projectScope";
 
 const reloadCases: [ResourceKey, Request, Request["method"]][] = [
@@ -272,7 +273,7 @@ const finishedCases = [
   { name: "xo.result", trigger: { finished: "recommend_xo", status: "succeeded" }, run: async (session, mock) => {
     await session.call({ method: "recommend_xo" });
     mock.drain(); await session.settled();
-    expect(session.host.getSnapshot().xoRecommendation).toEqual(xoRecommendation);
+    expect(session.host.getSnapshot().xoRecommendation).toEqual(RECORDED_XO[0]!.data.result.data);
   } },
   { name: "export.invalidate", trigger: { finished: "calibrate", status: "succeeded" }, run: async (session, mock) => {
     session.host.set({ runs: { camilla_dsp: { status: "done", files: ["old.yml"], folder: "/old", rate: 48000, notes: [] } }, applyRuns: { camilla: { status: "applied", designId: "old", folder: "/applied" } } });
@@ -311,7 +312,7 @@ const finishedCases = [
   { name: "xo.recalibrate", trigger: { finished: "recommend_xo", status: "succeeded" }, run: async (session, mock) => {
     await session.call({ method: "recommend_xo" });
     mock.drain(); await session.settled();
-    expect(session.stores.settings.getSnapshot()?.xo).toMatchObject({ "프론트": 80, "센터": 100 });
+    expect(session.stores.settings.getSnapshot()?.xo).toMatchObject(RECORDED_XO[0]!.data.settings.xo_rec);
     expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
     expect(session.jobs.getSnapshot().jobs.some((job) => job.kind === "calibrate" && job.status === "running")).toBe(true);
   } },

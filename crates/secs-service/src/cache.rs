@@ -475,6 +475,7 @@ mod tests {
             fsiso: 120.0,
             support_count: 0,
             fir_taps_total: 0,
+            fir_taps_by_rate: vec![],
             notes: vec![],
             notices: vec![],
             input_count: 0,
@@ -559,6 +560,7 @@ mod tests {
             support_count: path_count,
             input_count: path_count.div_ceil(12),
             fir_taps_total: path_count * taps,
+            fir_taps_by_rate: vec![],
             notes: vec![],
             notices: vec![],
             scorecard: vec![],
@@ -587,6 +589,9 @@ mod tests {
             calibration: Some(loaded.calibration),
             mimo: loaded.mimo,
             mimo_export: secs_types::ipc::MimoExportDecision::Included,
+            mimo_shown: true,
+            exports: vec![],
+            mdat_file_names: vec![],
             xo_rec_stale: false,
         })
         .unwrap();

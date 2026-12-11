@@ -288,6 +288,15 @@ pub struct MeasurementResult {
     pub spl_offset_db: Option<f64>,
     pub snr_db: Option<f64>,
 }
+/// What one role's sweep produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoleOutcome {
+    /// The measurement, `None` when the sweep was cancelled.
+    pub result: Result<Option<MeasurementResult>, RewError>,
+    /// Why subscribing to REW's progress failed; the sweep still ran.
+    pub subscribe_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,
