@@ -14,9 +14,37 @@ SECS 2R(GPL-3.0-only)에 원래 라이선스를 지닌 채 들어온 코드입�
 | [Impulcifer-pip313](https://github.com/115dkk/Impulcifer-pip313) | MIT | 테스트 도구이며 출하하지 않습니다. `oracle/common.py`(골든 인코딩, libm 확인, 끼어들기)와 `oracle/trf_trace.py`, `oracle/export_dsp.py`의 TRF 관찰 방식: `tests/migration/export_goldens_secs2.py`; `crates/secs-oracle`(골든 읽기, libm 탐침): `crates/impulcifer-dsp/tests/golden_secs2_helpers.rs` | 파일 머리 |
 | [SciPy 1.18.1](https://github.com/scipy/scipy) | BSD-3-Clause | `crates/secs-dsp/src/optimize.rs`, `optimize/{normal,operator}.rs`: `optimize/_lsq/{trf,common}.py`와 `_numdiff.py`의 경계 있는 TRF와 2점 차분(Impulcifer 이식을 거쳐 들어옴); `optimize/de.rs`: `optimize/_differentialevolution.py`의 best1bin, LHS, 즉시 갱신, `x0` 처리 | `crates/secs-dsp/THIRD_PARTY_LICENSES.txt` |
 | [NumPy 2.5.3](https://github.com/numpy/numpy/tree/v2.5.3) | BSD-3-Clause (MT19937: Jean-Sebastien Roy, Makoto Matsumoto·Takuji Nishimura의 BSD형 고지) | `crates/secs-dsp/src/random.rs`: 레거시 `RandomState`의 정수 시드, MT19937, `random_sample`, `uniform`, 마스크 `randint`, `shuffle`·`permutation`(`mtrand.pyx`, `_mt19937.pyx`, `src/mt19937/`, `src/distributions/distributions.c`) | `crates/secs-dsp/THIRD_PARTY_LICENSES.txt`, 파일 머리 |
-| [Google Engineering Practices](https://github.com/google/eng-practices/tree/3bb3ec25b3b0199f4940b1aa75f0ac5c5753301c/review/reviewer) 커밋 `3bb3ec2` | CC BY 3.0 | CI 도구이며 출하하지 않습니다. `.github/sol-review/guide.md`: 리뷰어 지침의 'The Standard of Code Review', 'What to look for in a code review', 'How to write code review comments'를 줄여 모델 리뷰어에 맞게 고쳐 썼습니다. 사람만 할 수 있는 부분(시연, 중재, 멘토링, 칭찬)은 뺐습니다. | 파일 머리 |
-| [OpenAI Codex](https://github.com/openai/codex/blob/81de4f251cfdaf32ecb85e2160ebfc11a562d44b/codex-rs/prompts/templates/review/rubric.md) 커밋 `81de4f2` | Apache-2.0 | CI 도구이며 출하하지 않습니다. `.github/sol-review/guide.md`: 리뷰 루브릭 `codex-rs/prompts/templates/review/rubric.md`의 지적 기준, 코멘트 규칙, 우선순위, 저장소 규칙 인용. 출력 형식은 이 저장소의 스키마로 바꿨습니다. | 파일 머리 |
+| [EqualizerAPO-XT](https://github.com/115dkk/EqualizerAPO-XT/tree/df7dd3bf866effe5b6ba8d1826c53f23d7542406/.github) 커밋 `df7dd3b` | GPL-2.0-or-later | CI 도구이며 출하하지 않습니다. `.github/astra-review/`의 파이썬 스크립트와 테스트, `.github/workflows/astra-review*.yml`을 SECS 2R의 리뷰 규칙과 설정에 맞게 고쳤습니다. | 파일 머리, `LICENSE`(GPL v3) |
+| [Google Engineering Practices](https://github.com/google/eng-practices/tree/3bb3ec25b3b0199f4940b1aa75f0ac5c5753301c/review/reviewer) 커밋 `3bb3ec2` | CC BY 3.0 | CI 도구이며 출하하지 않습니다. `.github/astra-review/guide-code.md`: 리뷰어 지침의 'The Standard of Code Review', 'What to look for in a code review', 'How to write code review comments'를 줄여 모델 리뷰어에 맞게 고쳐 썼습니다. 사람만 할 수 있는 부분(시연, 중재, 멘토링, 칭찬)은 뺐습니다. | 파일 머리 |
+| [OpenAI Codex](https://github.com/openai/codex/blob/81de4f251cfdaf32ecb85e2160ebfc11a562d44b/codex-rs/prompts/templates/review/rubric.md) 커밋 `81de4f2` | Apache-2.0 | CI 도구이며 출하하지 않습니다. `.github/astra-review/guide-code.md`: 리뷰 루브릭 `codex-rs/prompts/templates/review/rubric.md`의 지적 기준, 코멘트 규칙, 우선순위, 저장소 규칙 인용. 출력 형식은 이 저장소의 스키마로 바꿨습니다. | 파일 머리 |
+| [anthropics/claude-code-security-review](https://github.com/anthropics/claude-code-security-review/tree/0c6a49f1fa56a1d472575da86a94dbc1edb78eda) 커밋 `0c6a49f` | MIT | CI 도구이며 출하하지 않습니다. `.github/astra-review/guide-security.md`: `/security-review`의 목적, 신뢰도 기준, 분석 절차, 심각도·신뢰도 척도, 오탐 제외 기준과 선례를 가져와 SECS 2R의 공격 대상과 `result.schema.json`에 맞췄습니다. | 파일 머리, 아래 MIT 전문 |
 | [Howard Hinnant, chrono-Compatible Low-Level Date Algorithms](https://howardhinnant.github.io/date_algorithms.html) | 공개 영역 | `crates/secs-service/src/clock.rs`: `civil_from_days`(내보내기 폴더 이름의 날짜 계산) | 파일 머리 |
+
+## MIT License (anthropics/claude-code-security-review)
+
+```text
+MIT License
+
+Copyright (c) 2025 Anthropic
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 실행 파일에 묶여 나가는 의존성
 
