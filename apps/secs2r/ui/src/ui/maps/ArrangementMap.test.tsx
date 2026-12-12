@@ -4,8 +4,34 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWith } from "../../test/render";
 import { ArrangementMap, nextPosition } from "./ArrangementMap";
-import { arrangementPoints } from "./geometry";
+import { PRESET_ROLES, ROLES, ROOM_POSITIONS, arrangementPoints, orderRoles, roleCode, roleKind } from "./geometry";
 import { HIT_R, RoomMap, hitCell } from "./RoomMap";
+
+it("keeps role metadata and speaker presets from the shared tables", () => {
+  for (const [role, kind, code, position] of [
+    ["L", "main", "L", [0.27, 0.18]],
+    ["SW3", "sub", "SW3", [0.16, 0.78]],
+    ["Hbr", "height", "Rrh", [0.93, 0.86]],
+    ["Custom speaker", "main", "Custom speaker", undefined],
+  ] as const) {
+    expect(roleKind(role)).toBe(kind);
+    expect(roleCode(role)).toBe(code);
+    expect(ROOM_POSITIONS[role]).toEqual(position);
+  }
+  expect(PRESET_ROLES["7.1.4"]).toEqual([
+    "L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Tbl", "Tbr",
+  ]);
+  expect(Object.keys(PRESET_ROLES)).toEqual([
+    "2.0", "2.1", "2.2", "4.0", "4.1", "4.2", "5.1", "7.1", "7.1.4", "9.1.6",
+  ]);
+  expect(ROLES).toEqual([
+    "L", "R", "C", "SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "SW7", "SW8",
+    "Ls", "Rs", "Lb", "Rb", "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr", "Tbl", "Tbr", "Hfl", "Hfr", "Hbl", "Hbr",
+  ]);
+  expect(orderRoles(["L:LF", "Hbr", "Custom speaker", "SW3", "L"])).toEqual([
+    "L", "SW3", "Hbr", "L:LF", "Custom speaker",
+  ]);
+});
 
 describe("arrangement map", () => {
   it("copies the upstream arrangements", () => {

@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod common;
+
+use common::{read_toml, repo_root, workspace_member_dirs};
+
 #[derive(Clone)]
 struct FirstPartyCrate {
     name: String,
@@ -37,72 +41,11 @@ struct Registry {
     feature: Vec<Feature>,
 }
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root must be accessible")
-}
-
-fn read_toml(path: &Path) -> toml::Value {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{}: failed to read TOML: {error}", path.display()));
-    toml::from_str(&text)
-        .unwrap_or_else(|error| panic!("{}: failed to parse TOML: {error}", path.display()))
-}
-
 fn relative_path(path: &Path) -> String {
     path.strip_prefix(repo_root())
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
-}
-
-fn workspace_member_dirs() -> Vec<PathBuf> {
-    let root = repo_root();
-    let workspace = read_toml(&root.join("Cargo.toml"));
-    let members = workspace
-        .get("workspace")
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array)
-        .expect("root Cargo.toml must declare [workspace].members");
-    let mut directories = Vec::new();
-
-    for member in members {
-        let pattern = member
-            .as_str()
-            .unwrap_or_else(|| panic!("workspace member must be a string: {member}"));
-        if let Some(parent) = pattern.strip_suffix("/*") {
-            let parent = root.join(parent);
-            let entries = fs::read_dir(&parent)
-                .unwrap_or_else(|error| panic!("{}: {error}", parent.display()));
-            for entry in entries {
-                let directory = entry
-                    .unwrap_or_else(|error| {
-                        panic!("{}: failed to read member: {error}", parent.display())
-                    })
-                    .path();
-                if directory.join("Cargo.toml").is_file() {
-                    directories.push(directory);
-                }
-            }
-        } else {
-            assert!(
-                !pattern.contains(['*', '?', '[', ']']),
-                "unsupported workspace member pattern: {pattern}"
-            );
-            let directory = root.join(pattern);
-            assert!(
-                directory.join("Cargo.toml").is_file(),
-                "workspace member has no Cargo.toml: {pattern}"
-            );
-            directories.push(directory);
-        }
-    }
-
-    directories.sort();
-    directories.dedup();
-    directories
 }
 
 fn first_party_crates() -> Vec<FirstPartyCrate> {
@@ -949,35 +892,11 @@ fn gpu_native_dependencies_stay_in_isolation() {
 #[test]
 fn published_crate_sources_read_nothing_outside_the_crate() {
     let mut violations = Vec::new();
+    let workspace = read_toml(&repo_root().join("Cargo.toml"));
 
     for krate in first_party_crates() {
         let manifest = read_toml(&krate.manifest);
-        let publish = manifest
-            .get("package")
-            .and_then(|package| package.get("publish"));
-        let publishes = match publish {
-            Some(toml::Value::Boolean(value)) => *value,
-            Some(toml::Value::Array(registries)) => !registries.is_empty(),
-            Some(toml::Value::Table(table))
-                if table
-                    .get("workspace")
-                    .and_then(toml::Value::as_bool)
-                    .is_some_and(|value| value) =>
-            {
-                read_toml(&repo_root().join("Cargo.toml"))
-                    .get("workspace")
-                    .and_then(|workspace| workspace.get("package"))
-                    .and_then(|package| package.get("publish"))
-                    .and_then(toml::Value::as_bool)
-                    .expect("workspace.package.publish must be a boolean")
-            }
-            Some(value) => panic!(
-                "{}: package.publish has an unsupported value: {value}",
-                krate.manifest.display()
-            ),
-            None => true,
-        };
-        if !publishes {
+        if !common::publishes(&manifest, &workspace) {
             continue;
         }
 

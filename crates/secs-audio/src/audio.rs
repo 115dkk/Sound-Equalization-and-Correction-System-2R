@@ -161,6 +161,15 @@ impl CancelToken {
     }
 }
 
+/// Opens native streams that exchange interleaved `f32` frames with
+/// `StreamSpec::channels` samples per frame. When a device stream is wider, the
+/// transport carries the requested channels on the device's first channels in
+/// order. Output leaves the remaining device channels silent, while input
+/// leaves them unread; neither direction mixes channels.
+///
+/// Sample-rate conversion depends on the transport and share mode. Windows
+/// WASAPI shared mode converts rates as described by ADR 0005; WASAPI exclusive
+/// mode and CPAL do not.
 pub trait AudioBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn selectable_share_modes(&self) -> &'static [ShareMode] {
@@ -188,7 +197,12 @@ pub trait AudioBackend: Send + Sync {
     ) -> Result<Box<dyn InputSession>, AudioError>;
 }
 
-/// Plays one interleaved f32 buffer to completion (including the backend's drain) and returns.
+/// Plays one interleaved `f32` buffer to completion, including the backend's
+/// drain. Each frame has the `StreamSpec::channels` count supplied when the
+/// session was opened. The transport writes those channels to the device's
+/// first channels in order, leaves any remaining device channels silent, and
+/// never mixes channels. Windows WASAPI shared mode may convert the sample
+/// rate; WASAPI exclusive mode and CPAL do not (ADR 0005).
 pub trait OutputSession {
     fn play_to_completion(
         &mut self,
@@ -197,7 +211,12 @@ pub trait OutputSession {
     ) -> Result<PlaybackReport, AudioError>;
 }
 
-/// Blocking capture into caller-owned interleaved f32 storage.
+/// Captures into caller-owned interleaved `f32` storage. Each frame has the
+/// `StreamSpec::channels` count supplied when the session was opened. The
+/// transport reads those channels from the device's first channels in order,
+/// leaves any remaining device channels unread, and never mixes channels.
+/// Windows WASAPI shared mode may convert the sample rate; WASAPI exclusive
+/// mode and CPAL do not (ADR 0005).
 pub trait InputSession {
     fn start(&mut self) -> Result<(), AudioError>;
     fn read_into(

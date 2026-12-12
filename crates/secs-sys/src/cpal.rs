@@ -30,6 +30,9 @@ use secs_audio::{
 };
 
 use crate::STALL;
+use crate::channels::{
+    device_fits, frame_aligned, is_frame_aligned, narrow_frames, validate_spec, widen_frames,
+};
 
 const POLL: Duration = Duration::from_millis(5);
 const PACKET_SAMPLES: usize = 1024;
@@ -59,24 +62,6 @@ pub struct CpalBackend;
 
 fn backend_error(e: impl std::fmt::Display) -> AudioError {
     AudioError::Backend(format!("CPAL: {e}"))
-}
-
-fn validate(spec: StreamSpec) -> Result<(), AudioError> {
-    if spec.sample_rate == 0 || spec.channels == 0 {
-        return Err(AudioError::UnsupportedFormat(
-            "zero rate or channels".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn aligned(len: usize, channels: u16) -> Result<(), AudioError> {
-    if channels == 0 || !len.is_multiple_of(usize::from(channels)) {
-        return Err(AudioError::UnsupportedFormat(
-            "unaligned sample buffer".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn device_name(device: &cpal::Device) -> String {
@@ -159,7 +144,7 @@ fn select_config(
     direction: Direction,
     spec: StreamSpec,
 ) -> Result<cpal::SupportedStreamConfig, AudioError> {
-    validate(spec)?;
+    validate_spec(spec)?;
     choose_config(&ranges(device, direction)?, spec).ok_or_else(|| {
         AudioError::UnsupportedFormat(format!(
             "native {:?} {} Hz with at least {} channels unavailable",
@@ -318,7 +303,7 @@ impl AudioBackend for CpalBackend {
         spec: StreamSpec,
         _mode: ShareMode,
     ) -> Result<Box<dyn InputSession>, AudioError> {
-        validate(spec)?;
+        validate_spec(spec)?;
         if usize::from(spec.channels) > PACKET_SAMPLES {
             return Err(AudioError::UnsupportedFormat(
                 "capture channel count exceeds packet capacity".into(),
@@ -506,22 +491,22 @@ fn render<T: Sample + FromSample<f32>>(
     source: &[f32],
     state: &CallbackState,
     spec: StreamSpec,
-    device_channels: usize,
+    device_channels: u16,
     _callback: Option<&cpal::OutputCallbackInfo>,
 ) {
     let now = state.now_ns();
     let previous = state.last_callback_ns.swap(now, Ordering::AcqRel);
     dst.fill(T::EQUILIBRIUM);
 
-    let source_channels = usize::from(spec.channels);
-    if source_channels == 0
-        || device_channels < source_channels
-        || !dst.len().is_multiple_of(device_channels)
-        || !source.len().is_multiple_of(source_channels)
+    if !is_frame_aligned(dst.len(), device_channels)
+        || !is_frame_aligned(source.len(), spec.channels)
+        || !device_fits(spec.channels, device_channels)
     {
         state.failed.store(true, Ordering::Release);
         return;
     }
+    let source_channels = usize::from(spec.channels);
+    let device_width = usize::from(device_channels);
 
     #[cfg(target_os = "macos")]
     if let Some(callback) = _callback {
@@ -530,24 +515,35 @@ fn render<T: Sample + FromSample<f32>>(
             .playback
             .as_nanos()
             .min(u128::from(u64::MAX)) as u64;
-        state.record_timestamp(playback_ns, dst.len() / device_channels, spec.sample_rate);
+        state.record_timestamp(playback_ns, dst.len() / device_width, spec.sample_rate);
     }
 
     let cursor = state.cursor.load(Ordering::Relaxed);
-    let remaining_frames = source.len().saturating_sub(cursor) / source_channels;
-    let count_frames = (dst.len() / device_channels).min(remaining_frames);
-    for frame in 0..count_frames {
-        let source_start = cursor + frame * source_channels;
-        let device_start = frame * device_channels;
-        for channel in 0..source_channels {
-            dst[device_start + channel] =
-                T::from_sample(source[source_start + channel].clamp(-1.0, 1.0));
-        }
-    }
+    let source_len = source.len();
+    let Some(source) = source.get(cursor..) else {
+        state.failed.store(true, Ordering::Release);
+        return;
+    };
+    let remaining_frames = source.len() / source_channels;
+    let count_frames = (dst.len() / device_width).min(remaining_frames);
     let count = count_frames * source_channels;
-    if cursor < source.len() && cursor + count == source.len() {
+    let target_count = count_frames * device_width;
+    if widen_frames(
+        &source[..count],
+        &mut dst[..target_count],
+        spec.channels,
+        device_channels,
+        T::EQUILIBRIUM,
+        |sample| T::from_sample(sample.clamp(-1.0, 1.0)),
+    )
+    .is_err()
+    {
+        state.failed.store(true, Ordering::Release);
+        return;
+    }
+    if cursor < source_len && cursor + count == source_len {
         let nominal = Duration::from_secs_f64(
-            (dst.len() / device_channels) as f64 / f64::from(spec.sample_rate),
+            (dst.len() / device_width) as f64 / f64::from(spec.sample_rate),
         );
         let observed = if previous == 0 {
             0
@@ -573,7 +569,7 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let errors = state.clone();
-    let device_channels = usize::from(config.channels);
+    let device_channels = config.channels;
     device
         .build_output_stream(
             config,
@@ -592,7 +588,7 @@ impl OutputSession for CpalOutputSession {
         interleaved: &[f32],
         cancel: &CancelToken,
     ) -> Result<PlaybackReport, AudioError> {
-        aligned(interleaved.len(), self.spec.channels)?;
+        frame_aligned(interleaved.len(), self.spec.channels)?;
         self.diagnostics = None;
         if cancel.is_cancelled() {
             return Err(AudioError::Cancelled);
@@ -673,8 +669,8 @@ fn capture<T: Sample>(
     source: &[T],
     tx: &mpsc::SyncSender<Packet>,
     state: &CallbackState,
-    device_channels: usize,
-    kept_channels: usize,
+    device_channels: u16,
+    kept_channels: u16,
     _sample_rate: u32,
     _callback: Option<&cpal::InputCallbackInfo>,
 ) where
@@ -683,14 +679,15 @@ fn capture<T: Sample>(
     state
         .last_callback_ns
         .store(state.now_ns(), Ordering::Release);
-    if kept_channels == 0
-        || kept_channels > PACKET_SAMPLES
-        || device_channels < kept_channels
-        || !source.len().is_multiple_of(device_channels)
+    if usize::from(kept_channels) > PACKET_SAMPLES
+        || !is_frame_aligned(source.len(), device_channels)
+        || !device_fits(kept_channels, device_channels)
     {
         state.failed.store(true, Ordering::Release);
         return;
     }
+    let device_width = usize::from(device_channels);
+    let kept_width = usize::from(kept_channels);
     #[cfg(target_os = "macos")]
     if let Some(callback) = _callback {
         let capture_ns = callback
@@ -698,30 +695,34 @@ fn capture<T: Sample>(
             .capture
             .as_nanos()
             .min(u128::from(u64::MAX)) as u64;
-        state.record_timestamp(capture_ns, source.len() / device_channels, _sample_rate);
+        state.record_timestamp(capture_ns, source.len() / device_width, _sample_rate);
     }
     // Drop whole frames on overflow: otherwise e.g. three-channel packets would
     // shift the channel positions in subsequent packets. Fixed Copy packets do
     // not allocate, destroy heap storage, or use blocking send in the callback.
-    let packet_frames = PACKET_SAMPLES / kept_channels;
-    let source_samples_per_packet = packet_frames * device_channels;
+    let packet_frames = PACKET_SAMPLES / kept_width;
+    let source_samples_per_packet = packet_frames * device_width;
     for chunk in source.chunks(source_samples_per_packet) {
-        let frames = chunk.len() / device_channels;
+        let frames = chunk.len() / device_width;
         let mut packet = Packet {
             samples: [0.0; PACKET_SAMPLES],
-            len: frames * kept_channels,
+            len: frames * kept_width,
             silent: true,
         };
-        for (frame, device_frame) in chunk.chunks_exact(device_channels).enumerate() {
-            let packet_start = frame * kept_channels;
-            for (dst, &sample) in packet.samples[packet_start..packet_start + kept_channels]
-                .iter_mut()
-                .zip(device_frame)
-            {
-                *dst = f32::from_sample(sample);
-                packet.silent &= *dst == 0.0;
-            }
+        let target = &mut packet.samples[..packet.len];
+        if narrow_frames(
+            chunk,
+            target,
+            device_channels,
+            kept_channels,
+            f32::from_sample,
+        )
+        .is_err()
+        {
+            state.failed.store(true, Ordering::Release);
+            return;
         }
+        packet.silent = target.iter().all(|sample| *sample == 0.0);
         match tx.try_send(packet) {
             Ok(()) => (),
             Err(mpsc::TrySendError::Full(_)) => {
@@ -747,8 +748,8 @@ where
     f32: FromSample<T>,
 {
     let errors = state.clone();
-    let device_channels = usize::from(config.channels);
-    let kept_channels = usize::from(spec.channels);
+    let device_channels = config.channels;
+    let kept_channels = spec.channels;
     device
         .build_input_stream(
             config,
@@ -802,7 +803,7 @@ impl InputSession for CpalInputSession {
         dst: &mut [f32],
         cancel: &CancelToken,
     ) -> Result<CaptureRead, AudioError> {
-        aligned(dst.len(), self.spec.channels)?;
+        frame_aligned(dst.len(), self.spec.channels)?;
         if !self.started {
             return Err(backend_error("input not started"));
         }
@@ -1090,7 +1091,15 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(1);
         let mut source = vec![0.0_f32; PACKET_SAMPLES + 1];
         source[0] = 0.25;
-        capture(&source, &tx, &state, PACKET_SAMPLES + 1, 1, 48_000, None);
+        capture(
+            &source,
+            &tx,
+            &state,
+            u16::try_from(PACKET_SAMPLES + 1).unwrap(),
+            1,
+            48_000,
+            None,
+        );
         let packet = rx.recv().unwrap();
         assert_eq!(packet.len, 1);
         assert_eq!(packet.samples[0], 0.25);

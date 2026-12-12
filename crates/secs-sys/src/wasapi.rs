@@ -25,6 +25,9 @@ use secs_audio::{
 };
 
 use crate::STALL;
+use crate::channels::frame_aligned;
+#[cfg(windows)]
+use crate::channels::{fits_device, narrow_float32, validate_spec, widen_float32};
 
 const HOST_API: &str = "Windows WASAPI";
 
@@ -46,29 +49,6 @@ pub struct CaptureStats {
     pub start_discontinuity: bool,
 }
 
-fn validate_spec(spec: StreamSpec) -> Result<(), AudioError> {
-    if spec.sample_rate == 0 {
-        return Err(AudioError::UnsupportedFormat(
-            "sample rate must be greater than zero".into(),
-        ));
-    }
-    if spec.channels == 0 {
-        return Err(AudioError::UnsupportedFormat(
-            "channel count must be greater than zero".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_shared_channels(requested: u16, mix_channels: u16) -> Result<(), AudioError> {
-    if requested > mix_channels {
-        return Err(AudioError::UnsupportedFormat(format!(
-            "shared mode requested {requested} channels, but the endpoint mix format has {mix_channels} channels"
-        )));
-    }
-    Ok(())
-}
-
 /// The HRESULT an endpoint returns when it refuses the format itself.
 const AUDCLNT_E_UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
 
@@ -79,82 +59,6 @@ const AUDCLNT_E_UNSUPPORTED_FORMAT: u32 = 0x8889_0008;
 /// an unsupported format; anything else is an error of the probe or open.
 fn is_format_refusal_hresult(code: i32) -> bool {
     code as u32 == AUDCLNT_E_UNSUPPORTED_FORMAT
-}
-
-fn validate_frame_aligned(len: usize, channels: u16) -> Result<(), AudioError> {
-    if channels == 0 || !len.is_multiple_of(usize::from(channels)) {
-        return Err(AudioError::UnsupportedFormat(format!(
-            "sample buffer length {len} is not aligned to {channels} channels"
-        )));
-    }
-    Ok(())
-}
-
-/// Serialize caller frames into the device layout without speaker remixing.
-/// Both slices describe the same number of complete frames; unused channels
-/// are zeroed, including when the buffer held a previous packet.
-fn widen_float32(
-    samples: &[f32],
-    bytes: &mut [u8],
-    caller_channels: u16,
-    device_channels: u16,
-) -> Result<(), AudioError> {
-    validate_frame_aligned(samples.len(), caller_channels)?;
-    validate_shared_channels(caller_channels, device_channels)?;
-    let caller_width = usize::from(caller_channels);
-    let device_width = usize::from(device_channels) * size_of::<f32>();
-    if device_width == 0
-        || !bytes.len().is_multiple_of(device_width)
-        || bytes.len() / device_width != samples.len() / caller_width
-    {
-        return Err(AudioError::UnsupportedFormat(
-            "render channel buffers must contain the same complete frames".into(),
-        ));
-    }
-    for (source, target) in samples
-        .chunks_exact(caller_width)
-        .zip(bytes.chunks_exact_mut(device_width))
-    {
-        for (sample, slot) in source.iter().zip(target.as_chunks_mut::<4>().0) {
-            slot.copy_from_slice(&sample.to_le_bytes());
-        }
-        target[caller_width * size_of::<f32>()..].fill(0);
-    }
-    Ok(())
-}
-
-/// Copy the first caller channels of each device frame, preserving sample bits.
-/// The destination is reserved at open; packet processing never allocates.
-fn narrow_float32(
-    source: &[u8],
-    target: &mut [u8],
-    device_channels: u16,
-    caller_channels: u16,
-) -> Result<(), AudioError> {
-    validate_shared_channels(caller_channels, device_channels)?;
-    let device_width = usize::from(device_channels) * size_of::<f32>();
-    let caller_width = usize::from(caller_channels) * size_of::<f32>();
-    if device_width == 0
-        || caller_width == 0
-        || !source.len().is_multiple_of(device_width)
-        || !target.len().is_multiple_of(caller_width)
-        || source.len() / device_width != target.len() / caller_width
-    {
-        return Err(AudioError::UnsupportedFormat(
-            "capture channel buffers must contain the same complete frames".into(),
-        ));
-    }
-    if device_channels == caller_channels {
-        target.copy_from_slice(source);
-    } else {
-        for (source, target) in source
-            .chunks_exact(device_width)
-            .zip(target.chunks_exact_mut(caller_width))
-        {
-            target.copy_from_slice(&source[..caller_width]);
-        }
-    }
-    Ok(())
 }
 
 fn endpoint_from_format(
@@ -608,7 +512,7 @@ fn render<S: SampleSink, C: Clock>(
     cancel: &CancelToken,
     started: &mut bool,
 ) -> Result<PlaybackReport, AudioError> {
-    validate_frame_aligned(interleaved.len(), channels)?;
+    frame_aligned(interleaved.len(), channels)?;
     let channels = usize::from(channels);
     let total_frames = interleaved.len() / channels;
     let mut submitted = 0usize;
@@ -1272,7 +1176,7 @@ mod windows_backend {
         mix: &WaveFormat,
     ) -> Result<WaveFormat, AudioError> {
         validate_spec(spec)?;
-        validate_shared_channels(spec.channels, mix.get_nchannels())?;
+        fits_device(spec.channels, mix.get_nchannels())?;
         Ok(WaveFormat::new(
             32,
             32,
@@ -1709,7 +1613,7 @@ mod windows_backend {
             let native_rate = mix.get_samplespersec();
             let native_channels = mix.get_nchannels();
             if mode == ShareMode::SharedAutoConvert
-                && let Err(err) = validate_shared_channels(spec.channels, native_channels)
+                && let Err(err) = fits_device(spec.channels, native_channels)
             {
                 return Ok(probe_result_from_format(
                     mode,
@@ -2061,7 +1965,7 @@ mod windows_backend {
             samples: &[f32],
             (free, padding): (usize, usize),
         ) -> Result<(), AudioError> {
-            validate_frame_aligned(samples.len(), self.channels)?;
+            frame_aligned(samples.len(), self.channels)?;
             let frames = samples.len() / usize::from(self.channels);
             let verified_free = self.buffer_frames.checked_sub(padding).ok_or_else(|| {
                 AudioError::Backend(format!(
@@ -2297,7 +2201,7 @@ mod windows_backend {
             dst: &mut [f32],
             cancel: &CancelToken,
         ) -> Result<CaptureRead, AudioError> {
-            validate_frame_aligned(dst.len(), self.spec.channels)?;
+            frame_aligned(dst.len(), self.spec.channels)?;
             if !self.started {
                 return Err(AudioError::Backend(
                     "capture stream must be started before reading".into(),
@@ -2514,70 +2418,6 @@ mod tests {
             probe_result_from_format(ShareMode::SharedAutoConvert, 96_000, 16, true, "ok".into());
         assert_eq!(probe.native_sample_rate, 96_000);
         assert_eq!(probe.native_channels, 16);
-    }
-
-    #[test]
-    fn widening_preserves_frame_order_and_zeroes_unused_channels() {
-        let samples = [0.25, -0.5, 0.75, -1.0];
-        let mut bytes = [0xff; 32];
-        widen_float32(&samples, &mut bytes, 2, 4).unwrap();
-        assert_eq!(
-            bytes_to_f32(&bytes).unwrap(),
-            [0.25, -0.5, 0.0, 0.0, 0.75, -1.0, 0.0, 0.0]
-        );
-        // Reusing the same allocation for a mono packet clears the old right channel.
-        widen_float32(&[0.5, -0.25], &mut bytes, 1, 4).unwrap();
-        assert_eq!(
-            bytes_to_f32(&bytes).unwrap(),
-            [0.5, 0.0, 0.0, 0.0, -0.25, 0.0, 0.0, 0.0]
-        );
-    }
-
-    #[test]
-    fn narrowing_selects_first_channels_without_mixing_frames() {
-        let source = f32_to_bytes(&[0.25, -0.5, 1.0, 0.75, -1.0, 0.5]);
-        let mut target = [0xff; 16];
-        narrow_float32(&source, &mut target, 3, 2).unwrap();
-        assert_eq!(bytes_to_f32(&target).unwrap(), [0.25, -0.5, 0.75, -1.0]);
-        let source = f32_to_bytes(&[0.0, 0.5, 0.0, -0.5]);
-        let mut mono = [0xff; 8];
-        narrow_float32(&source, &mut mono, 2, 1).unwrap();
-        assert_eq!(bytes_to_f32(&mono).unwrap(), [0.0, 0.0]);
-    }
-
-    #[test]
-    fn equal_channel_counts_copy_transport_bits() {
-        let samples = [
-            -0.0,
-            f32::from_bits(0x7fc01234),
-            f32::MIN_POSITIVE,
-            f32::INFINITY,
-        ];
-        let expected = f32_to_bytes(&samples);
-        let mut widened = [0xff; 16];
-        widen_float32(&samples, &mut widened, 2, 2).unwrap();
-        assert_eq!(widened.as_slice(), expected);
-        let mut narrowed = [0xff; 16];
-        narrow_float32(&expected, &mut narrowed, 2, 2).unwrap();
-        assert_eq!(narrowed.as_slice(), expected);
-    }
-
-    #[test]
-    fn channel_copy_rejects_partial_frames_and_mismatched_lengths() {
-        assert!(widen_float32(&[0.5; 3], &mut [0; 32], 2, 4).is_err());
-        assert!(widen_float32(&[0.5; 4], &mut [0; 31], 2, 4).is_err());
-        assert!(widen_float32(&[0.5; 4], &mut [0; 16], 2, 4).is_err());
-        assert!(narrow_float32(&[0; 31], &mut [0; 16], 4, 2).is_err());
-        assert!(narrow_float32(&[0; 32], &mut [0; 15], 4, 2).is_err());
-        assert!(narrow_float32(&[0; 32], &mut [0; 8], 4, 2).is_err());
-        assert!(widen_float32(&[0.5; 4], &mut [0; 8], 4, 2).is_err());
-        assert!(narrow_float32(&[0; 8], &mut [0; 16], 2, 4).is_err());
-        for (caller, device) in [(0, 0), (0, 2), (2, 0)] {
-            assert!(widen_float32(&[], &mut [], caller, device).is_err());
-            assert!(narrow_float32(&[], &mut [], device, caller).is_err());
-        }
-        assert!(widen_float32(&[], &mut [], 1, 2).is_ok());
-        assert!(narrow_float32(&[], &mut [], 2, 1).is_ok());
     }
 
     #[test]
@@ -2961,12 +2801,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_mode_rejects_more_channels_than_mix_format() {
-        assert!(validate_shared_channels(9, 8).is_err());
-        assert!(validate_shared_channels(8, 8).is_ok());
-    }
-
-    #[test]
     fn appended_packet_keeps_header_and_counts_raw_zeros() {
         let mut source = FakePacket {
             bytes: f32_to_bytes(&[0.0, 0.25, 0.0]),
@@ -3002,12 +2836,6 @@ mod tests {
         assert_eq!(packet.raw_zero_frames, 0);
         assert_eq!(packet.silent_fill_frames, 2);
         assert!(pending.iter().all(|sample| *sample == 0.0));
-    }
-
-    #[test]
-    fn dst_length_must_be_frame_aligned() {
-        assert!(validate_frame_aligned(7, 2).is_err());
-        assert!(validate_frame_aligned(8, 2).is_ok());
     }
 
     #[test]

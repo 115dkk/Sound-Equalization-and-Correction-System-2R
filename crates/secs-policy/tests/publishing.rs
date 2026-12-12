@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod common;
+
 const PUBLISHED: [&str; 16] = [
     "sound-equalization-and-correction-system-rust-api",
     "secs-types",
@@ -25,41 +27,29 @@ const PUBLISHED: [&str; 16] = [
 ];
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root")
+    common::repo_root()
 }
 
 fn manifest(path: &Path) -> toml::Value {
-    let text =
-        fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    toml::from_str(&text)
-        .unwrap_or_else(|error| panic!("{}: failed to parse TOML: {error}", path.display()))
+    common::read_toml(path)
 }
 
 fn packages() -> BTreeMap<String, (PathBuf, toml::Value)> {
     let mut packages = BTreeMap::new();
-    for parent in ["crates", "apps"] {
-        for entry in fs::read_dir(root().join(parent)).expect("workspace package directory") {
-            let dir = entry.expect("workspace package entry").path();
-            let path = dir.join("Cargo.toml");
-            if !path.is_file() {
-                continue;
-            }
-            let value = manifest(&path);
-            let name = value["package"]["name"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{}: package.name", path.display()))
-                .to_owned();
-            assert!(packages.insert(name, (dir, value)).is_none());
-        }
+    for dir in common::workspace_member_dirs() {
+        let path = dir.join("Cargo.toml");
+        let value = manifest(&path);
+        let name = value["package"]["name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}: package.name", path.display()))
+            .to_owned();
+        assert!(packages.insert(name, (dir, value)).is_none());
     }
     packages
 }
 
 fn publish_allowed(value: &toml::Value) -> bool {
-    value["package"].get("publish").is_none()
+    common::publishes(value, &manifest(&root().join("Cargo.toml")))
 }
 
 #[test]
@@ -71,6 +61,37 @@ fn exactly_the_internal_library_set_allows_publishing() {
         .collect();
     let expected = PUBLISHED.into_iter().map(str::to_owned).collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn publishing_rule_cases() {
+    let cases = [
+        ("missing", "", "", true),
+        ("true", "publish = true", "", true),
+        ("false", "publish = false", "", false),
+        ("crates-io list", "publish = [\"crates-io\"]", "", true),
+        ("other list", "publish = [\"other\"]", "", false),
+        ("empty list", "publish = []", "", false),
+        (
+            "workspace false",
+            "publish.workspace = true",
+            "publish = false",
+            false,
+        ),
+        ("workspace missing", "publish.workspace = true", "", true),
+    ];
+
+    for (description, package_publish, workspace_publish, expected) in cases {
+        let package: toml::Value =
+            toml::from_str(&format!("[package]\nname = \"case\"\n{package_publish}\n")).unwrap();
+        let workspace: toml::Value =
+            toml::from_str(&format!("[workspace.package]\n{workspace_publish}\n")).unwrap();
+        assert_eq!(
+            common::publishes(&package, &workspace),
+            expected,
+            "{description}"
+        );
+    }
 }
 
 fn dependency_package(alias: &str, specification: &toml::Value, workspace: &toml::Table) -> String {
@@ -290,6 +311,8 @@ fn unpublished_packages_keep_the_workspace_gpl() {
     let violations: Vec<_> = packages()
         .into_iter()
         .filter(|(_, (_, value))| !publish_allowed(value))
+        // The two binding crates package the AGPL API through PyPI and NuGet.
+        .filter(|(name, _)| !["secs-py", "secs-dotnet-sys"].contains(&name.as_str()))
         .filter(|(_, (_, value))| {
             let license = &value["package"]["license"];
             license.get("workspace").and_then(toml::Value::as_bool) != Some(true)

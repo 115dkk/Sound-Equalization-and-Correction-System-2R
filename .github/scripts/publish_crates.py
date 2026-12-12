@@ -25,6 +25,9 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+from workspace_crates import publish_set
 
 from _http import retry
 
@@ -51,6 +54,17 @@ def publishable(metadata: dict) -> dict[str, dict]:
         if registries is None or "crates-io" in registries:
             out[package["name"]] = package
     return out
+
+
+def check_publish_set(packages: dict[str, dict], manifests: dict[str, Path]) -> None:
+    """Require cargo metadata and the TOML workspace rule to name the same crates."""
+    metadata_only = sorted(set(packages) - set(manifests))
+    toml_only = sorted(set(manifests) - set(packages))
+    if metadata_only or toml_only:
+        raise SystemExit(
+            "publish set differs between cargo metadata and Cargo.toml rule: "
+            f"metadata only={metadata_only}, TOML rule only={toml_only}"
+        )
 
 
 def publish_order(packages: dict[str, dict]) -> list[str]:
@@ -123,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
         check=True, capture_output=True, text=True, encoding="utf-8").stdout)
     packages = publishable(metadata)
+    check_publish_set(packages, publish_set(Path.cwd()))
     check_versions(packages, args.version)
     order = publish_order(packages)
     print(f"{len(order)} crates at {args.version}: {', '.join(order)}")

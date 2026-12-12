@@ -39,6 +39,15 @@ class PublishableTest(unittest.TestCase):
         found = p.publishable(metadata(package("a"), outside, members=[package("a")["id"]]))
         self.assertEqual(sorted(found), ["a"])
 
+    def test_metadata_must_agree_with_the_toml_rule(self):
+        packages = p.publishable(metadata(package("a"), package("b")))
+        p.check_publish_set(packages, {"a": object(), "b": object()})
+        with self.assertRaisesRegex(
+            SystemExit,
+            r"metadata only=\['b'\], TOML rule only=\['c'\]",
+        ):
+            p.check_publish_set(packages, {"a": object(), "c": object()})
+
 
 class OrderTest(unittest.TestCase):
     def test_dependencies_come_first_and_ties_go_by_name(self):

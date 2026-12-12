@@ -125,6 +125,7 @@ struct NativeAudioState {
     history: Vec<&'static str>,
     active_inputs_during_play: Vec<usize>,
     active_inputs: usize,
+    failed_plays_remaining: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +134,12 @@ struct NativeAudio {
 }
 
 impl NativeAudio {
+    fn failing_first_play() -> Self {
+        let audio = Self::default();
+        audio.state.lock().unwrap().failed_plays_remaining = 1;
+        audio
+    }
+
     fn endpoint() -> secs_audio::Endpoint {
         secs_audio::Endpoint {
             id: "native-fake".into(),
@@ -263,7 +270,14 @@ impl secs_audio::OutputSession for NativeOutput {
         let active_inputs = state.active_inputs;
         state.active_inputs_during_play.push(active_inputs);
         state.history.push("output play");
+        let fail = state.failed_plays_remaining > 0;
+        state.failed_plays_remaining = state.failed_plays_remaining.saturating_sub(1);
         drop(state);
+        if fail {
+            return Err(secs_audio::AudioError::Backend(
+                "injected level play failure".into(),
+            ));
+        }
         let frames = (data.len() / usize::from(self.spec.channels)) as u64;
         Ok(secs_audio::PlaybackReport {
             frames_submitted: frames,
@@ -323,6 +337,78 @@ fn native_monitor_meters_while_idle_and_closes_it_before_a_play() {
     assert!(idle_stop < output_open, "{:?}", state.history);
     assert_eq!(state.active_inputs_during_play, [1]);
     drop(state);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_level_monitor_survives_a_failed_play() {
+    let root = root();
+    let audio = NativeAudio::failing_first_play();
+    let injected = audio.clone();
+    let service = Service::new(Deps {
+        audio_backend: Arc::new(move || Box::new(injected.clone())),
+        ..Default::default()
+    });
+    configure(&service, &root.join("room.secs"), "native");
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = call(
+        &service,
+        Request::LevelMonitorStart(LevelMonitorStartParams::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    events.wait_meters(started.job, 1, Duration::from_secs(2));
+
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "L", "failed", Duration::from_secs(5));
+    let values = events.values.lock().unwrap();
+    assert!(values.iter().any(|event| {
+        matches!(event, JobEvent::Log { job, code, params }
+            if *job == started.job
+                && code == "level_play_end"
+                && params.get("role").is_some_and(|role| role == "L")
+                && params.get("error_code").is_some_and(|code| code == "device_unavailable")
+                && params.get("detail").is_some_and(|detail| detail.contains("injected level play failure")))
+    }));
+    assert!(
+        !values
+            .iter()
+            .any(|event| matches!(event, JobEvent::Finished { job, .. } if *job == started.job))
+    );
+    drop(values);
+    let Response::LevelsGet(levels) = call(&service, Request::LevelsGet, Arc::new(NoEvents)) else {
+        panic!()
+    };
+    assert!(!levels.levels.contains_key("L"));
+
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "R".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "R", "done", Duration::from_secs(10));
+    let Response::LevelsGet(levels) = call(&service, Request::LevelsGet, Arc::new(NoEvents)) else {
+        panic!()
+    };
+    assert_eq!(levels.levels.get("R"), Some(&-20.0));
+    assert!(!levels.levels.contains_key("L"));
+
+    call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+    assert_eq!(
+        events.wait_finished(started.job, Duration::from_secs(2)),
+        JobStatus::Cancelled
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -696,6 +782,92 @@ fn rew_level_monitor_survives_a_failed_play_td265() {
 }
 
 #[test]
+fn rew_level_monitor_survives_a_role_with_no_output() {
+    let root = root();
+    let transport = RecordingRew::default();
+    let injected = transport.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(injected.clone())),
+        ..Default::default()
+    });
+    configure(&service, &root.join("room.secs"), "rew");
+    let Response::ConfigSetSpeaker(config) = call(
+        &service,
+        Request::ConfigSetSpeaker(ConfigSetSpeakerParams {
+            index: 0,
+            role: None,
+            size: None,
+            band_index: Some(0),
+            out: Some(0),
+            pol: None,
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!()
+    };
+    assert_eq!(config.speakers[0].role, "L");
+    assert_eq!(config.speakers[0].bands[0].out, 0);
+
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = call(
+        &service,
+        Request::LevelMonitorStart(LevelMonitorStartParams::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "L", "failed", Duration::from_secs(2));
+    let values = events.values.lock().unwrap();
+    assert!(values.iter().any(|event| {
+        matches!(event, JobEvent::Log { job, code, params }
+            if *job == started.job
+                && code == "level_play_end"
+                && params.get("role").is_some_and(|role| role == "L")
+                && params.get("error_code").is_some_and(|code| code == "measurement_input")
+                && params.get("detail").is_some_and(|detail| detail == "role has no output"))
+    }));
+    assert!(
+        !values
+            .iter()
+            .any(|event| matches!(event, JobEvent::Finished { job, .. } if *job == started.job))
+    );
+    drop(values);
+
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "R".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "R", "done", Duration::from_secs(4));
+    assert!(
+        !events
+            .values
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, JobEvent::Finished { job, .. } if *job == started.job))
+    );
+
+    call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+    assert_eq!(
+        events.wait_finished(started.job, Duration::from_secs(2)),
+        JobStatus::Cancelled
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rew_level_play_ends_once_after_its_duration() {
     let root = root();
     let transport = RecordingRew::default();
@@ -950,22 +1122,58 @@ fn monitor_error(service: &Service, role: &str, play: bool) -> IpcError {
 
 #[test]
 fn monitor_errors_are_classified() {
-    // mock: a role outside the plan; native: no audio device (the null backend).
-    for (method, role, code, retryable) in [
-        ("mock", "Nope", ErrorCode::MeasurementInput, false),
-        ("native", "L", ErrorCode::DeviceUnavailable, true),
-    ] {
-        let root = root();
-        let service = Service::new(Default::default());
-        configure(&service, &root.join("room.secs"), method);
-        let got = monitor_error(&service, role, method == "mock");
-        assert_eq!(
-            (got.code, got.retryable),
-            (code, retryable),
-            "{method}: {got:?}"
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
+    let mock_root = root();
+    let service = Service::new(Default::default());
+    configure_mock(&service, &mock_root.join("room.secs"));
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = call(
+        &service,
+        Request::LevelMonitorStart(LevelMonitorStartParams::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "Nope".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "Nope", "failed", Duration::from_secs(2));
+    let values = events.values.lock().unwrap();
+    assert!(values.iter().any(|event| {
+        matches!(event, JobEvent::Log { job, code, params }
+            if *job == started.job
+                && code == "level_play_end"
+                && params.get("role").is_some_and(|role| role == "Nope")
+                && params.get("error_code").is_some_and(|code| code == "measurement_input"))
+    }));
+    assert!(
+        !values
+            .iter()
+            .any(|event| matches!(event, JobEvent::Finished { job, .. } if *job == started.job))
+    );
+    drop(values);
+    call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+    assert_eq!(
+        events.wait_finished(started.job, Duration::from_secs(1)),
+        JobStatus::Cancelled
+    );
+    fs::remove_dir_all(mock_root).unwrap();
+
+    // The native null backend fails in the continuous input meter, not one play.
+    let native_root = root();
+    let service = Service::new(Default::default());
+    configure(&service, &native_root.join("room.secs"), "native");
+    let got = monitor_error(&service, "L", false);
+    assert_eq!(
+        (got.code, got.retryable),
+        (ErrorCode::DeviceUnavailable, true),
+        "native: {got:?}"
+    );
+    fs::remove_dir_all(native_root).unwrap();
 }
 
 #[test]

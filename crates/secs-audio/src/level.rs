@@ -3,8 +3,11 @@ use crate::audio::*;
 use crate::calibration::{MicCalibration, SplReference};
 use crate::invalid;
 use crate::measurement::power;
+use crate::meter_window::MeterWindow;
 use crate::policy::open_input_with_preference;
-use crate::session::{PlaybackBuffer, SessionEvent, SessionRequest, play_and_record};
+use crate::session::{
+    PlaybackBuffer, SessionEvent, SessionRequest, check_recording, play_and_record,
+};
 use crate::sim_room::Noise;
 use secs_dsp::fft;
 use std::f64::consts::PI;
@@ -154,17 +157,16 @@ pub fn input_meter(
         return Err(invalid("invalid input meter format"));
     }
     let channels = usize::from(input.channel);
-    let window_frames = usize::try_from(sample_rate / 10)
-        .map_err(|_| invalid("input meter window exceeds usize"))?
-        .max(1);
+    let mut window = MeterWindow::<f64>::new(
+        sample_rate,
+        "input meter window exceeds usize",
+        "input meter allocation",
+    )?;
+    let window_frames = window.frames();
     let sample_count = window_frames
         .checked_mul(channels)
         .ok_or_else(|| invalid("input meter buffer overflow"))?;
     let mut interleaved = vec![0.0; sample_count];
-    let mut window = Vec::new();
-    window
-        .try_reserve_exact(window_frames)
-        .map_err(|error| AudioError::Backend(format!("input meter allocation: {error}")))?;
     let (mut session, _) = open_input_with_preference(
         backend,
         &input.endpoint,
@@ -176,7 +178,6 @@ pub fn input_meter(
     )?;
     let captured = catch_unwind(AssertUnwindSafe(|| -> Result<(), AudioError> {
         session.start()?;
-        let mut skip_window = false;
         loop {
             crate::check_cancel(cancel)?;
             if stop_when() {
@@ -188,25 +189,27 @@ pub fn input_meter(
                     "capture backend returned too many frames".into(),
                 ));
             }
-            skip_window |= read.discontinuity;
-            for frame in interleaved[..read.frames * channels].chunks_exact(channels) {
-                window.push(f64::from(frame[channels - 1]));
-                if window.len() == window_frames {
-                    if !skip_window && window.iter().all(|sample| sample.is_finite()) {
-                        on_level(analyse_level(
-                            &window,
-                            sample_rate,
-                            input.calibration.as_ref(),
-                            input.spl_reference,
-                        )?);
-                    }
-                    window.clear();
-                    skip_window = false;
+            let stopped = window.copy_read(
+                &interleaved[..read.frames * channels],
+                channels,
+                channels - 1,
+                read.discontinuity,
+                |samples| {
+                    on_level(analyse_level(
+                        samples,
+                        sample_rate,
+                        input.calibration.as_ref(),
+                        input.spl_reference,
+                    )?);
+                    Ok(())
+                },
+                || {
                     crate::check_cancel(cancel)?;
-                    if stop_when() {
-                        return Ok(());
-                    }
-                }
+                    Ok(stop_when())
+                },
+            )?;
+            if stopped {
+                return Ok(());
             }
             if read.frames == 0 {
                 std::thread::sleep(Duration::from_millis(5));
@@ -334,27 +337,7 @@ pub fn level_check_streaming(
             Err(error) => level_error = Some(error),
         }
     })?;
-    if recording.capture.discontinuity {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::Gap,
-            detail: "capture reported a discontinuity".into(),
-        });
-    }
-    if recording.playback.underruns > 0 {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::Underrun,
-            detail: format!(
-                "playback reported {} underrun(s)",
-                recording.playback.underruns
-            ),
-        });
-    }
-    if !recording.interleaved.iter().all(|x| x.is_finite()) {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::NonFinite,
-            detail: "capture contained non-finite samples".into(),
-        });
-    }
+    check_recording(&recording)?;
     if let Some(error) = level_error {
         return Err(error);
     }
