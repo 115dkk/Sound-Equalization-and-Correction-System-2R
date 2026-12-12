@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_gate as gate  # noqa: E402
+from workspace_crates import publish_set  # noqa: E402
 
 SUFFIX = "dryrun"
 MEMBER_GLOBS = (
@@ -61,11 +62,7 @@ def main() -> int:
     root = Path.cwd()
     old = gate.package_field(gate._read(gate.API_MANIFEST), "version")
     new = dry_run_version(old)
-    published = {
-        gate.package_field(gate._read(m), "name"): m
-        for m in sorted(Path("crates").glob("*/Cargo.toml"))
-        if gate.manifest_publishes(gate._read(m))
-    }
+    published = publish_set(root)
     for manifest in published.values():
         gate._write(manifest, gate.set_package_version(gate._read(manifest), new))
     for pattern in MEMBER_GLOBS:

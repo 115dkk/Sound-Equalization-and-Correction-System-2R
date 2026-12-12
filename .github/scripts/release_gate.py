@@ -61,11 +61,17 @@ import fnmatch
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _git import git as _shared_git  # noqa: E402
 from _git import run as _run  # noqa: E402
+from workspace_crates import (  # noqa: E402
+    BINDINGS,
+    publish_set as workspace_publish_set,
+    version_set as workspace_version_set,
+)
 
 
 def _git(*args):
@@ -119,15 +125,50 @@ FUZZ_LOCK = Path("fuzz/Cargo.lock")
 # public crate's manifest and tagged api-vX.Y.Z when published. Files under
 # these directories of a published crate are not in its package.
 API_MANIFEST = Path("crates/secs-api/Cargo.toml")
-# The packages that wrap the public crate outside crates.io: each binding
-# crate's manifest, which carries the API version, and the directory whose
-# files go into that package (the NuGet package also packs the C# library
-# beside its crate).
-BINDINGS = (
-    (Path("bindings/python/Cargo.toml"), "bindings/python"),
-    (Path("bindings/dotnet/native/Cargo.toml"), "bindings/dotnet"),
-)
+# BINDINGS, imported from workspace_crates, names each binding crate's manifest
+# and the directory whose files go into that package (the NuGet package also
+# packs the C# library beside its crate).
 API_NOT_PACKAGED_DIRS = ("tests", "examples", "benches")
+
+
+@dataclass(frozen=True)
+class Facts:
+    trigger_head: str
+    main_head: str
+    app_tags: frozenset[str]
+    workspace_version: str
+    shipped_files: tuple[str, ...]
+    shipped_messages: tuple[str, ...]
+    api_version: str | None
+    api_tags: frozenset[str]
+    api_changed_files: tuple[str, ...]
+    api_messages: tuple[str, ...]
+    binding_versions: tuple[tuple[Path, str], ...]
+    publish_set: dict[str, Path]
+    version_set: dict[str, Path]
+    github_ref: str
+    force: bool
+
+
+@dataclass(frozen=True)
+class Plan:
+    app_action: str
+    app_version: str
+    previous_tag: str | None
+    api_action: str
+    api_version: str | None
+    bump_commit: bool
+    api_bump: tuple[str, str, dict[str, Path]] | None
+    stale: bool
+    log_lines: tuple[str, ...]
+
+
+class _PlanError(SystemExit):
+    """A planning failure with the lines main had already printed before it."""
+
+    def __init__(self, message: str, log_lines) -> None:
+        super().__init__(message)
+        self.log_lines = tuple(log_lines)
 
 
 # ---------------------------------------------------------------------------
@@ -256,17 +297,6 @@ def _package_lines(manifest: str):
             yield i, line
 
 
-def manifest_publishes(manifest: str) -> bool:
-    """Whether cargo may publish a crate: its [package] says neither
-    ``publish = false`` nor ``publish.workspace = true`` (the workspace's
-    ``publish`` is false)."""
-    for _, line in _package_lines(manifest):
-        if re.match(r"^\s*publish\s*=\s*false\b", line) or re.match(
-                r"^\s*publish\s*(\.\s*workspace\s*=\s*true|=\s*\{\s*workspace\s*=\s*true)", line):
-            return False
-    return True
-
-
 def package_field(manifest: str, field: str) -> str:
     """A literal string field (``name``, ``version``) of [package]."""
     for _, line in _package_lines(manifest):
@@ -359,6 +389,95 @@ def api_decide(version: str, tags, changed: list, messages):
     return "bump", candidate
 
 
+def plan(facts: Facts) -> Plan:
+    """Decide what the release gate will do without reading or writing."""
+    current_tag = f"v{facts.workspace_version}"
+    previous = latest_tag(facts.app_tags)
+    app_action, app_version = decide(
+        facts.workspace_version,
+        facts.app_tags,
+        list(facts.shipped_files),
+        facts.shipped_messages,
+        facts.force,
+    )
+    stale = is_stale(facts.trigger_head, facts.main_head)
+    lines = []
+    if stale:
+        lines.append(
+            f"main is at {facts.main_head[:12]}, past this trigger; "
+            "its run releases instead"
+        )
+        app_action, app_version = "none", facts.workspace_version
+    lines.extend((
+        f"head={facts.trigger_head[:12]} version={facts.workspace_version} "
+        f"tagged={current_tag in facts.app_tags} previous={previous}",
+        f"shipped changes: {list(facts.shipped_files[:20])}",
+        f"decision: {app_action} {app_version}",
+    ))
+
+    # The crates.io crates publish only with an app release. Most packaged
+    # files ship in the app too; packaged README files wait for that release.
+    api_action = "none"
+    api_version = facts.api_version
+    api_bump = None
+    if api_version is not None:
+        for binding, binding_version in facts.binding_versions:
+            if binding_version != api_version:
+                raise _PlanError(
+                    f"{binding} version {binding_version} does not match API {api_version}",
+                    lines,
+                )
+        if not stale and resumes_api(
+            app_action,
+            facts.workspace_version,
+            facts.app_tags,
+            api_version,
+            facts.api_tags,
+        ):
+            # The update check and the notes compare with the release before
+            # this one, as the run that tagged it did.
+            app_action = "release"
+            previous = latest_tag(facts.app_tags - {current_tag})
+            lines.append(
+                f"api-v{api_version} is not tagged; releasing "
+                f"v{facts.workspace_version} again to finish its publishing "
+                f"(previous={previous})"
+            )
+        if app_action != "none":
+            api_action, api_version = api_decide(
+                api_version,
+                facts.api_tags,
+                list(facts.api_changed_files),
+                facts.api_messages,
+            )
+            lines.append(
+                f"public API: {api_action} {api_version} "
+                f"(changed: {list(facts.api_changed_files[:20])})"
+            )
+            if api_action == "bump":
+                api_bump = (
+                    facts.api_version,
+                    api_version,
+                    facts.version_set,
+                )
+
+    bump_commit = app_action == "bump" or api_action == "bump"
+    if bump_commit and facts.github_ref != "refs/heads/main":
+        raise _PlanError("a bump commits to main; run on main", lines)
+
+    return Plan(
+        app_action=app_action,
+        app_version=app_version,
+        previous_tag=previous,
+        api_action=api_action,
+        api_version=api_version,
+        bump_commit=bump_commit,
+        api_bump=api_bump,
+        stale=stale,
+        log_lines=tuple(lines),
+    )
+
+
 def set_lock_versions(lock: str, old: str, new: str) -> str:
     """Rewrite ``old`` to ``new`` for the workspace packages of a Cargo.lock.
 
@@ -435,6 +554,101 @@ def fetch_remote_main(*, tags: bool = False) -> str:
     return _git("rev-parse", "origin/main")
 
 
+def gather(force: bool) -> Facts:
+    """Read the repository and environment facts used by :func:`plan`."""
+    trigger_head = os.environ.get("GITHUB_SHA") or _git("rev-parse", "HEAD")
+    main_head = fetch_remote_main(tags=True)
+    app_tags = frozenset(_git("tag", "-l", "v*").splitlines())
+    version = workspace_version(_read(CARGO_TOML))
+    current_tag = f"v{version}"
+
+    shipped = []
+    shipped_messages = []
+    if current_tag in app_tags:
+        # --no-renames: a shipped file moved out of a shipped path must count.
+        shipped = shipped_files(
+            _git(
+                "diff", "--no-renames", "--name-only", current_tag, trigger_head
+            ).splitlines()
+        )
+        if shipped:
+            log = _git(
+                "log",
+                "--no-merges",
+                "--format=%B%x00",
+                f"{current_tag}..{trigger_head}",
+                "--",
+                *shipped,
+            )
+            shipped_messages = [message for message in log.split("\x00") if message.strip()]
+
+    api_version = None
+    api_tags = frozenset()
+    api_changed = []
+    api_messages = []
+    binding_versions = []
+    api_manifests = {}
+    version_manifests = {}
+    if API_MANIFEST.exists():
+        api_version = package_field(_read(API_MANIFEST), "version")
+        root = Path.cwd()
+        api_manifests = workspace_publish_set(root)
+        version_manifests = workspace_version_set(root)
+        package_dirs = [
+            manifest.parent.relative_to(root).as_posix()
+            for manifest in api_manifests.values()
+        ]
+        for binding, package_dir in BINDINGS:
+            if not binding.exists():
+                continue
+            binding_version = package_field(_read(binding), "version")
+            binding_versions.append((binding, binding_version))
+            package_dirs.append(package_dir)
+        api_tags = frozenset(_git("tag", "-l", "api-v*").splitlines())
+        current_api_tag = f"api-v{api_version}"
+        if current_api_tag in api_tags:
+            api_changed = api_files(
+                _git(
+                    "diff",
+                    "--no-renames",
+                    "--name-only",
+                    current_api_tag,
+                    trigger_head,
+                ).splitlines(),
+                package_dirs,
+            )
+            if api_changed:
+                log = _git(
+                    "log",
+                    "--no-merges",
+                    "--format=%B%x00",
+                    f"{current_api_tag}..{trigger_head}",
+                    "--",
+                    *api_changed,
+                )
+                api_messages = [
+                    message for message in log.split("\x00") if message.strip()
+                ]
+
+    return Facts(
+        trigger_head=trigger_head,
+        main_head=main_head,
+        app_tags=app_tags,
+        workspace_version=version,
+        shipped_files=tuple(shipped),
+        shipped_messages=tuple(shipped_messages),
+        api_version=api_version,
+        api_tags=api_tags,
+        api_changed_files=tuple(api_changed),
+        api_messages=tuple(api_messages),
+        binding_versions=tuple(binding_versions),
+        publish_set=api_manifests,
+        version_set=version_manifests,
+        github_ref=os.environ.get("GITHUB_REF", "refs/heads/main"),
+        force=force,
+    )
+
+
 def _commit_bump(old: str, new: str, started_head: str,
                  api: tuple[str, str, dict[str, Path]] | None = None) -> str | None:
     """Commit the bump and push it to main; None when main moved meanwhile.
@@ -488,107 +702,61 @@ def _commit_bump(old: str, new: str, started_head: str,
     raise SystemExit("bump push failed while main was unchanged")
 
 
+def execute(plan: Plan, facts: Facts) -> dict[str, str]:
+    """Perform a planned bump, print its log, and return workflow outputs."""
+    for line in plan.log_lines:
+        print(line)
+
+    app_action = plan.app_action
+    app_version = plan.app_version
+    api_action = plan.api_action
+    api_version = plan.api_version
+    release_sha = facts.trigger_head
+    if plan.bump_commit:
+        bumped_sha = _commit_bump(
+            facts.workspace_version,
+            app_version,
+            facts.trigger_head,
+            plan.api_bump,
+        )
+        if bumped_sha is None:
+            app_action = "none"
+            app_version = facts.workspace_version
+            api_action = "none"
+        else:
+            release_sha = bumped_sha
+            print(f"bumped to v{app_version}; release_sha={release_sha}")
+
+    return {
+        "should_release": "false" if app_action == "none" else "true",
+        "version": app_version,
+        "tag": f"v{app_version}",
+        "prerelease": "true" if is_prerelease(app_version) else "false",
+        "previous_tag": plan.previous_tag or "",
+        "release_sha": release_sha,
+        "api_publish": (
+            "true" if app_action != "none" and api_action != "none" else "false"
+        ),
+        "api_version": api_version or "",
+        "api_tag": "api-v" + api_version if api_version else "",
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--force", action="store_true",
                         help="bump and release even when nothing shipped changed")
     args = parser.parse_args(argv)
 
-    head = os.environ.get("GITHUB_SHA") or _git("rev-parse", "HEAD")
-    main_head = fetch_remote_main(tags=True)
-    tags = set(_git("tag", "-l", "v*").splitlines())
-    version = workspace_version(_read(CARGO_TOML))
-    current_tag = f"v{version}"
-    previous = latest_tag(tags)
-
-    shipped, messages = [], []
-    if current_tag in tags:
-        # --no-renames: a shipped file moved out of a shipped path must count.
-        shipped = shipped_files(
-            _git("diff", "--no-renames", "--name-only", current_tag, head).splitlines())
-        if shipped:
-            log = _git("log", "--no-merges", "--format=%B%x00", f"{current_tag}..{head}",
-                       "--", *shipped)
-            messages = [m for m in log.split("\x00") if m.strip()]
-
-    action, new_version = decide(version, tags, shipped, messages, args.force)
-    stale = is_stale(head, main_head)
-    if stale:
-        print(f"main is at {main_head[:12]}, past this trigger; its run releases instead")
-        action, new_version = "none", version
-    print(f"head={head[:12]} version={version} tagged={current_tag in tags} "
-          f"previous={previous}")
-    print(f"shipped changes: {shipped[:20]}")
-    print(f"decision: {action} {new_version}")
-
-    # The crates.io crates publish only with an app release. Most packaged
-    # files ship in the app too; packaged README files wait for that release.
-    api_action, api_version, api_manifests = "none", None, {}
-    if API_MANIFEST.exists():
-        api_version = package_field(_read(API_MANIFEST), "version")
-        api_manifests = {
-            package_field(_read(m), "name"): m
-            for m in sorted(Path("crates").glob("*/Cargo.toml"))
-            if manifest_publishes(_read(m))
-        }
-        version_manifests = dict(api_manifests)
-        package_dirs = [manifest.parent.as_posix() for manifest in api_manifests.values()]
-        for binding, package_dir in BINDINGS:
-            if not binding.exists():
-                continue
-            binding_manifest = _read(binding)
-            binding_version = package_field(binding_manifest, "version")
-            if binding_version != api_version:
-                raise SystemExit(
-                    f"{binding} version {binding_version} does not match API {api_version}"
-                )
-            version_manifests[package_field(binding_manifest, "name")] = binding
-            package_dirs.append(package_dir)
-        api_tags = set(_git("tag", "-l", "api-v*").splitlines())
-        if not stale and resumes_api(action, version, tags, api_version, api_tags):
-            # The update check and the notes compare with the release before
-            # this one, as the run that tagged it did.
-            action, previous = "release", latest_tag(tags - {current_tag})
-            print(f"api-v{api_version} is not tagged; releasing v{version} again "
-                  f"to finish its publishing (previous={previous})")
-        if action != "none":
-            api_changed, api_messages = [], []
-            if f"api-v{api_version}" in api_tags:
-                api_changed = api_files(_git("diff", "--no-renames", "--name-only",
-                                             f"api-v{api_version}", head).splitlines(), package_dirs)
-                if api_changed:
-                    log = _git("log", "--no-merges", "--format=%B%x00", f"api-v{api_version}..{head}",
-                               "--", *api_changed)
-                    api_messages = [m for m in log.split("\x00") if m.strip()]
-            api_action, new_api = api_decide(api_version, api_tags, api_changed, api_messages)
-            print(f"public API: {api_action} {new_api} (changed: {api_changed[:20]})")
-            if api_action == "bump":
-                api_bump = (api_version, new_api, version_manifests)
-            api_version = new_api
-
-    release_sha = head
-    if action == "bump" or api_action == "bump":
-        if os.environ.get("GITHUB_REF", "refs/heads/main") != "refs/heads/main":
-            raise SystemExit("a bump commits to main; run on main")
-        bumped_sha = _commit_bump(version, new_version, head,
-                                  api_bump if api_action == "bump" else None)
-        if bumped_sha is None:
-            action, new_version, api_action = "none", version, "none"
-        else:
-            release_sha = bumped_sha
-            print(f"bumped to v{new_version}; release_sha={release_sha}")
-
-    payload = (
-        f"should_release={'false' if action == 'none' else 'true'}\n"
-        f"version={new_version}\n"
-        f"tag=v{new_version}\n"
-        f"prerelease={'true' if is_prerelease(new_version) else 'false'}\n"
-        f"previous_tag={previous or ''}\n"
-        f"release_sha={release_sha}\n"
-        f"api_publish={'true' if action != 'none' and api_action != 'none' else 'false'}\n"
-        f"api_version={api_version or ''}\n"
-        f"api_tag={'api-v' + api_version if api_version else ''}\n"
-    )
+    facts = gather(args.force)
+    try:
+        release_plan = plan(facts)
+    except _PlanError as error:
+        for line in error.log_lines:
+            print(line)
+        raise
+    outputs = execute(release_plan, facts)
+    payload = "".join(f"{key}={value}\n" for key, value in outputs.items())
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as fh:

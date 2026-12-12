@@ -231,12 +231,6 @@ class ApiTest(unittest.TestCase):
         'pyo3 = { version = "0.30.1" }\n'
     )
 
-    def test_publishing_follows_the_package_table(self):
-        self.assertTrue(g.manifest_publishes(self.PUBLISHED))
-        self.assertFalse(g.manifest_publishes(self.UNPUBLISHED))
-        self.assertFalse(g.manifest_publishes('[package]\nname = "a"\npublish = false\n'))
-        self.assertFalse(g.manifest_publishes('[package]\nname = "a"\npublish = { workspace = true }\n'))
-
     def test_reads_and_sets_the_literal_version(self):
         self.assertEqual(g.package_field(self.PUBLISHED, "name"), "secs-types")
         self.assertEqual(g.package_field(self.PUBLISHED, "version"), "0.1.0")
@@ -356,6 +350,304 @@ class ApiTest(unittest.TestCase):
         self.assertIn('name = "secs-types"\nversion = "0.2.0"', moved)
         self.assertIn('name = "secs2r"\nversion = "0.30.0"', moved)
         self.assertIn('name = "serde"\nversion = "0.1.0"', moved)
+
+
+class PlanTest(unittest.TestCase):
+    HEAD = "a" * 40
+    NEWER_HEAD = "b" * 40
+    APP_VERSION = "0.10.0"
+    API_VERSION = "0.2.0"
+    API_MANIFEST = Path("crates/secs-api/Cargo.toml")
+    APP_FILE = "apps/secs2r/src/main.rs"
+    API_FILE = "crates/secs-api/src/lib.rs"
+
+    def facts(self, **overrides):
+        defaults = {
+            "trigger_head": self.HEAD,
+            "main_head": self.HEAD,
+            "app_tags": frozenset({f"v{self.APP_VERSION}"}),
+            "workspace_version": self.APP_VERSION,
+            "shipped_files": (),
+            "shipped_messages": (),
+            "api_version": self.API_VERSION,
+            "api_tags": frozenset({f"api-v{self.API_VERSION}"}),
+            "api_changed_files": (),
+            "api_messages": (),
+            "binding_versions": (
+                (Path("bindings/python/Cargo.toml"), self.API_VERSION),
+                (Path("bindings/dotnet/native/Cargo.toml"), self.API_VERSION),
+            ),
+            "publish_set": {
+                "sound-equalization-and-correction-system-rust-api": self.API_MANIFEST,
+            },
+            "version_set": {
+                "sound-equalization-and-correction-system-rust-api": self.API_MANIFEST,
+                "secs-py": Path("bindings/python/Cargo.toml"),
+                "secs-dotnet-sys": Path("bindings/dotnet/native/Cargo.toml"),
+            },
+            "github_ref": "refs/heads/main",
+            "force": False,
+        }
+        defaults.update(overrides)
+        return g.Facts(**defaults)
+
+    def test_plan_does_not_read_write_or_print(self):
+        with mock.patch.object(g, "_git", side_effect=AssertionError("git read")), \
+             mock.patch.object(g, "_read", side_effect=AssertionError("file read")), \
+             mock.patch.object(g, "_write", side_effect=AssertionError("file write")), \
+             mock.patch("builtins.print") as printing:
+            g.plan(self.facts())
+
+        printing.assert_not_called()
+
+    def test_untagged_workspace_version_releases_without_a_commit(self):
+        planned = g.plan(self.facts(app_tags=frozenset()))
+
+        self.assertEqual(planned.app_action, "release")
+        self.assertEqual(planned.app_version, self.APP_VERSION)
+        self.assertIsNone(planned.previous_tag)
+        self.assertEqual(planned.api_action, "none")
+        self.assertEqual(planned.api_version, self.API_VERSION)
+        self.assertFalse(planned.bump_commit)
+        self.assertIsNone(planned.api_bump)
+        self.assertFalse(planned.stale)
+        self.assertEqual(
+            planned.log_lines,
+            (
+                f"head={self.HEAD[:12]} version=0.10.0 tagged=False previous=None",
+                "shipped changes: []",
+                "decision: release 0.10.0",
+                "public API: none 0.2.0 (changed: [])",
+            ),
+        )
+
+    def test_docs_only_change_after_tag_releases_nothing(self):
+        planned = g.plan(self.facts())
+
+        self.assertEqual(planned.app_action, "none")
+        self.assertEqual(planned.app_version, self.APP_VERSION)
+        self.assertEqual(planned.previous_tag, f"v{self.APP_VERSION}")
+        self.assertEqual(planned.api_action, "none")
+        self.assertFalse(planned.bump_commit)
+        self.assertEqual(
+            planned.log_lines,
+            (
+                f"head={self.HEAD[:12]} version=0.10.0 tagged=True previous=v0.10.0",
+                "shipped changes: []",
+                "decision: none 0.10.0",
+            ),
+        )
+
+    def test_fix_to_shipped_app_file_plans_patch_bump_without_api_publish(self):
+        planned = g.plan(
+            self.facts(
+                shipped_files=(self.APP_FILE,),
+                shipped_messages=("fix: repair app",),
+            )
+        )
+
+        self.assertEqual(planned.app_action, "bump")
+        self.assertEqual(planned.app_version, "0.10.1")
+        self.assertEqual(planned.api_action, "none")
+        self.assertTrue(planned.bump_commit)
+        self.assertIsNone(planned.api_bump)
+
+    def test_feat_to_shipped_app_file_plans_minor_bump(self):
+        planned = g.plan(
+            self.facts(
+                shipped_files=(self.APP_FILE,),
+                shipped_messages=("feat: add app behavior",),
+            )
+        )
+
+        self.assertEqual(planned.app_action, "bump")
+        self.assertEqual(planned.app_version, "0.11.0")
+        self.assertEqual(planned.api_action, "none")
+        self.assertTrue(planned.bump_commit)
+
+    def test_api_change_plans_app_and_api_patch_bumps(self):
+        facts = self.facts(
+            shipped_files=(self.API_FILE,),
+            shipped_messages=("fix: repair public API",),
+            api_changed_files=(self.API_FILE,),
+            api_messages=("fix: repair public API",),
+        )
+        planned = g.plan(facts)
+
+        self.assertEqual(planned.app_action, "bump")
+        self.assertEqual(planned.app_version, "0.10.1")
+        self.assertEqual(planned.api_action, "bump")
+        self.assertEqual(planned.api_version, "0.2.1")
+        self.assertEqual(
+            planned.api_bump,
+            (self.API_VERSION, "0.2.1", facts.version_set),
+        )
+        self.assertTrue(planned.bump_commit)
+        self.assertEqual(
+            planned.log_lines[-1],
+            f"public API: bump 0.2.1 (changed: ['{self.API_FILE}'])",
+        )
+
+    def test_stale_trigger_releases_nothing(self):
+        planned = g.plan(
+            self.facts(
+                main_head=self.NEWER_HEAD,
+                shipped_files=(self.APP_FILE,),
+                shipped_messages=("fix: trigger old run",),
+            )
+        )
+
+        self.assertTrue(planned.stale)
+        self.assertEqual(planned.app_action, "none")
+        self.assertEqual(planned.app_version, self.APP_VERSION)
+        self.assertEqual(planned.api_action, "none")
+        self.assertFalse(planned.bump_commit)
+        self.assertEqual(
+            planned.log_lines[0],
+            f"main is at {self.NEWER_HEAD[:12]}, past this trigger; its run releases instead",
+        )
+        self.assertEqual(planned.log_lines[-1], "decision: none 0.10.0")
+
+    def test_missing_api_tag_resumes_tagged_app_with_prior_previous_tag(self):
+        planned = g.plan(
+            self.facts(
+                app_tags=frozenset({"v0.9.9", "v0.10.0"}),
+                api_tags=frozenset(),
+            )
+        )
+
+        self.assertEqual(planned.app_action, "release")
+        self.assertEqual(planned.app_version, self.APP_VERSION)
+        self.assertEqual(planned.previous_tag, "v0.9.9")
+        self.assertEqual(planned.api_action, "publish")
+        self.assertEqual(planned.api_version, self.API_VERSION)
+        self.assertFalse(planned.bump_commit)
+        self.assertEqual(
+            planned.log_lines,
+            (
+                f"head={self.HEAD[:12]} version=0.10.0 tagged=True previous=v0.10.0",
+                "shipped changes: []",
+                "decision: none 0.10.0",
+                "api-v0.2.0 is not tagged; releasing v0.10.0 again "
+                "to finish its publishing (previous=v0.9.9)",
+                "public API: publish 0.2.0 (changed: [])",
+            ),
+        )
+
+    def test_force_without_changes_plans_patch_bump(self):
+        planned = g.plan(self.facts(force=True))
+
+        self.assertEqual(planned.app_action, "bump")
+        self.assertEqual(planned.app_version, "0.10.1")
+        self.assertEqual(planned.api_action, "none")
+        self.assertTrue(planned.bump_commit)
+        self.assertIsNone(planned.api_bump)
+
+    def test_rejected_push_after_main_moves_becomes_nothing_released(self):
+        facts = self.facts(
+            shipped_files=(self.APP_FILE,),
+            shipped_messages=("fix: race with main",),
+        )
+        planned = g.plan(facts)
+
+        with mock.patch.object(g, "_commit_bump", return_value=None) as commit, \
+             contextlib.redirect_stdout(io.StringIO()):
+            outputs = g.execute(planned, facts)
+
+        commit.assert_called_once_with(
+            self.APP_VERSION,
+            "0.10.1",
+            self.HEAD,
+            None,
+        )
+        self.assertEqual(
+            outputs,
+            {
+                "should_release": "false",
+                "version": self.APP_VERSION,
+                "tag": f"v{self.APP_VERSION}",
+                "prerelease": "true",
+                "previous_tag": f"v{self.APP_VERSION}",
+                "release_sha": self.HEAD,
+                "api_publish": "false",
+                "api_version": self.API_VERSION,
+                "api_tag": f"api-v{self.API_VERSION}",
+            },
+        )
+
+    def test_rejected_push_without_main_move_propagates_failure(self):
+        facts = self.facts(
+            shipped_files=(self.APP_FILE,),
+            shipped_messages=("fix: rejected bump",),
+        )
+        planned = g.plan(facts)
+
+        with mock.patch.object(
+            g,
+            "_commit_bump",
+            side_effect=SystemExit("bump push failed while main was unchanged"),
+        ), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(
+            SystemExit, "bump push failed while main was unchanged"
+        ):
+            g.execute(planned, facts)
+
+    def test_mismatched_binding_version_raises_before_ref_check(self):
+        python = Path("bindings/python/Cargo.toml")
+        facts = self.facts(
+            shipped_files=(self.APP_FILE,),
+            shipped_messages=("fix: make binding version inconsistent",),
+            binding_versions=((python, "0.2.9"),),
+            github_ref="refs/heads/not-main",
+        )
+
+        with self.assertRaisesRegex(
+            SystemExit,
+            r"bindings[\\/]python[\\/]Cargo.toml version 0.2.9 does not match API 0.2.0",
+        ):
+            g.plan(facts)
+
+    def test_non_main_ref_raises_before_a_due_bump_commit(self):
+        facts = self.facts(
+            shipped_files=(self.APP_FILE,),
+            shipped_messages=("fix: run from wrong ref",),
+            github_ref="refs/heads/not-main",
+        )
+
+        with self.assertRaisesRegex(SystemExit, "a bump commits to main; run on main"):
+            g.plan(facts)
+
+    def test_api_change_waits_when_no_app_file_ships(self):
+        readme = "crates/secs-api/README.md"
+        planned = g.plan(
+            self.facts(
+                api_changed_files=(readme,),
+                api_messages=("docs: update API README",),
+            )
+        )
+
+        self.assertEqual(planned.app_action, "none")
+        self.assertEqual(planned.api_action, "none")
+        self.assertEqual(planned.api_version, self.API_VERSION)
+        self.assertFalse(planned.bump_commit)
+        self.assertNotIn("public API:", "\n".join(planned.log_lines))
+
+    def test_stale_trigger_does_not_resume_an_unfinished_api_publish(self):
+        planned = g.plan(
+            self.facts(
+                main_head=self.NEWER_HEAD,
+                app_tags=frozenset({"v0.9.9", "v0.10.0"}),
+                api_tags=frozenset(),
+            )
+        )
+
+        self.assertTrue(planned.stale)
+        self.assertEqual(planned.app_action, "none")
+        self.assertEqual(planned.previous_tag, "v0.10.0")
+        self.assertEqual(planned.api_action, "none")
+        self.assertFalse(planned.bump_commit)
+        log = "\n".join(planned.log_lines)
+        self.assertNotIn("finish its publishing", log)
+        self.assertNotIn("public API:", log)
 
 
 class GitFailureTest(unittest.TestCase):
