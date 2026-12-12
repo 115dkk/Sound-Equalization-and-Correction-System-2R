@@ -9,14 +9,17 @@ use secs_engine::{
     Design,
     preview::{XoPreview, sub_combine},
 };
-use secs_project::{MeasurementRecord, Project, calibration_from_project, store_calibration};
+use secs_project::{
+    MeasurementRecord, Project, TargetCurve, calibration_from_project, store_calibration,
+};
 use secs_types::{
     calibration::CalibrationSettings,
     ipc::*,
     role::{RoleKind, role_kind},
 };
 
-use crate::session::ProjectTicket;
+use crate::compute::ComputeIdentity;
+use crate::session::{OpenProject, ProjectSnapshot, ProjectTicket};
 use crate::{Service, lock};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -30,6 +33,17 @@ pub(crate) struct CurveCacheKey {
 }
 
 pub(crate) type CurvesCache = Mutex<HashMap<CurveCacheKey, Arc<Vec<f64>>>>;
+
+struct CurvesInput {
+    subs_only: bool,
+    stale: bool,
+    project_settings: CalibrationSettings,
+    target: TargetCurve,
+    project_xo: Vec<(String, f64)>,
+    run: Option<(Arc<Design>, CalibrationSettings)>,
+    mimo_spl: Vec<(String, Vec<f64>)>,
+    measurement: Option<(ProjectSnapshot, String)>,
+}
 
 #[cfg(test)]
 use secs_engine::Design as display;
@@ -177,6 +191,288 @@ fn sub_reference(curve: &[f64]) -> f64 {
         .map(|(_, value)| *value)
         .collect();
     secs_dsp::pairwise_sum(&band) / band.len() as f64
+}
+
+fn curves_input(
+    open: &OpenProject,
+    ticket: ProjectTicket,
+    params: &ResultCurvesParams,
+    compute_key: &ComputeIdentity,
+) -> Result<CurvesInput, IpcError> {
+    // The BA tab shows the last subs-only run while there is one, as
+    // upstream's `_draw_subs` does (`source = sub_run or run`).
+    let subs_only = params.tab == ResultTab::Ba && open.results.subs().is_some();
+    let run = if subs_only {
+        open.results.subs()
+    } else {
+        open.results.live_calibration()
+    };
+    let project = open.project();
+    let stale = run.is_some_and(|run| crate::results::calibration_stale(run, project));
+    let project_settings = calibration_from_project(project);
+    let mimo_spl = if params.tab == ResultTab::Spl && run.is_some() {
+        match open.results.mimo(project, compute_key).shown() {
+            Some(crate::results::MimoView::Live(mimo)) => mimo.run.spl_mimo.clone(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let measurement = if params.tab == ResultTab::Spl && run.is_none() {
+        let roles = open
+            .store()
+            .records()
+            .into_iter()
+            .find(|record| record.pos == 1)
+            .map(|record| record.ir)
+            .unwrap_or_default();
+        let role = params.channel.clone().or_else(|| {
+            project
+                .config
+                .speakers
+                .iter()
+                .find(|speaker| roles.contains_key(&speaker.role))
+                .map(|speaker| speaker.role.clone())
+        });
+        role.filter(|role| roles.contains_key(role))
+            .map(|role| (ProjectSnapshot::of(ticket, open), role))
+    } else {
+        None
+    };
+    Ok(CurvesInput {
+        subs_only,
+        stale,
+        project_settings,
+        target: project.target.clone(),
+        project_xo: project.xo.clone(),
+        run: run.map(|run| (run.shared_design(), run.settings.clone())),
+        mimo_spl,
+        measurement,
+    })
+}
+
+/// Computes curves from the values copied while the project was locked.
+///
+/// If the project changes after that lock is released, this request still
+/// answers from its snapshot. It deliberately does not re-check the ticket.
+fn curves_from(
+    input: CurvesInput,
+    params: ResultCurvesParams,
+) -> Result<ResultCurvesResult, IpcError> {
+    let CurvesInput {
+        subs_only,
+        stale,
+        project_settings,
+        target,
+        project_xo,
+        run,
+        mimo_spl,
+        measurement,
+    } = input;
+    let mut result = ResultCurvesResult {
+        tab: params.tab,
+        grid: Vec::new(),
+        curves: Vec::new(),
+        stale,
+        subs_only,
+        axes: match params.tab {
+            ResultTab::Spl => axes([5.0, 20000.0], [-30.0, 15.0], "db"),
+            ResultTab::Gd => axes([5.0, 5000.0], [-10.0, 100.0], "ms"),
+            ResultTab::Xo => axes([5.0, 500.0], [-30.0, 12.0], "db"),
+            ResultTab::Ba => axes([5.0, 300.0], [-40.0, 6.0], "db"),
+        },
+        rc_band_hz: matches!(params.tab, ResultTab::Spl | ResultTab::Gd).then(|| {
+            run.as_ref().map_or(
+                (project_settings.rc_lo, project_settings.rc_hi),
+                |(design, settings)| (settings.rc_lo, Some(design.rc_hi)),
+            )
+        }),
+        rc_bands_hz: if matches!(params.tab, ResultTab::Spl | ResultTab::Gd) {
+            run.as_ref().map_or_else(
+                || extra_bands(&project_settings),
+                |(_, settings)| extra_bands(settings),
+            )
+        } else {
+            Vec::new()
+        },
+        xo_hz: None,
+    };
+    let Some((design, _run_settings)) = run else {
+        if params.tab == ResultTab::Spl
+            && let Some((snapshot, role)) = measurement
+        {
+            let (samples, rate) = snapshot.measured_ir(&role, 1)?;
+            let curve = Design::measurement_spl(
+                &samples
+                    .iter()
+                    .map(|&value| f64::from(value))
+                    .collect::<Vec<_>>(),
+                rate as f64,
+            );
+            result.grid = Design::spl_grid();
+            let sampled_target = target.sample(&result.grid);
+            let level = Design::percentile(&band_values(&result.grid, &curve, 200.0, 2000.0), 50.0)
+                - Design::percentile(
+                    &band_values(&result.grid, &sampled_target, 200.0, 2000.0),
+                    50.0,
+                );
+            let mid =
+                Design::percentile(&band_values(&result.grid, &curve, 20.0, 20000.0), 50.0) - level;
+            result.axes.value = [mid - 30.0, mid + 15.0];
+            result.curves = vec![
+                series("before", None, &curve, level),
+                series("target", None, &sampled_target, 0.0),
+            ];
+        }
+        return Ok(result);
+    };
+    let design = design.as_ref();
+    let offset = offset(design);
+    let role = params
+        .channel
+        .as_deref()
+        .or_else(|| design.scores.first().map(|score| score.role.as_str()));
+    match params.tab {
+        ResultTab::Spl | ResultTab::Gd => {
+            let Some(score) = design
+                .scores
+                .iter()
+                .find(|score| Some(score.role.as_str()) == role)
+            else {
+                return Ok(result);
+            };
+            if params.tab == ResultTab::Spl {
+                result.grid = Design::spl_grid();
+                result.curves = vec![
+                    series("before", None, &score.spl_before, offset),
+                    series("after", None, &score.spl_after, offset),
+                    series("target", None, &target.sample(&result.grid), 0.0),
+                ];
+                if let Some((_, values)) = mimo_spl.iter().find(|(role, _)| role == &score.role) {
+                    result.curves.push(series("mimo", None, values, offset));
+                }
+                let mid = Design::percentile(
+                    &band_values(&result.grid, &design.target_display, 20.0, 20000.0),
+                    50.0,
+                ) - offset;
+                result.axes.value = [mid - 30.0, mid + 15.0];
+            } else {
+                result.grid = Design::gd_grid();
+                result.curves = vec![
+                    series("before", None, &score.gd_before, 0.0),
+                    series("after", None, &score.gd_after, 0.0),
+                ];
+                let both: Vec<_> = score
+                    .gd_before
+                    .iter()
+                    .chain(&score.gd_after)
+                    .copied()
+                    .filter(|value| value.is_finite())
+                    .collect();
+                if !both.is_empty() {
+                    result.axes.value = [
+                        (Design::percentile(&both, 1.0) - 5.0).clamp(-50.0, -5.0),
+                        (Design::percentile(&both, 99.0) + 10.0).clamp(30.0, 400.0),
+                    ];
+                }
+            }
+        }
+        ResultTab::Xo => {
+            let group = params.group.as_deref().or_else(|| {
+                design
+                    .groups
+                    .iter()
+                    .find(|(group, roles)| {
+                        group != "sub" && role.is_some_and(|role| roles.iter().any(|r| r == role))
+                    })
+                    .map(|(group, _)| group.as_str())
+            });
+            if let Some(group) =
+                group.filter(|group| design.groups.iter().any(|(name, _)| name == group))
+                && design.has_sub_design()
+            {
+                let hz = params.xo_hz.unwrap_or_else(|| {
+                    project_settings
+                        .xo
+                        .iter()
+                        .chain(&project_xo)
+                        .find(|(name, _)| name == group)
+                        .map_or(80.0, |(_, hz)| *hz)
+                });
+                let view = XoPreview::new(design).curves(
+                    design,
+                    group,
+                    hz,
+                    params.corrected.unwrap_or(true),
+                    role,
+                );
+                let mid = Design::percentile(&view.target, 50.0) - offset;
+                result.axes.value = [mid - 30.0, mid + 12.0];
+                result.grid = view.grid;
+                result.xo_hz = Some(hz);
+                result.curves = vec![
+                    series("target", None, &view.target, offset),
+                    series("main", None, &view.main, offset),
+                    series("sub", None, &view.sub, offset),
+                    series("sum", None, &view.sum, offset),
+                ];
+            }
+        }
+        ResultTab::Ba => {
+            if let Some(view) = sub_combine(design) {
+                result.grid = view.grid;
+                result
+                    .curves
+                    .push(series("target", None, &target.sample(&result.grid), 0.0));
+                for (role, before) in &view.before {
+                    result
+                        .curves
+                        .push(series("before", Some(role), before, offset));
+                    if let Some((_, after)) = view.after.iter().find(|(name, _)| name == role) {
+                        result
+                            .curves
+                            .push(series("after", Some(role), after, offset));
+                    }
+                }
+                result
+                    .curves
+                    .push(series("sum_before", None, &view.sum_before, offset));
+                result
+                    .curves
+                    .push(series("sum_after", None, &view.sum_after, offset));
+                let top = band_values(&result.grid, &view.sum_before, view.band.0, view.band.1)
+                    .into_iter()
+                    .chain(band_values(
+                        &result.grid,
+                        &view.sum_after,
+                        view.band.0,
+                        view.band.1,
+                    ))
+                    .reduce(f64::max)
+                    .unwrap_or(0.0)
+                    - offset;
+                result.axes.value = [top - 40.0, top + 6.0];
+            }
+        }
+    }
+    if let Some(hz) = design.signal_chain().input_hp_hz {
+        match params.tab {
+            ResultTab::Spl | ResultTab::Ba => {
+                let adjustment = input_hp_spl(&result.grid, hz);
+                add_adjustment(
+                    &mut result.curves,
+                    &["after", "target", "sum_after"],
+                    &adjustment,
+                );
+            }
+            ResultTab::Gd => {
+                let adjustment = input_hp_group_delay(&result.grid, hz);
+                add_adjustment(&mut result.curves, &["after"], &adjustment);
+            }
+            ResultTab::Xo => {}
+        }
+    }
+    Ok(result)
 }
 
 impl Service {
@@ -349,240 +645,14 @@ impl Service {
                 "XO frequency must be finite and positive",
             ));
         }
-        self.with_open(|open, compute_key| {
-            // The BA tab shows the last subs-only run while there is one, as
-            // upstream's `_draw_subs` does (`source = sub_run or run`).
-            let subs_only = params.tab == ResultTab::Ba && open.results.subs().is_some();
-            let run = if subs_only {
-                open.results.subs()
-            } else {
-                open.results.live_calibration()
-            };
-            let project = open.project();
-            let settings = calibration_from_project(project);
-            let mut result = ResultCurvesResult {
-                tab: params.tab,
-                grid: Vec::new(),
-                curves: Vec::new(),
-                stale: run.is_some_and(|r| crate::results::calibration_stale(r, project)),
-                subs_only,
-                axes: match params.tab {
-                    ResultTab::Spl => axes([5.0, 20000.0], [-30.0, 15.0], "db"),
-                    ResultTab::Gd => axes([5.0, 5000.0], [-10.0, 100.0], "ms"),
-                    ResultTab::Xo => axes([5.0, 500.0], [-30.0, 12.0], "db"),
-                    ResultTab::Ba => axes([5.0, 300.0], [-40.0, 6.0], "db"),
-                },
-                rc_band_hz: matches!(params.tab, ResultTab::Spl | ResultTab::Gd).then(|| {
-                    run.map_or((settings.rc_lo, settings.rc_hi), |r| {
-                        (r.settings.rc_lo, Some(r.design().rc_hi))
-                    })
-                }),
-                rc_bands_hz: if matches!(params.tab, ResultTab::Spl | ResultTab::Gd) {
-                    run.map_or_else(|| extra_bands(&settings), |run| extra_bands(&run.settings))
-                } else {
-                    Vec::new()
-                },
-                xo_hz: None,
-            };
-            let Some(run) = run else {
-                if params.tab == ResultTab::Spl {
-                    let roles = open
-                        .store()
-                        .records()
-                        .into_iter()
-                        .find(|r| r.pos == 1)
-                        .map(|r| r.ir)
-                        .unwrap_or_default();
-                    let role = params.channel.or_else(|| {
-                        project
-                            .config
-                            .speakers
-                            .iter()
-                            .find(|s| roles.contains_key(&s.role))
-                            .map(|s| s.role.clone())
-                    });
-                    if let Some(role) = role.filter(|r| roles.contains_key(r)) {
-                        let target = project.target.clone();
-                        let (samples, rate) = open.store_mut().measured_ir(&role, 1)?;
-                        let curve = Design::measurement_spl(
-                            &samples.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
-                            rate as f64,
-                        );
-                        result.grid = Design::spl_grid();
-                        let target = target.sample(&result.grid);
-                        let level = Design::percentile(
-                            &band_values(&result.grid, &curve, 200.0, 2000.0),
-                            50.0,
-                        ) - Design::percentile(
-                            &band_values(&result.grid, &target, 200.0, 2000.0),
-                            50.0,
-                        );
-                        let mid = Design::percentile(
-                            &band_values(&result.grid, &curve, 20.0, 20000.0),
-                            50.0,
-                        ) - level;
-                        result.axes.value = [mid - 30.0, mid + 15.0];
-                        result.curves = vec![
-                            series("before", None, &curve, level),
-                            series("target", None, &target, 0.0),
-                        ];
-                    }
-                }
-                return Ok(result);
-            };
-            let design = run.design();
-            let offset = offset(design);
-            let role = params
-                .channel
-                .as_deref()
-                .or_else(|| design.scores.first().map(|s| s.role.as_str()));
-            match params.tab {
-                ResultTab::Spl | ResultTab::Gd => {
-                    let Some(score) = design.scores.iter().find(|s| Some(s.role.as_str()) == role)
-                    else {
-                        return Ok(result);
-                    };
-                    if params.tab == ResultTab::Spl {
-                        result.grid = Design::spl_grid();
-                        result.curves = vec![
-                            series("before", None, &score.spl_before, offset),
-                            series("after", None, &score.spl_after, offset),
-                            series("target", None, &project.target.sample(&result.grid), 0.0),
-                        ];
-                        if let Some(crate::results::MimoView::Live(mimo)) =
-                            open.results.mimo(project, compute_key).shown()
-                            && let Some((_, values)) =
-                                mimo.run.spl_mimo.iter().find(|(r, _)| r == &score.role)
-                        {
-                            result.curves.push(series("mimo", None, values, offset));
-                        }
-                        let mid = Design::percentile(
-                            &band_values(&result.grid, &design.target_display, 20.0, 20000.0),
-                            50.0,
-                        ) - offset;
-                        result.axes.value = [mid - 30.0, mid + 15.0];
-                    } else {
-                        result.grid = Design::gd_grid();
-                        result.curves = vec![
-                            series("before", None, &score.gd_before, 0.0),
-                            series("after", None, &score.gd_after, 0.0),
-                        ];
-                        let both: Vec<_> = score
-                            .gd_before
-                            .iter()
-                            .chain(&score.gd_after)
-                            .copied()
-                            .filter(|v| v.is_finite())
-                            .collect();
-                        if !both.is_empty() {
-                            result.axes.value = [
-                                (Design::percentile(&both, 1.0) - 5.0).clamp(-50.0, -5.0),
-                                (Design::percentile(&both, 99.0) + 10.0).clamp(30.0, 400.0),
-                            ];
-                        }
-                    }
-                }
-                ResultTab::Xo => {
-                    let group = params.group.as_deref().or_else(|| {
-                        design
-                            .groups
-                            .iter()
-                            .find(|(g, rs)| {
-                                g != "sub" && role.is_some_and(|r| rs.iter().any(|s| s == r))
-                            })
-                            .map(|(g, _)| g.as_str())
-                    });
-                    if let Some(group) =
-                        group.filter(|g| design.groups.iter().any(|(name, _)| name == g))
-                        && design.has_sub_design()
-                    {
-                        let hz = params.xo_hz.unwrap_or_else(|| {
-                            settings
-                                .xo
-                                .iter()
-                                .chain(&project.xo)
-                                .find(|(g, _)| g == group)
-                                .map_or(80.0, |(_, hz)| *hz)
-                        });
-                        let view = XoPreview::new(design).curves(
-                            design,
-                            group,
-                            hz,
-                            params.corrected.unwrap_or(true),
-                            role,
-                        );
-                        let mid = Design::percentile(&view.target, 50.0) - offset;
-                        result.axes.value = [mid - 30.0, mid + 12.0];
-                        result.grid = view.grid;
-                        result.xo_hz = Some(hz);
-                        result.curves = vec![
-                            series("target", None, &view.target, offset),
-                            series("main", None, &view.main, offset),
-                            series("sub", None, &view.sub, offset),
-                            series("sum", None, &view.sum, offset),
-                        ];
-                    }
-                }
-                ResultTab::Ba => {
-                    if let Some(view) = sub_combine(design) {
-                        result.grid = view.grid;
-                        result.curves.push(series(
-                            "target",
-                            None,
-                            &project.target.sample(&result.grid),
-                            0.0,
-                        ));
-                        for (role, before) in &view.before {
-                            result
-                                .curves
-                                .push(series("before", Some(role), before, offset));
-                            if let Some((_, after)) = view.after.iter().find(|(r, _)| r == role) {
-                                result
-                                    .curves
-                                    .push(series("after", Some(role), after, offset));
-                            }
-                        }
-                        result
-                            .curves
-                            .push(series("sum_before", None, &view.sum_before, offset));
-                        result
-                            .curves
-                            .push(series("sum_after", None, &view.sum_after, offset));
-                        let top =
-                            band_values(&result.grid, &view.sum_before, view.band.0, view.band.1)
-                                .into_iter()
-                                .chain(band_values(
-                                    &result.grid,
-                                    &view.sum_after,
-                                    view.band.0,
-                                    view.band.1,
-                                ))
-                                .reduce(f64::max)
-                                .unwrap_or(0.0)
-                                - offset;
-                        result.axes.value = [top - 40.0, top + 6.0];
-                    }
-                }
-            }
-            if let Some(hz) = design.signal_chain().input_hp_hz {
-                match params.tab {
-                    ResultTab::Spl | ResultTab::Ba => {
-                        let adjustment = input_hp_spl(&result.grid, hz);
-                        add_adjustment(
-                            &mut result.curves,
-                            &["after", "target", "sum_after"],
-                            &adjustment,
-                        );
-                    }
-                    ResultTab::Gd => {
-                        let adjustment = input_hp_group_delay(&result.grid, hz);
-                        add_adjustment(&mut result.curves, &["after"], &adjustment);
-                    }
-                    ResultTab::Xo => {}
-                }
-            }
-            Ok(result)
-        })
+        let compute_key = ComputeIdentity::from(&self.acceleration().status);
+        let input = {
+            let session = lock(&self.session);
+            let ticket = session.ticket()?;
+            let open = session.require().map_err(IpcError::from)?;
+            curves_input(open, ticket, &params, &compute_key)?
+        };
+        curves_from(input, params)
     }
 
     pub(crate) fn result_lines(&self) -> Result<ResultLinesResult, IpcError> {

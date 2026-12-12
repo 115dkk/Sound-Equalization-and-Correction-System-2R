@@ -7,6 +7,7 @@ import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { MeasureDevice } from "../../ipc/bindings/MeasureDevice";
 import type { MimoSummary } from "../../ipc/bindings/MimoSummary";
 import type { Notice } from "../../ipc/bindings/Notice";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { ApplyStatus } from "../../ipc/bindings/ApplyStatus";
 import type { CamillaApplyStatus } from "../../ipc/bindings/CamillaApplyStatus";
 import type { ServiceState } from "../../ipc/bindings/ServiceState";
@@ -43,6 +44,7 @@ export const EXPORT_DEVICES: MeasureDevice[] = [
   { id: "wasapi:{0.0.1.00000000}.{mic}", name: "UMIK-1", input_channels: 2, output_channels: 0 },
 ];
 
+// Synthetic MIMO: no recording covers this room's export supports.
 const exportMimo: MimoSummary = {
   compute: cpuComputeReport,
   stale: false,
@@ -59,11 +61,13 @@ const exportMimo: MimoSummary = {
   late_energy: [],
 };
 
-const exportRc: Notice[] = [
-  { code: "rc_limit", params: { hz: "310.4", auto: "true", schroeder_hz: "310.4" } },
+/** A Schroeder-limited automatic ceiling as result_lines sends it for a fresh run, then its room-volume notice. */
+const exportRc: [RcCeiling, ...Notice[]] = [
+  { kind: "note", note: { code: "rc_limit", hz: 310.4, auto: true, schroeder_hz: 310.4, basis: "strict", factor: 1, band_hz: null, band_t60_s: null, positions: null } },
   { code: "rc_room_volume", params: { volume_m3: "62.5" } },
 ];
 
+// Synthetic failure: exercise an export destination that cannot be written.
 const exportError: IpcError = {
   code: "export_failed",
   params: {},
@@ -272,7 +276,7 @@ export const exportConvolutionDone: ExportView = {
   },
 };
 
-/** The convolution IR could not be written. */
+/** Synthetic failure: exercise a convolution export that runs out of disk space. */
 export const exportConvolutionFailed: ExportView = {
   ...exportReady,
   tab: "convolution",

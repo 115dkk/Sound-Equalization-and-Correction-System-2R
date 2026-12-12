@@ -14,10 +14,10 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::audio::{
-    AudioBackend, AudioError, CancelToken, CaptureRead, Endpoint, PlaybackReport, ShareMode,
-    SharePreference, StreamSpec,
+    AudioBackend, AudioError, CancelToken, CaptureRead, Endpoint, PlaybackReport, RecordingIssue,
+    ShareMode, SharePreference, StreamSpec,
 };
-
+use crate::meter_window::MeterWindow;
 use crate::policy::{open_input_with_preference, open_output_with_preference};
 
 const POLL: Duration = Duration::from_millis(5);
@@ -130,69 +130,39 @@ pub struct Recording {
     pub capture: CaptureRead,
 }
 
+pub(crate) fn check_recording(recording: &Recording) -> Result<(), AudioError> {
+    if recording.capture.discontinuity {
+        return Err(AudioError::Recording {
+            issue: RecordingIssue::Gap,
+            detail: "capture reported a discontinuity".into(),
+        });
+    }
+    if recording.playback.underruns > 0 {
+        return Err(AudioError::Recording {
+            issue: RecordingIssue::Underrun,
+            detail: format!(
+                "playback reported {} underrun(s)",
+                recording.playback.underruns
+            ),
+        });
+    }
+    if !recording
+        .interleaved
+        .iter()
+        .all(|sample| sample.is_finite())
+    {
+        return Err(AudioError::Recording {
+            issue: RecordingIssue::NonFinite,
+            detail: "capture contained non-finite samples".into(),
+        });
+    }
+    Ok(())
+}
+
 struct Captured {
     samples: Vec<f32>,
     report: CaptureRead,
     mode: ShareMode,
-}
-
-struct MeterWindow {
-    channel: usize,
-    frames: usize,
-    samples: Vec<f32>,
-    discard: bool,
-}
-
-impl MeterWindow {
-    fn new(channel: u16, sample_rate: u32) -> Result<Self, AudioError> {
-        let frames = usize::try_from(sample_rate / 10)
-            .map_err(|_| AudioError::UnsupportedFormat("meter window exceeds usize".into()))?
-            .max(1);
-        let mut samples = Vec::new();
-        samples
-            .try_reserve_exact(frames)
-            .map_err(|error| AudioError::Backend(format!("meter allocation: {error}")))?;
-        Ok(Self {
-            channel: usize::from(channel - 1),
-            frames,
-            samples,
-            discard: false,
-        })
-    }
-
-    fn copy_read(
-        &mut self,
-        interleaved: &[f32],
-        channels: usize,
-        discontinuity: bool,
-        tx: &mpsc::Sender<Message>,
-    ) -> Result<(), AudioError> {
-        if interleaved.is_empty() {
-            self.discard |= discontinuity;
-            return Ok(());
-        }
-        for frame in interleaved.chunks_exact(channels) {
-            let sample = frame[self.channel];
-            self.discard |= discontinuity || !sample.is_finite();
-            self.samples.push(sample);
-            if self.samples.len() == self.frames {
-                if self.discard {
-                    self.samples.clear();
-                } else {
-                    let samples = std::mem::take(&mut self.samples);
-                    tx.send(Message::InputWindow(samples))
-                        .map_err(|_| AudioError::Cancelled)?;
-                    self.samples
-                        .try_reserve_exact(self.frames)
-                        .map_err(|error| {
-                            AudioError::Backend(format!("meter allocation: {error}"))
-                        })?;
-                }
-                self.discard = false;
-            }
-        }
-        Ok(())
-    }
 }
 
 enum Message {
@@ -244,9 +214,17 @@ pub fn play_and_record(
         .try_reserve_exact(sample_count)
         .map_err(|e| AudioError::Backend(format!("capture allocation: {e}")))?;
     samples.resize(sample_count, 0.0);
-    let mut meter = request
+    let meter_channel = request
         .meter_channel
-        .map(|channel| MeterWindow::new(channel, request.playback.sample_rate))
+        .map(|channel| usize::from(channel - 1));
+    let mut meter = meter_channel
+        .map(|_| {
+            MeterWindow::<f32>::new(
+                request.playback.sample_rate,
+                "meter window exceeds usize",
+                "meter allocation",
+            )
+        })
         .transpose()?;
     let peer = CancelToken::new();
     let frames_total =
@@ -303,8 +281,15 @@ pub fn play_and_record(
                             meter.copy_read(
                                 &samples[offset..read_end],
                                 channels,
+                                meter_channel.expect("a meter has a selected channel"),
                                 read.discontinuity,
-                                &input_tx,
+                                |window| {
+                                    let samples = std::mem::take(window);
+                                    input_tx
+                                        .send(Message::InputWindow(samples))
+                                        .map_err(|_| AudioError::Cancelled)
+                                },
+                                || Ok(false),
                             )?;
                         }
                         report.frames += read.frames;

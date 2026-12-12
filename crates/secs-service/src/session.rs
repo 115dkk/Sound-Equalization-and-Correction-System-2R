@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use secs_project::{
     DspProfile, MeasurementStore, Project, PyJson, RemovedPosition, measured_positions,
-    plan_from_project,
 };
 use secs_types::ipc::{ErrorCode, IpcError, MigrationWarning, Notice, ProjectInfo};
 
 use crate::jobs::JobContext;
+use crate::measurement_load::LoadedOriginals;
 use crate::results::CacheOwner;
 use crate::{EventSink, Service, ServiceError, lock};
 
@@ -112,11 +112,10 @@ impl OpenProject {
 /// | `replace_source` | no persisted state | no | yes |
 /// | `save` | no | on `Ok` | no |
 ///
-/// `source_of` and `measured_ir` are reads. `measured_ir` needs mutable store
-/// access only because loading an IR fills the store's cache. There is no
-/// method that runs a caller's closure on the store: a closure could save and
-/// then change memory again, and the save count alone cannot tell that order
-/// apart (Sol review on PR #233). Callers make one of the calls above per step.
+/// `source_of` is a read. There is no method that runs a caller's closure on
+/// the store: a closure could save and then change memory again, and the save
+/// count alone cannot tell that order apart (Sol review on PR #233). Callers
+/// make one of the calls above per step.
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
@@ -190,14 +189,6 @@ impl StoreEdit<'_> {
 
     pub(crate) fn source_of(&self, role: &str, pos: i64) -> Option<Arc<secs_mdat::SourceInfo>> {
         self.store.source_of(role, pos)
-    }
-
-    pub(crate) fn measured_ir(
-        &mut self,
-        role: &str,
-        pos: i64,
-    ) -> Result<(Vec<f32>, u32), crate::ServiceError> {
-        crate::calibration::measured_ir(self.store, role, pos)
     }
 
     pub(crate) fn save(&mut self) -> Result<(), secs_project::ProjectError> {
@@ -438,16 +429,6 @@ impl Session {
 }
 
 impl Service {
-    pub(crate) fn with_open<T>(
-        &self,
-        change: impl FnOnce(&mut OpenProject, &crate::compute::ComputeIdentity) -> Result<T, IpcError>,
-    ) -> Result<T, IpcError> {
-        let compute = crate::compute::ComputeIdentity::from(&self.acceleration().status);
-        let mut session = lock(&self.session);
-        let open = session.require_mut().map_err(IpcError::from)?;
-        change(open, &compute)
-    }
-
     pub(crate) fn with_open_ticket<T>(
         &self,
         ticket: ProjectTicket,
@@ -859,191 +840,11 @@ impl ProjectSnapshot {
     }
 }
 
-pub(crate) struct LoadedOriginals<'a> {
-    pub values: Vec<secs_export::Original>,
-    _permit: secs_compute::MemoryPermit<'a>,
-}
-
-pub(crate) struct LoadedMeasurements {
-    pub project: Project,
-    pub values: secs_engine::MeasurementSet,
-    pub notices: Vec<Notice>,
-}
-
-fn measurement_bytes(path: &Path, project: &Project) -> Result<u64, IpcError> {
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut bytes = 0_u64;
-    let store = MeasurementStore::new(path, project.clone());
-    for record in store.records() {
-        for raw in record.ir.values().filter(|raw| !raw.is_empty()) {
-            let wav = PathBuf::from(raw);
-            let wav = if wav.is_absolute() {
-                wav
-            } else {
-                base.join(wav)
-            };
-            let file_bytes = fs::metadata(&wav)
-                .map_err(ServiceError::from)
-                .map_err(IpcError::from)?
-                .len()
-                .saturating_mul(12);
-            bytes = bytes.saturating_add(file_bytes);
-        }
-    }
-    Ok(bytes)
-}
-
-fn reserve_measurements<'a>(
-    path: &Path,
-    project: &Project,
-    cancel: &secs_compute::CancelToken,
-    budget: &'a secs_compute::MemoryBudget,
-) -> Result<secs_compute::MemoryPermit<'a>, IpcError> {
-    budget
-        .acquire(measurement_bytes(path, project)?, cancel)
-        .map_err(|error| match error {
-            secs_compute::MemoryError::Cancelled => {
-                IpcError::new(ErrorCode::Cancelled, "cancelled")
-            }
-            secs_compute::MemoryError::TooLarge { .. } => {
-                IpcError::new(ErrorCode::EngineInput, error.to_string())
-                    .with_param("reason", "memory_budget")
-            }
-        })
-}
-
 impl ProjectSnapshot {
     pub(crate) fn log_source_warnings(&self, job: &JobContext) {
         for warning in &self.source_warnings {
             job.log(warning.clone());
         }
-    }
-
-    pub(crate) fn load_measurements(
-        &self,
-        job: &JobContext,
-        budget: &secs_compute::MemoryBudget,
-    ) -> Result<LoadedMeasurements, IpcError> {
-        let permit = reserve_measurements(&self.path, &self.project, job.cancel(), budget)?;
-        let mut store = MeasurementStore::new(&self.path, self.project.clone());
-        let total = store
-            .records()
-            .iter()
-            .filter(|record| record.pos >= 0)
-            .map(|record| record.ir.len())
-            .sum::<usize>();
-        let progress = (total > 0)
-            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
-        let loaded = super::calibration::load_measurements_progress(
-            &mut store,
-            &self.sources,
-            job.cancel(),
-            progress.as_ref(),
-        )?;
-        drop(permit);
-        Ok(LoadedMeasurements {
-            project: self.project.clone(),
-            values: loaded.measurements,
-            notices: loaded.notices,
-        })
-    }
-
-    pub(crate) fn load_measurements_with(
-        &self,
-        cancel: &secs_compute::CancelToken,
-        budget: &secs_compute::MemoryBudget,
-    ) -> Result<LoadedMeasurements, IpcError> {
-        let permit = reserve_measurements(&self.path, &self.project, cancel, budget)?;
-        let mut store = MeasurementStore::new(&self.path, self.project.clone());
-        let loaded =
-            super::calibration::load_measurements_with_notices(&mut store, &self.sources, cancel)?;
-        drop(permit);
-        Ok(LoadedMeasurements {
-            project: self.project.clone(),
-            values: loaded.measurements,
-            notices: loaded.notices,
-        })
-    }
-
-    pub(crate) fn load_originals<'a>(
-        &self,
-        job: &JobContext,
-        budget: &'a secs_compute::MemoryBudget,
-    ) -> Result<LoadedOriginals<'a>, IpcError> {
-        self.log_source_warnings(job);
-        let mut store = MeasurementStore::new(&self.path, self.project.clone());
-        let mut records = store.records();
-        records.sort_by_key(|record| record.pos);
-        let project = store.project().clone();
-        let plan_roles = plan_from_project(&project, std::iter::empty()).roles;
-        let total = records
-            .iter()
-            .map(|record| record.ir.values().filter(|path| !path.is_empty()).count())
-            .sum::<usize>();
-        let permit = reserve_measurements(&self.path, &project, job.cancel(), budget)?;
-        let mut originals = Vec::with_capacity(total);
-        let progress = (total > 0)
-            .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
-        for record in records {
-            let position = u32::try_from(record.pos).map_err(|_| {
-                IpcError::new(
-                    ErrorCode::ProjectIo,
-                    format!("invalid measurement position {}", record.pos),
-                )
-            })?;
-            let mut roles = record.ir.keys().cloned().collect::<Vec<_>>();
-            roles.sort_by_key(|role| {
-                plan_roles
-                    .iter()
-                    .position(|planned| planned == role)
-                    .unwrap_or(plan_roles.len())
-            });
-            for role in roles {
-                job.cancel()
-                    .check()
-                    .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
-                let raw = record.ir.get(&role).cloned().unwrap_or_default();
-                if raw.is_empty() {
-                    continue;
-                }
-                let (samples, sample_rate) = store
-                    .ir_of(&role, record.pos)
-                    .map_err(ServiceError::from)
-                    .map_err(IpcError::from)?;
-                // The bounded WAV reader consumes one whole file. Check on both
-                // sides of every file, so cancellation is delayed by at most one
-                // MAX_IR_BYTES read rather than by the whole measurement set.
-                if let Some(progress) = &progress {
-                    progress.advance(1);
-                }
-                job.cancel()
-                    .check()
-                    .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
-                let source_info = self
-                    .sources
-                    .get(&position)
-                    .and_then(|by_role| by_role.get(&role))
-                    .map(|source| source.as_ref().clone());
-                originals.push(secs_export::Original {
-                    position,
-                    role: role.clone(),
-                    item: secs_mdat::MeasurementInput {
-                        title: format!("{role}_P{}", record.pos),
-                        notes: format!("SECS · 위치 {} · 원 측정", record.pos),
-                        sample_rate_hz: sample_rate,
-                        samples: samples.iter().copied().map(f64::from).collect(),
-                        start_time_s: record.t0.get(&role).copied().unwrap_or(0.0),
-                        spl_offset_db: record.spl_offset.get(&role).copied(),
-                        source_info,
-                        computed: false,
-                    },
-                });
-            }
-        }
-        Ok(LoadedOriginals {
-            values: originals,
-            _permit: permit,
-        })
     }
 }
 
@@ -1461,19 +1262,6 @@ mod commit_tests {
     }
 
     #[test]
-    fn with_open_may_call_acceleration_again_without_deadlock() {
-        let service = Service::new(crate::Deps::default());
-        lock(&service.session).open = Some(project());
-        service
-            .with_open(|_, identity| {
-                let again = crate::compute::ComputeIdentity::from(&service.acceleration().status);
-                assert_eq!(*identity, again);
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    #[test]
     fn edit_marks_dirty_and_edit_if_marks_only_when_told() {
         let mut open = project();
         open.edit(|project| project.name = "edited".into());
@@ -1674,9 +1462,8 @@ mod commit_tests {
         fixture.record_direct("L", 1);
 
         {
-            let mut store = fixture.open.store_mut();
+            let store = fixture.open.store_mut();
             assert!(store.source_of("L", 1).is_none());
-            assert_eq!(store.measured_ir("L", 1).unwrap().1, 48_000);
         }
         assert!(!fixture.open.is_dirty());
 

@@ -1,40 +1,92 @@
-"""Prepare and publish a trusted review without executing pull request content."""
+# Adapted from 115dkk/EqualizerAPO-XT at df7dd3b (GPL-2.0-or-later), 2026-12-12.
+"""Prepare and publish the ASTRA review of a pull request (.github/astra-review/README.md).
+
+prepare runs with read access only. It finds the pull request, decides whether
+it changes documentation only, collects the maintainers' false-positive
+verdicts and works out from git which lines changed, without checking out or
+executing anything of the pull request. publish runs with write access and no
+OpenAI key: it checks the two passes' results against that metadata and posts
+one review. The model runs in between (codex_review.py), with the key and
+without a GitHub token.
+"""
 import argparse
 from datetime import datetime
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
-import sys
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _http import header as _header  # noqa: E402
-from _http import retry_delay as _retry_delay  # noqa: E402
-from _http import strict_json  # noqa: E402
 
-# Whether a prompt fits the model is decided by its input token count
-# (sol_review_api.py, maintainer request 2026-11-02). Bytes only bound what the
-# Responses API can take at all: an input string of at most 10,485,760 characters.
-MAX_INPUT_BYTES = 10_000_000
+def strict_json(raw):
+    """json.loads that refuses duplicate keys and NaN or Infinity."""
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError("Non-finite JSON constant")
+
+    return json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant)
+
+
+def read_limited(path, limit, message):
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, message)
+    return raw
+
+
+def _header(headers, name):
+    return headers.get(name) if headers is not None else None
+
+
+def _retry_delay(error, attempt, headers=None):
+    headers = error.headers if headers is None else headers
+    reset = _header(headers, "x-ratelimit-reset")
+    # GitHub sends the reset time of the hourly window with nearly every
+    # answer, so it decides the wait only when the window is spent; a 5xx with
+    # requests left is retried like any other.
+    if reset is not None and _header(headers, "x-ratelimit-remaining") == "0":
+        try:
+            remaining = float(reset) - time.time()
+        except (TypeError, ValueError):
+            remaining = 0
+        if remaining > 120:
+            raise error
+        if remaining > 0:
+            return remaining + 1
+    retry_after = _header(headers, "Retry-After")
+    if retry_after is not None:
+        try:
+            return min(60.0, max(0.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+    return float(2 ** attempt)
+
+
 MAX_RESULT_BYTES = 60_000
+# What one pass's result may weigh. It is not the review body's limit above:
+# thirty findings with Korean evidence of 1,500 characters pass the policy and
+# weigh far more than a body, and inline comments are posted apart from it.
+MAX_MODEL_RESULT_BYTES = 2_000_000
+# Retain SECS 2R's input limits even though Codex reads the checkout itself.
 MAX_METADATA_BYTES = 2_000_000
 MAX_API_RESPONSE_BYTES = 10_000_000
-# A file version above this is not sent; the raw media type serves up to 100 MB.
 MAX_FILE_BYTES = 10_000_000
+MAX_BODY_CHARS = 20_000
 # GitHub lists at most 3,000 files of a pull request, 100 per page.
 MAX_LISTED_FILES = 3_000
-# GITHUB_TOKEN may make 1,000 REST requests an hour per repository. Reading
-# both sides of every changed file leaves room for the publisher and the
-# repository's other workflows below this; above it the review uses the diff.
-MAX_CONTENT_REQUESTS = 600
-MAX_MANIFESTS = 60
-MAX_PROBED_MANIFESTS = 40
 # The false-positive verdicts (thumbs-down on a finding) cost at most this
 # many more requests: comment pages of this PR and of the repository, one
 # reaction list and one re-read per checked finding, one permission check per
@@ -43,9 +95,6 @@ MAX_FEEDBACK_PAGES = 3
 MAX_FEEDBACK_REACTIONS = 40
 MAX_PERMISSION_CHECKS = 10
 MAX_FALSE_POSITIVES = 30
-# What the API step may send: the full prompt when its token count fits, else
-# the diff prompt. sol_review_api.py reads the same names.
-PROMPT_FILES = {"full": "prompt.txt", "diff": "prompt-diff.txt"}
 SHA = re.compile(r"[0-9a-f]{40}")
 HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # Only these may request changes, and only on a line the PR adds, changes or
@@ -58,8 +107,34 @@ QUOTA_NOTICE = ("[API 고갈] OpenAI API 크레딧이 바닥나 이번 커밋은
                 "크레딧을 충전한 뒤 이 워크플로를 다시 실행하면 리뷰합니다.")
 APPROVAL_REFUSED = ("\n\n저장소 설정에서 GitHub Actions의 PR 승인이 꺼져 있어 Approval 대신 이 댓글로 남깁니다. "
                     "Settings → Actions → General의 'Allow GitHub Actions to create and approve pull requests'를 켜면 Approval로 게시합니다.")
-DIFF_ONLY_NOTE = "바뀐 파일 전체가 입력 한도를 넘어 diff와 매니페스트만 보고 검토했습니다."
 RETRY_CODES = {429, 500, 502, 503, 504}
+# The two passes over the same pull request (codex_review.py), each with its
+# own guide, and how the review names them.
+PASSES = (("code", "코드 리뷰"), ("security", "보안 리뷰"))
+PASS_FAILURE_STAGES = ("codex", "quota")
+TITLE_TAG = re.compile(r"\[P[0-3]\]")
+# Documentation-only changes skip the review, except for the reviewer's
+# rules and its own files, including the guides.
+DOC_DIRECTORIES = ("docs/", "Wiki/")
+REVIEWER_INPUT_NAMES = ("CLAUDE.md", "AGENTS.md", "SECURITY.md", "CONTEXT.md", "ARCHITECTURE.md")
+REVIEWER_DIRECTORY = ".github/astra-review/"
+# git without a terminal, a user config or a system config: nothing of the
+# runner's or the pull request's settings applies to the reads below.
+GIT_ENV = {
+    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    "HOME": os.environ.get("RUNNER_TEMP", "/tmp"),
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "LC_ALL": "C",
+} | {
+    # What the network needs: a proxy where one is set, and on Windows the
+    # system folders without which name resolution fails.
+    name: os.environ[name] for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                                        "NO_PROXY", "no_proxy", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+    if name in os.environ
+}
+GIT_TIMEOUT_SECONDS = 1800
 
 
 class NoPullRequest(ValueError):
@@ -108,10 +183,7 @@ def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                limit = MAX_FILE_BYTES if accept == "application/vnd.github.raw+json" else MAX_API_RESPONSE_BYTES
-                raw = response.read(limit + 1)
-            if accept == "application/vnd.github.raw+json":
-                return raw
+                raw = response.read(MAX_API_RESPONSE_BYTES + 1)
             require(len(raw) <= MAX_API_RESPONSE_BYTES, "API response exceeds byte budget")
             return strict_json(raw)
         except urllib.error.HTTPError as error:
@@ -258,63 +330,6 @@ def _file_list(repository, pr, request):
     return files
 
 
-def _read_text(repository, path, sha, request):
-    try:
-        raw = request(
-            f"/repos/{repository}/contents/{quote(path, safe='/')}?ref={sha}",
-            accept="application/vnd.github.raw+json",
-        )
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return None, "missing"
-        raise
-    require(isinstance(raw, bytes), "Raw content API did not return bytes")
-    if len(raw) > MAX_FILE_BYTES:
-        return None, "too_large"
-    if b"\0" in raw:
-        return None, "binary"
-    try:
-        return raw.decode("utf-8"), None
-    except UnicodeDecodeError:
-        return None, "binary"
-
-
-def _manifest_candidates(files):
-    changed = {item["filename"] for item in files}
-    distances = {"Cargo.toml": 1_000_000}
-    for item in files:
-        parent = PurePosixPath(item["filename"]).parent
-        directories = [] if str(parent) == "." else [parent, *parent.parents]
-        if not directories or str(directories[-1]) != ".":
-            directories.append(PurePosixPath("."))
-        for distance, directory in enumerate(directories):
-            prefix = "" if str(directory) == "." else str(directory) + "/"
-            for name in ("Cargo.toml", "package.json"):
-                path = prefix + name
-                distances[path] = min(distance, distances.get(path, distance))
-    return [(path, distance) for path, distance in distances.items() if path not in changed]
-
-
-def _manifests(repository, head_sha, files, request):
-    candidates = _manifest_candidates(files)
-    tree = request(f"/repos/{repository}/git/trees/{head_sha}?recursive=1")
-    require(isinstance(tree, dict) and isinstance(tree.get("tree"), list), "Invalid repository tree")
-    if tree.get("truncated"):
-        selected = [path for path, _ in sorted(candidates, key=lambda item: (item[1], item[0]))[:MAX_PROBED_MANIFESTS]]
-    else:
-        existing = {item.get("path") for item in tree["tree"] if item.get("type") == "blob"}
-        selected = [path for path, _ in sorted(candidates, key=lambda item: (item[1], item[0]))
-                    if path in existing][:MAX_MANIFESTS]
-    manifests = []
-    for path in selected:
-        text, reason = _read_text(repository, path, head_sha, request)
-        if reason == "missing" and tree.get("truncated"):
-            continue
-        require(reason is None, f"Unreadable manifest: {path}")
-        manifests.append({"side": "head", "path": path, "content": text})
-    return manifests
-
-
 def _feedback_pages(path, request):
     comments = []
     separator = "&" if "?" in path else "?"
@@ -394,17 +409,24 @@ def _trusted_reactor(repository, login, request, cache):
         trusted = False
     cache[login] = trusted
     return trusted
+CLAUDE_FOOTERS = ("_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_",
+                  "_Generated by [Claude Code](https://claude.ai/code)_")
 
 
 def _without_claude_footer(text):
-    footer = "_🤖 Addressed by [Claude Code](https://claude.com/claude-code)_"
+    """A reply without the attribution footer the maintainers' agent adds,
+    and the rule above it."""
     lines = text.splitlines()
-    if lines and lines[-1] == footer:
+    if not lines or lines[-1].strip() not in CLAUDE_FOOTERS:
+        return text
+    lines.pop()
+    while lines and lines[-1].strip() == "":
         lines.pop()
-        if lines and lines[-1] == "":
+    if lines and lines[-1].strip() == "---":
+        lines.pop()
+        while lines and lines[-1].strip() == "":
             lines.pop()
-        return "\n".join(lines)
-    return text
+    return "\n".join(lines)
 
 
 def _feedback_pull_number(repository, url):
@@ -427,7 +449,7 @@ def false_positives(repository, pr_number, request=api):
 
     findings = [comment for comment in comments.values()
                 if comment.get("in_reply_to_id") is None
-                and comment["user"]["login"] == "github-actions[bot]"
+                and comment["user"]["login"] in bot_logins()
                 and comment["body"].startswith("**[P")
                 and comment["reactions"]["-1"] >= 1]
     findings.sort(key=lambda comment: comment["created_at"], reverse=True)
@@ -479,121 +501,229 @@ def false_positives(repository, pr_number, request=api):
     return verdicts
 
 
-def prepare(event, output, request=api):
+def is_doc_path(path):
+    """Whether a changed file is documentation for the docs-only skip:
+    markdown anywhere and everything under docs/ and Wiki/, except the
+    reviewer's own inputs."""
+    if path.rsplit("/", 1)[-1] in REVIEWER_INPUT_NAMES or path.startswith(REVIEWER_DIRECTORY):
+        return False
+    return path.lower().endswith(".md") or path.startswith(DOC_DIRECTORIES)
+
+
+def docs_only(files):
+    """Whether every changed file, under its old name too, is documentation."""
+    return bool(files) and all(
+        is_doc_path(item["filename"])
+        and (not isinstance(item.get("previous_filename"), str) or is_doc_path(item["previous_filename"]))
+        for item in files)
+
+
+class Git:
+    """A blobless bare clone of this repository, read with git's plumbing.
+
+    Nothing is checked out and nothing of the pull request runs: a bare
+    repository has no work tree to run a hook, filter or LFS smudge in, the
+    diffs pass --no-ext-diff and --no-textconv, and no config is read but the
+    clone's own. Blobs come on demand from GitHub, so the clone holds only
+    what the review compares."""
+
+    def __init__(self, path, runner=subprocess.run):
+        self.path = Path(path)
+        self.runner = runner
+
+    @staticmethod
+    def _check(result, what):
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", errors="replace").strip().replace("\n", " ")
+            raise ValueError(f"git {what} failed: {detail[:300]}")
+        return result.stdout
+
+    def run(self, *args, data=None):
+        result = self.runner(["git", "-C", str(self.path), *args], input=data, capture_output=True,
+                             check=False, env=GIT_ENV, timeout=GIT_TIMEOUT_SECONDS)
+        return self._check(result, args[0])
+
+    @classmethod
+    def clone(cls, repository, head_sha, merge_base_sha, path, runner=subprocess.run):
+        result = runner(["git", "clone", "--bare", "--filter=blob:none", "--no-tags", "--quiet",
+                         f"https://github.com/{repository}.git", str(path)],
+                        capture_output=True, check=False, env=GIT_ENV, timeout=GIT_TIMEOUT_SECONDS)
+        cls._check(result, "clone")
+        git = cls(path, runner)
+        # The head may already be off its branch (a force push); GitHub serves
+        # a commit of this repository by its SHA.
+        git.run("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", head_sha, merge_base_sha)
+        return git
+
+    def prefetch(self, merge_base_sha, head_sha):
+        """Fetch the blobs of both sides of every changed file in one batch:
+        a diff that needs their contents asks the promisor remote for all of
+        them at once instead of one request per blob."""
+        self.run("diff", "--no-ext-diff", "--no-textconv", "--numstat", "-M", merge_base_sha, head_sha)
+
+    def empty_blob(self):
+        return self.run("hash-object", "-w", "--stdin", data=b"").decode().strip()
+
+    def blobs(self, specs):
+        """The contents of each `rev:path` spec, or None where it names no
+        blob, read through one cat-file process."""
+        if not specs:
+            return {}
+        # Size-check before materializing the blobs. Oversized versions are
+        # excluded from both passes, as in the original SECS 2R reviewer.
+        sizes = self.run("cat-file", "--batch-check=%(objecttype) %(objectsize)",
+                         data="".join(spec + "\n" for spec in specs).encode()).split(b"\n")
+        require(len(sizes) == len(specs) + 1, "Incomplete object size list")
+        oversized = {spec: TOO_LARGE for spec, size in zip(specs, sizes)
+                     if size.startswith(b"blob ") and size[5:].isdigit() and int(size[5:]) > MAX_FILE_BYTES}
+        specs = [spec for spec in specs if spec not in oversized]
+        if not specs:
+            return oversized
+        out = self.run("cat-file", "--batch", data="".join(spec + "\n" for spec in specs).encode())
+        contents = oversized
+        position = 0
+        for spec in specs:
+            end = out.index(b"\n", position)
+            header = out[position:end].decode("utf-8", errors="replace")
+            position = end + 1
+            fields = header.split(" ")
+            if header.endswith(" missing") or header.endswith(" ambiguous") or len(fields) != 3:
+                contents[spec] = None
+                continue
+            if fields[1] != "blob":
+                contents[spec] = NOT_A_BLOB
+                position += int(fields[2]) + 1
+                continue
+            size = int(fields[2])
+            contents[spec] = out[position:position + size]
+            position += size + 1
+        return contents
+
+    def diff(self, old, new):
+        """The unified diff between two blobs, with git's default context."""
+        return self.run("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", old, new
+                        ).decode("utf-8", errors="replace")
+
+
+# A changed entry that is not a file, such as a submodule's commit. It reads
+# as binary, so the file is listed as unreadable and preparation goes on.
+NOT_A_BLOB = b"\0"
+TOO_LARGE = object()
+# Source in UTF-16 or UTF-32 carries NUL bytes but is text when its byte order
+# mark says so; PowerShell and MSVC read such files as source.
+BYTE_ORDER_MARKS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"),
+                    (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+
+
+def _text(raw):
+    """Decoded text for counting lines, or None for a binary file. A file
+    that is not UTF-8 is still text; its lines are counted the same way."""
+    for mark, encoding in BYTE_ORDER_MARKS:
+        if raw.startswith(mark):
+            try:
+                return raw[len(mark):].decode(encoding)
+            except UnicodeDecodeError:
+                return None
+    if b"\0" in raw:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def prepare(event, output, git_path, request=api, clone=Git.clone):
     meta, pr = identity(event, request)
     repository, head_sha, merge_base_sha = meta["repository"], meta["head_sha"], meta["merge_base_sha"]
+    files = _file_list(repository, pr, request)
+    output.mkdir(parents=True, exist_ok=True)
+    for name in ("metadata.json", "review-data.json"):
+        (output / name).unlink(missing_ok=True)
+    if docs_only(files):
+        meta.update({"skip": "docs", "files": [item["filename"] for item in files]})
+        (output / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+        return "docs"
+    require(all("\n" not in item["filename"] and "\n" not in (item.get("previous_filename") or "")
+                for item in files), "A changed file name holds a line break")
     try:
         verdicts = false_positives(repository, pr["number"], request)
     except Exception as error:
         reason = str(error).replace("\n", " ")[:300]
-        print(f"false-positive verdicts unavailable: {reason}", file=sys.stderr)
+        print(f"false-positive verdicts unavailable: {reason}")
         verdicts = []
-    meta["false_positive_count"] = len(verdicts)
-    files = _file_list(repository, pr, request)
-    normalized = []
-    analyses = {}
-    patchless = set()
-    for item in files:
-        info = patch_info(item.get("patch"))
-        valid_patch = (isinstance(item.get("patch"), str)
-                       and type(item.get("additions")) is int and type(item.get("deletions")) is int
-                       and info["additions"] == item["additions"] and info["deletions"] == item["deletions"])
-        copy = {key: item.get(key) for key in ("filename", "previous_filename", "status")}
-        copy["patch"] = item.get("patch") if valid_patch else None
-        normalized.append(copy)
-        analyses[item["filename"]] = info if valid_patch else patch_info(None)
-        if not valid_patch:
-            patchless.add(item["filename"])
 
-    reads = sum(1 for item in files for side in ("base", "head")
-                if not (side == "base" and item.get("status") == "added")
-                and not (side == "head" and item.get("status") == "removed"))
-    full_allowed = reads <= MAX_CONTENT_REQUESTS
-    changed_context = []
+    git = clone(repository, head_sha, merge_base_sha, git_path)
+    git.prefetch(merge_base_sha, head_sha)
+    sides = {}
+    for item in files:
+        base_path = item.get("previous_filename") or item["filename"]
+        sides[item["filename"]] = {
+            "base": None if item.get("status") == "added" else f"{merge_base_sha}:{base_path}",
+            "head": None if item.get("status") == "removed" else f"{head_sha}:{item['filename']}",
+        }
+    contents = git.blobs([spec for pair in sides.values() for spec in pair.values() if spec])
+    empty = None
+    normalized = []
     unreadable = []
     line_limits = {"head": {}, "base": {}}
-    # Both versions of each changed file through the API, as data: the base
-    # side at the merge base, which is what the pull request's diff starts
-    # from. Nothing of the pull request is checked out or executed.
-    if full_allowed:
-        for item in files:
-            versions = []
-            unreadable_reason = None
-            for side in ("base", "head"):
-                if side == "base" and item.get("status") == "added":
-                    continue
-                if side == "head" and item.get("status") == "removed":
-                    continue
-                path = item.get("previous_filename") or item["filename"] if side == "base" else item["filename"]
-                sha = merge_base_sha if side == "base" else head_sha
-                text, reason = _read_text(repository, path, sha, request)
-                if reason is not None:
-                    unreadable_reason = reason
-                    break
-                versions.append((side, path, text))
-            if unreadable_reason is not None:
-                unreadable.append({"path": item["filename"], "reason": unreadable_reason})
+    changed = {"head": {}, "base": {}}
+    visible = {"head": {}, "base": {}}
+    for item in files:
+        name = item["filename"]
+        copy = {key: item.get(key) for key in ("filename", "previous_filename", "status")}
+        normalized.append(copy)
+        texts = {}
+        raws = {}
+        for side, spec in sides[name].items():
+            if spec is None:
                 continue
-            for side, path, text in versions:
-                line_limits[side][item["filename"]] = len(text_lines(text))
-                changed_context.append({"side": side, "path": path, "content": text})
-                # Without a patch nothing says which lines changed, so every
-                # line may carry a blocking finding; an empty range would turn
-                # a real one into an approval.
-                if item["filename"] in patchless and line_limits[side][item["filename"]] > 0:
-                    analyses[item["filename"]]["changed"][side] = [[1, line_limits[side][item["filename"]]]]
-    else:
-        for item in files:
-            info = analyses[item["filename"]]
-            for side in ("head", "base"):
-                if info["limits"][side] > 0:
-                    line_limits[side][item["filename"]] = info["limits"][side]
-
-    manifests = _manifests(repository, head_sha, files, request)
-    unreadable_paths = {item["path"] for item in unreadable}
-    reviewable = [item["filename"] for item in files if item["filename"] not in unreadable_paths]
-    payload_base = {
-        "identity": meta,
-        "pull_request": {"title": pr.get("title") or "", "body": (pr.get("body") or "")[:20_000]},
-        "files": normalized,
-        "unreadable_files": unreadable,
-    }
-
-    def prompt_for(mode, context):
-        # Manifests also carry side=head; keep their separate source list in PART 3.
-        base = [item for item in context if item.get("side") == "base"]
-        head = [item for item in context if item.get("side") == "head"]
-        payload = payload_base | {"context_mode": mode, "context": manifests}
-        parts = [
-            "UNTRUSTED REVIEW DATA, PART 1 OF 3 (merge base contents):\n" + json.dumps(base, ensure_ascii=False),
-            "PART 2 OF 3 (head contents):\n" + json.dumps(head, ensure_ascii=False),
-        ]
-        text = ("PART 3 OF 3 (identity, pull request, files, manifests):\n"
-                + json.dumps(payload, ensure_ascii=False))
-        if verdicts:
-            text += ("\n\nMAINTAINER FALSE-POSITIVE VERDICTS "
-                     "(collected by the reviewer from the repository, not from this pull request):\n"
-                     + json.dumps({"maintainer_false_positives": verdicts}, ensure_ascii=False))
-        return {"parts": [*parts, text]}
-
-    prompts = {"diff": prompt_for("diff", [])}
-    if full_allowed:
-        prompts["full"] = prompt_for("full", changed_context)
-    require(sum(len(part.encode()) for part in prompts["diff"]["parts"]) <= MAX_INPUT_BYTES,
-            "PR exceeds input byte ceiling")
-    if "full" in prompts and sum(len(part.encode()) for part in prompts["full"]["parts"]) > MAX_INPUT_BYTES:
-        del prompts["full"]
-    # Dict insertion order and side filtering preserve the same bytes on reruns.
-    prompts = {mode: json.dumps(prompt, ensure_ascii=False) for mode, prompt in prompts.items()}
+            raw = contents.get(spec)
+            require(raw is not None, f"git has no blob for {spec.split(':', 1)[1]} on the {side} side")
+            raws[side] = raw
+            if raw is not TOO_LARGE:
+                texts[side] = _text(raw)
+        # Never ask git for a fallback diff of an oversized version. A binary
+        # base under a text head is still reviewable within the size limit.
+        primary = "base" if item.get("status") == "removed" else "head"
+        oversized = TOO_LARGE in raws.values()
+        if oversized or texts.get(primary) is None:
+            unreadable.append({"path": name, "reason": "too_large" if oversized else "binary"})
+            info = patch_info(None)
+        else:
+            for side, text in texts.items():
+                if text is not None:
+                    line_limits[side][name] = len(text_lines(text))
+            patch = item.get("patch")
+            info = patch_info(patch)
+            consistent = (isinstance(patch, str)
+                          and type(item.get("additions")) is int and type(item.get("deletions")) is int
+                          and info["additions"] == item["additions"] and info["deletions"] == item["deletions"])
+            if not consistent:
+                # GitHub leaves the patch out of a large diff; git has it all.
+                if empty is None and (sides[name]["base"] is None or sides[name]["head"] is None):
+                    empty = git.empty_blob()
+                info = patch_info(git.diff(sides[name]["base"] or empty, sides[name]["head"] or empty))
+                if (not info["additions"] and not info["deletions"]
+                        and raws.get("base") != raws.get("head")):
+                    # git saw no text diff (UTF-16 source, a binary base), so
+                    # nothing says which lines changed: every line may carry a
+                    # blocking finding, and an empty range would turn a real
+                    # one into an approval.
+                    for side, text in texts.items():
+                        if text is not None and line_limits[side][name] > 0:
+                            info["changed"][side] = [[1, line_limits[side][name]]]
+        for side in ("head", "base"):
+            changed[side][name] = info["changed"][side]
+            visible[side][name] = info["diff"][side]
 
     latest = request(f"/repos/{repository}/pulls/{pr['number']}")
     require(latest.get("head", {}).get("sha") == head_sha, "PR head changed during preparation")
-    output.mkdir(parents=True, exist_ok=True)
-    for name in PROMPT_FILES.values():
-        (output / name).unlink(missing_ok=True)
+    unreadable_paths = {item["path"] for item in unreadable}
     meta.update({
+        "skip": None,
+        "false_positive_count": len(verdicts),
         "files": [item["filename"] for item in files],
-        "reviewable": reviewable,
+        "reviewable": [item["filename"] for item in files if item["filename"] not in unreadable_paths],
         "unreadable_files": unreadable,
         "removed_files": [item["filename"] for item in files if item.get("status") == "removed"],
         "added_files": [item["filename"] for item in files if item.get("status") == "added"],
@@ -601,15 +731,20 @@ def prepare(event, output, request=api):
         "previous_names": {item["filename"]: item["previous_filename"] for item in files
                            if isinstance(item.get("previous_filename"), str)},
         "line_limits": line_limits,
-        "changed_lines": {side: {item["filename"]: analyses[item["filename"]]["changed"][side]
-                                  for item in files} for side in ("head", "base")},
-        "diff_lines": {side: {item["filename"]: analyses[item["filename"]]["diff"][side]
-                               for item in files} for side in ("head", "base")},
-        "prompt_sha256": {mode: hashlib.sha256(text.encode()).hexdigest() for mode, text in prompts.items()},
+        "changed_lines": changed,
+        "diff_lines": visible,
     })
+    data = {
+        "identity": {key: meta[key] for key in ("repository", "pr", "head_sha", "merge_base_sha")},
+        "pull_request": {"title": pr.get("title") or "", "body": (pr.get("body") or "")[:MAX_BODY_CHARS]},
+        "files": normalized,
+        "binary_files": [item["path"] for item in unreadable if item["reason"] == "binary"],
+        "oversized_files": [item["path"] for item in unreadable if item["reason"] == "too_large"],
+        "maintainer_false_positives": verdicts,
+    }
     (output / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
-    for mode, text in prompts.items():
-        (output / PROMPT_FILES[mode]).write_text(text, encoding="utf-8")
+    (output / "review-data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return "review"
 
 
 def _cut(text, limit):
@@ -635,7 +770,10 @@ def sanitize(text, repository):
         return token
 
     text = re.sub(r"(?ms)^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", lambda match: hold(match.group(0)), str(text))
-    text = re.sub(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)", lambda match: hold(match.group(0)), text)
+    # A backtick escaped with a backslash is a literal character in Markdown,
+    # not a code span, so it must not shield a mention or a link.
+    text = re.sub(r"(?<![`\\])((?:\\\\)*)(`+)(?!`)(.+?)(?<!`)\2(?!`)",
+                  lambda match: match.group(1) + hold(match.group(0)[len(match.group(1)):]), text)
     link = re.compile(r"(!?)\[([^\]\n]*)\]\(([^)\s]+)\)")
 
     def replace_link(match):
@@ -667,6 +805,7 @@ def _metadata(meta, expected):
         require(meta.get(key) == value, "Artifact identity mismatch")
     require(isinstance(meta.get("merge_base_sha"), str) and SHA.fullmatch(meta["merge_base_sha"]),
             "Invalid metadata merge base")
+    require(meta.get("skip") is None, "Metadata of a skipped review")
     for key in ("files", "reviewable", "removed_files", "added_files"):
         require(isinstance(meta.get(key), list) and all(isinstance(path, str) for path in meta[key]),
                 f"Invalid metadata {key}")
@@ -681,8 +820,8 @@ def _metadata(meta, expected):
     unreadable = meta.get("unreadable_files")
     require(isinstance(unreadable, list)
             and all(isinstance(item, dict) and set(item) == {"path", "reason"}
-                    and item["path"] in meta["files"]
-                    and item["reason"] in ("binary", "too_large", "missing") for item in unreadable),
+                    and item["path"] in meta["files"] and item["reason"] in ("binary", "too_large")
+                    for item in unreadable),
             "Invalid unreadable files")
     unreadable_paths = [item["path"] for item in unreadable]
     require(len(unreadable_paths) == len(set(unreadable_paths))
@@ -722,9 +861,13 @@ def _valid_finding(value, meta, repository):
             or not isinstance(value["title"], str) or not isinstance(value["evidence"], str)):
         return None
     end_line = min(end_line, line + 10)
+    title = value["title"].strip()
+    # The false-positive verdicts find the bot's findings by this tag.
+    if not TITLE_TAG.match(title):
+        title = f"[P{value['priority']}] {title}"
     return value | {
         "end_line": end_line,
-        "title": sanitize(_cut(value["title"], 80), repository),
+        "title": sanitize(_cut(title, 80), repository),
         "evidence": sanitize(_cut(value["evidence"], 1500), repository),
     }
 
@@ -818,9 +961,13 @@ def _note(finding, meta):
     return " (병합 차단 범위 밖이라 의견으로 남깁니다)" if finding["severity"] == "blocking" and not blocks(finding, meta) else ""
 
 
+def _label(finding):
+    return dict(PASSES).get(finding.get("pass"), "")
+
+
 def _inline_comment(finding, meta):
     body = (f"**{finding['title']}**{_note(finding, meta)}\n"
-            f"{code(finding['severity'])} · {code(finding['category'])}\n\n{finding['evidence']}")
+            f"{code(finding['severity'])} · {code(finding['category'])} · {_label(finding)}\n\n{finding['evidence']}")
     comment = {"path": finding["path"], "body": body, "line": finding["end_line"],
                "side": "RIGHT" if finding["side"] == "head" else "LEFT"}
     if finding["end_line"] > finding["line"]:
@@ -833,27 +980,46 @@ def _body_finding(index, finding, meta):
     shown = f"{finding['path']}:{finding['line']}" + (f"-{finding['end_line']}" if finding["end_line"] > finding["line"] else "")
     evidence = "\n".join("> " + line for line in finding["evidence"].split("\n"))
     return (f"**{index}. {finding['title']}**{_note(finding, meta)}\n"
-            f"{code(finding['severity'])} · {code(finding['category'])} · [{code(shown)}]({diff})\n\n"
+            f"{code(finding['severity'])} · {code(finding['category'])} · {_label(finding)} · [{code(shown)}]({diff})\n\n"
             f"{snippet}\n\n{evidence}")
 
 
 def _marker(head_sha, kind):
-    return f"<!-- secs-sol-v3:{head_sha}:{kind} -->"
+    return f"<!-- secs-astra-v1:{head_sha}:{kind} -->"
 
 
-def _build_body(meta, review, kind, reason, body_findings, extra_note=None):
+USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
+                "output_tokens", "reasoning_output_tokens")
+
+
+def _usage_lines(usages):
+    lines = []
+    for name, label in PASSES:
+        usage = usages.get(name)
+        if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in USAGE_FIELDS):
+            lines.append(f"{label} 토큰: 입력 {usage['input_tokens']:,}(캐시 읽기 {usage['cached_input_tokens']:,}, "
+                         f"캐시 쓰기 {usage['cache_write_input_tokens']:,}) · 출력 {usage['output_tokens']:,}"
+                         f"(추론 {usage['reasoning_output_tokens']:,})")
+    return lines
+
+
+def _build_body(meta, review, kind, reason, body_findings, extra_note=None, usages=None):
     body = _marker(meta["head_sha"], kind) + f"\n검토 대상: `{meta['head_sha']}` (merge base `{meta['merge_base_sha']}`)"
     if reason == QUOTA_NOTICE:
         return body + "\n\n" + reason
-    if meta.get("context_mode") == "diff":
-        body += "\n\n" + DIFF_ONLY_NOTE
-    if review and review["summary"]:
-        body += "\n\n" + review["summary"]
+    if review:
+        for label, summary in review["summaries"]:
+            if summary:
+                body += f"\n\n#### {label}\n{summary}"
     unreadable = meta.get("unreadable_files", [])
-    if unreadable:
-        body += "\n\n읽지 못한 파일(바이너리 등): " + ", ".join(code(item["path"]) for item in unreadable)
+    for cause, label in (("binary", "바이너리"), ("too_large", "10 MB 초과")):
+        paths = [code(item["path"]) for item in unreadable if item["reason"] == cause]
+        if paths:
+            body += f"\n\n읽지 못한 파일({label}): " + ", ".join(paths)
     if reason:
-        body += "\n\n### 리뷰 상태 안내\n" + reason
+        # Error text can carry names the pull request chose (a file name in a
+        # git error), so it is cleaned like model text.
+        body += "\n\n### 리뷰 상태 안내\n" + sanitize(reason, meta["repository"])
         body += "\n이는 코드 결함 판정이나 병합 차단 요청이 아닙니다."
     if review:
         if review["dropped"]:
@@ -861,7 +1027,7 @@ def _build_body(meta, review, kind, reason, body_findings, extra_note=None):
             if review["dropped_blocking"]:
                 body += " 그 가운데 막는 지적이 있어 승인하지 않았습니다."
         if review["omitted"]:
-            body += f"\n\n지적은 최대 30건만 게시하므로 {review['omitted']}건을 제외했습니다."
+            body += f"\n\n지적은 리뷰마다 최대 30건만 게시하므로 {review['omitted']}건을 제외했습니다."
     if extra_note:
         body += "\n\n" + extra_note
     if body_findings:
@@ -870,16 +1036,13 @@ def _build_body(meta, review, kind, reason, body_findings, extra_note=None):
             body += "\n\n" + _body_finding(index, finding, meta)
     elif review and review["complete"] and not review["findings"] and not reason:
         body += "\n\n지적사항이 없습니다."
-    usage = meta.get("usage")
-    fields = ("input_tokens", "cached_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
-    if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in fields):
-        body += (f"\n\n토큰: 입력 {usage['input_tokens']:,}(캐시 읽기 {usage['cached_tokens']:,}, "
-                 f"캐시 쓰기 {usage['cache_write_tokens']:,}) · 출력 {usage['output_tokens']:,}"
-                 f"(추론 {usage['reasoning_tokens']:,})")
+    lines = _usage_lines(usages or {})
+    if lines:
+        body += "\n\n" + "\n".join(lines)
     return body
 
 
-def _bounded_body(meta, review, kind, reason, findings, extra_note=None):
+def _bounded_body(meta, review, kind, reason, findings, extra_note=None, usages=None):
     kept = list(findings)
     removed = 0
     while True:
@@ -887,7 +1050,7 @@ def _bounded_body(meta, review, kind, reason, findings, extra_note=None):
         if removed:
             count_note = f"본문 크기 제한으로 지적 {removed}건을 싣지 못했습니다."
             note = count_note if note is None else note + "\n\n" + count_note
-        body = _build_body(meta, review, kind, reason, kept, note)
+        body = _build_body(meta, review, kind, reason, kept, note, usages)
         if len(body.encode()) <= MAX_RESULT_BYTES:
             return body, kept, False
         if not kept:
@@ -898,7 +1061,9 @@ def _bounded_body(meta, review, kind, reason, findings, extra_note=None):
         removed += 1
 
 
-def failure_notice(directory):
+def failure_notice(directory, stages=("prepare",)):
+    """The reason a stage left instead of its result. A pass directory has
+    the codex and quota stages; the review-data directory has prepare."""
     path = directory / "failure.json"
     if not path.exists():
         return "결과 파일이 없습니다. 실행 중단, 시간 초과 또는 아티팩트 전송 실패로 검토를 완료하지 못했습니다."
@@ -906,7 +1071,7 @@ def failure_notice(directory):
     require(len(raw) <= 4000, "Oversized failure record")
     failure = strict_json(raw)
     require(isinstance(failure, dict) and set(failure) == {"stage", "reason"}
-            and failure["stage"] in ("prepare", "api", "quota"), "Invalid failure record")
+            and failure["stage"] in stages, "Invalid failure record")
     require(isinstance(failure["reason"], str) and len(failure["reason"]) <= 1000, "Invalid failure reason")
     if failure["stage"] == "quota":
         return QUOTA_NOTICE
@@ -937,6 +1102,27 @@ def _dismiss(repository, pr_number, review_id, message, request):
             {"message": message, "event": "DISMISS"}, method="PUT")
 
 
+# The account the review is posted as: the reviewer's GitHub App when the
+# workflow mints its token (ASTRA_REVIEW_BOT, "<app slug>[bot]"), otherwise the
+# Actions bot. Reviews, threads and verdicts of either count as this
+# reviewer's own, so after the switch the reviewer still dismisses and
+# resolves what the Actions bot posted before.
+ACTIONS_BOT = "github-actions[bot]"
+BOT_LOGIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?\[bot\]")
+
+
+def bot_logins():
+    configured = os.environ.get("ASTRA_REVIEW_BOT", "").strip()
+    if configured != ACTIONS_BOT and BOT_LOGIN.fullmatch(configured):
+        return (configured, ACTIONS_BOT)
+    return (ACTIONS_BOT,)
+
+
+def graphql_bot_logins():
+    """GraphQL names a bot author without the [bot] suffix REST gives it."""
+    return tuple(login.removesuffix("[bot]") for login in bot_logins())
+
+
 def _dismiss_stale_approvals(repository, pr_number, current_head, request):
     root = f"/repos/{repository}/pulls/{pr_number}"
     page = 1
@@ -944,7 +1130,7 @@ def _dismiss_stale_approvals(repository, pr_number, current_head, request):
         reviews = request(root + f"/reviews?per_page=100&page={page}")
         require(isinstance(reviews, list), "Invalid review history")
         for review in reviews:
-            if (review.get("user", {}).get("login") == "github-actions[bot]"
+            if (review.get("user", {}).get("login") in bot_logins()
                     and review.get("state") == "APPROVED" and review.get("commit_id") != current_head
                     and type(review.get("id")) is int):
                 try:
@@ -956,8 +1142,6 @@ def _dismiss_stale_approvals(repository, pr_number, current_head, request):
             return
         page += 1
         require(page <= 100, "Review history too large")
-
-
 THREADS_QUERY = """query ReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -999,7 +1183,7 @@ def _resolve_old_threads(repository, pr_number, posted_review_node, request):
             first = comments[0] if comments and isinstance(comments[0], dict) else {}
             author = first.get("author") or {}
             first_review = first.get("pullRequestReview") or {}
-            if (not thread.get("isResolved") and author.get("login") == "github-actions"
+            if (not thread.get("isResolved") and author.get("login") in graphql_bot_logins()
                     and first_review.get("id") != posted_review_node):
                 try:
                     _graphql(request, RESOLVE_THREAD, {"threadId": thread["id"]})
@@ -1022,6 +1206,56 @@ def _current_state(pr, repository, pr_number):
     return "ok"
 
 
+def _load_pass(directory, meta):
+    """One pass's validated review, or the reason it has none."""
+    result_path = directory / "result.json"
+    if not result_path.exists():
+        raise ValueError(failure_notice(directory, PASS_FAILURE_STAGES))
+    raw_result = read_limited(result_path, MAX_MODEL_RESULT_BYTES, "Oversized review output")
+    return validate_result(strict_json(raw_result), meta)
+
+
+def _load_usage(directory):
+    try:
+        raw = (directory / "usage.json").read_bytes()
+        value = strict_json(raw) if len(raw) <= 4000 else None
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def combine(passes):
+    """The two passes as one review for verdict(): it approves or requests
+    changes only when both passes finished and were valid, and every finding
+    of either pass counts. Only a finding both passes made word for word is
+    kept once: two findings at the same lines can be different defects, or
+    one minor and one blocking, and neither may hide the other."""
+    present = [(name, label, review) for name, label, review in passes if review is not None]
+    findings = []
+    seen = set()
+    for name, _, review in present:
+        for finding in review["findings"]:
+            key = tuple(finding[field] for field in ("path", "side", "line", "end_line", "category",
+                                                     "severity", "priority", "title", "evidence"))
+            if key not in seen:
+                seen.add(key)
+                findings.append(finding | {"pass": name})
+    findings.sort(key=lambda finding: (finding["severity"] != "blocking", finding["priority"]))
+    everyone = len(present) == len(passes)
+    return {
+        # A missing pass is an incomplete review, not an invalid one: the
+        # other pass's findings still go on their lines.
+        "valid": bool(present) and all(review["valid"] for _, _, review in present),
+        "complete": everyone and all(review["complete"] for _, _, review in present),
+        "complete_review": everyone and all(review["complete_review"] for _, _, review in present),
+        "dropped_blocking": any(review["dropped_blocking"] for _, _, review in present),
+        "dropped": sum(review["dropped"] for _, _, review in present),
+        "omitted": sum(review["omitted"] for _, _, review in present),
+        "summaries": [(label, review["summary"]) for _, label, review in present],
+        "findings": findings,
+    }
+
+
 def publish(event, directory, enabled=False, request=api):
     # No duplicate check: a same-repository pull request can post as
     # github-actions[bot] with any marker from its own workflow, so an earlier
@@ -1035,6 +1269,22 @@ def publish(event, directory, enabled=False, request=api):
         return "nothing published"
     pr_number = pr["number"]
     root = f"/repos/{repository}/pulls/{pr_number}"
+    listing_error = None
+    try:
+        current_files = _file_list(repository, pr, request)
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        current_files, listing_error = None, error
+    if current_files is not None and docs_only(current_files):
+        print(f"pull request {pr_number} changes documentation only; not reviewed")
+        if not enabled:
+            return "dry-run: skipped: documentation only"
+        # Nothing to review, but an approval left on an earlier head (one that
+        # changed code before it was reverted) must not stand for this one.
+        try:
+            _dismiss_stale_approvals(repository, pr_number, head_sha, request)
+        except Exception as error:
+            print(f"stale approval cleanup failed: {type(error).__name__}: {str(error)[:300]}")
+        return "skipped: documentation only"
     base_sha = pr.get("base", {}).get("sha")
     require(isinstance(base_sha, str) and SHA.fullmatch(base_sha), "Invalid current base SHA")
     current_merge_base = merge_base(repository, base_sha, head_sha, request)
@@ -1045,30 +1295,45 @@ def publish(event, directory, enabled=False, request=api):
                        "changed_lines": {"head": {}, "base": {}}, "diff_lines": {"head": {}, "base": {}}}
     review = None
     reason = None
+    usages = {}
     try:
-        raw_meta = (directory / "metadata.json").read_bytes()
-        require(len(raw_meta) <= MAX_METADATA_BYTES, "Oversized metadata")
-        loaded_meta = strict_json(raw_meta)
+        if listing_error is not None:
+            raise listing_error
+        loaded_meta = strict_json(read_limited(directory / "metadata.json", MAX_METADATA_BYTES, "Oversized metadata"))
         _metadata(loaded_meta, expected)
         # main taking in part of the branch moves the merge base, and with it
         # the diff and every base-side line the result points at.
         require(loaded_meta["merge_base_sha"] == current_merge_base,
                 "검토 중 PR의 merge base가 바뀌었습니다. 이전 결과는 적용하지 않으며 다시 검토해야 합니다.")
-        current_files = [item["filename"] for item in _file_list(repository, pr, request)]
-        require(current_files == loaded_meta["files"], "Changed file list does not match metadata")
+        require([item["filename"] for item in current_files] == loaded_meta["files"],
+                "Changed file list does not match metadata")
         meta = loaded_meta
-        result_path = directory / "result.json"
-        if not result_path.exists():
-            raise ValueError(failure_notice(directory))
-        raw_result = result_path.read_bytes()
-        require(len(raw_result) <= MAX_RESULT_BYTES, "Oversized review output")
-        review = validate_result(strict_json(raw_result), meta)
-        if not review["valid"]:
-            reason = review["reason"] or "Invalid review result"
-        elif not review["complete"]:
-            reason = "모델이 전체 검토를 완료하지 못했습니다."
+        passes = []
+        reasons = []
+        for name, label in PASSES:
+            usages[name] = _load_usage(directory / name)
+            try:
+                result = _load_pass(directory / name, meta)
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                reasons.append(f"{label}: {str(error)[:1000]}")
+                passes.append((name, label, None))
+                continue
+            if not result["valid"]:
+                reasons.append(f"{label}: {result['reason'] or 'Invalid review result'}")
+            elif not result["complete"]:
+                reasons.append(f"{label}: 모델이 전체 검토를 완료하지 못했습니다.")
+            passes.append((name, label, result))
+        if all(review_ is None for _, _, review_ in passes) and all(
+                text.endswith(QUOTA_NOTICE) for text in reasons):
+            # Both passes refused for want of credit: the short notice alone.
+            raise ValueError(QUOTA_NOTICE)
+        # One pass out of credit is a pass that did not finish; the other
+        # pass's findings are still posted.
+        review = combine(passes)
+        reason = "\n".join(reasons) or None
     except (ValueError, KeyError, TypeError, OSError) as error:
         reason = str(error)[:1000]
+        review = None
         if isinstance(error, FileNotFoundError):
             try:
                 reason = failure_notice(directory)
@@ -1096,7 +1361,7 @@ def publish(event, directory, enabled=False, request=api):
                        if review is not None and review["valid"]
                        and kind not in ("stale", "oversize") else [])
     body_findings = [finding for finding in findings if finding not in inline_findings]
-    body, kept_body, oversize = _bounded_body(meta, review, kind, reason, body_findings)
+    body, kept_body, oversize = _bounded_body(meta, review, kind, reason, body_findings, usages=usages)
     posted_complete = (review is not None and review["complete_review"] and not oversize
                        and len(kept_body) == len(body_findings))
     if oversize:
@@ -1117,7 +1382,7 @@ def publish(event, directory, enabled=False, request=api):
         if decision == "APPROVE" and _approval_error(detail):
             posted_event = "COMMENT"
             approval_body, approval_kept, approval_oversize = _bounded_body(
-                meta, review, kind, reason, body_findings, APPROVAL_REFUSED.strip())
+                meta, review, kind, reason, body_findings, APPROVAL_REFUSED.strip(), usages)
             posted_complete = (posted_complete and not approval_oversize
                                and len(approval_kept) == len(body_findings))
             approval_comments = [] if approval_oversize else comments
@@ -1127,7 +1392,7 @@ def publish(event, directory, enabled=False, request=api):
         elif inline_findings:
             fallback_note = "GitHub가 인라인 댓글 위치를 거부해 지적을 리뷰 본문에 옮겼습니다."
             fallback_body, fallback_kept, fallback_oversize = _bounded_body(
-                meta, review, kind, reason, findings, fallback_note)
+                meta, review, kind, reason, findings, fallback_note, usages)
             posted_complete = (posted_complete and not fallback_oversize
                                and len(fallback_kept) == len(findings))
             posted_event = "COMMENT" if fallback_oversize else decision
@@ -1168,17 +1433,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("prepare", "publish"))
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--git", type=Path, help="where prepare makes its bare clone")
+    parser.add_argument("--event", type=Path, help="the workflow_run event; GITHUB_EVENT_PATH when left out")
     args = parser.parse_args()
-    event = strict_json(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    event = strict_json((args.event or Path(os.environ["GITHUB_EVENT_PATH"])).read_bytes())
     if args.mode == "prepare":
         try:
-            prepare(event, args.directory)
+            require(args.git is not None, "prepare needs --git")
+            outcome = prepare(event, args.directory, args.git)
         except Exception as error:
             args.directory.mkdir(parents=True, exist_ok=True)
             reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else str(error)[:800]
             (args.directory / "failure.json").write_text(json.dumps(
                 {"stage": "prepare", "reason": f"{type(error).__name__}: {reason}"}), encoding="utf-8")
             raise SystemExit("Input preparation incomplete; publisher will submit a COMMENT notice") from None
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"result={outcome}\n")
+        print("documentation only; the review is skipped" if outcome == "docs" else "review data prepared")
     else:
         try:
             result = publish(event, args.directory, os.environ.get("REVIEW_PUBLISH") == "true")

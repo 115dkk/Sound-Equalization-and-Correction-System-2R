@@ -124,7 +124,7 @@ fn status(
             let has_meter = store
                 .source_of(role, record.pos)
                 .as_ref()
-                .is_some_and(|info| crate::calibration::has_valid_meter_calibration(info));
+                .is_some_and(|info| crate::measurement_load::has_valid_meter_calibration(info));
             if has_meter {
                 attached = attached.saturating_add(1);
             } else if record.source.get(role).is_none_or(String::is_empty) {

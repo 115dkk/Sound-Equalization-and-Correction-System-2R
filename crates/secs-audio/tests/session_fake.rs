@@ -576,6 +576,88 @@ impl InputSession for NoGapInput {
     }
 }
 
+#[derive(Default)]
+struct WindowBoundaryFake(Fake);
+impl AudioBackend for WindowBoundaryFake {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn enumerate(&self) -> Result<Vec<Endpoint>, AudioError> {
+        self.0.enumerate()
+    }
+    fn probe(
+        &self,
+        endpoint: &Endpoint,
+        direction: Direction,
+        spec: StreamSpec,
+        mode: ShareMode,
+    ) -> Result<ProbeResult, AudioError> {
+        self.0.probe(endpoint, direction, spec, mode)
+    }
+    fn open_output(
+        &self,
+        endpoint: &Endpoint,
+        spec: StreamSpec,
+        mode: ShareMode,
+    ) -> Result<Box<dyn OutputSession>, AudioError> {
+        self.0.open_output(endpoint, spec, mode)
+    }
+    fn open_input(
+        &self,
+        _endpoint: &Endpoint,
+        spec: StreamSpec,
+        mode: ShareMode,
+    ) -> Result<Box<dyn InputSession>, AudioError> {
+        self.0.attempt(Direction::Input, mode)?;
+        Ok(Box::new(WindowBoundaryInput {
+            spec,
+            cursor: 0,
+            read_index: 0,
+            affinity: Affinity::new(),
+        }))
+    }
+}
+
+struct WindowBoundaryInput {
+    spec: StreamSpec,
+    cursor: usize,
+    read_index: usize,
+    affinity: Affinity,
+}
+impl InputSession for WindowBoundaryInput {
+    fn start(&mut self) -> Result<(), AudioError> {
+        self.affinity.check();
+        Ok(())
+    }
+    fn read_into(
+        &mut self,
+        dst: &mut [f32],
+        _cancel: &CancelToken,
+    ) -> Result<CaptureRead, AudioError> {
+        self.affinity.check();
+        let channels = usize::from(self.spec.channels);
+        let frames = [4, 8, 8][self.read_index].min(dst.len() / channels);
+        for frame in 0..frames {
+            for channel in 0..channels {
+                dst[frame * channels + channel] =
+                    (self.cursor + frame) as f32 + channel as f32 / 10.0;
+            }
+        }
+        let discontinuity = self.read_index == 1;
+        self.cursor += frames;
+        self.read_index += 1;
+        Ok(CaptureRead {
+            frames,
+            discontinuity,
+            silent: false,
+        })
+    }
+    fn stop(&mut self) -> Result<(), AudioError> {
+        self.affinity.check();
+        Ok(())
+    }
+}
+
 #[test]
 fn level_check_rejects_each_recording_issue() {
     let (output, input) = level_io();
@@ -741,6 +823,38 @@ fn session_without_a_meter_sends_no_input_windows() {
         events
             .iter()
             .all(|event| !matches!(event, SessionEvent::InputWindow { .. }))
+    );
+}
+
+#[test]
+fn session_meter_drops_only_window_containing_discontinuity() {
+    let mut request = SessionRequest::new(
+        endpoint(),
+        endpoint(),
+        PlaybackBuffer {
+            sample_rate: 100,
+            channels: 1,
+            interleaved: vec![0.0; 20],
+        },
+        1,
+    );
+    request.meter_channel = Some(1);
+    let mut windows = Vec::new();
+    play_and_record(
+        &WindowBoundaryFake::default(),
+        request,
+        &CancelToken::new(),
+        &mut |event| {
+            if let SessionEvent::InputWindow { samples } = event {
+                windows.push(samples);
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        windows,
+        vec![(10..20).map(|sample| sample as f32).collect::<Vec<_>>()]
     );
 }
 
