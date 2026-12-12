@@ -8,7 +8,7 @@
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::role::{HEIGHT_GROUP, TOP_GROUP};
+use crate::role::{HEIGHT_GROUP, PRESETS, TOP_GROUP};
 
 /// Inclusive `(low, high)` range of each value `calibration_settings_edit`
 /// clamps (upstream calibration.py and step_calibration.py constants).
@@ -286,9 +286,17 @@ pub const ALLPASS_Q_DEFAULT: f64 = 0.71;
 pub const TRANSITION_FACTORS: [u8; 3] = [1, 2, 4];
 pub const AGREEMENT_MIN_POSITIONS: usize = 3;
 pub const REPETITIONS: [u8; 4] = [1, 2, 4, 8];
-pub const NEW_PROJECT_PRESETS: [&str; 10] = [
-    "2.0", "2.1", "2.2", "4.0", "4.1", "4.2", "5.1", "7.1", "7.1.4", "9.1.6",
-];
+const fn preset_names() -> [&'static str; PRESETS.len()] {
+    let mut names = [""; PRESETS.len()];
+    let mut index = 0;
+    while index < PRESETS.len() {
+        names[index] = PRESETS[index].0;
+        index += 1;
+    }
+    names
+}
+
+pub const NEW_PROJECT_PRESETS: [&str; PRESETS.len()] = preset_names();
 pub const INPUT_HP_START: f64 = 25.0;
 
 #[cfg(test)]
@@ -357,6 +365,9 @@ mod typescript {
             constant("START_DELAYS", None, &START_DELAYS),
             constant("RECENT_PROJECTS_MAX", None, &RECENT_PROJECTS_MAX),
             constant("CONFIG_GROUPS", None, &CONFIG_GROUPS),
+            constant("ROLE_TABLE", None, &crate::role::ROLE_TABLE),
+            constant("ROLES", None, &crate::role::ROLES),
+            constant("PRESETS", None, &PRESETS),
             constant("ARRANGEMENT_COUNTS", None, &ARRANGEMENT_COUNTS),
             constant("JOB_HISTORY_MAX", None, &JOB_HISTORY_MAX),
             constant("ENGINE_KEY_FIELDS", None, &ENGINE_KEY_FIELDS),
@@ -444,6 +455,9 @@ mod tests {
         assert!(text.contains("peq_bands: [0, 64]"));
         assert!(text.contains("filterHz: [10, 300]"));
         for name in [
+            "ROLE_TABLE",
+            "ROLES",
+            "PRESETS",
             "ENGINE_KEY_FIELDS",
             "MANUAL_KEY_FIELDS",
             "MIMO_KEY_FIELDS",

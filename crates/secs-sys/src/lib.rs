@@ -18,6 +18,7 @@
 //! Only crates under `apps/` may depend on this crate; they inject its
 //! adapters into the seams of `secs-audio` and `secs-compute`.
 
+mod channels;
 pub mod clock;
 pub mod embed;
 pub mod host;

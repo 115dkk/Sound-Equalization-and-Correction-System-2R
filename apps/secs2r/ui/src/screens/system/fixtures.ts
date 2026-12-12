@@ -2,7 +2,6 @@
 // are plausible for the sample 7.1.4 room (src/ipc/fixtures.ts): two subs,
 // thirteen outputs, three positions measured.
 import type { ConfigBand } from "../../ipc/bindings/ConfigBand";
-import type { ConfigResult } from "../../ipc/bindings/ConfigResult";
 import type { ConfigSpeaker } from "../../ipc/bindings/ConfigSpeaker";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { DspResult } from "../../ipc/bindings/DspResult";
@@ -10,26 +9,11 @@ import type { LayoutResult } from "../../ipc/bindings/LayoutResult";
 import type { Notice } from "../../ipc/bindings/Notice";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
 import type { PositionEstimateResult } from "../../ipc/bindings/PositionEstimateResult";
-import { SAMPLE_ROLES } from "../../ipc/fixtures";
+import { configOf, SAMPLE_ROLES } from "../../ipc/fixtures";
+export { configOf } from "../../ipc/fixtures";
 import { ARRANGEMENT_COUNTS, arrangementPoints, roleKind } from "../../ui/maps/geometry";
 import { countedRate } from "./outputRate";
 import type { SystemView } from "./types";
-
-const GROUP_ORDER = ["front", "center", "sub", "surround", "back", "wide", "top", "height", "other"] as const;
-/** The upstream group names the service sends as `ConfigGroup.key`. */
-const GROUP_KEYS: Record<(typeof GROUP_ORDER)[number], string> = { front: "프론트", center: "센터", sub: "서브", surround: "서라운드", back: "백", wide: "와이드", top: "탑", height: "하이트", other: "기타" };
-
-function groupOf(role: string): (typeof GROUP_ORDER)[number] {
-  if (role === "L" || role === "R") return "front";
-  if (role === "C") return "center";
-  if (/^SW[1-8]$/.test(role)) return "sub";
-  if (role === "Ls" || role === "Rs") return "surround";
-  if (role === "Lb" || role === "Rb") return "back";
-  if (role === "Lw" || role === "Rw") return "wide";
-  if (/^T[fmb][lr]$/.test(role)) return "top";
-  if (/^H[fb][lr]$/.test(role)) return "height";
-  return "other";
-}
 
 const band = (name: string, out: number, pol = "+"): ConfigBand => ({ band: name, out, pol });
 
@@ -40,31 +24,6 @@ export function speaker(role: string, out: number, options: { pol?: string; size
     role,
     size: options.size ?? (sub ? "sub" : "small"),
     bands: options.bands ?? [band(sub ? "SUB" : "FULL", out, options.pol ?? "+")],
-  };
-}
-
-/** A ConfigResult with the groups and summary the service derives. */
-export function configOf(preset: string, speakers: ConfigSpeaker[], device: string): ConfigResult {
-  const groups = GROUP_ORDER.map((id) => ({
-    id,
-    key: GROUP_KEYS[id],
-    speaker_indices: speakers.map((s, i) => ({ s, i })).filter(({ s }) => groupOf(s.role) === id).map(({ i }) => i),
-  })).filter((group) => group.speaker_indices.length > 0);
-  const outs = speakers.flatMap((s) => s.bands.map((b) => b.out));
-  const seen = new Map<number, number>();
-  for (const out of outs) seen.set(out, (seen.get(out) ?? 0) + 1);
-  return {
-    speakers,
-    preset,
-    device,
-    groups,
-    summary: {
-      speaker_count: speakers.length,
-      outputs: [...new Set(outs)].sort((a, b) => a - b),
-      max_channel: Math.max(0, ...outs),
-      duplicate_outputs: [...seen].filter(([, n]) => n > 1).map(([out]) => out).sort((a, b) => a - b),
-      sub_count: speakers.filter((s) => roleKind(s.role) === "sub").length,
-    },
   };
 }
 
@@ -195,7 +154,7 @@ export const autoRateView: SystemView = {
 /** The sample room exporting to a miniDSP Flex: 96 kHz, fixed by the device. */
 export const minidspView: SystemView = { ...sampleView, dsp: dspOf("minidsp") };
 
-/** A custom config with problems: a duplicate output, outputs past the device's 12, a speaker without a band. */
+/** Synthetic invalid config: duplicate outputs, outputs beyond the device and missing bands exercise validation failures. */
 export const invalidView: SystemView = {
   outputDeviceState: "selected",
   config: configOf("custom", invalidSpeakers, "Focusrite 18i20"),

@@ -1,7 +1,9 @@
 //! One clock and one duplex session per position. Channels are one-based.
 use crate::audio::*;
 use crate::estimator::{SweepEstimator, sweep_length_samples};
-use crate::session::{PlaybackBuffer, SessionEvent, SessionRequest, play_and_record};
+use crate::session::{
+    PlaybackBuffer, SessionEvent, SessionRequest, check_recording, play_and_record,
+};
 use crate::{check_cancel, invalid};
 
 pub const LOW_SNR_DB: f64 = 20.0;
@@ -217,27 +219,7 @@ pub fn measure_position(
     request.share = plan.share;
     let recording = play_and_record(backend, request, cancel, on_event)?;
     check_cancel(cancel)?;
-    if recording.capture.discontinuity {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::Gap,
-            detail: "capture reported a discontinuity".into(),
-        });
-    }
-    if recording.playback.underruns > 0 {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::Underrun,
-            detail: format!(
-                "playback reported {} underrun(s)",
-                recording.playback.underruns
-            ),
-        });
-    }
-    if !recording.interleaved.iter().all(|x| x.is_finite()) {
-        return Err(AudioError::Recording {
-            issue: RecordingIssue::NonFinite,
-            detail: "capture contained non-finite samples".into(),
-        });
-    }
+    check_recording(&recording)?;
     let channels = usize::from(input_channels);
     let channel_range = |channel: u16, start: usize, end: usize| -> Vec<f64> {
         recording.interleaved[start * channels..end * channels]

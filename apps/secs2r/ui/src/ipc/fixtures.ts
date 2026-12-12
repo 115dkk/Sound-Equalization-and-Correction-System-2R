@@ -34,7 +34,7 @@ import type { RewStatusResult } from "./bindings/RewStatusResult";
 import type { SignalChain } from "./bindings/SignalChain";
 import type { XoRecommendation } from "./bindings/XoRecommendation";
 
-import { ARRANGEMENT_COUNTS, CALIBRATION_LIMITS, CONFIG_GROUPS } from "./bindings/rules";
+import { ARRANGEMENT_COUNTS, CALIBRATION_LIMITS, CONFIG_GROUPS, ROLE_TABLE } from "./bindings/rules";
 import { recorded, recordedCalibration, recordedExportState } from "./recorded";
 import { arrangementPoints } from "../ui/maps/geometry";
 
@@ -241,6 +241,7 @@ export const cpuComputeReport: import("./bindings/ComputeReport").ComputeReport 
   requested: "auto", backend: "cpu", device: null, stage: null, accelerated_systems: 0, cpu_systems: 11, fallbacks: 0, reason: "no_device",
 };
 
+// Synthetic MIMO: no service recording has this room's MIMO scores and supports.
 export const mimoSummary: MimoSummary = {
   compute: cpuComputeReport,
   stale: false,
@@ -296,31 +297,47 @@ export const xoRecommendation: XoRecommendation = { best: XO_BEST, candidates: X
 
 /** Presentation group id → upstream group name (`ConfigGroup.key`), in the service's order. */
 export const GROUP_KEYS: Readonly<Record<string, string>> = Object.fromEntries(CONFIG_GROUPS.map(([key, id]) => [id, key]));
-export const groupOf = (role: string): string => {
-  if (role.startsWith("SW")) return "sub";
-  if (["L", "R"].includes(role)) return "front";
-  if (role === "C") return "center";
-  if (["Ls", "Rs"].includes(role)) return "surround";
-  if (["Lb", "Rb"].includes(role)) return "back";
-  if (["Lw", "Rw"].includes(role)) return "wide";
-  return role.startsWith("T") ? "top" : role.startsWith("H") ? "height" : "other";
+const configGroupKey = (role: string): string => {
+  const group: string = ROLE_TABLE.find((row) => row.id === role)?.group ?? "기타";
+  return group === "sub" ? "서브" : group;
 };
+/** Presentation id for the mock's XO lookup, from the same generated groups as configOf. */
+export const groupOf = (role: string): string => CONFIG_GROUPS.find(([key]) => key === configGroupKey(role))?.[1] ?? "other";
 export const speaker = (role: string, out: number): ConfigSpeaker => ({
   role, size: role.startsWith("SW") ? "sub" : "small",
   bands: [{ band: role.startsWith("SW") ? "SUB" : "FULL", out, pol: "+" }],
 });
+/** A ConfigResult with the group order and band outputs that the service's config_result sends. */
 export function configOf(preset: string, speakers: ConfigSpeaker[], device = ""): ConfigResult {
+  const grouped = new Map<string, number[]>();
+  speakers.forEach((speaker, index) => {
+    const key = configGroupKey(speaker.role);
+    const indices = grouped.get(key) ?? [];
+    indices.push(index);
+    grouped.set(key, indices);
+  });
+  const groups: ConfigResult["groups"] = [];
+  for (const [key, id] of CONFIG_GROUPS) {
+    const speaker_indices = grouped.get(key);
+    if (speaker_indices) groups.push({ id, key, speaker_indices });
+  }
+  for (const [key, speaker_indices] of grouped) {
+    if (!CONFIG_GROUPS.some(([known]) => known === key)) groups.push({ id: "other", key, speaker_indices });
+  }
   const outputs = speakers.flatMap((s) => s.bands.map((b) => b.out));
+  const seen = new Set<number>();
+  const duplicates = new Set<number>();
+  for (const out of outputs) {
+    if (seen.has(out)) duplicates.add(out);
+    seen.add(out);
+  }
   return {
-    preset, speakers, device,
-    // As the service sends them: `id` is the presentation group, `key` the upstream (Korean) name the XO map uses.
-    groups: Object.entries(GROUP_KEYS).map(([id, key]) => ({
-      id, key, speaker_indices: speakers.flatMap((s, i) => groupOf(s.role) === id ? [i] : []),
-    })).filter((g) => g.speaker_indices.length > 0),
+    preset, speakers, device, groups,
     summary: {
-      speaker_count: speakers.length, outputs: [...new Set(outputs)].sort((a, b) => a - b),
-      max_channel: Math.max(0, ...outputs), sub_count: speakers.filter((s) => s.role.startsWith("SW")).length,
-      duplicate_outputs: [...new Set(outputs.filter((out, i) => outputs.indexOf(out) !== i))],
+      speaker_count: speakers.length, outputs,
+      max_channel: outputs.length ? Math.max(...outputs) : 0,
+      sub_count: speakers.filter((s) => ROLE_TABLE.find((row) => row.id === s.role)?.kind === "sub").length,
+      duplicate_outputs: [...duplicates].sort((a, b) => a - b),
     },
   };
 }
