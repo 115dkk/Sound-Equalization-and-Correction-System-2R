@@ -48,10 +48,15 @@ ALLOWED_FLAGS = frozenset(
         "--low-protect",
         "--hf-phase",
         "--dip-limit",
+        "--main-delay-off",
         "--input-hp",
         "--rc-bands",
     }
 )
+# Allowed flags that `secs2r-cli project set --list-flags` does not list: it
+# lists the scalar settings, and --rc-bands takes a band list.
+# test_art_gate.FlagContractTests holds the rest of ALLOWED_FLAGS to that list.
+NON_SCALAR_FLAGS = frozenset({"--rc-bands"})
 VERDICT_WORDS = {
     "similar": "비슷함",
     "different": "아님",
