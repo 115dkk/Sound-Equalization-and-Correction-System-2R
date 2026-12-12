@@ -17,15 +17,19 @@ publishes nothing. The pure functions are unit-tested in
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from workspace_crates import publish_set
+
+from _http import retry
 
 USER_AGENT = "secs2r-release (https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R)"
 
@@ -102,13 +106,25 @@ def crate_version_exists(name: str, version: str) -> bool:
         f"https://crates.io/api/v1/crates/{name}/{version}",
         headers={"User-Agent": USER_AGENT},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status == 200
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return False
-        raise
+
+    def lookup() -> bool:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status == 200
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return False
+            raise
+
+    def retryable(error: BaseException) -> bool:
+        if isinstance(error, urllib.error.HTTPError):
+            return 500 <= error.code < 600
+        return isinstance(
+            error,
+            (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError),
+        )
+
+    return retry(lookup, retryable=retryable, attempts=4, sleep=time.sleep)
 
 
 def main(argv: list[str] | None = None) -> int:

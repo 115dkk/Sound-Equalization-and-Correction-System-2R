@@ -6,9 +6,13 @@ import json
 import os
 import shutil
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TypeVar
+
+
+T = TypeVar("T")
 
 
 class FetchError(RuntimeError):
@@ -35,7 +39,7 @@ def header(headers, name):
 
 
 def retry_delay(error, attempt, headers=None):
-    headers = error.headers if headers is None else headers
+    headers = getattr(error, "headers", None) if headers is None else headers
     reset = header(headers, "x-ratelimit-reset")
     # GitHub sends the reset time of the hourly window with nearly every
     # answer, so it decides the wait only when the window is spent; a 5xx with
@@ -57,6 +61,27 @@ def retry_delay(error, attempt, headers=None):
         except (TypeError, ValueError):
             pass
     return float(2 ** attempt)
+
+
+def retry(
+    operation: Callable[[], T],
+    *,
+    retryable: Callable[[BaseException], bool],
+    attempts: int,
+    delay: Callable[[BaseException, int], float] = retry_delay,
+    sleep: Callable[[float], None] = time.sleep,
+) -> T:
+    """Run an operation a bounded number of times under an explicit policy."""
+    if attempts < 1:
+        raise ValueError("attempts must be positive")
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except BaseException as error:
+            if attempt + 1 == attempts or not retryable(error):
+                raise
+            sleep(delay(error, attempt))
+    raise AssertionError("unreachable")
 
 
 def _sha256(path: Path) -> str:
@@ -92,8 +117,8 @@ def fetch_file(
     temporary = temporary or target.with_name(f".{target.name}.part")
     temporary.unlink(missing_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "secs2r-ci"})
-    last_error: BaseException | None = None
-    for attempt in range(attempts):
+
+    def download() -> bool:
         try:
             response = opener(request) if timeout is None else opener(request, timeout=timeout)
             with response, temporary.open("wb") as output:
@@ -105,14 +130,27 @@ def fetch_file(
                 )
             os.replace(temporary, target)
             return True
-        except error_type:
-            raise
-        except retry_errors as error:
-            last_error = error
-            if attempt + 1 < attempts:
-                sleeper(2 ** (attempt + 1))
         finally:
             temporary.unlink(missing_ok=True)
-    raise error_type(
-        failure_message.format(attempts=attempts, error=last_error)
-    ) from last_error
+
+    def can_retry(error: BaseException) -> bool:
+        if isinstance(error, error_type):
+            return False
+        if isinstance(error, urllib.error.HTTPError) and error.code == 404:
+            return False
+        return isinstance(error, retry_errors)
+
+    try:
+        return retry(
+            download,
+            retryable=can_retry,
+            attempts=attempts,
+            delay=lambda _error, attempt: float(2 ** (attempt + 1)),
+            sleep=sleeper,
+        )
+    except error_type:
+        raise
+    except retry_errors as error:
+        raise error_type(
+            failure_message.format(attempts=attempts, error=error)
+        ) from error

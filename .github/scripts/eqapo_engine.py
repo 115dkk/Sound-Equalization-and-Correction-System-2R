@@ -11,11 +11,12 @@ import time
 import tomllib
 import urllib.request
 import zipfile
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _http import fetch_file as _fetch_file  # noqa: E402
+from _paths import relative_name  # noqa: E402
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "eqapo-engines.toml"
 FORMATS = {"nupkg", "nsis"}
@@ -80,16 +81,12 @@ def extract_nupkg(package: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(package) as archive:
         for info in archive.infolist():
-            normalized = info.filename.replace("\\", "/")
-            path = PurePosixPath(normalized)
-            windows_path = PureWindowsPath(info.filename)
-            if (
-                path.is_absolute()
-                or windows_path.is_absolute()
-                or windows_path.drive
-                or ".." in path.parts
-            ):
-                raise EngineError(f"unsafe nupkg path: {info.filename}")
+            if not info.filename:
+                continue
+            try:
+                path = relative_name(info.filename, allow_backslash=True)
+            except ValueError as error:
+                raise EngineError(f"unsafe nupkg path: {info.filename}") from error
             if len(path.parts) < 3 or tuple(part.lower() for part in path.parts[:2]) != (
                 "lib",
                 "app",

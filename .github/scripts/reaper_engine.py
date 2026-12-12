@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import shutil
 import sys
@@ -12,11 +11,13 @@ import time
 import tomllib
 import urllib.parse
 import urllib.request
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _http import fetch_file as _fetch_file  # noqa: E402
+from _paths import inside as _path_inside  # noqa: E402
+from _paths import relative_name  # noqa: E402
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "reaper.toml"
 
@@ -78,14 +79,18 @@ def extract_package(package: Path, destination: Path) -> None:
         # Validate every member before writing any of them. Do not use extractall:
         # no links, devices, platform-specific absolute paths or special modes.
         for member in members:
-            path = PurePosixPath(member.name)
-            windows = PureWindowsPath(member.name)
-            if (path.is_absolute() or windows.drive or ".." in path.parts
-                    or "\\" in member.name or ":" in member.name or not path.parts
+            try:
+                path = relative_name(member.name, allow_backslash=False)
+            except ValueError as error:
+                raise EngineError(f"unsafe archive member: {member.name}") from error
+            if (":" in member.name or not path.parts
                     or not (member.isfile() or member.isdir())):
                 raise EngineError(f"unsafe archive member: {member.name}")
-            output = (root / Path(*path.parts)).resolve()
-            if not output.is_relative_to(root) or output == root or output in seen:
+            try:
+                output = _path_inside(root, root / Path(*path.parts))
+            except ValueError as error:
+                raise EngineError(f"unsafe or duplicate archive path: {member.name}") from error
+            if output in seen:
                 raise EngineError(f"unsafe or duplicate archive path: {member.name}")
             seen.add(output)
         for member in members:

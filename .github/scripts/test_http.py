@@ -1,0 +1,102 @@
+"""Unit tests for the shared HTTP retry helper."""
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+import urllib.error
+
+import _http as http
+
+
+class RetryTests(unittest.TestCase):
+    def test_retryable_failure_stops_at_attempt_limit_without_final_sleep(self):
+        calls = []
+        sleeps = []
+        error = OSError("offline")
+
+        def operation():
+            calls.append(len(calls))
+            raise error
+
+        with self.assertRaises(OSError) as raised:
+            http.retry(
+                operation,
+                retryable=lambda candidate: candidate is error,
+                attempts=3,
+                delay=lambda _error, attempt: float(attempt + 10),
+                sleep=sleeps.append,
+            )
+        self.assertIs(raised.exception, error)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [10.0, 11.0])
+
+    def test_non_retryable_failure_is_raised_at_once(self):
+        calls = []
+        sleeps = []
+
+        def operation():
+            calls.append(1)
+            raise ValueError("invalid")
+
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            http.retry(
+                operation,
+                retryable=lambda _error: False,
+                attempts=4,
+                sleep=sleeps.append,
+            )
+        self.assertEqual(calls, [1])
+        self.assertEqual(sleeps, [])
+
+    def test_retryable_failure_can_recover(self):
+        calls = []
+        sleeps = []
+
+        def operation():
+            calls.append(1)
+            if len(calls) < 3:
+                raise ConnectionError("dropped")
+            return "ok"
+
+        self.assertEqual(
+            http.retry(
+                operation,
+                retryable=lambda error: isinstance(error, ConnectionError),
+                attempts=4,
+                delay=lambda _error, attempt: float(2 ** attempt),
+                sleep=sleeps.append,
+            ),
+            "ok",
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sleeps, [1.0, 2.0])
+
+
+class FetchFileTests(unittest.TestCase):
+    def test_404_is_not_retried(self):
+        calls = []
+        sleeps = []
+        error = urllib.error.HTTPError(
+            "https://example.test/missing", 404, "missing", {}, io.BytesIO(),
+        )
+
+        def opener(_request):
+            calls.append(1)
+            raise error
+
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaises(http.FetchError):
+            http.fetch_file(
+                "https://example.test/missing",
+                "0" * 64,
+                Path(temporary) / "missing",
+                opener=opener,
+                sleeper=sleeps.append,
+            )
+        self.assertEqual(calls, [1])
+        self.assertEqual(sleeps, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

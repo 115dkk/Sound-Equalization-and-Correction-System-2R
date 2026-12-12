@@ -55,6 +55,8 @@ class HeavyInputsTest(unittest.TestCase):
             # art-reference runs art_gate.py, which imports art_metrics.py.
             ".github/scripts/art_gate.py",
             ".github/scripts/art_metrics.py",
+            # The bundle job builds the companions with this local action.
+            ".github/actions/companion-binaries/action.yml",
         ):
             self.assertIn(path, HEAVY)
 
@@ -81,6 +83,31 @@ class HeavyInputsTest(unittest.TestCase):
             {"test", "feature-registry", "integrity", "eqapo-playback", "camilla-playback",
              "reaper-playback", "art-reference", "bundle", "manage-e2e", "update-e2e", "gallery",
              "miri", "fuzz"})
+
+    def test_a_local_action_and_what_it_runs_are_inputs_of_the_job_that_uses_it(self):
+        # audit 2026-12 A59: a step `uses: ./.github/actions/<name>` names a
+        # directory, which add() skipped, so a change to the action alone was light.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            action = root / ".github" / "actions" / "build"
+            action.mkdir(parents=True)
+            (action / "action.yml").write_text(
+                "runs:\n  using: composite\n  steps:\n"
+                "    - shell: bash\n      run: python3 .github/scripts/built.py\n",
+                encoding="utf-8")
+            scripts = root / ".github" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "built.py").write_text("print('built')\n", encoding="utf-8")
+            (scripts / "lint_only.py").write_text("\n", encoding="utf-8")
+            workflow = (
+                "jobs:\n"
+                "  lint:\n    steps:\n      - run: python3 .github/scripts/lint_only.py\n"
+                "  bundle:\n    if: needs.scope.outputs.heavy == 'true'\n    steps:\n"
+                "      - uses: ./.github/actions/build\n")
+            heavy = s.heavy_inputs(workflow, root)
+        self.assertIn(".github/actions/build/action.yml", heavy)
+        self.assertIn(".github/scripts/built.py", heavy)
+        self.assertNotIn(".github/scripts/lint_only.py", heavy)
 
     def test_needs_in_any_form_carries_the_gate(self):
         workflow = (
