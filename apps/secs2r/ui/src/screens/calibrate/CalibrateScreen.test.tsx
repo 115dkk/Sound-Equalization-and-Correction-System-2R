@@ -1320,6 +1320,37 @@ describe("RC upper limit basis", () => {
     expect(actions.changeSetting.mock.calls).toEqual([[{ kind: "rc_hi_basis", basis: "lenient" }]]);
   });
 
+  it("falls back to strict instead of restoring an unavailable agreement basis when switching from manual to 자동", async () => {
+    // Manual upper limit hiding a saved agreement basis with fewer than 3 positions:
+    // switching back to 자동 must select strict instead of an uncalculable agreement basis.
+    let actions = setup({
+      ...fx.rangeViews.manual,
+      positions: [1, 2],
+      settings: { ...fx.rangeViews.manual.settings, rc_hi: 400, rc_hi_basis: "agreement" },
+    });
+    await act(async () => {
+      fireEvent.click(must("calibrate.range.basis.strict"));
+    });
+    expect(actions.changeSetting.mock.calls).toEqual([
+      [{ kind: "rc_hi_basis", basis: "strict" }],
+      [{ kind: "rc_hi", hz: null }],
+    ]);
+    cleanupAll();
+
+    // With 3 or more positions, switching back to 자동 restores the saved agreement basis.
+    actions = setup({
+      ...fx.rangeViews.manual,
+      settings: { ...fx.rangeViews.manual.settings, rc_hi: 400, rc_hi_basis: "agreement" },
+    });
+    await act(async () => {
+      fireEvent.click(must("calibrate.range.basis.strict"));
+    });
+    expect(actions.changeSetting.mock.calls).toEqual([
+      [{ kind: "rc_hi_basis", basis: "agreement" }],
+      [{ kind: "rc_hi", hz: null }],
+    ]);
+  });
+
   it("shows the room volume and the transition under 고급 only for the Schroeder bases, ×1 by default", () => {
     const actions = setup(fx.rangeViews.strict, { initial: { rangeAdvanced: true } });
     for (const id of ["calibrate.range.transition", "calibrate.range.volume", "calibrate.range.dims.w"]) expect(ui(id), id).not.toBeNull();

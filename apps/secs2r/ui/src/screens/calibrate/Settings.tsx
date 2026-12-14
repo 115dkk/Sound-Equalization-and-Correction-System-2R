@@ -493,7 +493,7 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
           ]}
           onChange={(next) => {
             if (next === "manual") void choose("manual");
-            else if (choice === "manual") void choose(s.rc_hi_basis);
+            else if (choice === "manual") void choose(s.rc_hi_basis === "agreement" && short ? "strict" : s.rc_hi_basis);
           }}
         />
         {choice === "manual" && (
