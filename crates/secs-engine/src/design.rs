@@ -484,7 +484,8 @@ impl DesignBytes {
     /// mains (none for a subs-only design):
     ///
     /// - retained: `used` cells replaced by BA's `alignment.h_subs` (each sub
-    ///   cell once per layout) and the top PEQ (each main cell), BA's
+    ///   cell once per layout, plus one pass when `low_protect` may inject an
+    ///   automatic sub HPF) and the top PEQ (each main cell), BA's
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
     ///   and per finished channel `MainDesign.response`, `after` and
@@ -511,8 +512,10 @@ impl DesignBytes {
         let ba = if config.subs.is_empty() {
             0
         } else {
+            let sub_passes =
+                (setup.layouts.len() as u64).saturating_add(u64::from(config.low_protect));
             measurement::cells(set, Some(&config.subs))
-                .saturating_mul(setup.layouts.len() as u64)
+                .saturating_mul(sub_passes)
                 .saturating_add(measurement::cells(set, Some(&config.mains)))
                 .saturating_add(2 * positions)
                 .saturating_add(subs + 2)
