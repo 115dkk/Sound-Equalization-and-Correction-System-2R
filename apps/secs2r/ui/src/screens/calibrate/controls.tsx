@@ -46,7 +46,7 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
   const value = s[row.field];
   const send = (next: unknown) => void change(rowEdit(row, next));
   const label = t(row.label);
-  const help = row.help && t(row.help);
+  const help = row.help && (typeof row.help === "function" ? row.help(t) : t(row.help));
   const shown = row.hint?.(s, view, t) ?? null;
   const hint = shown === null ? undefined : typeof shown === "string" ? shown : <span data-ui={shown.ui}>{shown.text}</span>;
   const disabled = row.disabledWhen?.(s, view) ?? false;

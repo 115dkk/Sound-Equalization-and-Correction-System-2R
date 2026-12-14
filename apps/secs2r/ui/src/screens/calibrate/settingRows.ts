@@ -36,7 +36,7 @@ type Common = Sends & {
   /** The settings field the control shows. */
   field: keyof CalibrationSettings;
   label: MessageKey;
-  help?: MessageKey;
+  help?: MessageKey | ((t: Translate) => string);
   /** Not shown where it has no meaning (ADR 0038); the card still decides which group holds it. */
   shownWhen?: When;
   /** Off, with the reason in `hint`. A disabled toggle shows off; the stored choice is kept. */
@@ -206,7 +206,9 @@ export const SETTING_ROWS = [
   },
   {
     id: "calibrate.mimo.max", control: "number", field: "mimo_max_supports", kind: "mimo_max", param: "count",
-    label: "calibrate.mimo.max", help: "calibrate.mimo.max.hint", limits: "mimo_max", step: 1,
+    label: "calibrate.mimo.max",
+    help: (t) => t("calibrate.mimo.max.hint", { count: NEW_PROJECT_MIMO_MAX_SUPPORTS }),
+    limits: "mimo_max", step: 1,
     hint: (_s, _view, t) => t("calibrate.mimo.max.zero", { count: NEW_PROJECT_MIMO_MAX_SUPPORTS }),
   },
   {

@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { CALIBRATION_LIMITS, SCALAR_EDITS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, SCALAR_EDITS } from "../../ipc/bindings/rules";
 import { renderWith } from "../../test/render";
 import { SettingRow } from "./controls";
 import * as fx from "./fixtures";
@@ -60,6 +60,26 @@ describe("settingRows", () => {
       expect(toggle.getAttribute("aria-checked")).toBe(String(view.settings.main_delay_off));
       fireEvent.click(toggle);
       expect(change).toHaveBeenLastCalledWith({ kind: "main_delay_off", on: !view.settings.main_delay_off });
+      cleanup();
+    }
+  });
+
+  it("formats calibrate.mimo.max help and hint with NEW_PROJECT_MIMO_MAX_SUPPORTS", () => {
+    const change = vi.fn(async () => true);
+    for (const [locale, expected] of [
+      ["ko", `새 프로젝트의 기본값은 ${NEW_PROJECT_MIMO_MAX_SUPPORTS}`],
+      ["en", `New projects default to ${NEW_PROJECT_MIMO_MAX_SUPPORTS}`],
+    ] as const) {
+      renderWith(createElement(SettingRow, { id: "calibrate.mimo.max", view: fx.mimoView, change }), { locale });
+      const button = document.querySelector<HTMLButtonElement>('[data-ui="calibrate.mimo.max.help"]')!;
+      vi.spyOn(button, "matches").mockImplementation((selector) => selector === ":focus-visible");
+      fireEvent.focus(button);
+      const tip = document.querySelector('[role="tooltip"]')!;
+      expect(tip.textContent).toContain(expected);
+      expect(tip.textContent).not.toContain("{count}");
+      const hint = document.querySelector(".ui-field__hint")!;
+      expect(hint.textContent).toContain(String(NEW_PROJECT_MIMO_MAX_SUPPORTS));
+      expect(hint.textContent).not.toContain("{count}");
       cleanup();
     }
   });
