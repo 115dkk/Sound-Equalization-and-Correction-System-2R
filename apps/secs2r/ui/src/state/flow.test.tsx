@@ -191,6 +191,8 @@ it("keeps all modes, local device sharing and project values unchanged when eith
     fireEvent.click(ui("connect.share_mode.shared"));
     await waitFor(() => expect(mock.calls.some((call) => call.method === "measure_configure" && call.params.share_mode === "shared")).toBe(true));
     fireEvent.click(ui("frame.rail.calibrate"));
+    await waitFor(() => expect(document.querySelector('[data-ui="calibrate.mode.advanced"]')).not.toBeNull());
+    fireEvent.click(ui("calibrate.mode.advanced"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.mode.ultra"]')).not.toBeNull());
     fireEvent.click(ui("calibrate.mode.ultra"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.mode.ultra_ms"]')).not.toBeNull());

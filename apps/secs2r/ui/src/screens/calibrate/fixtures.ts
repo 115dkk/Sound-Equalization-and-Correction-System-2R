@@ -96,7 +96,7 @@ const XO = { 프론트: 80, 센터: 100, 서라운드: 80, 백: 80, 탑: 100 };
  * volume), with the recommended crossovers stored and MIMO's IIR supports,
  * which neither changes the correction's record.
  */
-export const baseSettings: CalibrationSettings = { ...fx.newProjectSettings, xo: XO, xo_rec: XO, mimo_fir: false };
+export const baseSettings: CalibrationSettings = { ...fx.newProjectSettings, dip_limit: true, mimo_max_supports: 4, xo: XO, xo_rec: XO, mimo_fir: false };
 
 /**
  * The service's answers for MIMO's IIR supports (baseSettings), as recorded.

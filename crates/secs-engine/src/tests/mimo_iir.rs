@@ -410,6 +410,70 @@ fn mimo_iir_postprocessing_matches_oracle() {
 }
 
 #[test]
+fn default_iir_guard_reduces_a_broadband_seat_violation() {
+    let mut pb = problem(&fixtures()[0]);
+    pb.xs = super::mimo::broadband_seats();
+    pb.roles.truncate(1);
+    pb.level_db = 0.0;
+    pb.direct = 10.0;
+    pb.g = pb
+        .xs
+        .iter()
+        .zip([0.5, -0.75, -0.75])
+        .map(|(x, gain)| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * gain).collect();
+            ir.resize(pb.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let t = Tuning {
+        mimo_k_bands: 0,
+        mimo_a_bands: 0,
+        ..Default::default()
+    };
+    let post = postprocess(&pb, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.gain_steps, 1);
+    assert_eq!(post.supports[0].1.gain_db, -3.0);
+    let cause = crate::mimo::design::guard_cause(&[post.broadband.unwrap()], &[4, 6, 9]).unwrap();
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, pb.fsiso));
+    assert!((band.db - 20.0 * 1.5_f64.log10()).abs() < 1e-10);
+    assert!(worst_band_db(&pb, &post.supports) < 0.0);
+
+    // With a second, harmless path, removal alone resolves the violation.
+    pb.roles.push("other".into());
+    for g in &mut pb.g {
+        g.push(vec![C::default(); pb.f.len()]);
+    }
+    let post = postprocess(&pb, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.removed, [pb.roles[0].clone()]);
+    assert_eq!(post.gain_steps, 0);
+    assert_eq!(post.broadband.unwrap().band_position, Some(0));
+
+    // When every seat starts at 1.5x (+3.52 dB) and the final -12 dB step
+    // still fails only narrowband (+1.03 dB <= +3 dB broadband), clearing the
+    // path must not misreport the earlier broadband exceedance as the cause.
+    let mut pb_narrow = problem(&fixtures()[0]);
+    pb_narrow.xs = super::mimo::broadband_seats();
+    pb_narrow.roles.truncate(1);
+    pb_narrow.level_db = 0.0;
+    pb_narrow.direct = 10.0;
+    pb_narrow.g = pb_narrow
+        .xs
+        .iter()
+        .map(|x| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * 0.5).collect();
+            ir.resize(pb_narrow.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let post = postprocess(&pb_narrow, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert!(post.supports.is_empty());
+    assert_eq!(post.broadband, None);
+}
+
+#[test]
 fn mimo_seat_guard_applies_to_iir_guards() {
     let t = Tuning::default();
     let mut strictly_worse = false;

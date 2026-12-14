@@ -418,7 +418,15 @@ fn new_projects_match_upstream_bytes() {
         );
         let mut created =
             secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
-        created.extra.retain(|(key, _)| key != "devices");
+        assert_eq!(
+            secs_project::calibration_from_project(&created),
+            CalibrationSettings::default(),
+            "{}",
+            fixture.id
+        );
+        created
+            .extra
+            .retain(|(key, _)| key != "devices" && key != "calibration");
         let saved = created.save_text();
         let legacy = saved
             .lines()

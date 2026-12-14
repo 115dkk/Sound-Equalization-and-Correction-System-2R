@@ -71,8 +71,13 @@ pub(crate) fn rolloff(
         reference = db[k];
         start = f[k];
     }
+    if start <= 20.0 {
+        return None;
+    }
     let threshold = reference - 10.0;
-    // Include the exact measured-band edge and interpolate the first crossing.
+    // Retain the first crossing since the last recovery, including the
+    // exact 20 Hz edge. A recovered room dip is not the low-frequency knee.
+    let mut crossing = None;
     let mut upper = start;
     let mut upper_db = interp(start, f, &db);
     for lower in f
@@ -83,8 +88,10 @@ pub(crate) fn rolloff(
         .chain(std::iter::once(20.0))
     {
         let lower_db = interp(lower, f, &db);
-        if lower_db <= threshold {
-            return Some(if upper_db > threshold {
+        if lower_db >= threshold + 3.0 {
+            crossing = None;
+        } else if lower_db <= threshold && crossing.is_none() {
+            crossing = Some(if upper_db > threshold {
                 lower + (upper - lower) * (threshold - lower_db) / (upper_db - lower_db)
             } else {
                 upper
@@ -93,7 +100,7 @@ pub(crate) fn rolloff(
         upper = lower;
         upper_db = lower_db;
     }
-    None
+    crossing
 }
 
 pub(crate) fn clamp_centres(peq: &mut [Peq], rolloff: f64) {

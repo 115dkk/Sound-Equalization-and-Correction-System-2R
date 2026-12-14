@@ -460,9 +460,50 @@ pub(crate) fn third_octave_bands(fsiso: f64) -> Vec<(f64, f64)> {
     edges.windows(2).map(|v| (v[0], v[1])).collect()
 }
 
+pub(crate) const BROADBAND_SEAT_LIMIT_DB: f64 = 3.0;
+
+/// Use the same late-window FFT as the summed bands. Only a violation
+/// replaces a passing narrowband result, keeping ordinary traces intact.
+#[derive(Debug)]
+pub(super) struct Broadband {
+    bins: std::ops::Range<usize>,
+    pub(super) before: Vec<f64>,
+}
+
+impl Broadband {
+    pub(super) fn new(f: &[f64], fsiso: f64) -> Self {
+        let end = f.partition_point(|&hz| hz < fsiso);
+        let start = f.partition_point(|&hz| hz < 20.0).min(end);
+        Self {
+            bins: start..end,
+            before: Vec::new(),
+        }
+    }
+
+    pub(super) fn energy(&self, spectrum: &[f64]) -> f64 {
+        pairwise_sum(&spectrum[self.bins.clone()])
+    }
+
+    pub(super) fn violation(&self, after: &[f64]) -> Option<(usize, f64)> {
+        let mut worst = BROADBAND_SEAT_LIMIT_DB;
+        let mut position = None;
+        for (p, (&a, &b)) in self.before.iter().zip(after).enumerate() {
+            if let Some(db) = seat_change(a, b)
+                && db > worst
+            {
+                worst = db;
+                position = Some(p);
+            }
+        }
+        position.map(|p| (p, worst))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct BandGuard {
     n: usize,
+    broadband: Broadband,
+    fsiso: f64,
     starts: Vec<usize>,
     hz: Vec<(f64, f64)>,
     bands: Vec<(usize, usize)>,
@@ -494,6 +535,8 @@ impl BandGuard {
             .collect();
         let mut guard = Self {
             n,
+            broadband: Broadband::new(&bins, fsiso),
+            fsiso,
             starts: xs.iter().map(|x| (onset(x) + GUARD_EARLY).min(n)).collect(),
             hz,
             bands,
@@ -503,7 +546,7 @@ impl BandGuard {
         if seat_guard {
             guard.before_by_position = Some(guard.position_energies(xs, true));
         } else {
-            guard.before = guard.energies(xs, true);
+            (guard.before, guard.broadband.before) = guard.energies(xs, true);
         }
         guard
     }
@@ -527,15 +570,17 @@ impl BandGuard {
             .collect()
     }
 
-    fn energies(&self, responses: &[Vec<f64>], baseline: bool) -> Vec<f64> {
+    fn energies(&self, responses: &[Vec<f64>], baseline: bool) -> (Vec<f64>, Vec<f64>) {
+        let mut broad = Vec::with_capacity(responses.len());
         let mut totals = vec![0.0; self.bands.len()];
         for (response, &start) in responses.iter().zip(&self.starts) {
             let spectrum = self.spectrum(response, start, baseline);
+            broad.push(self.broadband.energy(&spectrum));
             for (total, &(begin, end)) in totals.iter_mut().zip(&self.bands) {
                 *total += pairwise_sum(&spectrum[begin..end]);
             }
         }
-        totals
+        (totals, broad)
     }
 
     fn position_energies(&self, responses: &[Vec<f64>], baseline: bool) -> Vec<Vec<f64>> {
@@ -583,10 +628,11 @@ impl BandGuard {
             return (worst, band, position);
         }
 
+        let (after, broad) = self.energies(ys, false);
         let changes: Vec<_> = self
             .before
             .iter()
-            .zip(self.energies(ys, false))
+            .zip(after)
             .map(|(a, b)| (*a > 0.0).then(|| 10.0 * ((b + 1e-30) / a).log10()))
             .collect();
         let worst = changes
@@ -595,6 +641,11 @@ impl BandGuard {
             .copied()
             .reduce(f64::max)
             .unwrap_or(-99.0);
+        if let Some((p, db)) = self.broadband.violation(&broad)
+            && (worst <= 1.0 || (db - BROADBAND_SEAT_LIMIT_DB) > (worst - 1.0))
+        {
+            return (db, Some((20.0, self.fsiso)), Some(p));
+        }
         let band = changes
             .iter()
             .position(|change| *change == Some(worst))
@@ -814,7 +865,7 @@ pub(crate) struct GuardStep {
 }
 
 impl GuardStep {
-    fn passes(&self) -> bool {
+    pub(crate) fn passes(&self) -> bool {
         self.band_db <= 1.0 && self.t60_change <= 0.15
     }
 }

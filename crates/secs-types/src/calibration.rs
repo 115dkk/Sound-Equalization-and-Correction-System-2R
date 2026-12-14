@@ -643,6 +643,12 @@ macro_rules! read_project_scalar {
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), boolean) => {
         $s.$field = $input.map_or($default, |v| v.truthy)
     };
+    ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), legacy_false) => {
+        $s.$field = $input.map_or(false, |v| v.truthy)
+    };
+    ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), legacy_zero) => {
+        $s.$field = project_number($input, project_bounds!($check($($args)*))).map_or(0, |v| v.round_ties_even() as i64)
+    };
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), legacy_fir) => {
         $s.$field = $input.map_or($empty, |v| v.truthy)
     };
@@ -729,7 +735,7 @@ calibration_settings! {
     hf_phase: bool = false; identity(); flag; project(boolean, true_only);
     /// Limits how much one main fills a narrow response dip (ADR 0034).
     #[serde(default)]
-    dip_limit: bool = false; identity(); flag; project(boolean, true_only);
+    dip_limit: bool = true; identity(); flag; project(legacy_false, true_only);
     /// Leave the mains without alignment delay between them (ADR 0061).
     #[serde(default)]
     main_delay_off: bool = false; identity(); flag; project(boolean, true_only);
@@ -752,7 +758,8 @@ calibration_settings! {
     fsiso: f64 = 150.0; clamp(fsiso); number; project(number, number);
     mimo_low: Option<f64> = None; optional_clamp(mimo_low); none; project(optional_number, optional_number);
     #[ts(type = "number")]
-    mimo_max_supports: i64 = 0; integer(mimo_max); none; project(integer, integer);
+    #[serde(default)]
+    mimo_max_supports: i64 = 4; integer(mimo_max); none; project(legacy_zero, integer);
     mimo_fir: bool = true; identity(); none; project(legacy_fir, boolean);
     /// Interval after onset protected from MIMO support action (ms, ADR 0037).
     #[serde(default = "default_mimo_early_ms")]
@@ -1087,6 +1094,16 @@ impl CalibrationSettings {
 }
 
 impl CalibrationSettings {
+    /// Defaults of an existing `.secs` project that does not record the
+    /// ADR 0062 new-project defaults (`dip_limit = false`, `mimo_max_supports = 0`).
+    pub fn legacy_default() -> Self {
+        Self {
+            dip_limit: false,
+            mimo_max_supports: 0,
+            ..Self::default()
+        }
+    }
+
     /// Korean user-visible name of the selected calibration mode.
     pub fn label(&self) -> String {
         mode_label(self.mode, Some(self.ultra_ms))
@@ -1499,7 +1516,7 @@ mod tests {
         );
         assert_eq!(
             defaults.engine_key(),
-            "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
+            "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|dip_limit"
         );
     }
     #[test]
@@ -1620,7 +1637,7 @@ mod tests {
             ("lf_align", unchanged, |s| s.lf_align = true),
             ("mode_decay", unchanged, |s| s.mode_decay = true),
             ("hf_phase", unchanged, |s| s.hf_phase = true),
-            ("dip_limit", unchanged, |s| s.dip_limit = true),
+            ("dip_limit", unchanged, |s| s.dip_limit = false),
             ("input_hp_hz", unchanged, |s| s.input_hp_hz = Some(25.0)),
             ("peq_analytic_derivatives", unchanged, |s| {
                 s.peq_analytic_derivatives = true
@@ -1687,7 +1704,7 @@ mod tests {
         };
         assert_eq!(forward.engine_key(), backward.engine_key());
         let expected = format!(
-            "|rc_bands={}-{},{}-{}",
+            "|rc_bands={}-{},{}-{}|dip_limit",
             number(100.0),
             number(200.0),
             number(15_000.0),
@@ -1747,7 +1764,10 @@ mod tests {
 
     #[test]
     fn low_protect_defaults_off_and_preserves_legacy_engine_key() {
-        let baseline = CalibrationSettings::default();
+        let baseline = CalibrationSettings {
+            dip_limit: false,
+            ..Default::default()
+        };
         assert!(!baseline.low_protect);
         let key = baseline.engine_key();
         assert!(!key.contains("low_protect"));
@@ -1769,7 +1789,10 @@ mod tests {
 
     #[test]
     fn lf_align_and_mode_decay_default_off_and_extend_the_key_only_when_on() {
-        let baseline = CalibrationSettings::default();
+        let baseline = CalibrationSettings {
+            dip_limit: false,
+            ..Default::default()
+        };
         assert!(!baseline.lf_align && !baseline.mode_decay);
         let key = baseline.engine_key();
         assert!(!key.contains("lf_align") && !key.contains("mode_decay"));
@@ -1802,7 +1825,10 @@ mod tests {
 
     #[test]
     fn hf_phase_defaults_off_and_extends_the_key_only_when_on() {
-        let baseline = CalibrationSettings::default();
+        let baseline = CalibrationSettings {
+            dip_limit: false,
+            ..Default::default()
+        };
         assert!(!baseline.hf_phase);
         let key = baseline.engine_key();
         assert!(!key.contains("hf_phase"));
@@ -1824,7 +1850,10 @@ mod tests {
 
     #[test]
     fn main_delay_off_defaults_off_and_extends_the_key_only_when_on() {
-        let baseline = CalibrationSettings::default();
+        let baseline = CalibrationSettings {
+            dip_limit: false,
+            ..Default::default()
+        };
         assert!(!baseline.main_delay_off);
         let key = baseline.engine_key();
         assert!(!key.contains("main_delay_off"));
@@ -1859,13 +1888,20 @@ mod tests {
     #[test]
     fn dip_limit_defaults_off_and_preserves_legacy_engine_key() {
         let baseline = CalibrationSettings::default();
-        assert!(!baseline.dip_limit);
-        let key = baseline.engine_key();
-        assert!(!key.contains("dip_limit"));
+        assert!(baseline.dip_limit);
+        assert_eq!(baseline.mimo_max_supports, 4);
         let mut json = serde_json::to_value(&baseline).unwrap();
-        json.as_object_mut().unwrap().remove("dip_limit");
+        assert_eq!(
+            json.as_object_mut().unwrap().remove("dip_limit"),
+            Some(true.into())
+        );
+        json.as_object_mut().unwrap().remove("mimo_max_supports");
         let mut legacy: CalibrationSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy, baseline);
+        assert_eq!(serde_json::to_value(&legacy).unwrap()["dip_limit"], false);
+        assert_eq!(legacy.mimo_max_supports, 0);
+        let key = legacy.engine_key();
+        assert!(!key.contains("dip_limit"));
+        assert_eq!(baseline.engine_key(), format!("{key}|dip_limit"));
         legacy.dip_limit = true;
         assert_eq!(legacy.engine_key(), format!("{key}|dip_limit"));
         legacy.dip_limit = false;

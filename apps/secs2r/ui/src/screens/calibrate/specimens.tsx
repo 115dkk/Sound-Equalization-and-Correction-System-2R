@@ -375,26 +375,32 @@ export const calibrateSpecimens: SpecimenDef[] = [
     <CalibrateFrame view={fx.baView} scrollTo="calibrate.ba.values" initial={{ editSub: "SW2" }} />
   )),
   frame("ultra", "초고지연 mode and its delay limit", () => <CalibrateFrame view={fx.ultraView} scrollTo="calibrate.settings.mode" />),
-  ...RANGE_SPECIMENS.map(([id, title, view]) => frame(`range-${id}`, `RC upper limit: ${title}`, () => <CalibrateFrame view={view} scrollTo="calibrate.settings.range" />)),
+  ...RANGE_SPECIMENS.map(([id, title, view]) =>
+    frame(`range-${id}`, `RC upper limit: ${title}`, () => (
+      <CalibrateFrame view={view} scrollTo="calibrate.settings.range" initial={id === "strict" || id === "manual" ? undefined : { rangeAdvanced: true }} />
+    )),
+  ),
   {
     id: "screen.calibrate.range.min",
     title: "보정 · RC upper limit at the smallest window (1024 × 700): strict Schroeder ×2, the row wraps",
     width: 1024,
     height: 700,
-    render: () => <CalibrateFrame view={fx.rangeViews.strictTimes2} scrollTo="calibrate.settings.range" />,
+    render: () => <CalibrateFrame view={fx.rangeViews.strictTimes2} scrollTo="calibrate.settings.range" initial={{ rangeAdvanced: true }} />,
   },
   { id: "screen.calibrate.rc-lines", title: "보정 · the RC line for each kind of evidence, then a missing volume and a note from before the bases", width: 720, render: () => <RcLines /> },
   // Extra correction bands (ADR 0024).
-  frame("range-extra-none", "extra correction bands: none, only 보정 구간 추가 under the edges", () => (
-    <CalibrateFrame view={fx.extraBandViews.none} scrollTo="calibrate.settings.range" />
+  frame("range-extra-none", "extra correction bands: none, only 보정 구간 추가 under 고급", () => (
+    <CalibrateFrame view={fx.extraBandViews.none} scrollTo="calibrate.range.extra" initial={{ rangeAdvanced: true }} />
   )),
   frame("range-extra-two", "two extra bands (2–4 kHz, 15–20 kHz): a row each with its edges and 빼기, then 보정 구간 추가", () => (
-    <CalibrateFrame view={fx.extraBandViews.two} scrollTo="calibrate.settings.range" />
+    <CalibrateFrame view={fx.extraBandViews.two} scrollTo="calibrate.range.extra" initial={{ rangeAdvanced: true }} />
   )),
   frame("range-extra-refused", "the second band's upper edge refused (12000 Hz, below its lower edge): the reason at that input, the stored 20000 Hz in it", () => (
-    <CalibrateFrame view={fx.extraBandViews.refused} scrollTo="calibrate.settings.range" />
+    <CalibrateFrame view={fx.extraBandViews.refused} scrollTo="calibrate.range.extra" initial={{ rangeAdvanced: true }} />
   )),
-  frame("range-extra-four", "four extra bands: the add action hidden", () => <CalibrateFrame view={fx.extraBandViews.four} scrollTo="calibrate.range.extra" />),
+  frame("range-extra-four", "four extra bands: the add action hidden", () => (
+    <CalibrateFrame view={fx.extraBandViews.four} scrollTo="calibrate.range.extra" initial={{ rangeAdvanced: true }} />
+  )),
   frame("spl-extra-band", "SPL with an extra band at 15–20 kHz: shaded outside the RC band and it, its label left of its edge", () => <CalibrateFrame view={fx.extraBandViews.one} />),
   frame("spl-extra-bands", "SPL with two extra bands: shaded outside the RC band and both; a label that finds no room is left out", () => <CalibrateFrame view={fx.extraBandViews.two} />),
   frame("rc-bands-notes", "calculation notes open: the merged band set after the recorded extra-band calculation (1–2 kHz, 15–20 kHz)", () => (
@@ -406,13 +412,19 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("dip-limit-notes", "calculation notes open: the dip-limit line naming each dip and how far it was filled", () => (
     <CalibrateFrame view={fx.polarityDipView} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />
   )),
-  // 극저역 보호, 자동 설정 (ADR 0022) and 수동 설정 (the input cut, ADR 0031): one group in the range card's body, never under 고급.
-  frame("low-protect-off", "극저역 보호 자동 and 수동 설정 off (the default) in the range card's body", () => (
-    <CalibrateFrame view={fx.lowProtectViews.off} scrollTo="calibrate.range.low_end" />
+  // 극저역 보호, 자동 설정 (ADR 0022) and 수동 설정 (the input cut, ADR 0031): under Range 고급, with header active badge when on.
+  frame("low-protect-off", "극저역 보호 자동 and 수동 설정 off (the default) under Range 고급", () => (
+    <CalibrateFrame view={fx.lowProtectViews.off} scrollTo="calibrate.range.low_end" initial={{ rangeAdvanced: true }} />
   )),
-  frame("low-protect-on", "극저역 보호 자동 설정 on, 고급 stays folded", () => <CalibrateFrame view={fx.lowProtectViews.on} scrollTo="calibrate.range.low_end" />),
-  frame("input-hp-on", "극저역 보호 수동 설정 on at 25 Hz: its frequency under the switch", () => <CalibrateFrame view={fx.inputHpViews.on} scrollTo="calibrate.range.low_end" />),
-  frame("input-hp-both", "극저역 보호 자동 and 수동 설정 both on", () => <CalibrateFrame view={fx.inputHpViews.both} scrollTo="calibrate.range.low_end" />),
+  frame("low-protect-on", "극저역 보호 자동 설정 on under Range 고급", () => (
+    <CalibrateFrame view={fx.lowProtectViews.on} scrollTo="calibrate.range.low_end" initial={{ rangeAdvanced: true }} />
+  )),
+  frame("input-hp-on", "극저역 보호 수동 설정 on at 25 Hz: its frequency under the switch", () => (
+    <CalibrateFrame view={fx.inputHpViews.on} scrollTo="calibrate.range.low_end" initial={{ rangeAdvanced: true }} />
+  )),
+  frame("input-hp-both", "극저역 보호 자동 and 수동 설정 both on", () => (
+    <CalibrateFrame view={fx.inputHpViews.both} scrollTo="calibrate.range.low_end" initial={{ rangeAdvanced: true }} />
+  )),
   frame("input-hp-notes", "calculation notes open: the 수동 설정 line", () => (
     <CalibrateFrame view={fx.inputHpViews.on} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />
   )),
@@ -420,14 +432,18 @@ export const calibrateSpecimens: SpecimenDef[] = [
     <CalibrateFrame view={fx.lowProtectViews.unheld} initial={{ notesOpen: true }} />
   )),
   { id: "screen.calibrate.low-protect-lines", title: "보정 · the 극저역 보호 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <LowProtectLines /> },
-  // 저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 (ADR 0025, 0030): a card of their own between BA and MIMO, never under 고급.
-  frame("lf-off", "저음 도착과 울림 off (the default): its card between BA and MIMO", () => <CalibrateFrame view={fx.lfViews.off} scrollTo="calibrate.settings.lf" />),
-  frame("lf-on", "저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 on in 표준 mode", () => <CalibrateFrame view={fx.lfViews.on} scrollTo="calibrate.settings.lf" />),
+  // 저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 (ADR 0025, 0030): subgroup inside Range 고급.
+  frame("lf-off", "저음 도착과 울림 off (the default) under Range 고급", () => (
+    <CalibrateFrame view={fx.lfViews.off} scrollTo="calibrate.range.lf" initial={{ rangeAdvanced: true }} />
+  )),
+  frame("lf-on", "저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 on in 표준 mode", () => (
+    <CalibrateFrame view={fx.lfViews.on} scrollTo="calibrate.range.lf" initial={{ rangeAdvanced: true }} />
+  )),
   frame("lf-mixed", "저음 도착 맞추기 on in 저지연 mode: it aligns only part of the way, said under the switch", () => (
-    <CalibrateFrame view={fx.lfViews.mixed} scrollTo="calibrate.settings.lf" />
+    <CalibrateFrame view={fx.lfViews.mixed} scrollTo="calibrate.range.lf" initial={{ rangeAdvanced: true }} />
   )),
   frame("lf-zero", "최소 지연 mode with all stored on: 저음 도착 맞추기 and 고역 위상 맞추기 off with the reason, 방 울림 줄이기 still on", () => (
-    <CalibrateFrame view={fx.lfViews.zero} scrollTo="calibrate.settings.lf" />
+    <CalibrateFrame view={fx.lfViews.zero} scrollTo="calibrate.range.lf" initial={{ rangeAdvanced: true }} />
   )),
   frame("lf-result", "all on in 표준 mode: the notes open, a 저음 도착 line, the cut modes and the unwound 고역 위상 for each main", () => (
     <CalibrateFrame view={fx.lfViews.on} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />

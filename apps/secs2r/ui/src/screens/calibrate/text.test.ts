@@ -113,8 +113,8 @@ describe("calculation notes", () => {
     ];
     for (const locale of ["ko", "en"] as const) {
       const hint = locale === "ko"
-        ? "저음 도착 맞추기를 켜면 메인끼리의 저역 위상이 가까워집니다."
-        : "Turning on 'Align bass arrival' reduces low-frequency phase differences between the main speakers.";
+        ? "고급의 '저음 도착 맞추기'를 시험해 볼 수 있습니다(방에 따라 주파수 응답이나 울림이 달라질 수 있으므로 결과를 비교하십시오)."
+        : "You can try 'Align bass arrival' under Advanced (results vary by room, so compare frequency response and decay).";
       const aligned = lines(locale, notes, true);
       expect(aligned).toHaveLength(3);
       expect(aligned).not.toContain(hint);

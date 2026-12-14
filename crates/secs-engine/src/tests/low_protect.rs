@@ -48,11 +48,25 @@ fn inputs(
     sub_hp: Option<f64>,
     settings: &CalibrationSettings,
 ) -> (MeasurementSet, EngineConfig) {
+    sub_inputs(main_hp, sub_hp, None, settings)
+}
+
+fn sub_inputs(
+    main_hp: f64,
+    sub_hp: Option<f64>,
+    second: Option<f64>,
+    settings: &CalibrationSettings,
+) -> (MeasurementSet, EngineConfig) {
     let mut roles = vec![("L".into(), ir(main_hp))];
     let mut groups = vec![("front".into(), vec!["L".into()])];
     if let Some(hp) = sub_hp {
         roles.push(("SW1".into(), ir(hp)));
-        groups.push(("sub".into(), vec!["SW1".into()]));
+        let mut subs = vec!["SW1".into()];
+        if let Some(hp) = second {
+            roles.push(("SW2".into(), ir(hp)));
+            subs.push("SW2".into());
+        }
+        groups.push(("sub".into(), subs));
     }
     let set = MeasurementSet {
         positions: vec![(1, roles)],
@@ -115,6 +129,39 @@ fn low_protect_rolloff_uses_weighted_power_and_filtered_passband() {
     // A high user corner needs the passband maximum, not the 40–80 Hz median.
     let hz = low_protect::rolloff(&[(1, spectrum(100.0))], 1, Some((100.0, 0.0))).unwrap();
     assert!(hz > 65.0 && hz < 85.0, "{hz}");
+}
+
+#[test]
+fn low_protect_rejects_recovered_room_dips() {
+    for hp in [0.0, 36.0] {
+        let response: Arc<[C]> = spectrum(hp)
+            .iter()
+            .zip(design_freqs())
+            .map(|(&h, f)| {
+                if (38.0..=53.0).contains(f) {
+                    h * 0.01
+                } else {
+                    h
+                }
+            })
+            .collect();
+        let knee = low_protect::rolloff(&[(1, response)], 1, None);
+        if hp == 0.0 {
+            assert_eq!(knee, None);
+        } else {
+            assert!((knee.unwrap() - 27.0).abs() < 1.0, "{knee:?}");
+        }
+    }
+    // A sub-20 Hz passband peak with a low LP corner must not interpolate
+    // backwards below the 20 Hz measurement floor.
+    let sub20: Arc<[C]> = design_freqs()
+        .iter()
+        .map(|&f| C::new(if f < 17.0 { 1.0 } else { 0.01 }, 0.0))
+        .collect();
+    assert_eq!(
+        low_protect::rolloff(&[(1, sub20)], 1, Some((0.0, 10.0))),
+        None
+    );
 }
 
 #[test]
@@ -373,16 +420,18 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
         // BW2 squared is the existing LR24 export representation.
         let hp = response::band_filter(&[sub.hp_hz], sub.hp_hz, "HP", sub.hp_type.name()).unwrap();
         assert!((20.0 * response::magnitude(hp[0]).log10() + 6.020599913).abs() < 1e-8);
-        // The bus sees the measured sub with any bundle PEQ, but no automatic HP.
+        // The bus sees the bundle PEQ and the automatic HP exactly once.
         let used = design.spectra.used.get(1, "SW1").unwrap();
         let bus_rolloff = low_protect::rolloff(&[(1, used.clone())], 1, Some((0.0, 0.0))).unwrap();
         if !user_hp {
             let raw = design.spectra.raw.get(1, "SW1").unwrap();
             let peq_response = response::peq_response(design_freqs(), &sub.peq);
-            for ((&raw, &used), p) in raw.iter().zip(used.iter()).zip(peq_response) {
-                assert!((response::magnitude(raw * p) - response::magnitude(used)).abs() < 1e-10);
+            let hp = response::lr4(design_freqs(), sub.hp_hz, "HP");
+            for (((&raw, &used), p), h) in raw.iter().zip(used.iter()).zip(peq_response).zip(hp) {
+                assert!((raw * p * h - used).norm() < 1e-10);
             }
         }
+        check_scores(&design);
         if bundle {
             assert!(!sub.peq.is_empty());
         }
@@ -413,6 +462,163 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
             max_below(&response::peq_response(design_freqs(), &sub.peq), baseline) <= 0.5 + 1e-9
         );
     }
+}
+
+fn check_scores(design: &crate::Design) {
+    let main = &design.mains[0];
+    let output = crate::chain::input_response(design, &main.role, &design.spectra.used, 1).unwrap();
+    assert!(
+        output
+            .iter()
+            .zip(main.after.iter())
+            .all(|(x, y)| (x - y).norm() < 1e-9)
+    );
+    let scores = crate::scorecard::metrics(
+        &main.after,
+        design_freqs(),
+        &vec![0.0; BINS],
+        (100.0, 400.0),
+    );
+    assert_eq!(design.scores[0].after, scores);
+}
+
+#[test]
+fn low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra() {
+    use secs_graph::{ExportGraph, LfeChoice, Op};
+    for lp in [0.0, 40.0] {
+        let settings = CalibrationSettings {
+            low_protect: true,
+            mode: Mode::Zero,
+            xo_peq_on: false,
+            subs_manual: vec![(
+                "SW2".into(),
+                SubEntry {
+                    lp_hz: lp,
+                    lp_type: "LR24".into(),
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let (set, config) = sub_inputs(0.0, Some(30.0), Some(0.0), &settings);
+        let design = crate::design(
+            &DesignRequest {
+                measurements: &set,
+                config: &config,
+                tuning: &Tuning::default(),
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &Context::serial(),
+            &|_| Box::new(|_| vec![]),
+        )
+        .unwrap();
+        let first = &design.chain.subs[0];
+        let second = &design.chain.subs[1];
+        assert!(first.hp_hz > 0.0);
+        assert_eq!(second.lp_hz, lp);
+        assert_eq!(second.hp_hz, if lp == 0.0 { first.hp_hz } else { 0.0 });
+        check_scores(&design);
+        if lp == 0.0 {
+            let graph = ExportGraph::build(&design.chain, None, LfeChoice::DOLBY).unwrap();
+            assert!(graph.plan().inputs.iter().any(|r| r == "LFE"));
+            assert_eq!(graph.plan().subs.len(), 2);
+            for (role, feed) in &graph.plan().subs {
+                assert_eq!(feed.ops.iter().filter(|op| matches!(op,Op::Hp {frequency,kind:BandType::Lr24,fixed:true} if *frequency==first.hp_hz)).count(),1);
+                assert!(design.notes.iter().any(|n| matches!(n,Note::LowProtect{role:r,hp_hz:Some(hp),..} if r==role && *hp==first.hp_hz)));
+            }
+            let export = crate::export_view(&design, &set, &config).unwrap();
+            let output = crate::chain::input_response(&design, "L", &export.spectra, 1).unwrap();
+            let error = output
+                .iter()
+                .zip(design.mains[0].after.iter())
+                .map(|(x, y)| (x - y).norm())
+                .fold(0.0, f64::max);
+            assert!(error < 1e-8, "{error}");
+        }
+    }
+}
+
+#[test]
+fn low_protect_preserves_two_way_matching_with_infra_highpass() {
+    let settings = CalibrationSettings {
+        low_protect: true,
+        mode: Mode::Zero,
+        xo_peq_on: false,
+        subs_manual: vec![
+            (
+                "SW1".into(),
+                SubEntry {
+                    hp_hz: 40.0,
+                    ..Default::default()
+                },
+            ),
+            (
+                "SW2".into(),
+                SubEntry {
+                    lp_hz: 40.0,
+                    ..Default::default()
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+    let (set, config) = sub_inputs(0.0, Some(0.0), Some(36.0), &settings);
+    let design = crate::design(
+        &DesignRequest {
+            measurements: &set,
+            config: &config,
+            tuning: &Tuning::default(),
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &Context::serial(),
+        &|_| Box::new(|_| vec![]),
+    )
+    .unwrap();
+    assert_eq!(design.chain.subs[0].hp_hz, 40.0);
+    let infra = &design.chain.subs[1];
+    assert!(infra.hp_hz > 0.0 && infra.hp_hz < infra.lp_hz);
+    assert!(
+        design
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::TwoWay { roles,.. } if roles == &["SW2"]))
+    );
+    check_scores(&design);
+
+    // When the computed automatic HP corner would meet or exceed the sub's LP,
+    // automatic HPF injection is skipped instead of creating hp_hz >= lp_hz.
+    let tight = CalibrationSettings {
+        low_protect: true,
+        mode: Mode::Zero,
+        xo_peq_on: false,
+        subs_manual: vec![(
+            "SW2".into(),
+            SubEntry {
+                lp_hz: 18.0,
+                lp_type: "LR24".into(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let (set, config) = sub_inputs(0.0, Some(0.0), Some(36.0), &tight);
+    let design = crate::design(
+        &DesignRequest {
+            measurements: &set,
+            config: &config,
+            tuning: &Tuning::default(),
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &Context::serial(),
+        &|_| Box::new(|_| vec![]),
+    )
+    .unwrap();
+    let infra = &design.chain.subs[1];
+    assert_eq!(infra.lp_hz, 18.0);
+    assert_eq!(infra.hp_hz, 0.0);
 }
 
 #[test]

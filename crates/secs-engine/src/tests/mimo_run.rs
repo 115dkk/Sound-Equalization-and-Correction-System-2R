@@ -141,10 +141,22 @@ fn paths(fx: &Fixture) -> MimoPaths {
     }
     serde_json::from_value(v).unwrap()
 }
+#[test]
+fn fresh_settings_cap_supports_but_direct_requests_remain_unlimited() {
+    assert_eq!(
+        run::MimoKey::from_settings(&CalibrationSettings::default())
+            .request()
+            .max_supports,
+        Some(4)
+    );
+    assert_eq!(mimo::MimoRequest::default().max_supports, None);
+}
+
 fn settings(fir: bool) -> CalibrationSettings {
     CalibrationSettings {
         mimo_on: true,
         mimo_fir: fir,
+        mimo_max_supports: 0,
         ..CalibrationSettings::default()
     }
 }

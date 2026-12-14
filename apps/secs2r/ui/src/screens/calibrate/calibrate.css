@@ -839,6 +839,69 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   font-size: var(--text-title-s);
 }
 
+.calibrate-settings__card > .ui-card__header {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.calibrate-settings__card > .ui-card__header > .ui-card__actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Compact 1-line card-header badge when hidden Advanced options are active/non-default. */
+.calibrate-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 100%;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  border: var(--border-w) solid color-mix(in oklch, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.calibrate-active-badge:hover {
+  background: color-mix(in oklch, var(--accent-soft) 78%, var(--accent));
+}
+
+.calibrate-active-badge__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Subgroups inside Range Advanced: clear separation with calm hierarchy. */
+.calibrate-advanced-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--border-w) solid var(--border-subtle);
+  min-width: 0;
+}
+
+.calibrate-advanced-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.calibrate-advanced-group__title {
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
 .calibrate-fields {
   display: flex;
   flex-wrap: wrap;

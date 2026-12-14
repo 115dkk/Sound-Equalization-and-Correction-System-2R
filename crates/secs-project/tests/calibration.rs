@@ -164,6 +164,11 @@ fn dip_limit_round_trip_and_legacy_default() {
     store_calibration(&mut project, &settings);
     let baseline = project.save_text();
     assert!(!baseline.contains("dip_limit"));
+    let mut legacy = Project::from_json(loads(&baseline).unwrap()).unwrap();
+    let off = calibration_from_project(&legacy);
+    assert!(!off.dip_limit);
+    store_calibration(&mut legacy, &off);
+    assert_eq!(legacy.save_text(), baseline);
 
     settings.dip_limit = true;
     store_calibration(&mut project, &settings);
@@ -173,10 +178,56 @@ fn dip_limit_round_trip_and_legacy_default() {
     let mut reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
     let mut parsed = calibration_from_project(&reopened);
     assert!(parsed.dip_limit);
+    store_calibration(&mut reopened, &parsed);
+    assert_eq!(reopened.save_text(), saved);
 
     parsed.dip_limit = false;
     store_calibration(&mut reopened, &parsed);
     assert_eq!(reopened.save_text(), baseline);
+}
+
+#[test]
+fn fresh_and_legacy_support_limits_round_trip() {
+    // Existing `.secs` files with missing, null, empty, or partial calibration
+    // sections keep the legacy defaults (`dip_limit = false`, `mimo_max_supports = 0`).
+    for raw in [
+        None,
+        Some("null"),
+        Some("{}"),
+        Some(r#"{"mimo_max_supports":0}"#),
+        Some(r#"{"rc_lo":20}"#),
+    ] {
+        let mut project = Project::from_preset("2.1").unwrap();
+        if let Some(raw) = raw {
+            project
+                .extra
+                .push(("calibration".into(), loads(raw).unwrap()));
+        }
+        let settings = calibration_from_project(&project);
+        assert_eq!(settings.mimo_max_supports, 0, "{raw:?}");
+        assert!(!settings.dip_limit, "{raw:?}");
+        store_calibration(&mut project, &settings);
+        let saved = project.save_text();
+        let json: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(json["calibration"]["mimo_max_supports"], 0, "{raw:?}");
+        assert_eq!(json["calibration"].get("dip_limit"), None, "{raw:?}");
+        let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
+        assert_eq!(calibration_from_project(&reopened), settings, "{raw:?}");
+    }
+
+    // Storing `CalibrationSettings::default()` (as `ProjectNew` does) persists
+    // the safe defaults across save and reopen.
+    let fresh = secs_types::calibration::CalibrationSettings::default();
+    assert!(fresh.dip_limit);
+    assert_eq!(fresh.mimo_max_supports, 4);
+    let mut project = Project::from_preset("2.1").unwrap();
+    store_calibration(&mut project, &fresh);
+    let saved = project.save_text();
+    let json: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(json["calibration"]["mimo_max_supports"], 4);
+    assert_eq!(json["calibration"]["dip_limit"], true);
+    let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
+    assert_eq!(calibration_from_project(&reopened), fresh);
 }
 
 #[test]
@@ -218,7 +269,7 @@ fn calibration_wrong_top_level_uses_defaults() {
     let project = Project::from_json(loads(r#"{"extra":{"calibration":[]}}"#).unwrap()).unwrap();
     assert_eq!(
         calibration_from_project(&project),
-        secs_types::calibration::CalibrationSettings::default()
+        secs_types::calibration::CalibrationSettings::legacy_default()
     );
 }
 

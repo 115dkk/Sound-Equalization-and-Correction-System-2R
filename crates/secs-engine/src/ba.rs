@@ -844,6 +844,95 @@ fn layout_late(spec: &[C], band: &[f64], fs: f64) -> f64 {
     };
     10.0 * (energy(0.1, 0.38) / (energy(0.0, 0.05) + 1e-30) + 1e-30).log10()
 }
+
+impl SubAlignment {
+    fn filter_mut(&mut self, role: &str) -> &mut SubFilter {
+        if !self.sub_filters.iter().any(|(r, _)| r == role) {
+            self.sub_filters.push((
+                role.to_owned(),
+                SubFilter {
+                    hp_hz: 0.0,
+                    hp_type: BandType::Lr24,
+                    lp_hz: 0.0,
+                    lp_type: BandType::Lr24,
+                    peq: vec![],
+                },
+            ));
+        }
+        RoleMap::get_mut_from(&mut self.sub_filters, role).expect("role present: sub filter")
+    }
+
+    fn apply_filter(&mut self, h: &mut Spectra, role: &str, response: &[C]) {
+        // A layout PEQ may already have replaced this role. Retain only
+        // the final spectrum per cell for the RC and scoring stages.
+        self.h_subs.retain(|(_, r, _)| r != role);
+        for p in h.positions().to_vec() {
+            if let Some(old) = h.get(p, role) {
+                let new: Arc<[C]> = old.iter().zip(response).map(|(a, b)| a * b).collect();
+                h.set(p, role, new.clone());
+                self.h_subs.push((p, role.to_owned(), new));
+            }
+        }
+    }
+
+    fn protect_subs(&mut self, input: &BaInput<'_>, h: &mut Spectra) -> Result<(), EngineError> {
+        // Measure before adding any automatic filter. Only full-range subs
+        // share a corner, so their relative phase is preserved through BA.
+        let mut measured = Vec::new();
+        let mut shared: Option<f64> = None;
+        for role in &input.config.subs {
+            check(input)?;
+            let (hp, lp) = RoleMap::get_from(&self.sub_filters, role)
+                .map_or((0.0, 0.0), |s| (s.hp_hz, s.lp_hz));
+            let by_pos: Vec<_> = h
+                .positions()
+                .iter()
+                .filter_map(|&p| h.get(p, role).map(|v| (p, v.clone())))
+                .collect();
+            let knee =
+                crate::low_protect::rolloff(&by_pos, input.config.main_position, Some((hp, lp)));
+            if hp == 0.0
+                && lp == 0.0
+                && let Some(hz) = knee
+            {
+                shared = Some(shared.map_or(hz, |prior| prior.max(hz)));
+            }
+            measured.push((role, hp, lp, knee));
+        }
+        for (role, hp, lp, knee) in measured {
+            let source = if hp == 0.0 && lp == 0.0 { shared } else { knee };
+            let Some(hz) = source else { continue };
+            let hp_hz = if hp > 0.0 {
+                hp
+            } else {
+                let corner = hz / 2.0_f64.sqrt();
+                if lp > 0.0 && corner >= lp {
+                    continue;
+                }
+                let filter = self.filter_mut(role);
+                filter.hp_hz = corner;
+                filter.hp_type = BandType::Lr24;
+                self.apply_filter(
+                    h,
+                    role,
+                    &response::band_filter(design_freqs(), corner, "HP", "LR24")?,
+                );
+                corner
+            };
+            self.notes.push(Note::LowProtect {
+                role: role.clone(),
+                // A flat member inherits the group's protection threshold.
+                rolloff_hz: knee.unwrap_or(hz),
+                hp_hz: Some(hp_hz),
+                limited: true,
+                reduced: 0,
+                cuts: 0,
+            });
+        }
+        Ok(())
+    }
+}
+
 fn layout_stage(
     input: &BaInput<'_>,
     h: &mut Spectra,
@@ -1046,29 +1135,8 @@ fn layout_stage(
         if !peq.is_empty() {
             let response = response::peq_response(f, &peq);
             for r in &lay.members {
-                if !out.sub_filters.iter().any(|(s, _)| s == r) {
-                    out.sub_filters.push((
-                        r.clone(),
-                        SubFilter {
-                            hp_hz: 0.0,
-                            hp_type: BandType::Lr24,
-                            lp_hz: 0.0,
-                            lp_type: BandType::Lr24,
-                            peq: vec![],
-                        },
-                    ));
-                }
-                RoleMap::get_mut_from(&mut out.sub_filters, r)
-                    .expect("role present: sub filter")
-                    .peq
-                    .extend_from_slice(&peq);
-                for p in h.positions().to_vec() {
-                    if let Some(old) = h.get(p, r) {
-                        let new: Arc<[C]> = old.iter().zip(&response).map(|(a, b)| a * b).collect();
-                        h.set(p, r, new.clone());
-                        out.h_subs.push((p, r.clone(), new));
-                    }
-                }
+                out.filter_mut(r).peq.extend_from_slice(&peq);
+                out.apply_filter(h, r, &response);
             }
         }
         info.peq = peq;
@@ -1085,7 +1153,10 @@ fn layout_stage(
 }
 
 fn two_way(input: &BaInput<'_>, h: &Spectra, out: &mut SubAlignment) -> Result<usize, EngineError> {
-    let filters = &out.sub_filters;
+    // Identify crossover roles from the configured filters. The automatic
+    // protection HP must not turn an infra sub into an upper sub. The
+    // level match itself uses h, including all protection filters.
+    let filters = &input.setup.sub_filters;
     let low: Vec<_> = input
         .config
         .subs
@@ -1234,6 +1305,9 @@ fn align_with(
         * 1.5;
     let mut h = input.prepared.h.clone();
     layout_stage(input, &mut h, &mut out, hi, fitter)?;
+    if input.config.low_protect {
+        out.protect_subs(input, &mut h)?;
+    }
     let search = Search::new(input, &out);
     if out.plan.is_some() {
         out.notes.push(Note::BaManual);

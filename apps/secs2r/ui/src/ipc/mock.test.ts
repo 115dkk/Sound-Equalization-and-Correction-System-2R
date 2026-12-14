@@ -742,12 +742,12 @@ describe("mock main alignment delay off (ADR 0061)", () => {
 });
 
 describe("mock dip correction limit (ADR 0034)", () => {
-  it.each(["zero", "mixed", "linear", "ultra"] as const)("defaults off, persists both edits and marks fresh results stale in %s mode", async (mode) => {
+  it.each(["zero", "mixed", "linear", "ultra"] as const)("defaults on, persists both edits and marks fresh results stale in %s mode", async (mode) => {
     const mock = createMockService({ tickMs: 0 });
     try {
-      expect((await mock.request({ method: "calibration_settings_get" })).dip_limit).toBe(false);
+      expect((await mock.request({ method: "calibration_settings_get" })).dip_limit).toBe(true);
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mode", mode } } });
-      for (const on of [true, false]) {
+      for (const on of [false, true]) {
         await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
         mock.drain();
         expect((await mock.request({ method: "results" })).calibration?.stale).toBe(false);

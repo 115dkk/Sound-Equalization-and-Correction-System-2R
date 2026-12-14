@@ -323,6 +323,10 @@ impl Session {
             &mut project,
             vec![("method".into(), PyJson::Str("none".into()))],
         );
+        secs_project::store_calibration(
+            &mut project,
+            &secs_types::calibration::CalibrationSettings::default(),
+        );
         let tutorial_folder = if tutorial {
             Some(TutorialFolder::create(path.clone(), app_data)?)
         } else {

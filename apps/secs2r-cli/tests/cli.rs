@@ -338,13 +338,14 @@ fn project_set_persists_dip_limit_switch() {
     let path = project.to_string_lossy();
     assert_success(&run(&["project", "new", &path, "--preset", "2.1"]).0);
 
-    for (value, expected) in [("on", true), ("off", false)] {
+    for (value, expected) in [("off", false), ("on", true)] {
         let result = assert_success(&run(&["project", "set", &path, "--dip-limit", value]).0);
         let settings = result
             .iter()
             .find(|item| item["reply"]["data"]["method"] == "calibration_settings_get")
             .unwrap();
         assert_eq!(settings["reply"]["data"]["data"]["dip_limit"], expected);
+        assert_eq!(settings["reply"]["data"]["data"]["mimo_max_supports"], 4);
         let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
         assert_eq!(
             saved["calibration"].get("dip_limit"),

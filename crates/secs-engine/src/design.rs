@@ -1429,7 +1429,6 @@ fn rc_stage(
 fn sub_stage(
     pass: &PassContext<'_, '_, '_>,
     setup: &Setup,
-    level: &LevelStage,
     ba: BaStage,
     notes: &mut Vec<Note>,
 ) -> SubStage {
@@ -1483,34 +1482,6 @@ fn sub_stage(
             sub.lp_hz = filter.lp_hz;
             sub.lp_type = filter.lp_type;
             sub.peq = filter.peq.clone();
-        }
-        if config.low_protect {
-            let by_pos: Vec<_> = level
-                .positions
-                .iter()
-                .filter_map(|&position| {
-                    used.get(position, role)
-                        .map(|response| (position, response.clone()))
-                })
-                .collect();
-            if let Some(hz) = crate::low_protect::rolloff(
-                &by_pos,
-                config.main_position,
-                Some((sub.hp_hz, sub.lp_hz)),
-            ) {
-                if sub.hp_hz == 0.0 {
-                    sub.hp_hz = hz / 2.0_f64.sqrt();
-                    sub.hp_type = BandType::Lr24;
-                }
-                notes.push(Note::LowProtect {
-                    role: role.clone(),
-                    rolloff_hz: hz,
-                    hp_hz: Some(sub.hp_hz),
-                    limited: true,
-                    reduced: 0,
-                    cuts: 0,
-                });
-            }
         }
         channels.push(sub);
     }
@@ -1709,7 +1680,7 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     let rc = rc_stage(&stage, &setup, &level, &ba, &mut notes)?;
     #[cfg(test)]
     timings.extend(rc.timings.iter().cloned());
-    let sub = sub_stage(&stage, &setup, &level, ba, &mut notes);
+    let sub = sub_stage(&stage, &setup, ba, &mut notes);
     let score = score_stage(&stage, &setup, &level, &rc.mains, &mut notes)?;
     #[cfg(test)]
     timings.push(("scores".into(), score.elapsed));

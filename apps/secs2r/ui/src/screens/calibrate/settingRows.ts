@@ -73,6 +73,7 @@ export type SettingRow = ToggleRow | NumberRow | SegmentedRow;
 
 const zeroMode: When = (s) => s.mode === "zero";
 const mimoShort: When = (_s, view) => view.positions.length < MIMO_MIN_POSITIONS;
+const STANDARD_MODES = MODES.filter((mode) => mode !== "ultra");
 
 export const SETTING_ROWS = [
   /* ── 입력 샘플레이트 ─────────────────────────────────────────────────── */
@@ -89,7 +90,7 @@ export const SETTING_ROWS = [
   {
     id: "calibrate.mode", control: "segmented", field: "mode", kind: "mode", param: "mode",
     label: "calibrate.mode.title", hideLabel: true,
-    choices: MODES.map((mode) => ({ value: mode, label: MODE_NAME[mode] })),
+    choices: STANDARD_MODES.map((mode) => ({ value: mode, label: MODE_NAME[mode] })),
   },
   {
     id: "calibrate.mode.ultra_ms", control: "number", field: "ultra_ms", kind: "ultra_ms", param: "ms",
