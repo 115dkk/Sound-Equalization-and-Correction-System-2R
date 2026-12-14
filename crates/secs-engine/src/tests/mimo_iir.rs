@@ -449,7 +449,40 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
     let post = postprocess(&pb, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
     assert_eq!(post.removed, [pb.roles[0].clone()]);
     assert_eq!(post.gain_steps, 0);
-    assert_eq!(post.broadband.unwrap().band_position, Some(0));
+    assert_eq!(post.broadband, None);
+    assert_eq!(post.removed_broadband.len(), 1);
+    assert_eq!(post.removed_broadband[0].0, pb.roles[0]);
+    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
+
+    // Path 0 triggers broadband (+5.11 dB) and is removed; the remaining path
+    // fails only narrowband (+1.58 dB) and passes at -6 dB. Removal cause must
+    // survive even though the later gain-reduction phase is narrowband-only.
+    let mut pb_mixed = problem(&fixtures()[0]);
+    pb_mixed.xs = super::mimo::broadband_seats();
+    pb_mixed.roles.truncate(1);
+    pb_mixed.roles.push("other".into());
+    pb_mixed.level_db = 0.0;
+    pb_mixed.direct = 10.0;
+    pb_mixed.g = pb_mixed
+        .xs
+        .iter()
+        .zip([0.6, -0.75, -0.75])
+        .map(|(x, g0)| {
+            let mut ir0: Vec<_> = x.iter().map(|s| s * g0).collect();
+            ir0.resize(pb_mixed.nf, 0.0);
+            let mut ir1: Vec<_> = x.iter().map(|s| s * 0.2).collect();
+            ir1.resize(pb_mixed.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir0), secs_dsp::fft::rfft(&ir1)]
+        })
+        .collect();
+    let post = postprocess(&pb_mixed, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.removed, [pb_mixed.roles[0].clone()]);
+    assert_eq!(post.gain_steps, 2);
+    assert_eq!(post.broadband, None);
+    assert_eq!(post.removed_broadband.len(), 1);
+    assert_eq!(post.removed_broadband[0].0, pb_mixed.roles[0]);
+    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
+    assert!((post.removed_broadband[0].1.band_db - 20.0 * 1.8_f64.log10()).abs() < 1e-6);
 
     // When every seat starts at 1.5x (+3.52 dB) and the final -12 dB step
     // still fails only narrowband (+1.03 dB <= +3 dB broadband), clearing the

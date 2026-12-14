@@ -445,11 +445,8 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
       badgeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
     }
   }
-  if (usesSchroeder(choice)) {
-    const volume = s.room_volume_m3 ?? roomVolume(s.room_dims_m);
-    if (volume !== null) {
-      badgeItems.push(t("calibrate.range.badge.volume", { m3: number(volume, volume % 1 === 0 ? 0 : 1) }));
-    }
+  if (usesSchroeder(choice) && s.room_volume_m3 !== null) {
+    badgeItems.push(t("calibrate.range.badge.volume", { m3: number(s.room_volume_m3, s.room_volume_m3 % 1 === 0 ? 0 : 1) }));
   }
   if (analytic !== "off") badgeItems.push(t("calibrate.range.badge.analytic", { scope: t(`calibrate.analytic.${analytic}`) }));
   const agreementHint = !short ? undefined : choice === "agreement" ? (

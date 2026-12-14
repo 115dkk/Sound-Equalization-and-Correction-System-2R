@@ -2141,8 +2141,9 @@ describe("P0 decluttering, active hidden-option badges and single-sub BA", () =>
     expect(must("calibrate.mimo.seat_guard").getAttribute("aria-checked")).toBe("true");
     cleanupAll();
 
-    // Room volume / dimensions active under default strict + transition ×1 show on Range badge,
-    // and disappear when Schroeder is not in use (manual or agreement).
+    // Room volume active under default strict + transition ×1 shows on Range badge,
+    // and does NOT show when room_volume_m3 is null (engine ignores dims alone)
+    // or when Schroeder is not in use (manual or agreement).
     setup({
       ...allDefaults,
       settings: { ...allDefaults.settings, rc_hi: null, rc_hi_basis: "strict", rc_hi_transition: 1, room_volume_m3: 60, room_dims_m: null },
@@ -2154,7 +2155,7 @@ describe("P0 decluttering, active hidden-option badges and single-sub BA", () =>
       ...allDefaults,
       settings: { ...allDefaults.settings, rc_hi: null, rc_hi_basis: "strict", rc_hi_transition: 1, room_volume_m3: null, room_dims_m: [5, 4, 3] },
     });
-    expect(must("calibrate.range.active_badge").textContent).toBe("활성: 방 부피 60 m³");
+    expect(ui("calibrate.range.active_badge")).toBeNull();
     cleanupAll();
 
     setup({

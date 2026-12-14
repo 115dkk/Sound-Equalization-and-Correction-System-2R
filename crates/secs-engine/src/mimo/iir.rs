@@ -976,6 +976,7 @@ pub(crate) fn outcome(
 #[derive(Debug)]
 pub(crate) struct PostResult {
     pub broadband: Option<super::design::GuardStep>,
+    pub removed_broadband: Vec<(String, super::design::GuardStep)>,
     pub supports: Vec<(usize, IirSupport)>,
     pub removed: Vec<String>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1040,6 +1041,7 @@ pub(crate) fn postprocess(
     };
     let (mut v, mut broadband) = violation(&cur, 0)?;
     let mut removed = Vec::new();
+    let mut removed_broadband = Vec::new();
     while v > 0.0 && removed.len() < (pb.roles.len() / 2).max(1) && cur.len() > 1 {
         let mut best = (0, f64::INFINITY, None);
         for index in 0..cur.len() {
@@ -1057,11 +1059,13 @@ pub(crate) fn postprocess(
         if best.1 >= v {
             break;
         }
-        removed.push(pb.roles[cur.remove(best.0).0].clone());
-        v = best.1;
-        if v > 0.0 {
-            broadband = best.2;
+        let role = pb.roles[cur.remove(best.0).0].clone();
+        if let Some(step) = broadband.take() {
+            removed_broadband.push((role.clone(), step));
         }
+        removed.push(role);
+        v = best.1;
+        broadband = if v > 0.0 { best.2 } else { None };
     }
     let mut gain_steps = 0;
     for step in 0..5 {
@@ -1084,6 +1088,7 @@ pub(crate) fn postprocess(
     }
     Ok(PostResult {
         broadband,
+        removed_broadband,
         supports: cur,
         removed,
         level_cut,
@@ -1333,80 +1338,85 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
     );
     let spectra = &prepared.spectra;
     let positions = &design.spectra.positions;
-    let results = crate::memory::try_map(
-        ctx,
-        inputs,
-        prepared.reserved,
-        |(_, supports)| {
-            let r = supports.len();
-            let dim = r * per(t);
-            let rows = 2 * positions.len() * N + 1 + 2 * r * (N + 1) + r * t.mimo_k_bands;
-            let solver_bytes = if options.solver == IirSolver::Dense || options.dense_fallback {
-                4 * N * dim + 12 * dim * dim
-            } else {
-                8 * rows + 24 * dim + 8 * r * (N + 1)
-            };
-            // Problem X/WL/WE/G, derivative cache, one position's time columns,
-            // weighted columns, normal/eigen/TRF workspaces, seed Jacobian and
-            // design-grid response temporaries. Reserve before per-input allocation.
-            let bytes = 8
-                * (positions.len() * N * (3 + 4 * r)
-                    + 4 * dim * (N + 1)
-                    + solver_bytes
-                    + 320 * per(t) * 4
-                    + 32 * design_freqs().len()
-                    + 32768);
-            bytes as u64
-        },
-        |(input, supports)| {
-            let pb = build_problem(
-                design,
-                spectra,
-                &prepared.align_delay_ms,
-                ideal,
-                input,
-                supports,
-                req,
-                t,
-                ctx,
-            )?;
-            let (x, pols, status) = solve_problem_with_options(&pb, t, ctx, options)?;
-            let post = postprocess(&pb, &x, &pols, t, ctx)?;
-            let note = post
-                .broadband
-                .and_then(|step| super::design::guard_cause(&[step], positions))
-                .map(|cause| {
+    let results =
+        crate::memory::try_map(
+            ctx,
+            inputs,
+            prepared.reserved,
+            |(_, supports)| {
+                let r = supports.len();
+                let dim = r * per(t);
+                let rows = 2 * positions.len() * N + 1 + 2 * r * (N + 1) + r * t.mimo_k_bands;
+                let solver_bytes = if options.solver == IirSolver::Dense || options.dense_fallback {
+                    4 * N * dim + 12 * dim * dim
+                } else {
+                    8 * rows + 24 * dim + 8 * r * (N + 1)
+                };
+                // Problem X/WL/WE/G, derivative cache, one position's time columns,
+                // weighted columns, normal/eigen/TRF workspaces, seed Jacobian and
+                // design-grid response temporaries. Reserve before per-input allocation.
+                let bytes = 8
+                    * (positions.len() * N * (3 + 4 * r)
+                        + 4 * dim * (N + 1)
+                        + solver_bytes
+                        + 320 * per(t) * 4
+                        + 32 * design_freqs().len()
+                        + 32768);
+                bytes as u64
+            },
+            |(input, supports)| {
+                let pb = build_problem(
+                    design,
+                    spectra,
+                    &prepared.align_delay_ms,
+                    ideal,
+                    input,
+                    supports,
+                    req,
+                    t,
+                    ctx,
+                )?;
+                let (x, pols, status) = solve_problem_with_options(&pb, t, ctx, options)?;
+                let post = postprocess(&pb, &x, &pols, t, ctx)?;
+                let mut notes = Vec::new();
+                for (removed_role, step) in &post.removed_broadband {
+                    if let Some(cause) =
+                        super::design::guard_cause(std::slice::from_ref(step), positions)
+                    {
+                        notes.push(crate::MimoNote::GuardDisabled {
+                            role: format!("{input} → {removed_role}"),
+                            cause,
+                        });
+                    }
+                }
+                if let Some(cause) = post.broadband.as_ref().and_then(|step| {
+                    super::design::guard_cause(std::slice::from_ref(step), positions)
+                }) {
                     if post.supports.is_empty() {
-                        crate::MimoNote::GuardDisabled {
+                        notes.push(crate::MimoNote::GuardDisabled {
                             role: input.clone(),
                             cause,
-                        }
-                    } else if post.gain_steps == 0 {
-                        // The cut was a path removal, not a 0 dB gain change.
-                        crate::MimoNote::GuardDisabled {
-                            role: format!("{input} → {}", post.removed.join(", ")),
-                            cause,
-                        }
-                    } else {
-                        crate::MimoNote::GuardReduced {
+                        });
+                    } else if post.gain_steps > 0 {
+                        notes.push(crate::MimoNote::GuardReduced {
                             role: input.clone(),
                             gain_db: -3.0 * post.gain_steps as f64,
                             cause,
-                        }
+                        });
                     }
-                });
-            let paths = post
-                .supports
-                .into_iter()
-                .map(|(r, s)| (pb.roles[r].clone(), s))
-                .collect();
-            progress.advance(1);
-            Ok((input.clone(), paths, post.removed, status, note))
-        },
-    )?;
+                }
+                let paths = post
+                    .supports
+                    .into_iter()
+                    .map(|(r, s)| (pb.roles[r].clone(), s))
+                    .collect();
+                progress.advance(1);
+                Ok((input.clone(), paths, post.removed, status, notes))
+            },
+        )?;
     let mut out = MimoIir::default();
-    for (input, paths, removed, status, note) in results {
-        if let Some(note) = note {
+    for (input, paths, removed, status, notes) in results {
+        for note in notes {
             out.notes.push(Note::Mimo { note });
         }
         if status == -1 {

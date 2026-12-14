@@ -154,13 +154,20 @@ fn normalized(entry: SubEntry) -> SubEntry {
     calibration_from_project(&project).subs_manual.remove(0).1
 }
 
-fn share_filters(s: &mut CalibrationSettings, role: &str) {
+fn share_filters(s: &mut CalibrationSettings, role: &str, active_subs: &[&str]) {
     let e = sub(s, role);
     if e.mode != "bundle" || layout(s, &e.bundle) == "values" {
         return;
     }
+    if !active_subs.contains(&role) {
+        return;
+    }
     for (r, other) in &mut s.subs_manual {
-        if r != role && other.mode == "bundle" && other.bundle == e.bundle {
+        if r != role
+            && active_subs.contains(&r.as_str())
+            && other.mode == "bundle"
+            && other.bundle == e.bundle
+        {
             other.hp_hz = e.hp_hz;
             other.hp_type.clone_from(&e.hp_type);
             other.lp_hz = e.lp_hz;
@@ -176,6 +183,7 @@ fn set_sub(
     entry: SubEntry,
     joining: bool,
     filters: bool,
+    active_subs: &[&str],
 ) {
     let entry = normalized(entry);
     let bundle = entry.bundle.clone();
@@ -183,10 +191,10 @@ fn set_sub(
     if joining {
         let others: Vec<_> = members(s, &bundle)
             .into_iter()
-            .filter(|r| r != &role)
+            .filter(|r| r != &role && active_subs.contains(&r.as_str()))
             .collect();
         if let Some(first) = others.first() {
-            share_filters(s, first);
+            share_filters(s, first, active_subs);
             return;
         }
         if !s.bundle_layouts.iter().any(|(b, _)| b == &bundle) {
@@ -195,11 +203,11 @@ fn set_sub(
         }
     }
     if filters {
-        share_filters(s, &role);
+        share_filters(s, &role, active_subs);
     }
 }
 
-fn patch_sub(s: &mut CalibrationSettings, role: String, patch: SubPatch) {
+fn patch_sub(s: &mut CalibrationSettings, role: String, patch: SubPatch, active_subs: &[&str]) {
     let filters = patch.hp_hz.is_some()
         || patch.hp_type.is_some()
         || patch.lp_hz.is_some()
@@ -239,7 +247,7 @@ fn patch_sub(s: &mut CalibrationSettings, role: String, patch: SubPatch) {
     if let Some(v) = patch.dba_row {
         e.dba_row = v;
     }
-    set_sub(s, role, e, false, filters);
+    set_sub(s, role, e, false, filters, active_subs);
 }
 
 fn set_layout(
@@ -247,6 +255,7 @@ fn set_layout(
     bundle: String,
     kind: Option<SubLayout>,
     trim: Option<f64>,
+    active_subs: &[&str],
 ) {
     let mut e = s
         .bundle_layouts
@@ -266,8 +275,11 @@ fn set_layout(
         e.rear_trim_ms = clamp_scalar("rear_trim", "rear_trim", trim, LIMITS.rear_trim);
     }
     put(&mut s.bundle_layouts, bundle.clone(), e);
-    if let Some(first) = members(s, &bundle).first() {
-        share_filters(s, first);
+    if let Some(first) = members(s, &bundle)
+        .iter()
+        .find(|r| active_subs.contains(&r.as_str()))
+    {
+        share_filters(s, first, active_subs);
     }
 }
 
@@ -296,6 +308,7 @@ fn set_infra(
     hz: f64,
     typ: &str,
     roles: &[String],
+    active_subs: &[&str],
 ) {
     let (before, old_hz) = infra_state(s, roles);
     let Some(role) = role.filter(|r| !r.is_empty()) else {
@@ -309,7 +322,7 @@ fn set_infra(
                 } else {
                     continue;
                 }
-                set_sub(s, r.clone(), e, false, true);
+                set_sub(s, r.clone(), e, false, true, active_subs);
             }
         }
         return;
@@ -335,7 +348,7 @@ fn set_infra(
             e.hp_hz = hz;
             e.hp_type = typ.into();
         }
-        set_sub(s, r.clone(), e, false, true);
+        set_sub(s, r.clone(), e, false, true, active_subs);
     }
 }
 
@@ -358,6 +371,13 @@ fn apply(s: &mut CalibrationSettings, edit: SettingEdit, project: &Project) {
         }
         return;
     }
+    let active_subs: Vec<&str> = project
+        .config
+        .speakers
+        .iter()
+        .filter(|sp| sp.size == "sub")
+        .map(|sp| sp.role.as_str())
+        .collect();
     match edit {
         SettingEdit::RcBands { bands } => s.rc_bands = bands,
         SettingEdit::RoomDims { dims } => {
@@ -394,7 +414,7 @@ fn apply(s: &mut CalibrationSettings, edit: SettingEdit, project: &Project) {
             hz,
             typ,
             subs,
-        } => set_infra(s, role, hz, typ.name(), &subs),
+        } => set_infra(s, role, hz, typ.name(), &subs, &active_subs),
         SettingEdit::SubMode { role, mode } => {
             let mut e = sub(s, &role);
             let (kind, bundle) = match mode {
@@ -406,11 +426,13 @@ fn apply(s: &mut CalibrationSettings, edit: SettingEdit, project: &Project) {
             let joining = kind == "bundle" && (e.mode != "bundle" || e.bundle != bundle);
             e.mode = kind.into();
             e.bundle = bundle;
-            set_sub(s, role, e, joining, false);
+            set_sub(s, role, e, joining, false, &active_subs);
         }
-        SettingEdit::SubLayout { bundle, layout } => set_layout(s, bundle, Some(layout), None),
-        SettingEdit::RearTrim { bundle, ms } => set_layout(s, bundle, None, Some(ms)),
-        SettingEdit::Sub { role, patch } => patch_sub(s, role, patch),
+        SettingEdit::SubLayout { bundle, layout } => {
+            set_layout(s, bundle, Some(layout), None, &active_subs)
+        }
+        SettingEdit::RearTrim { bundle, ms } => set_layout(s, bundle, None, Some(ms), &active_subs),
+        SettingEdit::Sub { role, patch } => patch_sub(s, role, patch, &active_subs),
         SettingEdit::SubBandType { role, band, typ } => {
             let e = sub(s, &role);
             let (hz, typ) = match typ {
@@ -441,6 +463,7 @@ fn apply(s: &mut CalibrationSettings, edit: SettingEdit, project: &Project) {
                         ..Default::default()
                     },
                 },
+                &active_subs,
             );
         }
         _ => unreachable!("scalar edit handled above"),
@@ -728,5 +751,66 @@ mod tests {
                 .unwrap_err(),
             serde_json::json!({"field":"rc_hi","reason":"rc_hi_below_lo","lo_hz":"120"}),
         );
+    }
+
+    #[test]
+    fn single_sub_filter_edits_do_not_mutate_inactive_bundled_subs() {
+        let mut two_subs = Project {
+            config: SpeakerConfig::from_preset("2.2", "", false).unwrap(),
+            ..Project::default()
+        };
+        let mut s = CalibrationSettings::default();
+        for role in ["SW1", "SW2"] {
+            apply(
+                &mut s,
+                SettingEdit::SubMode {
+                    role: role.into(),
+                    mode: SubModeChoice::BundleA,
+                },
+                &two_subs,
+            );
+        }
+        apply(
+            &mut s,
+            SettingEdit::SubLayout {
+                bundle: "A".into(),
+                layout: SubLayout::Dba,
+            },
+            &two_subs,
+        );
+        apply(
+            &mut s,
+            SettingEdit::Sub {
+                role: "SW1".into(),
+                patch: SubPatch {
+                    hp_hz: Some(25.0),
+                    ..Default::default()
+                },
+            },
+            &two_subs,
+        );
+        // Active bundled peers share filters when both subs are present.
+        assert_eq!(sub(&s, "SW1").hp_hz, 25.0);
+        assert_eq!(sub(&s, "SW2").hp_hz, 25.0);
+
+        // Dropping the speaker config to 1 sub keeps SW2's saved entry untouched
+        // when editing SW1's protection filters.
+        two_subs.config.set_sub_count(1);
+        apply(
+            &mut s,
+            SettingEdit::Sub {
+                role: "SW1".into(),
+                patch: SubPatch {
+                    hp_hz: Some(35.0),
+                    peq: Some(vec![(45.0, 2.0, -3.0)]),
+                    ..Default::default()
+                },
+            },
+            &two_subs,
+        );
+        assert_eq!(sub(&s, "SW1").hp_hz, 35.0);
+        assert_eq!(sub(&s, "SW1").peq, vec![(45.0, 2.0, -3.0)]);
+        assert_eq!(sub(&s, "SW2").hp_hz, 25.0);
+        assert!(sub(&s, "SW2").peq.is_empty());
     }
 }

@@ -243,7 +243,9 @@ export function Segmented<V extends string>({
   const hasSelected = options.some((option) => option.value === value && !option.disabled);
   const firstEnabled = options.findIndex((option) => !option.disabled);
   const move = (delta: number) => {
-    const index = enabled.findIndex((option) => option.value === value);
+    const selectedIndex = enabled.findIndex((option) => option.value === value);
+    const focusedIndex = enabled.findIndex((option) => refs.current[options.indexOf(option)] === document.activeElement);
+    const index = selectedIndex >= 0 ? selectedIndex : focusedIndex >= 0 ? focusedIndex : 0;
     const next = enabled[(index + delta + enabled.length) % enabled.length];
     if (next) {
       onChange(next.value);

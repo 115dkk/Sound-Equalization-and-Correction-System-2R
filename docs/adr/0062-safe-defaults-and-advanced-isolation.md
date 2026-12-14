@@ -17,12 +17,12 @@
 
 - **`dip_limit` 신규 프로젝트 기본 ON:** `CalibrationSettings::default().dip_limit = true`. `Session::create`(`ProjectNew`)가 새 프로젝트를 만들 때 `CalibrationSettings::default()`를 `.secs`에 기록하므로 GUI·CLI·서비스의 모든 새 프로젝트는 `dip_limit: true`로 시작·유지됩니다. 반면 `calibration_from_project`는 `"calibration"`이 없거나 `null`·비객체·`{}`이거나 `dip_limit` 키가 생략된 기존 `.secs` 파일을 모두 `false`(`CalibrationSettings::legacy_default()`)로 읽어, 기존 프로젝트와 오라클 JSON(`#[serde(default)]`)의 결과·캐시·왕복 바이트를 100% 보존합니다(`dip_limit`은 `true`일 때만 `true_only`로 저장).
   - **골든 방 성적표 트레이드오프 (투명 고지):** 생산 피터 기준 `room`, `room_filters`, `dolby` 17채널에서 `dip_limit OFF → ON` 비교 결과, 앞울림(`pre_db`)은 17/17 전 채널 개선(`dolby R -7.58 dB`), 구동·피크 부스트 감소 및 9좌석·18분할 홀드아웃 CV(`14/18`) 개선을 얻는 대신, ADR 0034에 명시된 대로 깊은 협대역 딥을 제한하므로 기준 위치 단일점 `200~2000 Hz ±1 dB` 비율은 `dolby` 평균 `52.52% → 48.21%`(최악 `Ls -14.22%p`), `20~200 Hz ±1 dB`은 `93.55% → 93.00%`로 낮아집니다. `room`(`71.82% → 71.95%`)과 `room_filters`(`68.22% → 68.22%`)의 동등·소폭 개선은 저역 `20~200 Hz ±1 dB` 평균 기준이며, `±2 dB`·중역·군지연 등 세부 지표에는 작은 혼재 변화가 있습니다. 따라서 ADR 0004의 "단일점 성적표 전 지표 무악화" 예외로, 기존 프로젝트 호환성을 지키며 ADR 0034의 의도된 구동·앞울림·다좌석 안정성 트레이드오프를 신규 프로젝트 기본값으로 채택할지 리뷰어 결정이 필요합니다.
-- **`mimo_max_supports` 신규 프로젝트 기본 상한 `4`:** `CalibrationSettings::default().mimo_max_supports = 4`(`0`은 기존대로 제한 없음). `Session::create`(`ProjectNew`)가 새 프로젝트에 `4`를 기록하며, `"calibration"`이 없거나 `null`·비객체·`{}`이거나 키가 생략된 기존 `.secs` 파일은 `0`으로 읽고 `MimoRequest::default()`는 `None`을 유지해 기존 오라클 MIMO 골든과 비트 동일합니다. 3석 최소 MIMO 홀드아웃 CV에서 `cap = 4`는 6/6 전 방 일반화(중앙값 `-2.47 dB`)를 달성하고 `7.2.4` 9석 최악 좌석 폭발을 `+9.53 → +3.53 dB`로 완화합니다.
+- **`mimo_max_supports` 신규 프로젝트 기본 상한 `4`:** `CalibrationSettings::default().mimo_max_supports = 4`(`0`은 기존대로 제한 없음). `Session::create`(`ProjectNew`)가 새 프로젝트에 `4`를 기록하며, `"calibration"`이 없거나 `null`·비객체·`{}`이거나 키가 생략된 기존 `.secs` 파일은 `0`으로 읽고 `MimoRequest::default()`는 `None`을 유지해 기존 오라클 MIMO 골든 회귀를 그대로 유지합니다. 3석 최소 MIMO 홀드아웃 CV에서 `cap = 4`는 6/6 전 방 일반화(중앙값 `-2.47 dB`)를 달성하고 `7.2.4` 9석 최악 좌석 폭발을 `+9.53 → +3.53 dB`로 완화합니다.
 
 ### 2. 기본 MIMO 가드에 광대역(`20–fsiso`) 좌석 `+3.0 dB` 소프트 가드 추가 (FIR·IIR)
 
-- `mimo_seat_guard == false`(기본 가드)에서도 기존 위치 합산 협대역(`≤ +1.0 dB`)·`T60Guard`에 더해, 각 측정 위치별 `[20 Hz, fsiso)` 광대역 늦은 에너지(온셋 + 60 ms 이후) 증가 최댓값이 **`+3.0 dB`**를 넘으면 가드 불합격으로 판정해 기존 감쇠·제거 루프를 실행하고 `GuardCause`에 `(20.0, fsiso)`와 위반 위치를 기록합니다.
-- 모든 좌석의 광대역 변화가 `≤ +3.0 dB`인 일반 방과 기존 오라클 MIMO 골든에서는 단 한 비트도 바꾸지 않습니다. `mimo_seat_guard == true`(ADR 0036)는 기존 협대역 위치별 `+1.0 dB` 가드로 그대로 보존합니다.
+- `mimo_seat_guard == false`(기본 가드)에서도 기존 위치 합산 협대역(`≤ +1.0 dB`)·`T60Guard`에 더해, 각 측정 위치별 `[20 Hz, fsiso)` 광대역 늦은 에너지(온셋 + 60 ms 이후) 증가 최댓값이 **`+3.0 dB`**를 넘으면 가드 불합격으로 판정해 기존 감쇠·제거 루프를 실행하고 `GuardCause`에 `(20.0, fsiso)`와 위반 위치를 기록합니다(IIR에서는 광대역 위반으로 제거된 경로 원인을 후속 협대역 감쇠 단계와 분리해 보존).
+- 모든 좌석의 광대역 변화가 `≤ +3.0 dB`인 일반 방과 기존 오라클 MIMO 골든에서는 광대역 가드가 발동하지 않아 기존 `mimo_whole_path_goldens`·`mimo_seat_guard_off_keeps_goldens_bit_identical` 회귀를 유지합니다. `mimo_seat_guard == true`(ADR 0036)는 기존 협대역 위치별 `+1.0 dB` 가드로 그대로 보존합니다.
 
 ### 3. `low_protect` 단조 롤오프 탐지기 및 pre-BA 대칭 서브 HPF + 성적표 일치
 
@@ -46,7 +46,7 @@
 - **로컬 확인 (macOS arm64):**
   - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked`, `cargo test --workspace --all-targets --locked` 통과 (`dip_limit_off_and_golden_rooms_are_bit_identical`, `mimo_whole_path_goldens`, `mimo_seat_guard_off_keeps_goldens_bit_identical`, `low_protect_room_bass_survives`, `calibration_parse_store_and_saved_bytes_match_oracle` 유지 + 신규 회귀 테스트 7건 포함).
   - UI `npm run typecheck`, `npm test`(본문 정리·Hide!=Reset·활성 배지·방 부피 배지·1-서브 필터·ADR 0035 문구·`recorded.test.ts`·투어·갤러리), `npm run build`, `npm run build:gallery` 통과.
-  - `upstream.py check-tree`, `.github/scripts` unittest, `check_feature_tests.py`(macOS 비-Windows 테스트 전체 일치) 통과.
+  - `upstream.py check-tree` 및 `.github/scripts` unittest 통과. `check_feature_tests.py`는 macOS 로컬 단독 실행 시 `#[cfg(windows)]` 8건이 미컴파일로 보고되며(비-Windows 등록 테스트 및 본 PR 신규 7건은 전부 일치), OS별 목록 합산 통과는 CI에서 확인합니다.
   - 실측 6개 물리 방 및 CamillaDSP 4.1.3 5입력(`L,R,Ls,Rs,LFE`) 리플레이로 `7.2.4` 3석 홀드아웃 개선과 `low_protect` LFE 대칭 감쇠 확인.
 - **GitHub Actions CI 확인 예정 (Windows/Linux/macOS):**
   - Windows 전용 `recorded` 플랫폼 픽스처(`results.json`, `result_lines.json`, `recommend_xo.json`)는 GitHub Actions `windows-latest` 러너(`SECS_RECORD=1`)로 갱신해 반영했으며, 최종 커밋의 Windows `clippy`·`recorded` 비교·`cfg(windows)` 테스트·`gallery-shots`·`Screen tour`·`integrity`·CamillaDSP/EqAPO CI 재생 검증은 PR 워크플로에서 최종 확인합니다.
