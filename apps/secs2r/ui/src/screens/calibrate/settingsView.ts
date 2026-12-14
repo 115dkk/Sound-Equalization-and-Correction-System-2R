@@ -56,12 +56,6 @@ export const xoRecOffByEdit = (settings: Pick<CalibrationSettings, "xo" | "xo_re
 /** The upper limit as the range card offers it: an automatic basis, or 직접 입력 (`rc_hi` set). */
 export type UpperChoice = RcHiBasis | "manual";
 export const UPPER_CHOICES: readonly UpperChoice[] = ["strict", "lenient", "agreement", "manual"];
-export const AUTO_UPPER_BASES: readonly RcHiBasis[] = ["strict", "lenient", "agreement"];
-
-/** Defaults used by card headers to detect active/non-default hidden Advanced options. */
-export const DEFAULT_BOOST_MAX_DB = 10;
-export const DEFAULT_MIMO_MAX_SUPPORTS = 4;
-export const DEFAULT_MIMO_EARLY_MS = 60;
 
 export function upperChoice(settings: CalibrationSettings): UpperChoice {
   return settings.rc_hi === null ? settings.rc_hi_basis : "manual";

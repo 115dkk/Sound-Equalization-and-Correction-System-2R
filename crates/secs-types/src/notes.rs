@@ -257,6 +257,9 @@ pub enum MimoNote {
     },
     GuardDisabled {
         role: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        support: Option<String>,
         cause: GuardCause,
     },
     SupportLimit {
@@ -306,12 +309,15 @@ pub enum Note {
     },
     LowProtect {
         role: String,
-        #[serde(with = "finite")]
-        #[ts(type = "number")]
-        rolloff_hz: f64,
+        #[serde(with = "finite_option")]
+        #[ts(type = "number | null")]
+        rolloff_hz: Option<f64>,
         #[serde(with = "finite_option")]
         #[ts(type = "number | null")]
         hp_hz: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        hp_from: Option<String>,
         limited: bool,
         reduced: usize,
         cuts: usize,
@@ -458,6 +464,7 @@ mod tests {
             r#"{"code":"lift_capped","from_ms":2.0,"taps":2048,"lift_ms":1.0}"#,
             r#"{"code":"sub_filters","filters":[{"role":"SW1","value":{"hp_hz":10.0,"hp_type":"LR12","lp_hz":80.0,"lp_type":"LR24","peq":[{"hz":40.0,"q":1.0,"gain_db":-2.0}]}}]}"#,
             r#"{"code":"low_protect","role":"L","rolloff_hz":30.0,"hp_hz":null,"limited":false,"reduced":0,"cuts":0}"#,
+            r#"{"code":"low_protect","role":"SW2","rolloff_hz":null,"hp_hz":21.2,"hp_from":"SW1","limited":true,"reduced":0,"cuts":0}"#,
             r#"{"code":"rc_limit","hz":300.0,"auto":true,"schroeder_hz":null,"basis":"strict","factor":1,"band_hz":null,"band_t60_s":null,"positions":null}"#,
             r#"{"code":"rc_bands","bands":[{"lo_hz":20.0,"hi_hz":300.0}]}"#,
             r#"{"code":"lf_align","role":"L","strength":0.75,"arrival_ms":null,"limited":false}"#,
@@ -491,6 +498,7 @@ mod tests {
             r#"{"code":"support_ranges","ranges":[{"role":"L","value":{"lo_hz":50.0,"hi_hz":150.0}}]}"#.to_owned(),
             format!(r#"{{"code":"guard_reduced","role":"L","gain_db":-6.0,"cause":{cause}}}"#),
             format!(r#"{{"code":"guard_disabled","role":"R","cause":{cause}}}"#),
+            format!(r#"{{"code":"guard_disabled","role":"L","support":"SW1","cause":{cause}}}"#),
             r#"{"code":"support_limit","max_supports":2}"#.to_owned(),
             r#"{"code":"fir_budget","support_count":2,"taps_total":16000}"#.to_owned(),
         ];

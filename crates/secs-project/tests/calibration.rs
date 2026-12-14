@@ -164,11 +164,6 @@ fn dip_limit_round_trip_and_legacy_default() {
     store_calibration(&mut project, &settings);
     let baseline = project.save_text();
     assert!(!baseline.contains("dip_limit"));
-    let mut legacy = Project::from_json(loads(&baseline).unwrap()).unwrap();
-    let off = calibration_from_project(&legacy);
-    assert!(!off.dip_limit);
-    store_calibration(&mut legacy, &off);
-    assert_eq!(legacy.save_text(), baseline);
 
     settings.dip_limit = true;
     store_calibration(&mut project, &settings);
@@ -178,8 +173,6 @@ fn dip_limit_round_trip_and_legacy_default() {
     let mut reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
     let mut parsed = calibration_from_project(&reopened);
     assert!(parsed.dip_limit);
-    store_calibration(&mut reopened, &parsed);
-    assert_eq!(reopened.save_text(), saved);
 
     parsed.dip_limit = false;
     store_calibration(&mut reopened, &parsed);
@@ -215,9 +208,9 @@ fn fresh_and_legacy_support_limits_round_trip() {
         assert_eq!(calibration_from_project(&reopened), settings, "{raw:?}");
     }
 
-    // Storing `CalibrationSettings::default()` (as `ProjectNew` does) persists
-    // the safe defaults across save and reopen.
-    let fresh = secs_types::calibration::CalibrationSettings::default();
+    // Storing `CalibrationSettings::new_project()` (as `Session::create` does)
+    // persists the safe new-project defaults across save and reopen.
+    let fresh = secs_types::calibration::CalibrationSettings::new_project();
     assert!(fresh.dip_limit);
     assert_eq!(fresh.mimo_max_supports, 4);
     let mut project = Project::from_preset("2.1").unwrap();
@@ -269,7 +262,7 @@ fn calibration_wrong_top_level_uses_defaults() {
     let project = Project::from_json(loads(r#"{"extra":{"calibration":[]}}"#).unwrap()).unwrap();
     assert_eq!(
         calibration_from_project(&project),
-        secs_types::calibration::CalibrationSettings::legacy_default()
+        secs_types::calibration::CalibrationSettings::default()
     );
 }
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import type { Note } from "../../ipc/bindings/Note";
+import { NEW_PROJECT_DIP_LIMIT } from "../../ipc/bindings/rules";
 import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/fixtures";
 import { createMockService } from "../../ipc/mock";
 import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
@@ -59,8 +60,8 @@ describe("useCalibrateScreen", () => {
       ? "채널 사이 위상(L·Ls): 89~141 Hz에서 위상차 174°, 함께 울리면 −24 dB"
       : "Phase between channels (L·Ls): 89–141 Hz: 174° phase difference, −24 dB when playing together";
     const hint = locale === "ko"
-      ? "고급의 '저음 도착 맞추기'를 시험해 볼 수 있습니다(방에 따라 주파수 응답이나 울림이 달라질 수 있으므로 결과를 비교하십시오)."
-      : "You can try 'Align bass arrival' under Advanced (results vary by room, so compare frequency response and decay).";
+      ? "저음 도착 맞추기를 켜면 메인끼리의 저역 위상이 가까워집니다."
+      : "Turning on 'Align bass arrival' reduces low-frequency phase differences between the main speakers.";
     const notes = () => [...document.querySelectorAll('[data-ui="calibrate.verdict.notes"] li')].map((li) => li.textContent);
     expect(notes()).toContain(pair);
     expect(notes().at(-1)).toBe(hint);
@@ -207,7 +208,6 @@ describe("useCalibrateScreen", () => {
       return view ? <CalibrateScreen view={view} actions={actions} /> : null;
     }
     const rendered = renderWith(<Live />, { session });
-    fireEvent.click(document.querySelector('[data-ui="calibrate.range.advanced"]')!);
     const input = (id: string) => document.querySelector<HTMLInputElement>(`[data-ui="${id}"]`)!;
     const commit = (id: string, value: string) => { fireEvent.change(input(id), { target: { value } }); fireEvent.keyDown(input(id), { key: "Enter" }); };
     try {
@@ -536,11 +536,10 @@ describe("useCalibrateScreen", () => {
       return view ? <CalibrateScreen view={view} actions={actions} /> : null;
     }
     renderWith(<Live />, { session, locale });
-    await perform(() => fireEvent.click(document.querySelector('[data-ui="calibrate.mimo.advanced"]')!));
     const toggle = () => document.querySelector<HTMLElement>('[data-ui="calibrate.mimo.seat_guard"]')!;
     expect(toggle().textContent).toBe(locale === "ko" ? "위치별 가드" : "Per-position guard");
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(toggle().closest(".ui-advanced")).not.toBeNull();
+    expect(toggle().closest('[data-ui="calibrate.mimo.advanced"]')).toBeNull();
     const calibration = session.stores.results.getSnapshot()?.calibration;
     expect(calibration?.stale).toBe(false);
     expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(false);
@@ -572,15 +571,14 @@ describe("useCalibrateScreen", () => {
       return view ? <CalibrateScreen view={view} actions={actions} /> : null;
     }
     renderWith(<Live />, { session, locale });
-    const initial = session.stores.settings.getSnapshot()!.dip_limit;
     const toggle = () => document.querySelector<HTMLElement>('[data-ui="calibrate.range.dip_limit"]')!;
     expect(toggle().textContent).toBe(locale === "ko" ? "딥 보정 제한" : "Limit dip correction");
-    expect(toggle().getAttribute("aria-checked")).toBe(String(initial));
+    expect(toggle().getAttribute("aria-checked")).toBe(String(NEW_PROJECT_DIP_LIMIT));
     expect(toggle().closest(".ui-advanced")).toBeNull();
-    // Boost limit lives inside Range Advanced.
-    expect(document.querySelector('[data-ui="calibrate.range.boost"]')).toBeNull();
+    // The boost limit sits beside it in the body too (ADR 0038).
+    expect(document.querySelector('[data-ui="calibrate.range.boost"]')!.closest(".ui-advanced")).toBeNull();
     mock.calls.length = 0;
-    for (const on of [!initial, initial]) {
+    for (const on of [!NEW_PROJECT_DIP_LIMIT, NEW_PROJECT_DIP_LIMIT]) {
       await perform(() => fireEvent.click(toggle()));
       expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "dip_limit", on } } });
       expect(toggle().getAttribute("aria-checked")).toBe(String(on));

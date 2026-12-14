@@ -515,7 +515,7 @@ export const TOUR_SCENES: TourScene[] = [
     step: "calibrate",
     title: { ko: "초고지연 모드", en: "Ultra latency mode" },
     setup: inProgress,
-    ops: [...choosePath("native", "calibrate"), click(ui("calibrate.mode.advanced")), click(ui("calibrate.mode.ultra")), reveal(ui("calibrate.settings.mode"))],
+    ops: [...choosePath("native", "calibrate"), click(ui("calibrate.mode.ultra")), reveal(ui("calibrate.settings.mode"))],
   },
   {
     id: "calibrate.running",

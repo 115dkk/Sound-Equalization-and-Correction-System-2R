@@ -10,7 +10,7 @@ import type { MessageKey } from "../../i18n";
 import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
-import { INPUT_HP_START } from "../../ipc/bindings/rules";
+import { INPUT_HP_START, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
 import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
@@ -73,7 +73,6 @@ export type SettingRow = ToggleRow | NumberRow | SegmentedRow;
 
 const zeroMode: When = (s) => s.mode === "zero";
 const mimoShort: When = (_s, view) => view.positions.length < MIMO_MIN_POSITIONS;
-const STANDARD_MODES = MODES.filter((mode) => mode !== "ultra");
 
 export const SETTING_ROWS = [
   /* ── 입력 샘플레이트 ─────────────────────────────────────────────────── */
@@ -90,7 +89,7 @@ export const SETTING_ROWS = [
   {
     id: "calibrate.mode", control: "segmented", field: "mode", kind: "mode", param: "mode",
     label: "calibrate.mode.title", hideLabel: true,
-    choices: STANDARD_MODES.map((mode) => ({ value: mode, label: MODE_NAME[mode] })),
+    choices: MODES.map((mode) => ({ value: mode, label: MODE_NAME[mode] })),
   },
   {
     id: "calibrate.mode.ultra_ms", control: "number", field: "ultra_ms", kind: "ultra_ms", param: "ms",
@@ -208,7 +207,7 @@ export const SETTING_ROWS = [
   {
     id: "calibrate.mimo.max", control: "number", field: "mimo_max_supports", kind: "mimo_max", param: "count",
     label: "calibrate.mimo.max", help: "calibrate.mimo.max.hint", limits: "mimo_max", step: 1,
-    hint: (_s, _view, t) => t("calibrate.mimo.max.zero"),
+    hint: (_s, _view, t) => t("calibrate.mimo.max.zero", { count: NEW_PROJECT_MIMO_MAX_SUPPORTS }),
   },
   {
     id: "calibrate.mimo.fir", control: "toggle", field: "mimo_fir", kind: "mimo_fir", param: "on",

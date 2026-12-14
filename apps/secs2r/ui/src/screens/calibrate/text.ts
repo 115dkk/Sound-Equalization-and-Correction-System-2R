@@ -176,8 +176,19 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
         code: roleCode(role), filters: filterSpec(t, number, [value.hp_hz, value.hp_type], [value.lp_hz, value.lp_type], value.peq.map(({ hz, q, gain_db }) => [hz, q, gain_db])),
       }));
     case "low_protect": {
-      const params = { code: note.role.split(" + ").map(roleCode).join(" + "), rolloff_hz: number(note.rolloff_hz), hp_hz: note.hp_hz === null ? "" : number(note.hp_hz) };
-      const text = t(!note.limited ? "notice.low_protect.limited" : note.hp_hz !== null ? "notice.low_protect.hp" : "notice.low_protect", params);
+      const code = note.role.split(" + ").map(roleCode).join(" + ");
+      const rolloff_hz = note.rolloff_hz === null ? "" : number(note.rolloff_hz);
+      const hp_hz = note.hp_hz === null ? "" : number(note.hp_hz);
+      const from = note.hp_from ? roleCode(note.hp_from) : "";
+      const params = { code, rolloff_hz, hp_hz, from };
+      const key: MessageKey = !note.limited
+        ? "notice.low_protect.limited"
+        : note.hp_hz !== null
+          ? note.rolloff_hz === null
+            ? (note.hp_from ? "notice.low_protect.hp_inherited" : "notice.low_protect.hp_only")
+            : (note.hp_from ? "notice.low_protect.hp_from" : "notice.low_protect.hp")
+          : "notice.low_protect";
+      const text = t(key, params);
       const changes: string[] = [];
       if (note.reduced > 0) changes.push(t("notice.low_protect.reduced", { count: number(note.reduced) }));
       if (note.cuts > 0) changes.push(t("notice.low_protect.cuts", { count: number(note.cuts) }));
@@ -237,7 +248,9 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
         case "excluded_supports": return mimo.roles.map((role) => catalog("notice.mimo_support_excluded", { code: roleCode(role) }));
         case "support_ranges": return mimo.ranges.map(({ role, value }) => catalog("notice.mimo_support_range", { code: roleCode(role), enabled: String(value !== null), lo_hz: value === null ? "" : number(value.lo_hz), hi_hz: value === null ? "" : number(value.hi_hz) }));
         case "guard_reduced": return [guardText(t, number, mimo.cause, t("notice.mimo_guard_reduced", { code: roleCode(mimo.role), gain_db: signed(mimo.gain_db) }))];
-        case "guard_disabled": return [guardText(t, number, mimo.cause, t("notice.mimo_guard_disabled", { code: roleCode(mimo.role) }))];
+        case "guard_disabled": return [guardText(t, number, mimo.cause, mimo.support
+          ? t("notice.mimo_guard_disabled_support", { code: roleCode(mimo.role), support: roleCode(mimo.support) })
+          : t("notice.mimo_guard_disabled", { code: roleCode(mimo.role) }))];
         case "support_limit": return [catalog("notice.mimo_support_limit", { max_supports: number(mimo.max_supports) })];
         case "fir_budget": return [catalog("notice.mimo_fir_budget", { support_count: number(mimo.support_count), taps_total: number(mimo.taps_total), sample_rate_hz: number(DESIGN_RATE) })];
         default: {
@@ -364,7 +377,9 @@ function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, ru
       }
       const action = notice.code === "mimo_guard_reduced"
         ? t("notice.mimo_guard_reduced", { code: code(), gain_db: signed("gain_db") })
-        : t("notice.mimo_guard_disabled", { code: code() });
+        : p.support !== undefined
+          ? t("notice.mimo_guard_disabled_support", { code: code(), support: code("support") })
+          : t("notice.mimo_guard_disabled", { code: code() });
       return [...causes, action].join(" · ");
     }
     case "measurement_resampled":
@@ -549,8 +564,11 @@ function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, ru
       Object.assign(params, { code: (p.role ?? "").split(" + ").map(roleCode).join(" + "), rolloff_hz: f("rolloff_hz") });
       if (p.limited === "false") key = "notice.low_protect.limited";
       else if (p.hp_hz !== undefined) {
-        key = "notice.low_protect.hp";
         params.hp_hz = f("hp_hz");
+        if (p.hp_from !== undefined) params.from = roleCode(p.hp_from);
+        key = p.rolloff_hz === undefined
+          ? (p.hp_from !== undefined ? "notice.low_protect.hp_inherited" : "notice.low_protect.hp_only")
+          : (p.hp_from !== undefined ? "notice.low_protect.hp_from" : "notice.low_protect.hp");
       } else key = "notice.low_protect";
       break;
   }

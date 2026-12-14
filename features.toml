@@ -2227,12 +2227,14 @@ tests = [
   "secs-engine::low_protect_sub_export_bus_bundle_and_user_highpass",
   "secs-engine::low_protect_flat_channels_leave_the_design_unchanged",
   "secs-engine::low_protect_rejects_recovered_room_dips",
+  "secs-engine::low_protect_keeps_rolloff_when_low_frequency_rebounds",
   "secs-engine::low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra",
+  "secs-engine::low_protect_shares_sub_hp_only_within_alignment_group",
   "secs-engine::low_protect_preserves_two_way_matching_with_infra_highpass",
   "secs-types::low_protect_defaults_off_and_preserves_legacy_engine_key",
   "secs-project::low_protect_round_trip_and_legacy_default",
 ]
-note = "Default off. Weighted-power monotonic rolloff (rejecting recovered room dips), target mask, realized +0.5 dB guard and pre-BA symmetric LR24 sub protection (infra isolated, scorecard & LFE consistent); no change to MIMO's range finder."
+note = "Default off. Weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
 
 [[feature]]
 id = "calibration.edit_low_protect"
@@ -2302,19 +2304,53 @@ id = "calibration.mimo_seat_guard"
 kind = "workflow"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0036, ADR 0062"
+upstream = "new; ADR 0036"
 tests = [
   "secs-engine::mimo_seat_guard_rejects_a_support_that_worsens_one_position",
   "secs-engine::mimo_seat_guard_off_keeps_goldens_bit_identical",
   "secs-engine::mimo_seat_guard_applies_to_iir_guards",
-  "secs-engine::default_fir_guard_reduces_a_broadband_seat_violation",
-  "secs-engine::default_iir_guard_reduces_a_broadband_seat_violation",
-  "secs-engine::fresh_settings_cap_supports_but_direct_requests_remain_unlimited",
   "secs-types::mimo_seat_guard_defaults_off_and_preserves_legacy_mimo_key",
   "secs-project::mimo_seat_guard_round_trip_and_legacy_default",
-  "secs-project::fresh_and_legacy_support_limits_round_trip",
   "secs-service::mimo_seat_guard_edits_persist_and_mark_only_mimo_stale",
 ]
+
+[[feature]]
+id = "calibration.safe_new_project_defaults"
+kind = "workflow"
+milestone = "M5"
+status = "implemented"
+upstream = "new; ADR 0062 (D56, D63)"
+tests = [
+  "secs-types::new_project_defaults_stay_separate_from_legacy_default",
+  "secs-project::fresh_and_legacy_support_limits_round_trip",
+  "secs-engine::fresh_settings_cap_supports_but_direct_requests_remain_unlimited",
+  "secs-service::new_projects_match_upstream_bytes",
+]
+note = "New projects created via Session::create start with dip_limit=true and mimo_max_supports=4 (exported via rules.ts) while CalibrationSettings::default() and existing .secs files without those keys keep false/0."
+
+[[feature]]
+id = "calibration.mimo_broadband_seat_guard"
+kind = "engine"
+milestone = "M5"
+status = "implemented"
+upstream = "new; ADR 0062 (D63)"
+tests = [
+  "secs-engine::default_fir_guard_reduces_a_broadband_seat_violation",
+  "secs-engine::default_fir_guard_disables_unresolvable_broadband_seat_violation",
+  "secs-engine::default_iir_guard_reduces_a_broadband_seat_violation",
+]
+note = "Per-position broadband [20 Hz, fsiso) +3.0 dB late-energy soft guard active under the default MIMO guard (mimo_seat_guard=false) for both FIR and IIR, disabling supports if -12 dB still exceeds +3.0 dB and reporting removed support roles in GuardDisabled.support."
+
+[[feature]]
+id = "calibration.single_sub_editor"
+kind = "ui"
+milestone = "M5"
+status = "partial"
+upstream = "new; ADR 0062"
+tests = [
+  "secs-service::settings_edits_and_sub_warnings_replay_upstream_oracle",
+]
+note = "Single-sub (2.1/4.1) BA card exposes fixed protective filters (HP/LP/PEQ), sub warnings and MIMO support toggle without multi-sub alignment controls, and share_filters propagates only to active subs. Stays partial like ui.output_rate because UI Vitest coverage (apps/secs2r/ui/src/screens/calibrate/CalibrateScreen.test.tsx) is outside this Cargo test registry."
 
 [[feature]]
 id = "calibration.mimo_early"

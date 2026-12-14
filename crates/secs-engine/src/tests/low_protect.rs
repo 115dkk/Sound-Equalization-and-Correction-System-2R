@@ -165,6 +165,46 @@ fn low_protect_rejects_recovered_room_dips() {
 }
 
 #[test]
+fn low_protect_keeps_rolloff_when_low_frequency_rebounds() {
+    // A real rolloff followed by a low-frequency noise/room-gain rebound more
+    // than half an octave below the crossing must not be cancelled as a room dip.
+    let main_rebound: Arc<[C]> = spectrum(70.0)
+        .iter()
+        .zip(design_freqs())
+        .map(|(&h, &f)| {
+            if (20.0..=28.0).contains(&f) {
+                C::new(1.0, 0.0)
+            } else {
+                h
+            }
+        })
+        .collect();
+    let main_knee = low_protect::rolloff(&[(1, main_rebound)], 1, None).unwrap();
+    let expected_main = 70.0 / 9.0_f64.powf(1.0 / 8.0);
+    assert!(
+        (main_knee - expected_main).abs() < 1.5,
+        "main knee={main_knee}, expected~={expected_main}"
+    );
+
+    let sub_rebound: Arc<[C]> = spectrum(55.0)
+        .iter()
+        .zip(design_freqs())
+        .map(|(&h, &f)| {
+            if (18.0..=22.0).contains(&f) {
+                C::new(0.5, 0.0)
+            } else {
+                h
+            }
+        })
+        .collect();
+    let sub_knee = low_protect::rolloff(&[(1, sub_rebound)], 1, Some((0.0, 0.0))).unwrap();
+    assert!(
+        (33.0..=42.0).contains(&sub_knee),
+        "sub knee={sub_knee} should keep the ~37 Hz rolloff despite 18-22 Hz rebound"
+    );
+}
+
+#[test]
 fn low_protect_realized_guard_reduces_boosts_and_cuts_fixed_leakage() {
     let unity = vec![C::new(1.0, 0.0); BINS];
     let mut peq = vec![(30.0, 1.0, 6.0)];
@@ -295,13 +335,13 @@ fn low_protect_rc_realized_response_in_peq_and_fir_modes() {
             .iter()
             .find_map(|n| match n {
                 Note::LowProtect {
-                    rolloff_hz,
+                    rolloff_hz: Some(hz),
                     hp_hz,
                     limited,
                     ..
                 } => {
                     assert_eq!(*hp_hz, None);
-                    Some((*rolloff_hz, *limited))
+                    Some((*hz, *limited))
                 }
                 _ => None,
             })
@@ -397,12 +437,12 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
             .find_map(|n| match n {
                 Note::LowProtect {
                     role,
-                    rolloff_hz,
+                    rolloff_hz: Some(hz),
                     hp_hz: Some(hp),
                     ..
                 } if role == "SW1" => {
                     assert_eq!(*hp, sub.hp_hz);
-                    Some(*rolloff_hz)
+                    Some(*hz)
                 }
                 _ => None,
             })
@@ -439,10 +479,10 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
             if let Some((rolloff, limited)) = design.notes.iter().find_map(|note| match note {
                 Note::LowProtect {
                     role,
-                    rolloff_hz,
+                    rolloff_hz: Some(hz),
                     limited,
                     ..
-                } if role == &main.role => Some((*rolloff_hz, *limited)),
+                } if role == &main.role => Some((*hz, *limited)),
                 _ => None,
             }) {
                 assert!(limited);
@@ -525,7 +565,22 @@ fn low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra() {
             assert_eq!(graph.plan().subs.len(), 2);
             for (role, feed) in &graph.plan().subs {
                 assert_eq!(feed.ops.iter().filter(|op| matches!(op,Op::Hp {frequency,kind:BandType::Lr24,fixed:true} if *frequency==first.hp_hz)).count(),1);
-                assert!(design.notes.iter().any(|n| matches!(n,Note::LowProtect{role:r,hp_hz:Some(hp),..} if r==role && *hp==first.hp_hz)));
+                assert!(design.notes.iter().any(|n| matches!(
+                    n,
+                    Note::LowProtect {
+                        role: r,
+                        rolloff_hz,
+                        hp_hz: Some(hp),
+                        hp_from,
+                        ..
+                    } if r == role
+                        && *hp == first.hp_hz
+                        && if role == "SW1" {
+                            rolloff_hz.is_some() && hp_from.is_none()
+                        } else {
+                            rolloff_hz.is_none() && hp_from.as_deref() == Some("SW1")
+                        }
+                )));
             }
             let export = crate::export_view(&design, &set, &config).unwrap();
             let output = crate::chain::input_response(&design, "L", &export.spectra, 1).unwrap();
@@ -619,6 +674,161 @@ fn low_protect_preserves_two_way_matching_with_infra_highpass() {
     let infra = &design.chain.subs[1];
     assert_eq!(infra.lp_hz, 18.0);
     assert_eq!(infra.hp_hz, 0.0);
+}
+
+#[test]
+fn low_protect_shares_sub_hp_only_within_alignment_group() {
+    let settings = CalibrationSettings {
+        low_protect: true,
+        mode: Mode::Zero,
+        xo_peq_on: false,
+        subs_manual: vec![
+            (
+                "SW1".into(),
+                SubEntry {
+                    mode: "bundle".into(),
+                    bundle: "A".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "SW2".into(),
+                SubEntry {
+                    mode: "bundle".into(),
+                    bundle: "A".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "SW3".into(),
+                SubEntry {
+                    mode: "bundle".into(),
+                    bundle: "B".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "SW4".into(),
+                SubEntry {
+                    mode: "fixed".into(),
+                    ..Default::default()
+                },
+            ),
+        ],
+        ..Default::default()
+    };
+    let set = MeasurementSet {
+        positions: vec![(
+            1,
+            vec![
+                ("L".into(), ir(0.0)),
+                ("SW1".into(), ir(30.0)),
+                ("SW2".into(), ir(0.0)),
+                ("SW3".into(), ir(0.0)),
+                ("SW4".into(), ir(0.0)),
+            ],
+        )],
+    };
+    let groups = vec![
+        ("front".into(), vec!["L".into()]),
+        (
+            "sub".into(),
+            vec!["SW1".into(), "SW2".into(), "SW3".into(), "SW4".into()],
+        ),
+    ];
+    let config = engine_inputs(
+        &ProjectView {
+            groups: &groups,
+            project_xo: &[("front".into(), 80.0)],
+            target: &TargetCurve::new(vec![(10.0, 0.0), (20000.0, 0.0)]),
+            inverted: &[],
+        },
+        &set,
+        &settings,
+    )
+    .unwrap()
+    .config;
+    let design = crate::design(
+        &DesignRequest {
+            measurements: &set,
+            config: &config,
+            tuning: &Tuning::default(),
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &Context::serial(),
+        &|_| Box::new(|_| vec![]),
+    )
+    .unwrap();
+    let hp_of = |role: &str| {
+        design
+            .chain
+            .subs
+            .iter()
+            .find(|s| s.role == role)
+            .unwrap()
+            .hp_hz
+    };
+    assert!(hp_of("SW1") > 0.0);
+    assert_eq!(hp_of("SW2"), hp_of("SW1"));
+    assert_eq!(hp_of("SW3"), 0.0, "Bundle B must not inherit from Bundle A");
+    assert_eq!(hp_of("SW4"), 0.0, "Fixed sub must stay individual");
+    assert!(design.notes.iter().any(|n| matches!(
+        n,
+        Note::LowProtect {
+            role,
+            rolloff_hz: None,
+            hp_hz: Some(hp),
+            hp_from: Some(from),
+            ..
+        } if role == "SW2" && *hp == hp_of("SW1") && from == "SW1"
+    )));
+
+    // Within an auto group where both subs roll off at different frequencies,
+    // the lower-corner sub keeps its own rolloff_hz while attributing the
+    // higher shared HPF to the donor.
+    let auto_settings = CalibrationSettings {
+        low_protect: true,
+        mode: Mode::Zero,
+        xo_peq_on: false,
+        ..Default::default()
+    };
+    let (set, config) = sub_inputs(0.0, Some(30.0), Some(42.0), &auto_settings);
+    let design = crate::design(
+        &DesignRequest {
+            measurements: &set,
+            config: &config,
+            tuning: &Tuning::default(),
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &Context::serial(),
+        &|_| Box::new(|_| vec![]),
+    )
+    .unwrap();
+    let sw1 = &design.chain.subs[0];
+    let sw2 = &design.chain.subs[1];
+    assert_eq!(sw1.hp_hz, sw2.hp_hz);
+    assert!(design.notes.iter().any(|n| matches!(
+        n,
+        Note::LowProtect {
+            role,
+            rolloff_hz: Some(r1),
+            hp_hz: Some(hp),
+            hp_from: Some(from),
+            ..
+        } if role == "SW1" && *hp == sw2.hp_hz && from == "SW2" && *r1 < sw2.hp_hz * 2.0_f64.sqrt()
+    )));
+    assert!(design.notes.iter().any(|n| matches!(
+        n,
+        Note::LowProtect {
+            role,
+            rolloff_hz: Some(_),
+            hp_hz: Some(hp),
+            hp_from: None,
+            ..
+        } if role == "SW2" && *hp == sw2.hp_hz
+    )));
 }
 
 #[test]
@@ -717,8 +927,8 @@ fn low_protect_mains_use_the_bus_rolloff() {
             .notes
             .iter()
             .any(|n| matches!(n, Note::LowProtect {
-        role, rolloff_hz, limited: true, reduced, cuts, ..
-    } if role == "L" && *rolloff_hz == bus && *reduced + *cuts > 0))
+        role, rolloff_hz: Some(hz), limited: true, reduced, cuts, ..
+    } if role == "L" && *hz == bus && *reduced + *cuts > 0))
     );
 }
 
@@ -781,8 +991,10 @@ fn low_protect_room_bass_survives() {
                     .iter()
                     .find_map(|note| match note {
                         Note::LowProtect {
-                            role, rolloff_hz, ..
-                        } if role == &main.role => Some(*rolloff_hz),
+                            role,
+                            rolloff_hz: Some(hz),
+                            ..
+                        } if role == &main.role => Some(*hz),
                         _ => None,
                     })
                     .expect("protected main must report its rolloff");
@@ -841,14 +1053,15 @@ fn low_protect_room_bass_survives() {
             .find_map(|n| match n {
                 Note::LowProtect {
                     role,
-                    rolloff_hz,
+                    rolloff_hz: Some(hz),
                     limited,
                     reduced,
                     cuts,
                     hp_hz: None,
+                    ..
                 } if role == &bus_role => {
                     assert!(limited);
-                    Some((*rolloff_hz, *reduced, *cuts))
+                    Some((*hz, *reduced, *cuts))
                 }
                 _ => None,
             })
@@ -864,9 +1077,9 @@ fn low_protect_room_bass_survives() {
         assert!(bus_max <= 0.5);
         for (before, after) in off.mains.iter().zip(&on.mains) {
             let (hz, limited) = on.notes.iter().find_map(|n| match n {
-                Note::LowProtect { role, rolloff_hz, limited, reduced, cuts, .. } if role == &after.role => {
-                    eprintln!("room rc_lo={rc_lo} {role} rolloff={rolloff_hz:.9}, max={:.9}, reduced={reduced}, cuts={cuts}, limited={limited}", max_below(&after.response, *rolloff_hz));
-                    Some((*rolloff_hz, *limited))
+                Note::LowProtect { role, rolloff_hz: Some(hz), limited, reduced, cuts, .. } if role == &after.role => {
+                    eprintln!("room rc_lo={rc_lo} {role} rolloff={hz:.9}, max={:.9}, reduced={reduced}, cuts={cuts}, limited={limited}", max_below(&after.response, *hz));
+                    Some((*hz, *limited))
                 }
                 _ => None,
             }).expect("protected main must report its rolloff");

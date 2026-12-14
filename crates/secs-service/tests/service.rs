@@ -420,7 +420,7 @@ fn new_projects_match_upstream_bytes() {
             secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             secs_project::calibration_from_project(&created),
-            CalibrationSettings::default(),
+            CalibrationSettings::new_project(),
             "{}",
             fixture.id
         );

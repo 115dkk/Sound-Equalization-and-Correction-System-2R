@@ -1384,7 +1384,8 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
                         super::design::guard_cause(std::slice::from_ref(step), positions)
                     {
                         notes.push(crate::MimoNote::GuardDisabled {
-                            role: format!("{input} → {removed_role}"),
+                            role: input.clone(),
+                            support: Some(removed_role.clone()),
                             cause,
                         });
                     }
@@ -1395,6 +1396,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
                     if post.supports.is_empty() {
                         notes.push(crate::MimoNote::GuardDisabled {
                             role: input.clone(),
+                            support: None,
                             cause,
                         });
                     } else if post.gain_steps > 0 {

@@ -671,4 +671,6 @@ export const TRANSITION_FACTORS = [1, 2, 4] as const;
 export const AGREEMENT_MIN_POSITIONS = 3;
 export const REPETITIONS = [1, 2, 4, 8] as const;
 export const NEW_PROJECT_PRESETS = ["2.0", "2.1", "2.2", "4.0", "4.1", "4.2", "5.1", "7.1", "7.1.4", "9.1.6"] as const;
+export const NEW_PROJECT_DIP_LIMIT = true;
+export const NEW_PROJECT_MIMO_MAX_SUPPORTS = 4;
 export const INPUT_HP_START = 25;

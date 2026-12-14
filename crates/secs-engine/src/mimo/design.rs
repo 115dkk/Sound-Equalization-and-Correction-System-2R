@@ -1660,6 +1660,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
             } else {
                 crate::notes::MimoNote::GuardDisabled {
                     role: role.clone(),
+                    support: None,
                     cause,
                 }
             }));
@@ -1799,6 +1800,7 @@ pub(crate) fn design_mimo_before(
             } else {
                 crate::notes::MimoNote::GuardDisabled {
                     role: role.clone(),
+                    support: None,
                     cause,
                 }
             }));

@@ -876,14 +876,35 @@ impl SubAlignment {
     }
 
     fn protect_subs(&mut self, input: &BaInput<'_>, h: &mut Spectra) -> Result<(), EngineError> {
-        // Measure before adding any automatic filter. Only full-range subs
-        // share a corner, so their relative phase is preserved through BA.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum ProtectGroup {
+            Auto,
+            Bundle(String),
+            Individual,
+        }
+
+        // Measure before adding any automatic filter. Full-range subs share
+        // the highest detected corner strictly within their alignment group
+        // (same bundle A/B or the unbundled auto bus); fixed, user-HPF, and
+        // infra (LP) subs stay individual.
         let mut measured = Vec::new();
-        let mut shared: Option<f64> = None;
+        let mut group_shared: Vec<(ProtectGroup, f64, String)> = Vec::new();
         for role in &input.config.subs {
             check(input)?;
             let (hp, lp) = RoleMap::get_from(&self.sub_filters, role)
                 .map_or((0.0, 0.0), |s| (s.hp_hz, s.lp_hz));
+            let group = if hp > 0.0 || lp > 0.0 {
+                ProtectGroup::Individual
+            } else {
+                match RoleMap::get_from(&input.setup.sub_manual, role) {
+                    Some(m) if m.mode == SubMode::Fixed => ProtectGroup::Individual,
+                    Some(m) if m.mode == SubMode::Bundle => {
+                        let name = if m.bundle.is_empty() { "A" } else { &m.bundle };
+                        ProtectGroup::Bundle(name.to_owned())
+                    }
+                    _ => ProtectGroup::Auto,
+                }
+            };
             let by_pos: Vec<_> = h
                 .positions()
                 .iter()
@@ -891,16 +912,31 @@ impl SubAlignment {
                 .collect();
             let knee =
                 crate::low_protect::rolloff(&by_pos, input.config.main_position, Some((hp, lp)));
-            if hp == 0.0
-                && lp == 0.0
+            if group != ProtectGroup::Individual
                 && let Some(hz) = knee
             {
-                shared = Some(shared.map_or(hz, |prior| prior.max(hz)));
+                if let Some(entry) = group_shared.iter_mut().find(|(g, _, _)| *g == group) {
+                    if hz > entry.1 {
+                        entry.1 = hz;
+                        entry.2.clone_from(role);
+                    }
+                } else {
+                    group_shared.push((group.clone(), hz, role.clone()));
+                }
             }
-            measured.push((role, hp, lp, knee));
+            measured.push((role, hp, lp, group, knee));
         }
-        for (role, hp, lp, knee) in measured {
-            let source = if hp == 0.0 && lp == 0.0 { shared } else { knee };
+        for (role, hp, lp, group, knee) in measured {
+            let (source, donor) = if group == ProtectGroup::Individual {
+                (knee, None)
+            } else if let Some((_, shared_hz, donor_role)) =
+                group_shared.iter().find(|(g, _, _)| *g == group)
+            {
+                let inherited = knee.is_none_or(|k| k < *shared_hz) && donor_role != role;
+                (Some(*shared_hz), inherited.then(|| donor_role.clone()))
+            } else {
+                (None, None)
+            };
             let Some(hz) = source else { continue };
             let hp_hz = if hp > 0.0 {
                 hp
@@ -921,9 +957,9 @@ impl SubAlignment {
             };
             self.notes.push(Note::LowProtect {
                 role: role.clone(),
-                // A flat member inherits the group's protection threshold.
-                rolloff_hz: knee.unwrap_or(hz),
+                rolloff_hz: knee,
                 hp_hz: Some(hp_hz),
+                hp_from: if hp > 0.0 { None } else { donor },
                 limited: true,
                 reduced: 0,
                 cuts: 0,
@@ -1125,8 +1161,9 @@ fn layout_stage(
         if let Some(hz) = rolloff.filter(|_| outcome.reduced.len() + outcome.cuts > 0) {
             out.notes.push(Note::LowProtect {
                 role: lay.members.join(" + "),
-                rolloff_hz: hz,
+                rolloff_hz: Some(hz),
                 hp_hz: None,
+                hp_from: None,
                 limited: crate::low_protect::limited(&peq, &vec![C::new(1.0, 0.0); BINS], hz),
                 reduced: outcome.reduced.len(),
                 cuts: outcome.cuts,
@@ -1411,8 +1448,9 @@ fn align_with(
     if let Some(hz) = rolloff.filter(|_| outcome.reduced.len() + outcome.cuts > 0) {
         out.notes.push(Note::LowProtect {
             role: input.config.subs.join(" + "),
-            rolloff_hz: hz,
+            rolloff_hz: Some(hz),
             hp_hz: None,
+            hp_from: None,
             limited: crate::low_protect::limited(&out.bus_peq, &vec![C::new(1.0, 0.0); BINS], hz),
             reduced: outcome.reduced.len(),
             cuts: outcome.cuts,

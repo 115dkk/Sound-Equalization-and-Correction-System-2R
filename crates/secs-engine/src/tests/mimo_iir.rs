@@ -504,6 +504,36 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
     let post = postprocess(&pb_narrow, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
     assert!(post.supports.is_empty());
     assert_eq!(post.broadband, None);
+
+    // When a single path still exceeds +3 dB broadband at seat 0 even at -12 dB
+    // (+3.54 dB at seat 0, +0.76 dB aggregate narrowband <= +1 dB), the IIR
+    // guard disables all supports and preserves the -12 dB broadband cause.
+    let mut pb_exhaust = problem(&fixtures()[0]);
+    pb_exhaust.xs = super::mimo::broadband_seats();
+    pb_exhaust.roles.truncate(1);
+    pb_exhaust.level_db = 0.0;
+    pb_exhaust.direct = 10.0;
+    pb_exhaust.g = pb_exhaust
+        .xs
+        .iter()
+        .zip([2.0, -0.75, -0.75])
+        .map(|(x, gain)| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * gain).collect();
+            ir.resize(pb_exhaust.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let post = postprocess(&pb_exhaust, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert!(post.supports.is_empty());
+    let exhausted = post
+        .broadband
+        .expect("exhausted broadband disable must retain the -12 dB step");
+    let cause = crate::mimo::design::guard_cause(&[exhausted], &[4, 6, 9]).unwrap();
+    assert!((cause.rejected_db + 12.0).abs() < 1e-9);
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, pb_exhaust.fsiso));
+    assert!(band.db > 3.0);
 }
 
 #[test]

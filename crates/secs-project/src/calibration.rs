@@ -58,9 +58,9 @@ pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
         .map(|(_, value)| value)
         .and_then(PyJson::object)
     else {
-        return CalibrationSettings::legacy_default();
+        return CalibrationSettings::default();
     };
-    let mut out = CalibrationSettings::legacy_default();
+    let mut out = CalibrationSettings::default();
     let get = |key: &str| {
         raw.iter()
             .find(|(name, _)| name == key)

@@ -564,6 +564,57 @@ fn default_fir_guard_reduces_a_broadband_seat_violation() {
     assert!((both_db - 20.0 * 1.5_f64.log10()).abs() < 1e-10);
 }
 
+#[test]
+fn default_fir_guard_disables_unresolvable_broadband_seat_violation() {
+    use crate::mimo::design::guard_cause;
+    // Seat 0 has a quiet late tail (0.005) while seats 1 and 2 have a 0.25 tail.
+    // A single shared support cancels seats 1 and 2 so aggregate energy drops,
+    // but floods seat 0 past +3 dB even after four -3 dB steps (-12 dB),
+    // forcing the FIR guard loop to disable MIMO for this input (scale = 0).
+    let mut xs = Vec::new();
+    for tail in [0.005, 0.25, 0.25] {
+        let mut x = vec![0.0; 720];
+        x[3] = 1.0;
+        x[100] = tail;
+        xs.push(x);
+    }
+    let mut g = vec![0.0; 720];
+    g[0] = 1.0;
+    let paths: Vec<Vec<Vec<f64>>> = vec![vec![g.clone()], vec![g.clone()], vec![g]];
+    let direct = xs[1].clone();
+    let req = MimoRequest {
+        seat_guard: false,
+        ..MimoRequest::default()
+    };
+    let result = design_input(
+        &xs,
+        &paths,
+        &direct,
+        &["SW1".into()],
+        &req,
+        &Context::serial(),
+    )
+    .unwrap();
+    assert!(
+        result.supports.is_empty(),
+        "FIR guard must disable supports when -12 dB still violates +3 dB broadband"
+    );
+    assert_eq!(result.trace.guard_scale, 0.0);
+    assert_eq!(result.trace.guards.len(), 5);
+    assert!(result.trace.guards.iter().all(|step| {
+        !step.passes()
+            && step.band_position == Some(0)
+            && step.band_hz == Some((20.0, req.fsiso))
+            && step.band_db > 3.0
+    }));
+    let cause = guard_cause(&result.trace.guards, &[4, 6, 9]).unwrap();
+    assert!((cause.rejected_db + 12.0).abs() < 1e-9);
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, req.fsiso));
+    assert!(band.db > 3.0);
+}
+
 pub(super) fn broadband_seats() -> Vec<Vec<f64>> {
     // Full support scales the seats by 1.5, 0.25, 0.25. The sum of
     // squares drops from 3 to 2.375 while the first seat gains 3.52 dB.

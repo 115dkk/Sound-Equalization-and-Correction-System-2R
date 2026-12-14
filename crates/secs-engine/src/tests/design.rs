@@ -68,6 +68,7 @@ fn note_value(note: &crate::notes::Note) -> Value {
             limited,
             reduced,
             cuts,
+            ..
         } => {
             json!({"LowProtect": {"role":role,"rolloff_hz":rolloff_hz,"hp_hz":hp_hz,"limited":limited,"reduced":reduced,"cuts":cuts}})
         }

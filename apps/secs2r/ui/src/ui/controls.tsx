@@ -9,8 +9,8 @@ import { Icon } from "./Icon";
 /* ── Select ─────────────────────────────────────────────────────────────── */
 
 export type Option<V extends string> = { value: V; label: string; disabled?: boolean };
-/** A segment may show a small picture before its label (the logo choice in Settings) or override its stable `data-ui` id. */
-type SegmentedOption<V extends string> = Option<V> & { media?: ReactNode; dataUi?: string };
+/** A segment may show a small picture before its label (the logo choice in Settings). */
+type SegmentedOption<V extends string> = Option<V> & { media?: ReactNode };
 
 export function Select<V extends string>({
   id,
@@ -240,12 +240,8 @@ export function Segmented<V extends string>({
   const labelId = useId();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const enabled = options.filter((option) => !option.disabled);
-  const hasSelected = options.some((option) => option.value === value && !option.disabled);
-  const firstEnabled = options.findIndex((option) => !option.disabled);
   const move = (delta: number) => {
-    const selectedIndex = enabled.findIndex((option) => option.value === value);
-    const focusedIndex = enabled.findIndex((option) => refs.current[options.indexOf(option)] === document.activeElement);
-    const index = selectedIndex >= 0 ? selectedIndex : focusedIndex >= 0 ? focusedIndex : 0;
+    const index = enabled.findIndex((option) => option.value === value);
     const next = enabled[(index + delta + enabled.length) % enabled.length];
     if (next) {
       onChange(next.value);
@@ -286,8 +282,8 @@ export function Segmented<V extends string>({
               type="button"
               role="radio"
               aria-checked={selected}
-              data-ui={option.dataUi ?? `${id}.${option.value}`}
-              tabIndex={selected || (!hasSelected && index === firstEnabled) ? 0 : -1}
+              data-ui={`${id}.${option.value}`}
+              tabIndex={selected ? 0 : -1}
               data-autofocus={(autofocus && selected) || undefined}
               disabled={option.disabled}
               className={["ui-segmented__option", option.media !== undefined && "ui-segmented__option--media"].filter(Boolean).join(" ")}

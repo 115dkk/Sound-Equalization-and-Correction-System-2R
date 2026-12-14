@@ -33,16 +33,12 @@ fn settings_edits_and_sub_warnings_replay_upstream_oracle() {
                 tutorial: false,
             }),
         );
-        // Replay the edits from the upstream initial state. New project
-        // defaults are checked separately in the service config tests.
+        // Replay the edits from the upstream initial state (`Default`). New
+        // project defaults are checked separately in the service config tests.
         call(
             &service,
             Request::CalibrationSettingsSet(CalibrationSettingsParams {
-                settings: CalibrationSettings {
-                    dip_limit: false,
-                    mimo_max_supports: 0,
-                    ..Default::default()
-                },
+                settings: CalibrationSettings::default(),
             }),
         );
         let mut xo_rec_include = true;

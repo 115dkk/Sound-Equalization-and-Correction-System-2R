@@ -83,6 +83,7 @@ fn ideal(fx: &Fixture) -> MimoDesign {
                     if text == "MIMO 끔(악화)" {
                         crate::MimoNote::GuardDisabled {
                             role: role.into(),
+                            support: None,
                             cause,
                         }
                     } else {
@@ -143,11 +144,17 @@ fn paths(fx: &Fixture) -> MimoPaths {
 }
 #[test]
 fn fresh_settings_cap_supports_but_direct_requests_remain_unlimited() {
+    let fresh = CalibrationSettings::new_project();
+    assert!(fresh.dip_limit);
     assert_eq!(
-        run::MimoKey::from_settings(&CalibrationSettings::default())
-            .request()
-            .max_supports,
+        run::MimoKey::from_settings(&fresh).request().max_supports,
         Some(4)
+    );
+    let legacy = CalibrationSettings::default();
+    assert!(!legacy.dip_limit);
+    assert_eq!(
+        run::MimoKey::from_settings(&legacy).request().max_supports,
+        None
     );
     assert_eq!(mimo::MimoRequest::default().max_supports, None);
 }

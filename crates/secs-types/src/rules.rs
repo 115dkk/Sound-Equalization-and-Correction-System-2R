@@ -88,6 +88,10 @@ pub const CALIBRATION_LIMITS: CalibrationLimits = CalibrationLimits {
     peq_bands: (0.0, 64.0),
 };
 
+/// Safe calibration defaults stored in newly created projects (ADR 0062).
+pub const NEW_PROJECT_DIP_LIMIT: bool = true;
+pub const NEW_PROJECT_MIMO_MAX_SUPPORTS: i64 = 4;
+
 /// Sweep lengths a measurement plan accepts, shortest first.
 pub const SWEEP_LENGTHS: [&str; 7] = ["64k", "128k", "256k", "512k", "1M", "2M", "4M"];
 
@@ -399,6 +403,12 @@ mod typescript {
             constant("AGREEMENT_MIN_POSITIONS", None, &AGREEMENT_MIN_POSITIONS),
             constant("REPETITIONS", None, &REPETITIONS),
             constant("NEW_PROJECT_PRESETS", None, &NEW_PROJECT_PRESETS),
+            constant("NEW_PROJECT_DIP_LIMIT", None, &NEW_PROJECT_DIP_LIMIT),
+            constant(
+                "NEW_PROJECT_MIMO_MAX_SUPPORTS",
+                None,
+                &NEW_PROJECT_MIMO_MAX_SUPPORTS,
+            ),
             constant("INPUT_HP_START", None, &INPUT_HP_START),
         ]
         .concat()
@@ -477,6 +487,8 @@ mod tests {
             "AGREEMENT_MIN_POSITIONS",
             "REPETITIONS",
             "NEW_PROJECT_PRESETS",
+            "NEW_PROJECT_DIP_LIMIT",
+            "NEW_PROJECT_MIMO_MAX_SUPPORTS",
             "INPUT_HP_START",
         ] {
             assert!(text.contains(&format!("export const {name}")), "{name}");

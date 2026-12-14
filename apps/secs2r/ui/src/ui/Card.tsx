@@ -71,17 +71,12 @@ export function Section({
 export function Advanced({
   children,
   defaultOpen = false,
-  open: controlledOpen,
-  onOpenChange,
   id,
   count,
   label,
 }: {
   children: ReactNode;
   defaultOpen?: boolean;
-  /** Controlled expanded state; when omitted the component manages its own state from `defaultOpen`. */
-  open?: boolean | undefined;
-  onOpenChange?: ((open: boolean) => void) | undefined;
   /** Stable id for the toggle, so the tutorial can point at it. */
   id?: string;
   /** How many options are inside, shown while folded. */
@@ -90,13 +85,7 @@ export function Advanced({
   label?: ReactNode;
 }) {
   const t = useT();
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
-  const open = controlledOpen ?? uncontrolledOpen;
-  const toggle = () => {
-    const next = !open;
-    if (controlledOpen === undefined) setUncontrolledOpen(next);
-    onOpenChange?.(next);
-  };
+  const [open, setOpen] = useState(defaultOpen);
   const panelId = useId();
   return (
     <div className={["ui-advanced", open && "ui-advanced--open"].filter(Boolean).join(" ")}>
@@ -107,7 +96,7 @@ export function Advanced({
         className="ui-advanced__toggle"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={toggle}
+        onClick={() => setOpen((value) => !value)}
       >
         <Icon name="chevronRight" size={16} className="ui-advanced__chevron" />
         <span>{label ?? t("ui.advanced")}</span>

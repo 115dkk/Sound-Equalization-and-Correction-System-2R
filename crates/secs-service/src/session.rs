@@ -325,7 +325,7 @@ impl Session {
         );
         secs_project::store_calibration(
             &mut project,
-            &secs_types::calibration::CalibrationSettings::default(),
+            &secs_types::calibration::CalibrationSettings::new_project(),
         );
         let tutorial_folder = if tutorial {
             Some(TutorialFolder::create(path.clone(), app_data)?)

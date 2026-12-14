@@ -277,8 +277,7 @@ fn project_edit_surface_round_trips_dsp_layout_target_and_calibration() {
     else {
         panic!()
     };
-    assert!(fresh.dip_limit);
-    assert_eq!(fresh.mimo_max_supports, 4);
+    assert_eq!(fresh, CalibrationSettings::new_project());
 
     // Opening a legacy `.secs` file with missing, null, or empty calibration
     // preserves legacy defaults (`dip_limit = false`, `mimo_max_supports = 0`).
@@ -308,8 +307,7 @@ fn project_edit_surface_round_trips_dsp_layout_target_and_calibration() {
         else {
             panic!()
         };
-        assert!(!loaded.dip_limit, "{suffix}");
-        assert_eq!(loaded.mimo_max_supports, 0, "{suffix}");
+        assert_eq!(loaded, CalibrationSettings::default(), "{suffix}");
     }
 
     let Response::DspSet(dsp) = call(
@@ -737,8 +735,6 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
                         ultra_ms: 180.0,
                         rc_lo: 25.0,
                         mimo_on: true,
-                        dip_limit: false,
-                        mimo_max_supports: 0,
                         ..CalibrationSettings::default()
                     },
                 }),
