@@ -666,7 +666,7 @@ function subSummary(t: ReturnType<typeof useT>, number: ReturnType<typeof useNum
   return parts.join(" · ");
 }
 
-function SubEditor({ view, actions, role }: Props & { role: string }) {
+function SubEditor({ view, actions, role, singleSub = false }: Props & { role: string; singleSub?: boolean }) {
   const t = useT();
   const s = view.settings;
   const e = subOf(s, role);
@@ -680,7 +680,7 @@ function SubEditor({ view, actions, role }: Props & { role: string }) {
   const setPeq = (k: number, value: [number, number, number]) => change({ peq: peq.map((band, i) => (i === k ? value : band)).filter(([hz]) => hz > 0) });
   return (
     <div className="calibrate-sub-editor" data-ui="calibrate.ba.editor">
-      {e.mode === "bundle" && (
+      {!singleSub && e.mode === "bundle" && (
         <div className="calibrate-fields">
           <Select
             id="calibrate.ba.layout"
@@ -717,7 +717,7 @@ function SubEditor({ view, actions, role }: Props & { role: string }) {
           )}
         </div>
       )}
-      {subValuesApply(s, e) ? (
+      {!singleSub && (subValuesApply(s, e) ? (
         <fieldset className="calibrate-group" data-ui="calibrate.ba.values">
           <legend className="ui-field__label">{t("calibrate.ba.values")}</legend>
           <div className="calibrate-fields">
@@ -756,7 +756,7 @@ function SubEditor({ view, actions, role }: Props & { role: string }) {
         <p className="calibrate-hint" data-ui="calibrate.ba.values_auto">
           {t(e.mode === "auto" ? "calibrate.ba.values.auto" : "calibrate.ba.values.layout")}
         </p>
-      )}
+      ))}
       <fieldset className="calibrate-group" data-ui="calibrate.ba.fixed">
         <legend className="ui-field__label ui-heading-help"><span id="calibrate.ba.fixed.label">{t("calibrate.ba.fixed")}</span><HelpTip id="calibrate.ba.fixed.help" labelledBy="calibrate.ba.fixed.label" content={t("calibrate.ba.fixed.hint")} /></legend>
         {(["hp", "lp"] as const).map((band) => {
@@ -833,12 +833,33 @@ function BaSection({ view, actions, onSampleRateSettings, editSub, advancedOpen 
   const s = view.settings;
   const subs = subRoles(view.config);
   const [editing, setEditing] = useState<string | null>(editSub ?? null);
-  if (subs.length < 2) {
+  if (subs.length === 0) {
     return (
       <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
         <p className="calibrate-hint" data-ui="calibrate.ba.none">
           {t("calibrate.ba.none", { count: subs.length })}
         </p>
+      </SettingsCard>
+    );
+  }
+  if (subs.length === 1) {
+    const warnings = view.subWarnings;
+    return (
+      <SettingsCard id="ba" title={t("calibrate.ba.title")} help={t("calibrate.ba.description")}>
+        <p className="calibrate-hint" data-ui="calibrate.ba.single_notice">
+          {t("calibrate.ba.single_notice")}
+        </p>
+        {warnings.length > 0 && (
+          <ul className="calibrate-warnings" data-ui="calibrate.ba.settings_warnings">
+            {warnings.map((w) => (
+              <li key={`${w.code}.${w.params.role ?? ""}`}>
+                <Icon name="warning" size={16} />
+                <span>{noticeText(t, number, w)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <SubEditor view={view} actions={actions} role={subs[0]!} singleSub />
       </SettingsCard>
     );
   }

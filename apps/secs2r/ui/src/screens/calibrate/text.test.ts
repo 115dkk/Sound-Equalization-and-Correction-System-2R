@@ -50,6 +50,16 @@ describe("calculation notes", () => {
     }
   });
 
+  it("formats guard_disabled with a separate removed support role cleanly in both locales", () => {
+    const cause = { rejected_db: -3, band_position: 4, tail_position: null, band: { lo_hz: 20, hi_hz: 150, db: 4.1 }, tail: null };
+    const typed: Note = { code: "mimo", note: { code: "guard_disabled", role: "Rb", support: "Tfl", cause } };
+    const record = n("mimo_guard_disabled", { role: "Rb", support: "Tfl", rejected_db: "-3", band_position: "4", band_lo_hz: "20", band_hi_hz: "150", band_db: "4.1" });
+    expect(lines("ko", [typed])).toEqual(["위치 4에서 20~150 Hz 늦은 에너지 +4.1 dB · Rrs의 Ltf 서포트를 껐습니다."]);
+    expect(lines("en", [typed])).toEqual(["At position 4, 20–150 Hz late energy +4.1 dB · Disabled Ltf support for Rrs."]);
+    expect(lines("ko", [record])).toEqual(lines("ko", [typed]));
+    expect(lines("en", [record])).toEqual(lines("en", [typed]));
+  });
+
   it("formats reversed polarity with display roles, integer counts and two-decimal correlation in both locales", () => {
     const note = n("polarity_reversed", { role: "Rb", compared: "4.0", opposite: "3.0", confidence: "0.946" });
     expect(lines("ko", [note])).toEqual(["극성 반전이 의심됩니다. Rrs의 직접음이 비교한 스피커 4개 가운데 3개와 반대 부호입니다(상관 0.95)."]);
@@ -295,6 +305,17 @@ describe("calculation notes", () => {
       expect(lowProtectFailures([failure])).toEqual([failure]);
       expect(lines(locale, [failure])[0]).toContain(words(locale).t("notice.low_protect.cuts", { count: "4" }));
     }
+  });
+
+  it("distinguishes inherited group sub high-pass from a sub's own roll-off in both locales", () => {
+    const inherited: Note = { code: "low_protect", role: "SW2", rolloff_hz: null, hp_hz: 21, hp_from: "SW1", limited: true, reduced: 0, cuts: 0 };
+    const raised: Note = { code: "low_protect", role: "SW1", rolloff_hz: 20, hp_hz: 27, hp_from: "SW2", limited: true, reduced: 0, cuts: 0 };
+    expect(lines("ko", [inherited])).toEqual(["극저역 보호(SW2): SW1 기준에 맞춘 21 Hz 하이패스"]);
+    expect(lines("en", [inherited])).toEqual(["Low-end protection (SW2): 21 Hz high-pass matched to SW1"]);
+    expect(lines("ko", [raised])).toEqual(["극저역 보호(SW1): 20 Hz 아래 부스트 안 함, 27 Hz 하이패스(SW2 기준)"]);
+    expect(lines("en", [raised])).toEqual(["Low-end protection (SW1): no boost below 20 Hz, 27 Hz high-pass (from SW2)"]);
+    expect(lines("ko", [n("low_protect", { role: "SW2", hp_hz: "21", hp_from: "SW1", limited: "true" })])).toEqual(lines("ko", [inherited]));
+    expect(lines("en", [n("low_protect", { role: "SW1", rolloff_hz: "20", hp_hz: "27", hp_from: "SW2", limited: "true" })])).toEqual(lines("en", [raised]));
   });
 
   it("states 극저역 보호 per channel: the roll-off, a sub's high-pass, and the bus that could not hold as a warning (ADR 0022)", () => {

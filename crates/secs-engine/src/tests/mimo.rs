@@ -518,6 +518,113 @@ fn mimo_seat_guard_rejects_a_support_that_worsens_one_position() {
 }
 
 #[test]
+fn default_fir_guard_reduces_a_broadband_seat_violation() {
+    use crate::mimo::design::{BandGuard, GuardStep, guard_cause};
+    let xs = broadband_seats();
+    let guard = BandGuard::new(&xs, 150.0, false);
+    let step = |scale: f64| {
+        let ys: Vec<Vec<_>> = xs
+            .iter()
+            .zip([0.5, -0.75, -0.75])
+            .map(|(x, a)| x.iter().map(|s| s * (1.0 + scale * a)).collect())
+            .collect();
+        let (band_db, band_hz, band_position) = guard.evaluate_band(&ys);
+        GuardStep {
+            scale,
+            band_db,
+            band_hz,
+            band_position,
+            t60_change: 0.0,
+            mode_hz: None,
+            tail_position: None,
+        }
+    };
+    let full = step(1.0);
+    assert!(!full.passes());
+    let reduced = step(10f64.powf(-3.0 / 20.0));
+    assert!(reduced.passes());
+    assert!(reduced.band_db < 0.0 && reduced.band_position.is_none());
+    let cause = guard_cause(&[full, reduced], &[4, 6, 9]).unwrap();
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, 150.0));
+    assert!((band.db - 20.0 * 1.5_f64.log10()).abs() < 1e-10);
+
+    // When both aggregate narrowband (+1.31 dB, excess +0.31) and per-seat
+    // broadband (+3.52 dB, excess +0.52) violate simultaneously, the stronger
+    // broadband seat violation and its position are preserved.
+    let ys_both: Vec<Vec<_>> = xs
+        .iter()
+        .zip([0.5, -0.05, -0.05])
+        .map(|(x, a)| x.iter().map(|s| s * (1.0 + a)).collect())
+        .collect();
+    let (both_db, both_band, both_pos) = guard.evaluate_band(&ys_both);
+    assert_eq!(both_band, Some((20.0, 150.0)));
+    assert_eq!(both_pos, Some(0));
+    assert!((both_db - 20.0 * 1.5_f64.log10()).abs() < 1e-10);
+}
+
+#[test]
+fn default_fir_guard_disables_unresolvable_broadband_seat_violation() {
+    use crate::mimo::design::guard_cause;
+    // Seat 0 has a quiet late tail (0.005) while seats 1 and 2 have a 0.25 tail.
+    // A single shared support cancels seats 1 and 2 so aggregate energy drops,
+    // but floods seat 0 past +3 dB even after four -3 dB steps (-12 dB),
+    // forcing the FIR guard loop to disable MIMO for this input (scale = 0).
+    let mut xs = Vec::new();
+    for tail in [0.005, 0.25, 0.25] {
+        let mut x = vec![0.0; 720];
+        x[3] = 1.0;
+        x[100] = tail;
+        xs.push(x);
+    }
+    let mut g = vec![0.0; 720];
+    g[0] = 1.0;
+    let paths: Vec<Vec<Vec<f64>>> = vec![vec![g.clone()], vec![g.clone()], vec![g]];
+    let direct = xs[1].clone();
+    let req = MimoRequest {
+        seat_guard: false,
+        ..MimoRequest::default()
+    };
+    let result = design_input(
+        &xs,
+        &paths,
+        &direct,
+        &["SW1".into()],
+        &req,
+        &Context::serial(),
+    )
+    .unwrap();
+    assert!(
+        result.supports.is_empty(),
+        "FIR guard must disable supports when -12 dB still violates +3 dB broadband"
+    );
+    assert_eq!(result.trace.guard_scale, 0.0);
+    assert_eq!(result.trace.guards.len(), 5);
+    assert!(result.trace.guards.iter().all(|step| {
+        !step.passes()
+            && step.band_position == Some(0)
+            && step.band_hz == Some((20.0, req.fsiso))
+            && step.band_db > 3.0
+    }));
+    let cause = guard_cause(&result.trace.guards, &[4, 6, 9]).unwrap();
+    assert!((cause.rejected_db + 12.0).abs() < 1e-9);
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, req.fsiso));
+    assert!(band.db > 3.0);
+}
+
+pub(super) fn broadband_seats() -> Vec<Vec<f64>> {
+    // Full support scales the seats by 1.5, 0.25, 0.25. The sum of
+    // squares drops from 3 to 2.375 while the first seat gains 3.52 dB.
+    let mut x = vec![0.0; 720];
+    x[3] = 1.0;
+    x[100] = 0.25;
+    vec![x; 3]
+}
+
+#[test]
 fn mimo_guard_cause_names_the_last_rejected_level_and_its_guards() {
     use crate::mimo::design::{GuardStep, guard_cause};
     let step = |scale: f64, band_db, t60_change| GuardStep {

@@ -410,6 +410,133 @@ fn mimo_iir_postprocessing_matches_oracle() {
 }
 
 #[test]
+fn default_iir_guard_reduces_a_broadband_seat_violation() {
+    let mut pb = problem(&fixtures()[0]);
+    pb.xs = super::mimo::broadband_seats();
+    pb.roles.truncate(1);
+    pb.level_db = 0.0;
+    pb.direct = 10.0;
+    pb.g = pb
+        .xs
+        .iter()
+        .zip([0.5, -0.75, -0.75])
+        .map(|(x, gain)| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * gain).collect();
+            ir.resize(pb.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let t = Tuning {
+        mimo_k_bands: 0,
+        mimo_a_bands: 0,
+        ..Default::default()
+    };
+    let post = postprocess(&pb, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.gain_steps, 1);
+    assert_eq!(post.supports[0].1.gain_db, -3.0);
+    let cause = crate::mimo::design::guard_cause(&[post.broadband.unwrap()], &[4, 6, 9]).unwrap();
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, pb.fsiso));
+    assert!((band.db - 20.0 * 1.5_f64.log10()).abs() < 1e-10);
+    assert!(worst_band_db(&pb, &post.supports) < 0.0);
+
+    // With a second, harmless path, removal alone resolves the violation.
+    pb.roles.push("other".into());
+    for g in &mut pb.g {
+        g.push(vec![C::default(); pb.f.len()]);
+    }
+    let post = postprocess(&pb, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.removed, [pb.roles[0].clone()]);
+    assert_eq!(post.gain_steps, 0);
+    assert_eq!(post.broadband, None);
+    assert_eq!(post.removed_broadband.len(), 1);
+    assert_eq!(post.removed_broadband[0].0, pb.roles[0]);
+    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
+
+    // Path 0 triggers broadband (+5.11 dB) and is removed; the remaining path
+    // fails only narrowband (+1.58 dB) and passes at -6 dB. Removal cause must
+    // survive even though the later gain-reduction phase is narrowband-only.
+    let mut pb_mixed = problem(&fixtures()[0]);
+    pb_mixed.xs = super::mimo::broadband_seats();
+    pb_mixed.roles.truncate(1);
+    pb_mixed.roles.push("other".into());
+    pb_mixed.level_db = 0.0;
+    pb_mixed.direct = 10.0;
+    pb_mixed.g = pb_mixed
+        .xs
+        .iter()
+        .zip([0.6, -0.75, -0.75])
+        .map(|(x, g0)| {
+            let mut ir0: Vec<_> = x.iter().map(|s| s * g0).collect();
+            ir0.resize(pb_mixed.nf, 0.0);
+            let mut ir1: Vec<_> = x.iter().map(|s| s * 0.2).collect();
+            ir1.resize(pb_mixed.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir0), secs_dsp::fft::rfft(&ir1)]
+        })
+        .collect();
+    let post = postprocess(&pb_mixed, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
+    assert_eq!(post.removed, [pb_mixed.roles[0].clone()]);
+    assert_eq!(post.gain_steps, 2);
+    assert_eq!(post.broadband, None);
+    assert_eq!(post.removed_broadband.len(), 1);
+    assert_eq!(post.removed_broadband[0].0, pb_mixed.roles[0]);
+    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
+    assert!((post.removed_broadband[0].1.band_db - 20.0 * 1.8_f64.log10()).abs() < 1e-6);
+
+    // When every seat starts at 1.5x (+3.52 dB) and the final -12 dB step
+    // still fails only narrowband (+1.03 dB <= +3 dB broadband), clearing the
+    // path must not misreport the earlier broadband exceedance as the cause.
+    let mut pb_narrow = problem(&fixtures()[0]);
+    pb_narrow.xs = super::mimo::broadband_seats();
+    pb_narrow.roles.truncate(1);
+    pb_narrow.level_db = 0.0;
+    pb_narrow.direct = 10.0;
+    pb_narrow.g = pb_narrow
+        .xs
+        .iter()
+        .map(|x| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * 0.5).collect();
+            ir.resize(pb_narrow.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let post = postprocess(&pb_narrow, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert!(post.supports.is_empty());
+    assert_eq!(post.broadband, None);
+
+    // When a single path still exceeds +3 dB broadband at seat 0 even at -12 dB
+    // (+3.54 dB at seat 0, +0.76 dB aggregate narrowband <= +1 dB), the IIR
+    // guard disables all supports and preserves the -12 dB broadband cause.
+    let mut pb_exhaust = problem(&fixtures()[0]);
+    pb_exhaust.xs = super::mimo::broadband_seats();
+    pb_exhaust.roles.truncate(1);
+    pb_exhaust.level_db = 0.0;
+    pb_exhaust.direct = 10.0;
+    pb_exhaust.g = pb_exhaust
+        .xs
+        .iter()
+        .zip([2.0, -0.75, -0.75])
+        .map(|(x, gain)| {
+            let mut ir: Vec<_> = x.iter().map(|s| s * gain).collect();
+            ir.resize(pb_exhaust.nf, 0.0);
+            vec![secs_dsp::fft::rfft(&ir)]
+        })
+        .collect();
+    let post = postprocess(&pb_exhaust, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
+    assert!(post.supports.is_empty());
+    let exhausted = post
+        .broadband
+        .expect("exhausted broadband disable must retain the -12 dB step");
+    let cause = crate::mimo::design::guard_cause(&[exhausted], &[4, 6, 9]).unwrap();
+    assert!((cause.rejected_db + 12.0).abs() < 1e-9);
+    assert_eq!(cause.band_position, Some(4));
+    let band = cause.band.unwrap();
+    assert_eq!((band.lo_hz, band.hi_hz), (20.0, pb_exhaust.fsiso));
+    assert!(band.db > 3.0);
+}
+
+#[test]
 fn mimo_seat_guard_applies_to_iir_guards() {
     let t = Tuning::default();
     let mut strictly_worse = false;

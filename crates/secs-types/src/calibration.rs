@@ -1087,6 +1087,17 @@ impl CalibrationSettings {
 }
 
 impl CalibrationSettings {
+    /// Safe calibration defaults stored in newly created projects (ADR 0062).
+    /// Existing `.secs` files and [`Default`] stay on the upstream defaults
+    /// (`dip_limit = false`, `mimo_max_supports = 0`).
+    pub fn new_project() -> Self {
+        Self {
+            dip_limit: crate::rules::NEW_PROJECT_DIP_LIMIT,
+            mimo_max_supports: crate::rules::NEW_PROJECT_MIMO_MAX_SUPPORTS,
+            ..Self::default()
+        }
+    }
+
     /// Korean user-visible name of the selected calibration mode.
     pub fn label(&self) -> String {
         mode_label(self.mode, Some(self.ultra_ms))
@@ -1876,6 +1887,26 @@ mod tests {
             edit,
             crate::settings_edit::SettingEdit::DipLimit { on: true }
         );
+    }
+
+    #[test]
+    fn new_project_defaults_stay_separate_from_legacy_default() {
+        let legacy = CalibrationSettings::default();
+        assert!(!legacy.dip_limit);
+        assert_eq!(legacy.mimo_max_supports, 0);
+        let fresh = CalibrationSettings::new_project();
+        assert!(fresh.dip_limit);
+        assert_eq!(fresh.mimo_max_supports, 4);
+        assert_eq!(
+            fresh.engine_key(),
+            format!("{}|dip_limit", legacy.engine_key())
+        );
+        assert_ne!(fresh.mimo_key(), legacy.mimo_key());
+        // `#[serde(default)]` matches `Default`, not `new_project()`.
+        let mut json = serde_json::to_value(&fresh).unwrap();
+        json.as_object_mut().unwrap().remove("dip_limit");
+        let parsed: CalibrationSettings = serde_json::from_value(json).unwrap();
+        assert!(!parsed.dip_limit);
     }
 
     #[test]

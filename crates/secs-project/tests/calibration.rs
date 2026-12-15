@@ -180,6 +180,50 @@ fn dip_limit_round_trip_and_legacy_default() {
 }
 
 #[test]
+fn fresh_and_legacy_support_limits_round_trip() {
+    // Existing `.secs` files with missing, null, empty, or partial calibration
+    // sections keep the legacy defaults (`dip_limit = false`, `mimo_max_supports = 0`).
+    for raw in [
+        None,
+        Some("null"),
+        Some("{}"),
+        Some(r#"{"mimo_max_supports":0}"#),
+        Some(r#"{"rc_lo":20}"#),
+    ] {
+        let mut project = Project::from_preset("2.1").unwrap();
+        if let Some(raw) = raw {
+            project
+                .extra
+                .push(("calibration".into(), loads(raw).unwrap()));
+        }
+        let settings = calibration_from_project(&project);
+        assert_eq!(settings.mimo_max_supports, 0, "{raw:?}");
+        assert!(!settings.dip_limit, "{raw:?}");
+        store_calibration(&mut project, &settings);
+        let saved = project.save_text();
+        let json: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(json["calibration"]["mimo_max_supports"], 0, "{raw:?}");
+        assert_eq!(json["calibration"].get("dip_limit"), None, "{raw:?}");
+        let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
+        assert_eq!(calibration_from_project(&reopened), settings, "{raw:?}");
+    }
+
+    // Storing `CalibrationSettings::new_project()` (as `Session::create` does)
+    // persists the safe new-project defaults across save and reopen.
+    let fresh = secs_types::calibration::CalibrationSettings::new_project();
+    assert!(fresh.dip_limit);
+    assert_eq!(fresh.mimo_max_supports, 4);
+    let mut project = Project::from_preset("2.1").unwrap();
+    store_calibration(&mut project, &fresh);
+    let saved = project.save_text();
+    let json: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(json["calibration"]["mimo_max_supports"], 4);
+    assert_eq!(json["calibration"]["dip_limit"], true);
+    let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
+    assert_eq!(calibration_from_project(&reopened), fresh);
+}
+
+#[test]
 fn input_hp_round_trip_clamps_and_legacy_default() {
     let mut project = Project::from_preset("2.1").unwrap();
     let mut settings = calibration_from_project(&project);

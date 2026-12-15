@@ -175,10 +175,10 @@ describe("보정 screen", () => {
   });
 
   it("shows the verdict numbers and the plan before the first run", () => {
-    // The recorded verdict: 84.0 % within ±1 dB, 48.7 ms of low-band spread, 8.0 ms added.
+    // The recorded verdict (with dip_limit default on): 81.5 % within ±1 dB, 50.1 ms of low-band spread, 8.0 ms added.
     setup(fx.splView);
-    expect(must("calibrate.verdict.within").textContent).toContain("84");
-    expect(must("calibrate.verdict.gd").textContent).toContain("48.7");
+    expect(must("calibrate.verdict.within").textContent).toContain("81");
+    expect(must("calibrate.verdict.gd").textContent).toContain("50.1");
     expect(must("calibrate.verdict.delay").textContent).toContain("8.0 ms");
     cleanupAll();
     setup(fx.emptyView);
@@ -195,14 +195,12 @@ describe("보정 screen", () => {
     expect(must("calibrate.verdict.delay").compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // rc_limit is the RC card's line; the per-main phase records and the room modes read as one line each.
     const lines = [...notes.querySelectorAll("li")].map((li) => li.textContent ?? "");
-    // The recorded calculation's notes (results.json, the defaults' record).
-    expect(notes.querySelector("summary")?.textContent).toBe("계산 메모 4개");
-    expect(lines).toEqual([
-      "BA 평가값 153.00 (낮을수록 좋음)",
-      "울림이 오래 남는 룸 모드 24곳(41 Hz, 113 Hz, 123 Hz, 34 Hz, 40 Hz, 113 Hz, 41 Hz, 113 Hz, 123 Hz, 113 Hz, 41 Hz, 113 Hz, 113 Hz, 123 Hz, 47 Hz, 113 Hz, 123 Hz, 47 Hz, 113 Hz, 41 Hz, 113 Hz, 22 Hz, 41 Hz, 113 Hz)의 부스트를 3.0 dB로 제한했습니다.",
-      "전체 지연 8.0 ms: 위상 보정 8.0 ms, 메인 추가 딜레이 0.0 ms",
-      "위상 보정 세기: L 0.70, R 0.50, C 0.70, Ls 0.50, Rs 0.50, Lrs 0.50, Rrs 0.50, Ltf 0.50, Rtf 0.50, Ltr 0.50, Rtr 0.70",
-    ]);
+    // The recorded calculation's notes (results.json, the defaults' record with dip_limit on).
+    expect(notes.querySelector("summary")?.textContent).toBe("계산 메모 26개");
+    expect(lines).toContain("BA 평가값 153.00 (낮을수록 좋음)");
+    expect(lines).toContain("전체 지연 8.0 ms: 위상 보정 8.0 ms, 메인 추가 딜레이 0.0 ms");
+    expect(lines.some((line) => line.startsWith("딥 보정 제한(L):"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("위상 보정 세기:"))).toBe(true);
     // No raw code or parameter list reaches the screen.
     for (const line of lines) expect(line).not.toMatch(/[a-z]+_[a-z]+|[{}[\]]/);
   });
@@ -1189,28 +1187,28 @@ describe("scorecard after MIMO", () => {
   it("shows before → after → MIMO in all three figures with a current MIMO result, and a key that names the third", () => {
     setup(fx.mimoView);
     expect(heard("calibrate.scorecard", "L")).toEqual([
-      "보정 전 14, 보정 후 86, MIMO 후 90",
-      "보정 전 39.7, 보정 후 50.2, MIMO 후 42.7",
-      "보정 전 −0.7, 보정 후 −14.4, MIMO 후 −16.9",
+      "보정 전 14, 보정 후 91, MIMO 후 95",
+      "보정 전 39.7, 보정 후 51.8, MIMO 후 44.0",
+      "보정 전 −0.7, 보정 후 −13.9, MIMO 후 −16.4",
     ]);
-    expect(heard("calibrate.scorecard", "R")[2]).toBe("보정 전 −0.7, 보정 후 −14.3, MIMO 후 −16.8");
+    expect(heard("calibrate.scorecard", "R")[2]).toBe("보정 전 −0.7, 보정 후 −14.1, MIMO 후 −16.6");
     // The arrows and the MIMO mark are for the eye; the third value carries the MIMO curve's mark.
     const cell = must("calibrate.scorecard").querySelector('[data-row="C"]')!.querySelectorAll("td")[1]!;
-    expect(cell.querySelector('[aria-hidden="true"]')?.textContent).toBe("22 → 86→ 92");
-    expect(cell.querySelector(".calibrate-mimo")?.textContent).toBe("92");
+    expect(cell.querySelector('[aria-hidden="true"]')?.textContent).toBe("22 → 77→ 83");
+    expect(cell.querySelector(".calibrate-mimo")?.textContent).toBe("83");
     expect(must("calibrate.scorecard.key").textContent).toBe("보정 전 → 보정 후 → MIMO 후");
     expect(must("calibrate.scorecard.key").querySelector(".calibrate-mimo")?.textContent).toBe("MIMO 후");
     expect(must("calibrate.scorecard").querySelector("caption")?.textContent).toContain("MIMO 후");
     cleanupAll();
     setup(fx.mimoView, { locale: "en" });
-    expect(heard("calibrate.scorecard", "L")[0]).toBe("Before 14, after 86, after MIMO 90");
+    expect(heard("calibrate.scorecard", "L")[0]).toBe("Before 14, after 91, after MIMO 95");
     expect(must("calibrate.scorecard.key").textContent).toBe("Before → After → After MIMO");
   });
 
   it("keeps two values and does not mention MIMO when the MIMO result is stale or absent", () => {
     for (const view of [fx.mimoStaleView, fx.splView, { ...fx.mimoView, results: { ...fx.mimoView.results, mimo_export: "off" as const, mimo_shown: false } }]) {
       setup(view);
-      expect(heard("calibrate.scorecard", "L")).toEqual(["보정 전 14, 보정 후 86", "보정 전 39.7, 보정 후 50.2", "보정 전 −0.7, 보정 후 −14.4"]);
+      expect(heard("calibrate.scorecard", "L")).toEqual(["보정 전 14, 보정 후 91", "보정 전 39.7, 보정 후 51.8", "보정 전 −0.7, 보정 후 −13.9"]);
       const card = must("calibrate.scorecard.card");
       expect(card.textContent).not.toContain("MIMO");
       expect(card.querySelector(".calibrate-mimo")).toBeNull();
@@ -1223,15 +1221,15 @@ describe("scorecard after MIMO", () => {
     setup(fx.mimoView);
     fireEvent.click(must("calibrate.scorecard.sort"));
     const order = [...must("calibrate.scorecard").querySelectorAll<HTMLElement>("tbody tr")].map((row) => row.dataset.row);
-    // After correction Lb 63 < Ls 80 < Tfr 82; after MIMO Tfl 73 and R 78 would come before Ls.
-    expect(order.slice(0, 3)).toEqual(["Lb", "Ls", "Tfr"]);
+    // After correction Lb 69 < Ls 75 < C 77; after MIMO the order would change.
+    expect(order.slice(0, 3)).toEqual(["Lb", "Ls", "C"]);
   });
 
   it("adds the 늦은 저음 column at the main position, explained once under the table", () => {
     setup(fx.splView);
     const heads = [...must("calibrate.scorecard").querySelectorAll("th[scope=col]")].map((th) => th.textContent);
     expect(heads[3]).toBe("늦은 저음 (dB)20–150 Hz");
-    expect(heard("calibrate.scorecard", "C")[2]).toBe("보정 전 −0.8, 보정 후 −11.9");
+    expect(heard("calibrate.scorecard", "C")[2]).toBe("보정 전 −0.8, 보정 후 −12.4");
     expect(must("calibrate.scorecard.late").textContent).toContain("낮을수록 울림이 짧습니다.");
     cleanupAll();
     // A channel without an entry has an empty cell; without any entry there is no column.
@@ -1257,10 +1255,10 @@ describe("scorecard after MIMO", () => {
     // Rows in main_roles order; each position before → after → MIMO.
     const rows = [...must("calibrate.scorecard.positions.table").querySelectorAll<HTMLElement>("tbody tr")].map((row) => row.dataset.row);
     expect(rows).toEqual(fx.mimoView.results.calibration!.main_roles);
-    expect(heard("calibrate.scorecard.positions.table", "L")).toEqual(Array(9).fill("보정 전 −0.7, 보정 후 −14.4, MIMO 후 −16.9"));
+    expect(heard("calibrate.scorecard.positions.table", "L")).toEqual(Array(9).fill("보정 전 −0.7, 보정 후 −13.9, MIMO 후 −16.4"));
     cleanupAll();
     setup(fx.mimoStaleView);
-    expect(heard("calibrate.scorecard.positions.table", "L")[1]).toBe("보정 전 −0.7, 보정 후 −14.4");
+    expect(heard("calibrate.scorecard.positions.table", "L")[1]).toBe("보정 전 −0.7, 보정 후 −13.9");
     cleanupAll();
     setup(fx.onePositionView);
     expect(ui("calibrate.scorecard.card")).not.toBeNull();
@@ -1562,10 +1560,10 @@ describe("극저역 보호 자동 설정 (ADR 0022)", () => {
     // The warning is not repeated as a note.
     expect(lines.some((line) => line.includes("SW1 + SW2"))).toBe(false);
     cleanupAll();
-    // The recorded calculation with it on: no channel noted, no warning, the defaults' four notes.
+    // The recorded calculation with it on: no channel noted, no warning, the defaults' notes.
     setup(fx.lowProtectViews.on);
     expect(ui("calibrate.verdict.low_protect")).toBeNull();
-    expect(must("calibrate.verdict.notes").querySelector("summary")?.textContent).toBe("계산 메모 4개");
+    expect(must("calibrate.verdict.notes").querySelector("summary")?.textContent).toBe("계산 메모 26개");
     cleanupAll();
     setup(fx.lowProtectViews.unheld, { locale: "en" });
     expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit or raise the RC lower limit, then press 'Correct again'.");
@@ -1993,4 +1991,41 @@ describe("reach table", () => {
     expect(missing).toEqual([]);
     // Every fixture and the extra states: past the 5 s default on a loaded runner.
   }, 30_000);
+});
+
+describe("single-sub BA editor (ADR 0062)", () => {
+  it("exposes fixed protection filters and MIMO support for 1-sub setups while keeping 0-sub as calibrate.ba.none", () => {
+    const oneSubWithWarning: CalibrateView = {
+      ...fx.planViews.oneSub,
+      subWarnings: [{ code: "sub_narrow_band", params: { role: "SW1", hp_hz: "40", lp_hz: "60" } }],
+    };
+    const actions = setup(oneSubWithWarning);
+    expect(ui("calibrate.ba.none")).toBeNull();
+    expect(must("calibrate.ba.single_notice").textContent).toContain("서브가 1대이므로");
+    expect(must("calibrate.ba.settings_warnings").textContent).toContain("SW1");
+    expect(ui("calibrate.ba.fixed")).not.toBeNull();
+    expect(ui("calibrate.ba.mimo_support")).not.toBeNull();
+    for (const id of [
+      "calibrate.ba.subs",
+      "calibrate.ba.compute_subs",
+      "calibrate.ba.take_values",
+      "calibrate.ba.edit",
+      "calibrate.ba.values",
+      "calibrate.ba.values_auto",
+      "calibrate.ba.main_delay",
+      "calibrate.ba.advanced",
+    ]) {
+      expect(ui(id), id).toBeNull();
+    }
+    fireEvent.change(must("calibrate.ba.hp_type"), { target: { value: "BW24" } });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub_band_type", role: "SW1", band: "hp", type: "BW24" });
+    fireEvent.click(must("calibrate.ba.mimo_support"));
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub", role: "SW1", patch: { mimo_support: false } });
+    cleanupAll();
+
+    setup(fx.noSubsView);
+    expect(must("calibrate.ba.none").textContent).toContain("0대");
+    expect(ui("calibrate.ba.single_notice")).toBeNull();
+    expect(ui("calibrate.ba.fixed")).toBeNull();
+  });
 });

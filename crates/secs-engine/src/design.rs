@@ -484,7 +484,8 @@ impl DesignBytes {
     /// mains (none for a subs-only design):
     ///
     /// - retained: `used` cells replaced by BA's `alignment.h_subs` (each sub
-    ///   cell once per layout) and the top PEQ (each main cell), BA's
+    ///   cell once per layout, plus one pass when `low_protect` may inject an
+    ///   automatic sub HPF) and the top PEQ (each main cell), BA's
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
     ///   and per finished channel `MainDesign.response`, `after` and
@@ -511,8 +512,10 @@ impl DesignBytes {
         let ba = if config.subs.is_empty() {
             0
         } else {
+            let sub_passes =
+                (setup.layouts.len() as u64).saturating_add(u64::from(config.low_protect));
             measurement::cells(set, Some(&config.subs))
-                .saturating_mul(setup.layouts.len() as u64)
+                .saturating_mul(sub_passes)
                 .saturating_add(measurement::cells(set, Some(&config.mains)))
                 .saturating_add(2 * positions)
                 .saturating_add(subs + 2)
@@ -1429,7 +1432,6 @@ fn rc_stage(
 fn sub_stage(
     pass: &PassContext<'_, '_, '_>,
     setup: &Setup,
-    level: &LevelStage,
     ba: BaStage,
     notes: &mut Vec<Note>,
 ) -> SubStage {
@@ -1483,34 +1485,6 @@ fn sub_stage(
             sub.lp_hz = filter.lp_hz;
             sub.lp_type = filter.lp_type;
             sub.peq = filter.peq.clone();
-        }
-        if config.low_protect {
-            let by_pos: Vec<_> = level
-                .positions
-                .iter()
-                .filter_map(|&position| {
-                    used.get(position, role)
-                        .map(|response| (position, response.clone()))
-                })
-                .collect();
-            if let Some(hz) = crate::low_protect::rolloff(
-                &by_pos,
-                config.main_position,
-                Some((sub.hp_hz, sub.lp_hz)),
-            ) {
-                if sub.hp_hz == 0.0 {
-                    sub.hp_hz = hz / 2.0_f64.sqrt();
-                    sub.hp_type = BandType::Lr24;
-                }
-                notes.push(Note::LowProtect {
-                    role: role.clone(),
-                    rolloff_hz: hz,
-                    hp_hz: Some(sub.hp_hz),
-                    limited: true,
-                    reduced: 0,
-                    cuts: 0,
-                });
-            }
         }
         channels.push(sub);
     }
@@ -1709,7 +1683,7 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     let rc = rc_stage(&stage, &setup, &level, &ba, &mut notes)?;
     #[cfg(test)]
     timings.extend(rc.timings.iter().cloned());
-    let sub = sub_stage(&stage, &setup, &level, ba, &mut notes);
+    let sub = sub_stage(&stage, &setup, ba, &mut notes);
     let score = score_stage(&stage, &setup, &level, &rc.mains, &mut notes)?;
     #[cfg(test)]
     timings.push(("scores".into(), score.elapsed));

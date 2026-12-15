@@ -10,7 +10,7 @@ import type { MessageKey } from "../../i18n";
 import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
-import { INPUT_HP_START } from "../../ipc/bindings/rules";
+import { INPUT_HP_START, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
 import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
@@ -36,7 +36,7 @@ type Common = Sends & {
   /** The settings field the control shows. */
   field: keyof CalibrationSettings;
   label: MessageKey;
-  help?: MessageKey;
+  help?: MessageKey | ((t: Translate) => string);
   /** Not shown where it has no meaning (ADR 0038); the card still decides which group holds it. */
   shownWhen?: When;
   /** Off, with the reason in `hint`. A disabled toggle shows off; the stored choice is kept. */
@@ -206,8 +206,10 @@ export const SETTING_ROWS = [
   },
   {
     id: "calibrate.mimo.max", control: "number", field: "mimo_max_supports", kind: "mimo_max", param: "count",
-    label: "calibrate.mimo.max", help: "calibrate.mimo.max.hint", limits: "mimo_max", step: 1,
-    hint: (_s, _view, t) => t("calibrate.mimo.max.zero"),
+    label: "calibrate.mimo.max",
+    help: (t) => t("calibrate.mimo.max.hint", { count: NEW_PROJECT_MIMO_MAX_SUPPORTS }),
+    limits: "mimo_max", step: 1,
+    hint: (_s, _view, t) => t("calibrate.mimo.max.zero", { count: NEW_PROJECT_MIMO_MAX_SUPPORTS }),
   },
   {
     id: "calibrate.mimo.fir", control: "toggle", field: "mimo_fir", kind: "mimo_fir", param: "on",

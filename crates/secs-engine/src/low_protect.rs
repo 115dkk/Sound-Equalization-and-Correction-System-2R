@@ -71,8 +71,16 @@ pub(crate) fn rolloff(
         reference = db[k];
         start = f[k];
     }
+    if start <= 20.0 {
+        return None;
+    }
     let threshold = reference - 10.0;
-    // Include the exact measured-band edge and interpolate the first crossing.
+    // A recovered room dip within half an octave below a -10 dB crossing is not
+    // the low-frequency knee. Once the response stays below threshold past
+    // that span, noise or room gain near 20-30 Hz cannot cancel the rolloff.
+    const MAX_DIP_RECOVERY_RATIO: f64 = std::f64::consts::SQRT_2; // 0.5 octave
+    let mut crossing: Option<f64> = None;
+    let mut locked = false;
     let mut upper = start;
     let mut upper_db = interp(start, f, &db);
     for lower in f
@@ -83,8 +91,15 @@ pub(crate) fn rolloff(
         .chain(std::iter::once(20.0))
     {
         let lower_db = interp(lower, f, &db);
-        if lower_db <= threshold {
-            return Some(if upper_db > threshold {
+        if let Some(hz) = crossing {
+            if !locked && lower < hz / MAX_DIP_RECOVERY_RATIO {
+                locked = true;
+            }
+            if !locked && lower_db >= threshold + 3.0 {
+                crossing = None;
+            }
+        } else if lower_db <= threshold {
+            crossing = Some(if upper_db > threshold {
                 lower + (upper - lower) * (threshold - lower_db) / (upper_db - lower_db)
             } else {
                 upper
@@ -93,7 +108,7 @@ pub(crate) fn rolloff(
         upper = lower;
         upper_db = lower_db;
     }
-    None
+    crossing
 }
 
 pub(crate) fn clamp_centres(peq: &mut [Peq], rolloff: f64) {

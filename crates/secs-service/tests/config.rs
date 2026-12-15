@@ -273,6 +273,42 @@ fn project_edit_surface_round_trips_dsp_layout_target_and_calibration() {
     let target = root.join("target.json");
     let service = Service::new(Deps::default());
     new_project(&service, &project, "2.0");
+    let Response::CalibrationSettingsGet(fresh) = call(&service, Request::CalibrationSettingsGet)
+    else {
+        panic!()
+    };
+    assert_eq!(fresh, CalibrationSettings::new_project());
+
+    // Opening a legacy `.secs` file with missing, null, or empty calibration
+    // preserves legacy defaults (`dip_limit = false`, `mimo_max_supports = 0`).
+    for (suffix, raw) in [
+        ("missing", None),
+        ("null", Some(secs_project::PyJson::Null)),
+        ("empty", Some(secs_project::PyJson::Object(Vec::new()))),
+    ] {
+        let legacy_path = root.join(format!("legacy-{suffix}.secs"));
+        let mut legacy = secs_project::Project::from_preset("2.0").unwrap();
+        if let Some(value) = raw {
+            legacy.extra.push(("calibration".into(), value));
+        }
+        fs::write(&legacy_path, legacy.save_text()).unwrap();
+        let legacy_service = Service::new(Deps::default());
+        assert!(matches!(
+            call(
+                &legacy_service,
+                Request::ProjectOpen(ProjectPathParams {
+                    path: legacy_path.to_string_lossy().into_owned(),
+                })
+            ),
+            Response::ProjectOpen(_)
+        ));
+        let Response::CalibrationSettingsGet(loaded) =
+            call(&legacy_service, Request::CalibrationSettingsGet)
+        else {
+            panic!()
+        };
+        assert_eq!(loaded, CalibrationSettings::default(), "{suffix}");
+    }
 
     let Response::DspSet(dsp) = call(
         &service,

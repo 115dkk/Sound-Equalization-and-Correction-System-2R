@@ -158,19 +158,25 @@ impl NoteRecords for Note {
                 role,
                 rolloff_hz,
                 hp_hz,
+                hp_from,
                 limited,
                 reduced,
                 cuts,
             } => {
-                let mut params = vec![
-                    ("role", role.clone()),
-                    ("rolloff_hz", rolloff_hz.to_string()),
+                let mut params = vec![("role", role.clone())];
+                if let Some(hz) = rolloff_hz {
+                    params.push(("rolloff_hz", hz.to_string()));
+                }
+                params.extend([
                     ("reduced", reduced.to_string()),
                     ("cuts", cuts.to_string()),
                     ("limited", limited.to_string()),
-                ];
+                ]);
                 if let Some(hz) = hp_hz {
                     params.push(("hp_hz", hz.to_string()));
+                }
+                if let Some(from) = hp_from {
+                    params.push(("hp_from", from.clone()));
                 }
                 vec![record("low_protect", params)]
             }
@@ -449,8 +455,15 @@ impl NoteRecords for MimoNote {
                 params.extend(guard_cause_params(cause));
                 vec![record("mimo_guard_reduced", params)]
             }
-            Self::GuardDisabled { role, cause } => {
+            Self::GuardDisabled {
+                role,
+                support,
+                cause,
+            } => {
                 let mut params = vec![("role", role.clone())];
+                if let Some(support) = support {
+                    params.push(("support", support.clone()));
+                }
                 params.extend(guard_cause_params(cause));
                 vec![record("mimo_guard_disabled", params)]
             }
@@ -532,6 +545,11 @@ impl MimoOracleText for MimoNote {
             Self::GuardReduced { role, gain_db, .. } => {
                 format!("{role}: 대역 늦은 에너지 악화로 서포트 {gain_db:.0} dB")
             }
+            Self::GuardDisabled {
+                role,
+                support: Some(support),
+                ..
+            } => format!("{role}: {support} 서포트 끔(악화)"),
             Self::GuardDisabled { role, .. } => format!("{role}: MIMO 끔(악화)"),
             Self::SupportLimit { max_supports } => format!("입력당 서포트 ≤ {max_supports}"),
             Self::FirBudget {
@@ -792,6 +810,7 @@ mod tests {
             }),
             mimo(MimoNote::GuardDisabled {
                 role: "R".into(),
+                support: None,
                 cause: GuardCause {
                     rejected_db: -12.0,
                     band_position: None,
@@ -891,16 +910,18 @@ mod tests {
         let notes = [
             Note::LowProtect {
                 role: "SW1".into(),
-                rolloff_hz: 28.0,
+                rolloff_hz: Some(28.0),
                 hp_hz: Some(20.0),
+                hp_from: None,
                 limited: true,
                 reduced: 2,
                 cuts: 1,
             },
             Note::LowProtect {
                 role: "L".into(),
-                rolloff_hz: 30.0,
+                rolloff_hz: Some(30.0),
                 hp_hz: None,
+                hp_from: None,
                 limited: false,
                 reduced: 2,
                 cuts: 1,
@@ -1112,8 +1133,9 @@ mod tests {
             },
             Note::LowProtect {
                 role: "L".into(),
-                rolloff_hz: 30.0,
+                rolloff_hz: Some(30.0),
                 hp_hz: None,
+                hp_from: None,
                 limited: false,
                 reduced: 0,
                 cuts: 0,
@@ -1208,6 +1230,7 @@ mod tests {
             }),
             mimo(MimoNote::GuardDisabled {
                 role: "R".into(),
+                support: None,
                 cause,
             }),
             mimo(MimoNote::SupportLimit { max_supports: 2 }),

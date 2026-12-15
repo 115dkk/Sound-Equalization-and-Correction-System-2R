@@ -68,6 +68,7 @@ fn note_value(note: &crate::notes::Note) -> Value {
             limited,
             reduced,
             cuts,
+            ..
         } => {
             json!({"LowProtect": {"role":role,"rolloff_hz":rolloff_hz,"hp_hz":hp_hz,"limited":limited,"reduced":reduced,"cuts":cuts}})
         }
@@ -506,6 +507,84 @@ fn design_reserves_preparation_and_one_channel_before_allocating() {
         "design built spectra before refusing its budget"
     );
     assert_eq!(ctx.budget().available(), needed - 1);
+}
+
+#[test]
+fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
+    use secs_compute::{CancelToken, MemoryBudget, NoProgress};
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let mut off_cfg = case.config.clone();
+    off_cfg.low_protect = false;
+    let off_setup = crate::setup::Setup::new(&off_cfg);
+    assert!(off_setup.layouts.is_empty());
+    assert!(!off_cfg.subs.is_empty());
+
+    let mut on_cfg = off_cfg.clone();
+    on_cfg.low_protect = true;
+    let on_setup = crate::setup::Setup::new(&on_cfg);
+
+    let off = design::DesignBytes::new(&case.measurements, &off_cfg, &off_setup, false);
+    let on = design::DesignBytes::new(&case.measurements, &on_cfg, &on_setup, false);
+    let expected_extra = crate::measurement::cells(&case.measurements, Some(&on_cfg.subs))
+        * crate::measurement::SPECTRUM_BYTES;
+    assert!(expected_extra > 0);
+    assert_eq!(on.retained - off.retained, expected_extra);
+
+    let budget = |bytes| {
+        Context::new(
+            1,
+            MemoryBudget::new(bytes),
+            Arc::new(NoProgress),
+            CancelToken::new(),
+        )
+    };
+    let needed_on = crate::measurement::preparation_bytes(&case.measurements, &on_setup)
+        + on.retained
+        + on.channel;
+    let needed_off = crate::measurement::preparation_bytes(&case.measurements, &off_setup)
+        + off.retained
+        + off.channel;
+    assert!(needed_on > needed_off);
+
+    // Budget that only fits low_protect=false must refuse low_protect=true before allocating.
+    let tight = budget(needed_off);
+    let built = crate::measurement::SPECTRA_BUILT.with(std::cell::Cell::get);
+    let result = design::design(
+        &DesignRequest {
+            measurements: &case.measurements,
+            config: &on_cfg,
+            tuning: &case.tuning,
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &tight,
+        &|_| Box::new(|_| vec![]),
+    );
+    assert!(matches!(
+        result,
+        Err(crate::EngineError::Memory { requested, total }) if requested > total
+    ));
+    assert_eq!(
+        crate::measurement::SPECTRA_BUILT.with(std::cell::Cell::get),
+        built
+    );
+    assert_eq!(tight.budget().available(), needed_off);
+
+    // Exact budget for low_protect=true succeeds and returns every reserved byte.
+    let exact = budget(needed_on);
+    let ok = design::design(
+        &DesignRequest {
+            measurements: &case.measurements,
+            config: &on_cfg,
+            tuning: &case.tuning,
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &exact,
+        &|_| Box::new(|_| vec![]),
+    );
+    assert!(ok.is_ok(), "{:?}", ok.err());
+    assert_eq!(exact.budget().available(), needed_on);
 }
 
 #[test]

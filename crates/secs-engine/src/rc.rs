@@ -1634,8 +1634,9 @@ fn channel_with_cuts_progress(
         out.response = multiply(&fir, &response::peq_response(design_freqs(), &out.peq));
         out.notes.push(Note::LowProtect {
             role: input.role.to_owned(),
-            rolloff_hz: hz,
+            rolloff_hz: Some(hz),
             hp_hz: None,
+            hp_from: None,
             limited,
             reduced: outcome.reduced.len(),
             cuts: outcome.cuts,

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import type { Note } from "../../ipc/bindings/Note";
+import { NEW_PROJECT_DIP_LIMIT } from "../../ipc/bindings/rules";
 import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/fixtures";
 import { createMockService } from "../../ipc/mock";
 import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
@@ -572,12 +573,12 @@ describe("useCalibrateScreen", () => {
     renderWith(<Live />, { session, locale });
     const toggle = () => document.querySelector<HTMLElement>('[data-ui="calibrate.range.dip_limit"]')!;
     expect(toggle().textContent).toBe(locale === "ko" ? "딥 보정 제한" : "Limit dip correction");
-    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(toggle().getAttribute("aria-checked")).toBe(String(NEW_PROJECT_DIP_LIMIT));
     expect(toggle().closest(".ui-advanced")).toBeNull();
     // The boost limit sits beside it in the body too (ADR 0038).
     expect(document.querySelector('[data-ui="calibrate.range.boost"]')!.closest(".ui-advanced")).toBeNull();
     mock.calls.length = 0;
-    for (const on of [true, false]) {
+    for (const on of [!NEW_PROJECT_DIP_LIMIT, NEW_PROJECT_DIP_LIMIT]) {
       await perform(() => fireEvent.click(toggle()));
       expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "dip_limit", on } } });
       expect(toggle().getAttribute("aria-checked")).toBe(String(on));
