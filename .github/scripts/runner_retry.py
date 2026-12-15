@@ -323,18 +323,44 @@ class GitHub:
         branch the merged one. Another pull request may carry the same commit
         from another branch, so only one from the run's branch and head
         repository counts.
+
+        A fork's commit is not in this repository, and GitHub then lists no
+        pull request for it, so a run from another repository also asks for
+        the open pull requests of that owner's branch and takes the one whose
+        head is the run's commit.
         """
         if run.get("event") != "pull_request" or not run.get("head_sha"):
             return None
-        head_repo = (run.get("head_repository") or {}).get("id")
-        pulls = self.request("GET", f"commits/{run['head_sha']}/pulls?per_page=100")
-        return any(
-            p.get("state") == "open"
-            and (p.get("head") or {}).get("ref") == run.get("head_branch")
-            and (
-                head_repo is None
-                or ((p.get("head") or {}).get("repo") or {}).get("id") == head_repo
+        head = run.get("head_repository") or {}
+        head_repo = head.get("id")
+
+        def ours(p: dict) -> bool:
+            return (
+                p.get("state") == "open"
+                and (p.get("head") or {}).get("ref") == run.get("head_branch")
+                and (
+                    head_repo is None
+                    or ((p.get("head") or {}).get("repo") or {}).get("id") == head_repo
+                )
             )
+
+        pulls = self.request("GET", f"commits/{run['head_sha']}/pulls?per_page=100")
+        if any(ours(p) for p in pulls or []):
+            return True
+        owner = (head.get("owner") or {}).get("login")
+        same = head.get("full_name") == self.repo
+        if not owner or same or not run.get("head_branch"):
+            return False
+        query = urllib.parse.urlencode(
+            {
+                "state": "open",
+                "head": f"{owner}:{run['head_branch']}",
+                "per_page": 100,
+            }
+        )
+        pulls = self.request("GET", f"pulls?{query}")
+        return any(
+            ours(p) and (p.get("head") or {}).get("sha") == run["head_sha"]
             for p in pulls or []
         )
 

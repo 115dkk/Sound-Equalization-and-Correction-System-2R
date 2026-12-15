@@ -517,6 +517,36 @@ class ClientTests(unittest.TestCase):
                 gh, _ = self.client([[{"state": "open", "head": head}]])
                 self.assertFalse(gh.pr_open(run))
 
+    def test_fork_pull_request_is_found_from_its_branch(self):
+        # A fork's commit is not in this repository: GitHub lists no pull
+        # request for it, so the open one is found by the fork's branch.
+        run, _, _ = load("real_failure")
+        fork = {"id": 2, "full_name": "fork/r", "owner": {"login": "fork"}}
+        run = dict(run, head_repository=fork)
+        head = {"ref": run["head_branch"], "repo": {"id": 2}, "sha": run["head_sha"]}
+        gh, calls = self.client([[], [{"state": "open", "head": head}]])
+        self.assertTrue(gh.pr_open(run))
+        self.assertIn("pulls?state=open&head=fork%3A", calls[1][1])
+
+    def test_fork_pull_request_on_another_commit_or_closed_is_not_open(self):
+        run, _, _ = load("real_failure")
+        fork = {"id": 2, "full_name": "fork/r", "owner": {"login": "fork"}}
+        run = dict(run, head_repository=fork)
+        moved = {"ref": run["head_branch"], "repo": {"id": 2}, "sha": "0" * 40}
+        other = {"ref": run["head_branch"], "repo": {"id": 3}, "sha": run["head_sha"]}
+        for head in (moved, other, None):
+            answer = [] if head is None else [{"state": "open", "head": head}]
+            with self.subTest(answer):
+                gh, _ = self.client([[], answer])
+                self.assertFalse(gh.pr_open(run))
+
+    def test_same_repository_run_asks_only_for_the_commit(self):
+        run, _, _ = load("real_failure")
+        same = {"id": 1, "full_name": "o/r", "owner": {"login": "o"}}
+        gh, calls = self.client([[]])
+        self.assertFalse(gh.pr_open(dict(run, head_repository=same)))
+        self.assertEqual(len(calls), 1)
+
     def test_push_run_has_no_pull_request(self):
         run, _, _ = load("capacity_single")
         gh, calls = self.client([])
