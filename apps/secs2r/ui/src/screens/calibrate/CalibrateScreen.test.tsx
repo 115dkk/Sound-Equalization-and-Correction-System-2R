@@ -94,7 +94,23 @@ const must = (id: string) => {
   return element;
 };
 
-function setup(view: CalibrateView, options: { locale?: "ko" | "en"; initial?: { targetMenu?: boolean; editSub?: string; latePositions?: boolean; rangeAdvanced?: boolean; baAdvanced?: boolean; notesOpen?: boolean } } = {}) {
+function setup(
+  view: CalibrateView,
+  options: {
+    locale?: "ko" | "en";
+    initial?: {
+      targetMenu?: boolean;
+      editSub?: string;
+      latePositions?: boolean;
+      modeAdvanced?: boolean;
+      rangeAdvanced?: boolean;
+      xoAdvanced?: boolean;
+      baAdvanced?: boolean;
+      mimoAdvanced?: boolean;
+      notesOpen?: boolean;
+    };
+  } = {},
+) {
   const actions = mockActions();
   const changeSetting: CalibrateActions["changeSetting"] = async (change, accepted) => {
     const edit = settingEdit(change, view.settings);
@@ -172,6 +188,7 @@ describe("보정 screen", () => {
     expect(at("calibrate.scorecard.card")).toBeLessThan(at("calibrate.graph"));
     const sections = ["mode", "range", "xo", "ba", "mimo"].map((s) => at(`calibrate.settings.${s}`));
     expect(sections.every((v, i) => v > at("calibrate.graph") && (i === 0 || v > sections[i - 1]!))).toBe(true);
+    expect(ui("calibrate.settings.lf")).toBeNull();
   });
 
   it("shows the verdict numbers and the plan before the first run", () => {
@@ -352,24 +369,36 @@ describe("보정 screen", () => {
     }
   });
 
-  it("puts the boost limit in the range card's body above 딥 보정 제한 and leaves 고급 one setting (ADR 0038)", () => {
+  it("keeps primary range controls in the body and groups secondary range options under 고급 with dynamic counts", () => {
     const actions = setup(fx.splView);
     const advanced = must("calibrate.range.advanced");
     expect(advanced.getAttribute("aria-expanded")).toBe("false");
-    expect(advanced.querySelector(".ui-advanced__count")?.textContent).toBe("1개");
-    const boost = must("calibrate.range.boost");
-    expect(boost.closest(".ui-advanced")).toBeNull();
-    // After the low-end group, right before 딥 보정 제한.
-    expect(must("calibrate.range.low_end").compareDocumentPosition(boost) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(boost.compareDocumentPosition(must("calibrate.range.dip_limit")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    commitNumber("calibrate.range.boost", "6");
-    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "boost_max", db: 6 });
-    expect(advanced.getAttribute("aria-expanded")).toBe("false");
-    // Opened, 고급 holds the experiment alone.
+    expect(advanced.querySelector(".ui-advanced__count")?.textContent).toBe("6개");
+    expect(must("calibrate.range.lower").closest(".ui-advanced")).toBeNull();
+    expect(must("calibrate.range.upper_mode").closest(".ui-advanced")).toBeNull();
+    expect(must("calibrate.range.volume").closest(".ui-advanced")).toBeNull();
+    expect(must("calibrate.range.dims").closest(".ui-advanced")).toBeNull();
+    expect(must("calibrate.range.dip_limit").closest(".ui-advanced")).toBeNull();
+    expect(ui("calibrate.range.boost")).toBeNull();
+    // Opened in auto mode: all six groups are present.
     fireEvent.click(advanced);
     const panel = advanced.closest(".ui-advanced")!.querySelector(".ui-advanced__panel")!;
-    expect(panel.querySelector('[data-ui="calibrate.analytic"]')).not.toBeNull();
-    expect(panel.querySelector('[data-ui="calibrate.range.boost"]')).toBeNull();
+    expect(panel.querySelectorAll(":scope > .calibrate-advanced-group")).toHaveLength(6);
+    for (const id of ["calibrate.range.basis", "calibrate.range.extra", "calibrate.range.boost", "calibrate.range.low_end", "calibrate.range.lf", "calibrate.analytic"]) {
+      expect(panel.querySelector(`[data-ui="${id}"]`), id).not.toBeNull();
+    }
+    commitNumber("calibrate.range.boost", "6");
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "boost_max", db: 6 });
+    cleanupAll();
+    // In manual mode: all 6 groups stay rendered (zero vertical shift) with basis and transition disabled.
+    setup(fx.rangeViews.manual);
+    const manualAdv = must("calibrate.range.advanced");
+    expect(manualAdv.getAttribute("aria-expanded")).toBe("false");
+    expect(manualAdv.querySelector(".ui-advanced__count")?.textContent).toBe("6개");
+    fireEvent.click(manualAdv);
+    expect(ui("calibrate.range.basis")).not.toBeNull();
+    expect(ui("calibrate.range.transition")).not.toBeNull();
+    expect(manualAdv.closest(".ui-advanced")!.querySelectorAll(".ui-advanced__panel > .calibrate-advanced-group")).toHaveLength(6);
   });
 
   it("sends unsupported resampling rates to measurements instead of reopening the conversion choice", () => {
@@ -551,7 +580,7 @@ describe("보정 screen", () => {
     commitNumber("calibrate.range.lower", "30");
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_lo", hz: 30 });
     // 직접 입력 starts from the recorded RC line's 500 Hz.
-    fireEvent.click(must("calibrate.range.basis.manual"));
+    fireEvent.click(must("calibrate.range.upper_mode.manual"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 500 });
     commitNumber("calibrate.range.volume", "80");
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "room_volume", m3: 80 });
@@ -567,10 +596,9 @@ describe("보정 screen", () => {
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub_mode", role: "SW1", mode: "bundle:A" });
     fireEvent.click(must("calibrate.mimo.on"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "mimo_on", on: true });
-    // In the range card's body, before any 고급 opens (ADR 0038).
+    openAdvanced();
     commitNumber("calibrate.range.boost", "6");
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "boost_max", db: 6 });
-    openAdvanced();
     fireEvent.click(must("calibrate.xo.peq"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "xo_peq", on: false });
     fireEvent.change(must("calibrate.ba.infra"), { target: { value: "SW1" } });
@@ -1284,44 +1312,47 @@ const checked = (id: string) => must(id).getAttribute("aria-checked") === "true"
 const basisHint = () => document.getElementById("calibrate.range.basis-hint")?.textContent ?? null;
 
 describe("RC upper limit basis", () => {
-  it("offers four bases and sends each one's edits", async () => {
-    let actions = setup(fx.rangeViews.strict);
+  it("splits automatic vs manual upper limit in the body and keeps the three automatic bases under 고급", async () => {
+    let actions = setup(fx.rangeViews.strict, { initial: { rangeAdvanced: true } });
+    expect(checked("calibrate.range.upper_mode.auto")).toBe(true);
     expect(checked("calibrate.range.basis.strict")).toBe(true);
     fireEvent.click(must("calibrate.range.basis.lenient"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi_basis", basis: "lenient" });
     fireEvent.click(must("calibrate.range.basis.agreement"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi_basis", basis: "agreement" });
     // 직접 입력 starts from the limit in force, the recorded RC line's 500 Hz.
-    fireEvent.click(must("calibrate.range.basis.manual"));
+    fireEvent.click(must("calibrate.range.upper_mode.manual"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 500 });
-    // The current basis sends nothing.
+    // The current mode and basis send nothing.
     actions.changeSetting.mockClear();
+    fireEvent.click(must("calibrate.range.upper_mode.auto"));
     fireEvent.click(must("calibrate.range.basis.strict"));
     expect(actions.changeSetting).not.toHaveBeenCalled();
     cleanupAll();
-    // 직접 입력: the field sends the number; a basis sends the basis, then clears the limit.
-    actions = setup(fx.rangeViews.manual);
-    expect(checked("calibrate.range.basis.manual")).toBe(true);
+    // 직접 입력: keeps calibrate.range.basis rendered with its true stored value (never ""), disables all options with a 1-line hint, sends the number, and switching back to auto clears rc_hi while preserving stored rc_hi_basis.
+    actions = setup({ ...fx.rangeViews.manual, settings: { ...fx.rangeViews.manual.settings, rc_hi_basis: "lenient" } }, { initial: { rangeAdvanced: true } });
+    expect(checked("calibrate.range.upper_mode.manual")).toBe(true);
+    expect(checked("calibrate.range.basis.lenient")).toBe(true);
+    for (const basis of ["strict", "lenient", "agreement"]) {
+      expect((must(`calibrate.range.basis.${basis}`) as HTMLButtonElement).disabled, basis).toBe(true);
+    }
+    expect(basisHint()).toBe("직접 입력에서는 적용되지 않습니다.");
+    fireEvent.click(must("calibrate.range.basis.strict"));
+    expect(actions.changeSetting).not.toHaveBeenCalled();
     commitNumber("calibrate.range.upper", "400");
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 400 });
     actions.changeSetting.mockClear();
     await act(async () => {
-      fireEvent.click(must("calibrate.range.basis.strict"));
+      fireEvent.click(must("calibrate.range.upper_mode.auto"));
     });
-    expect(actions.changeSetting.mock.calls).toEqual([[{ kind: "rc_hi_basis", basis: "strict" }], [{ kind: "rc_hi", hz: null }]]);
-    // A refused basis keeps the manual limit.
-    actions.changeSetting.mockClear();
-    actions.changeSetting.mockResolvedValueOnce(false);
-    await act(async () => {
-      fireEvent.click(must("calibrate.range.basis.lenient"));
-    });
-    expect(actions.changeSetting.mock.calls).toEqual([[{ kind: "rc_hi_basis", basis: "lenient" }]]);
+    expect(actions.changeSetting.mock.calls).toEqual([[{ kind: "rc_hi", hz: null }]]);
   });
 
-  it("shows the room volume and the transition only for the Schroeder bases, ×1 by default", () => {
-    const actions = setup(fx.rangeViews.strict);
-    for (const id of ["calibrate.range.transition", "calibrate.range.volume", "calibrate.range.dims.w"]) expect(inert(id), id).toBe(false);
+  it("keeps room volume and dimensions in the body for Schroeder bases and moves transition under 고급", () => {
+    const actions = setup(fx.rangeViews.strict, { initial: { rangeAdvanced: true } });
+    for (const id of ["calibrate.range.volume", "calibrate.range.dims.w"]) expect(inert(id), id).toBe(false);
     expect(inert("calibrate.range.upper")).toBe(true);
+    expect(must("calibrate.range.transition").closest(".ui-advanced")).not.toBeNull();
     expect(checked("calibrate.range.transition.1")).toBe(true);
     expect(must("calibrate.range.transition").textContent).toBe("×1×2×4");
     fireEvent.click(must("calibrate.range.transition.2"));
@@ -1329,19 +1360,22 @@ describe("RC upper limit basis", () => {
     fireEvent.click(must("calibrate.range.transition.4"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi_transition", factor: 4 });
     cleanupAll();
-    setup(fx.rangeViews.strictTimes2);
-    expect(inert("calibrate.range.transition")).toBe(false);
+    setup(fx.rangeViews.strictTimes2, { initial: { rangeAdvanced: true } });
+    expect(ui("calibrate.range.transition")).not.toBeNull();
     expect(checked("calibrate.range.transition.2")).toBe(true);
     cleanupAll();
-    setup(fx.rangeViews.lenient);
-    expect(inert("calibrate.range.transition")).toBe(false);
+    setup(fx.rangeViews.lenient, { initial: { rangeAdvanced: true } });
+    expect(ui("calibrate.range.transition")).not.toBeNull();
     cleanupAll();
-    setup(fx.rangeViews.strictTimes4);
+    setup(fx.rangeViews.strictTimes4, { initial: { rangeAdvanced: true } });
     expect(checked("calibrate.range.transition.4")).toBe(true);
     cleanupAll();
     for (const view of [fx.rangeViews.agreement, fx.rangeViews.manual]) {
-      setup(view);
-      expect(inert("calibrate.range.transition")).toBe(true);
+      setup(view, { initial: { rangeAdvanced: true } });
+      expect(ui("calibrate.range.transition")).not.toBeNull();
+      for (const factor of ["1", "2", "4"]) {
+        expect((must(`calibrate.range.transition.${factor}`) as HTMLButtonElement).disabled, factor).toBe(true);
+      }
       expect(inert("calibrate.range.volume")).toBe(true);
       cleanupAll();
     }
@@ -1362,14 +1396,16 @@ describe("RC upper limit basis", () => {
     expect(panels()).toEqual([["calibrate.range.schroeder", true], ["calibrate.range.agreement", true], ["calibrate.range.manual", false]]);
   });
 
-  it("turns agreement off below three measured positions with the reason, and keeps a chosen agreement working", () => {
-    setup(fx.rangeViews.agreementUnavailable);
+  it("turns agreement off below three measured positions with the reason, auto-opens on short agreement and warns in the body", () => {
+    setup(fx.rangeViews.agreementUnavailable, { initial: { rangeAdvanced: true } });
     expect((must("calibrate.range.basis.agreement") as HTMLButtonElement).disabled).toBe(true);
     expect(basisHint()).toBe("측정 위치가 2곳입니다. 측정 위치 일치도는 3곳 이상 필요합니다.");
     expect(must("calibrate.range.basis").getAttribute("aria-describedby")).toContain("calibrate.range.basis-hint");
     cleanupAll();
-    // Chosen before a position was cleared: still chosen and the group's tab stop, with what to do.
+    // Chosen before a position was cleared: auto-opens 고급 and also warns on upper_mode in the body.
     const actions = setup(fx.rangeViews.agreementShort);
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById("calibrate.range.upper_mode-hint")?.textContent).toBe("측정 위치가 2곳이라 측정 위치 일치도로는 보정을 계산할 수 없습니다. 위치를 3곳 이상 측정하거나 다른 기준을 고르십시오.");
     const chosen = must("calibrate.range.basis.agreement") as HTMLButtonElement;
     expect(chosen.disabled).toBe(false);
     expect(chosen.getAttribute("aria-checked")).toBe("true");
@@ -1379,11 +1415,11 @@ describe("RC upper limit basis", () => {
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi_basis", basis: "strict" });
     cleanupAll();
     // Three positions: on, and no reason.
-    setup(fx.rangeViews.strict);
+    setup(fx.rangeViews.strict, { initial: { rangeAdvanced: true } });
     expect((must("calibrate.range.basis.agreement") as HTMLButtonElement).disabled).toBe(false);
     expect(basisHint()).toBeNull();
     cleanupAll();
-    setup(fx.rangeViews.agreementUnavailable, { locale: "en" });
+    setup(fx.rangeViews.agreementUnavailable, { locale: "en", initial: { rangeAdvanced: true } });
     expect(basisHint()).toBe("Measured positions: 2. Position agreement needs 3 or more.");
   });
 
@@ -1453,14 +1489,21 @@ const REACH_IDS = [
   "calibrate.ba.warnings",
   "calibrate.ba.subs_only",
   ...ROW_IDS,
+  "calibrate.mode.active_badge",
+  "calibrate.mode.advanced",
   "calibrate.mode.spec",
-  ...["", ".strict", ".lenient", ".agreement", ".manual"].map((option) => `calibrate.range.basis${option}`),
+  "calibrate.range.active_badge",
+  "calibrate.range.advanced",
+  ...["", ".auto", ".manual"].map((option) => `calibrate.range.upper_mode${option}`),
+  ...["", ".strict", ".lenient", ".agreement"].map((option) => `calibrate.range.basis${option}`),
   "calibrate.range.dims.w",
   "calibrate.range.dims.d",
   "calibrate.range.dims.h",
   "calibrate.range.notes",
   "calibrate.range.extra.add",
   ...["", ".lower", ".upper", ".remove"].map((part) => `calibrate.range.extra.1${part}`),
+  "calibrate.analytic",
+  "calibrate.xo.advanced",
   "calibrate.xo.group",
   "calibrate.xo.hz",
   "calibrate.xo.recommended",
@@ -1470,6 +1513,8 @@ const REACH_IDS = [
   "calibrate.xo.peq",
   "calibrate.xo.peq_lo",
   "calibrate.xo.peq_hi",
+  "calibrate.ba.advanced",
+  "calibrate.ba.single_notice",
   "calibrate.ba.infra",
   "calibrate.ba.infra_hz",
   "calibrate.ba.infra_type",
@@ -1497,6 +1542,8 @@ const REACH_IDS = [
   "calibrate.ba.take_values",
   "calibrate.ba.settings_warnings",
   "calibrate.ba.none",
+  "calibrate.mimo.active_badge",
+  "calibrate.mimo.advanced",
   "calibrate.mimo.compute",
   "calibrate.mimo.reason",
   "calibrate.mimo.state",
@@ -1518,31 +1565,35 @@ function idsOf(node: ReactNode): Set<string> {
 }
 
 describe("극저역 보호 자동 설정 (ADR 0022)", () => {
-  it("sits in the 극저역 보호 group in the range card's body with 고급 folded, off by default, and sends its edit", () => {
+  it("sits in the 극저역 보호 group under Range 고급, folded by default, and sends its edit", () => {
     const actions = setup(fx.lowProtectViews.off);
-    // The maintainer's 2026-10-31 rule: this family is never under 고급.
     expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(ui("calibrate.range.low_end")).toBeNull();
+    fireEvent.click(must("calibrate.range.advanced"));
     const range = must("calibrate.settings.range");
     const group = within(range).getByRole("group", { name: "극저역 보호" });
     expect(group.getAttribute("data-ui")).toBe("calibrate.range.low_end");
     const toggle = within(group).getByRole("switch", { name: "자동 설정" });
     expect(toggle.getAttribute("data-ui")).toBe("calibrate.range.low_protect");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(toggle.closest(".ui-advanced")).toBeNull();
+    expect(toggle.closest(".ui-advanced")).not.toBeNull();
     expect(ui("calibrate.range.low_protect.help")).not.toBeNull();
     fireEvent.click(toggle);
     expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: true });
   });
 
-  it("stays in view when on without opening 고급, and turns it off", () => {
+  it("keeps 고급 folded when on with an active badge in the header, and turns it off when expanded", () => {
     const actions = setup(fx.lowProtectViews.on);
     expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(must("calibrate.range.active_badge").textContent).toContain("극저역 보호 자동");
+    fireEvent.click(must("calibrate.range.active_badge"));
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");
     const toggle = must("calibrate.range.low_protect");
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: false });
     cleanupAll();
-    setup(fx.lowProtectViews.off, { locale: "en" });
+    setup(fx.lowProtectViews.off, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.range.low_protect").textContent).toBe("Automatic");
     expect(must("calibrate.range.low_end.label").textContent).toBe("Low-end protection");
   });
@@ -1588,21 +1639,21 @@ describe("polarity warning and dip-limit line specimens (ADR 0033, 0034)", () =>
 });
 
 describe("극저역 보호 수동 설정, the input cut (ADR 0031)", () => {
-  it("follows 자동 설정 in the same group, off by default, and turns on at 25 Hz", () => {
-    const actions = setup(fx.lowProtectViews.off);
+  it("follows 자동 설정 in the same group under Range 고급, off by default, and turns on at 25 Hz", () => {
+    const actions = setup(fx.lowProtectViews.off, { initial: { rangeAdvanced: true } });
     const group = within(must("calibrate.settings.range")).getByRole("group", { name: "극저역 보호" });
     const toggle = within(group).getByRole("switch", { name: "수동 설정" });
     expect(toggle.getAttribute("data-ui")).toBe("calibrate.range.input_hp");
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(must("calibrate.range.low_protect").compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(toggle.closest(".ui-advanced")).toBeNull();
+    expect(toggle.closest(".ui-advanced")).not.toBeNull();
     expect(ui("calibrate.range.input_hp.hz")).toBeNull();
     fireEvent.click(toggle);
     expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "input_hp", hz: 25 });
   });
 
   it("shows its frequency while on, sends a new one, and turns off", () => {
-    const actions = setup(fx.inputHpViews.on);
+    const actions = setup(fx.inputHpViews.on, { initial: { rangeAdvanced: true } });
     expect(must("calibrate.range.input_hp").getAttribute("aria-checked")).toBe("true");
     expect((must("calibrate.range.input_hp.hz") as HTMLInputElement).value).toBe("25");
     commitNumber("calibrate.range.input_hp.hz", "30");
@@ -1622,16 +1673,18 @@ describe("극저역 보호 수동 설정, the input cut (ADR 0031)", () => {
 /* ── 저음 도착 맞추기, 방 울림 줄이기 (ADR 0025) ─────────────────────────── */
 
 describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 (ADR 0025, 0030)", () => {
-  it("draws its own card between BA and MIMO, outside any 고급, all off by default, and sends each edit", () => {
+  it("integrates into Range 고급 without a standalone LF card, all off by default, and sends each edit", () => {
     const actions = setup(fx.lfViews.off);
-    const card = must("calibrate.settings.lf");
-    expect(within(card).getByRole("heading").textContent).toBe("도착 시간, 위상, 울림");
-    expect(must("calibrate.settings.ba").compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(card.compareDocumentPosition(must("calibrate.settings.mimo")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Found without opening any 고급, and not inside one.
-    const align = within(card).getByRole("switch", { name: "저음 도착 맞추기" });
-    const decay = within(card).getByRole("switch", { name: "방 울림 줄이기" });
-    const phase = within(card).getByRole("switch", { name: "고역 위상 맞추기" });
+    expect(ui("calibrate.settings.lf")).toBeNull();
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(must("calibrate.range.advanced"));
+    const group = must("calibrate.range.lf");
+    expect(group.closest("[data-ui='calibrate.settings.range']")).not.toBeNull();
+    expect(group.closest(".ui-advanced")).not.toBeNull();
+    expect(within(group).getByText("도착 시간, 위상, 울림")).toBeTruthy();
+    const align = within(group).getByRole("switch", { name: "저음 도착 맞추기" });
+    const decay = within(group).getByRole("switch", { name: "방 울림 줄이기" });
+    const phase = within(group).getByRole("switch", { name: "고역 위상 맞추기" });
     expect(align.getAttribute("data-ui")).toBe("calibrate.lf_align");
     expect(decay.getAttribute("data-ui")).toBe("calibrate.mode_decay");
     expect(phase.getAttribute("data-ui")).toBe("calibrate.hf_phase");
@@ -1639,7 +1692,7 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
     expect(align.compareDocumentPosition(phase) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(phase.compareDocumentPosition(decay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const toggle of [align, decay, phase]) {
-      expect(toggle.closest(".ui-advanced")).toBeNull();
+      expect(toggle.closest(".ui-advanced")).not.toBeNull();
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect((toggle as HTMLButtonElement).disabled).toBe(false);
     }
@@ -1658,7 +1711,7 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
   });
 
   it("turns 고역 위상 맞추기 off in 표준 mode with nothing said under it", () => {
-    const actions = setup(fx.lfViews.on);
+    const actions = setup(fx.lfViews.on, { initial: { rangeAdvanced: true } });
     const phase = must("calibrate.hf_phase");
     expect(phase.getAttribute("aria-checked")).toBe("true");
     expect(phase.getAttribute("aria-describedby") ?? "").not.toContain("calibrate.hf_phase-hint");
@@ -1668,7 +1721,7 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
 
   it("in 최소 지연 mode shows 고역 위상 맞추기 off and disabled with the reason whatever is stored", () => {
     expect(fx.lfViews.zero.settings.hf_phase).toBe(true);
-    const actions = setup(fx.lfViews.zero);
+    const actions = setup(fx.lfViews.zero, { initial: { rangeAdvanced: true } });
     const phase = must("calibrate.hf_phase") as HTMLButtonElement;
     expect(phase.getAttribute("aria-checked")).toBe("false");
     expect(phase.disabled).toBe(true);
@@ -1677,12 +1730,12 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
     fireEvent.click(phase);
     expect(actions.changeSetting).not.toHaveBeenCalled();
     cleanupAll();
-    setup(fx.lfViews.zero, { locale: "en" });
+    setup(fx.lfViews.zero, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.hf_phase.unavailable").textContent).toBe("Not available in Minimum latency mode, which does not change phase.");
   });
 
   it("turns both off in 표준 mode, where the alignment is whole and nothing is said under it", () => {
-    const actions = setup(fx.lfViews.on);
+    const actions = setup(fx.lfViews.on, { initial: { rangeAdvanced: true } });
     const align = must("calibrate.lf_align");
     expect(align.getAttribute("aria-checked")).toBe("true");
     expect(must("calibrate.mode_decay").getAttribute("aria-checked")).toBe("true");
@@ -1695,7 +1748,7 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
 
   it("in 최소 지연 mode shows 저음 도착 맞추기 off and disabled with the reason whatever is stored, and keeps 방 울림 줄이기", () => {
     expect(fx.lfViews.zero.settings.lf_align).toBe(true);
-    const actions = setup(fx.lfViews.zero);
+    const actions = setup(fx.lfViews.zero, { initial: { rangeAdvanced: true } });
     const align = must("calibrate.lf_align") as HTMLButtonElement;
     expect(align.getAttribute("aria-checked")).toBe("false");
     expect(align.disabled).toBe(true);
@@ -1707,12 +1760,12 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
     expect(decay.disabled).toBe(false);
     expect(decay.getAttribute("aria-checked")).toBe("true");
     cleanupAll();
-    setup(fx.lfViews.zero, { locale: "en" });
+    setup(fx.lfViews.zero, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.lf_align.unavailable").textContent).toBe("Not available in Minimum latency mode, which does not change phase.");
   });
 
   it("in 저지연 mode says under the switch, as a hint and not a warning, that it aligns only part of the way", () => {
-    setup(fx.lfViews.mixed);
+    setup(fx.lfViews.mixed, { initial: { rangeAdvanced: true } });
     expect(must("calibrate.lf_align").getAttribute("aria-checked")).toBe("true");
     const hint = must("calibrate.lf_align.partial");
     expect(hint.textContent).toBe("저지연 모드는 지연이 짧아 저음 도착을 일부만 맞춥니다.");
@@ -1720,15 +1773,15 @@ describe("저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이
     expect(hint.closest(".calibrate-hint--warning")).toBeNull();
     cleanupAll();
     // Off in 저지연 mode: nothing to say.
-    setup({ ...fx.lfViews.mixed, settings: { ...fx.lfViews.mixed.settings, lf_align: false } });
+    setup({ ...fx.lfViews.mixed, settings: { ...fx.lfViews.mixed.settings, lf_align: false } }, { initial: { rangeAdvanced: true } });
     expect(ui("calibrate.lf_align.partial")).toBeNull();
     cleanupAll();
-    setup(fx.lfViews.mixed, { locale: "en" });
+    setup(fx.lfViews.mixed, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.lf_align.partial").textContent).toBe("Low latency mode has a short delay, so the bass arrival is aligned only part of the way.");
   });
 
   it("names the switches by their effect in English, and lists each main's lines in the notes", () => {
-    setup(fx.lfViews.on, { locale: "en" });
+    setup(fx.lfViews.on, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.lf_align").textContent).toBe("Align bass arrival");
     expect(must("calibrate.mode_decay").textContent).toBe("Shorten room ringing");
     expect(must("calibrate.hf_phase").textContent).toBe("Align treble phase");
@@ -1776,7 +1829,7 @@ function BandsHarness({ initial, actions }: { initial: CalibrateView; actions: M
     accepted?.(edit);
     return true;
   };
-  return <CalibrateScreen view={view} actions={{ ...actions, changeSetting }} />;
+  return <CalibrateScreen view={view} actions={{ ...actions, changeSetting }} initial={{ rangeAdvanced: true }} />;
 }
 
 const band = (lo_hz: number, hi_hz: number): RcBand => ({ lo_hz, hi_hz });
@@ -1784,7 +1837,7 @@ const errorOf = (id: string) => document.getElementById(`${id}-error`)?.textCont
 
 describe("extra correction bands (ADR 0024)", () => {
   it("shows only 보정 구간 추가 without extra bands, and adding sends one rc_bands edit that starts clear of the RC band", () => {
-    const actions = setup(fx.extraBandViews.none);
+    const actions = setup(fx.extraBandViews.none, { initial: { rangeAdvanced: true } });
     expect(ui("calibrate.range.extra.1")).toBeNull();
     const add = must("calibrate.range.extra.add");
     expect(add.textContent).toBe("보정 구간 추가");
@@ -1796,14 +1849,14 @@ describe("extra correction bands (ADR 0024)", () => {
     expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "rc_bands", bands: [band(15000, 20000)] });
     cleanupAll();
     // 15–20 kHz taken: the next span with a gap to every band (2–4 kHz, 15–20 kHz).
-    const two = setup(fx.extraBandViews.two);
+    const two = setup(fx.extraBandViews.two, { initial: { rangeAdvanced: true } });
     fireEvent.click(must("calibrate.range.extra.add"));
     expect(two.changeSetting).toHaveBeenCalledTimes(1);
     expect(two.changeSetting).toHaveBeenCalledWith({ kind: "rc_bands", bands: [band(2000, 4000), band(15000, 20000), band(5000, 10000)] });
   });
 
   it("draws a row per band with its edges and 빼기; removing or editing an edge sends the whole list", () => {
-    const actions = setup(fx.extraBandViews.two);
+    const actions = setup(fx.extraBandViews.two, { initial: { rangeAdvanced: true } });
     const row = must("calibrate.range.extra.2");
     expect(row.getAttribute("role")).toBe("group");
     expect(screen.getByRole("group", { name: "추가 구간 2" })).toBe(row);
@@ -1820,13 +1873,13 @@ describe("extra correction bands (ADR 0024)", () => {
     fireEvent.keyDown(must("calibrate.range.extra.1.upper"), { key: "ArrowUp" });
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_bands", bands: [band(2000, 4050), band(15000, 20000)] });
     cleanupAll();
-    const low = setup({ ...fx.extraBandViews.two, settings: { ...fx.extraBandViews.two.settings, rc_bands: [band(250, 800)] } });
+    const low = setup({ ...fx.extraBandViews.two, settings: { ...fx.extraBandViews.two.settings, rc_bands: [band(250, 800)] } }, { initial: { rangeAdvanced: true } });
     fireEvent.keyDown(must("calibrate.range.extra.1.lower"), { key: "ArrowUp" });
     expect(low.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_bands", bands: [band(255, 800)] });
   });
 
   it("hides the add action at four bands", () => {
-    setup(fx.extraBandViews.four);
+    setup(fx.extraBandViews.four, { initial: { rangeAdvanced: true } });
     for (const n of [1, 2, 3, 4]) expect(ui(`calibrate.range.extra.${n}`)).not.toBeNull();
     expect(ui("calibrate.range.extra.5")).toBeNull();
     expect(ui("calibrate.range.extra.add")).toBeNull();
@@ -1870,14 +1923,18 @@ describe("extra correction bands (ADR 0024)", () => {
     fireEvent.change(input, { target: { value: "3000" } });
     expect(errorOf("calibrate.range.extra.1.upper")).toBeNull();
     cleanupAll();
-    // A lower edge raised past its upper edge: the reason is at that input.
+    // A lower edge raised past its upper edge: auto-opens Range 고급 so the reason is visible at that input.
     setup({ ...fx.extraBandViews.two, rangeRejection: {
       edit: { kind: "rc_bands", bands: [band(4500, 4000), band(15000, 20000)] },
       error: ipcError("invalid_request", "", { field: "rc_bands", reason: "rc_band_range", index: "1", lo_hz: "4500", hi_hz: "4000" }),
     } });
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");
     expect(errorOf("calibrate.range.extra.1.lower")).toBe("상한 4,000 Hz보다 낮은 값을 넣으십시오.");
     expect(errorOf("calibrate.range.extra.2.upper")).toBeNull();
     expect((must("calibrate.range.extra.1.lower") as HTMLInputElement).value).toBe("2000");
+    // Clicking 고급 after an extra-band refusal folds cleanly without bouncing back open.
+    fireEvent.click(must("calibrate.range.advanced"));
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
   });
 
   it("shows each refusal of the primary edges at its input, the stored value kept", () => {
@@ -1901,12 +1958,13 @@ describe("extra correction bands (ADR 0024)", () => {
     setup(refused(manual, { kind: "rc_hi", hz: 30000 }, { reason: "rc_hi_range", min: "100", max: "20000" }));
     expect(errorOf("calibrate.range.upper")).toBe("100–20000 Hz 사이의 값을 넣으십시오.");
     cleanupAll();
-    // 직접 입력 refused while the limit is automatic: the reason under the basis choice.
+    // 직접 입력 refused while the limit is automatic: the reason under the upper-mode choice.
     setup(refused(fx.splView, { kind: "rc_hi", hz: 150 }, { reason: "rc_hi_below_lo", lo_hz: "200" }));
     expect(must("calibrate.range.basis.rejected").textContent).toBe("하한 200 Hz보다 높은 값을 넣으십시오.");
     cleanupAll();
-    // Too many bands: under the add action.
+    // Too many bands: auto-opens Range 고급 and shows the reason under the add action.
     setup(refused(fx.extraBandViews.two, { kind: "rc_bands", bands: [] }, { reason: "rc_band_count", max: "4" }));
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");
     expect(must("calibrate.range.extra.rejected").textContent).toBe("추가 구간은 4개까지 둘 수 있습니다.");
   });
 
@@ -1954,7 +2012,7 @@ describe("extra correction bands (ADR 0024)", () => {
     const lines = () => [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
     expect(lines()).toContain("RC 보정 구간 20~500 Hz, 1,000~2,000 Hz, 15,000~20,000 Hz");
     cleanupAll();
-    setup(fx.extraBandViews.calculated, { locale: "en", initial: { notesOpen: true } });
+    setup(fx.extraBandViews.calculated, { locale: "en", initial: { notesOpen: true, rangeAdvanced: true } });
     expect(lines()).toContain("RC correction bands 20–500 Hz, 1,000–2,000 Hz, 15,000–20,000 Hz");
     expect(must("calibrate.range.extra.add").textContent).toBe("Add correction band");
     cleanupAll();
@@ -1983,6 +2041,11 @@ describe("reach table", () => {
     add(idsOf(screenOf(fx.mainDelayOffViews.on)));
     // The input cut on (ADR 0031): its frequency row.
     add(idsOf(screenOf(fx.inputHpViews.on)));
+    // 1-sub BA editor (single_notice), 2-sub BA, and active header badges.
+    add(idsOf(screenOf(fx.planViews.oneSub)));
+    add(idsOf(screenOf(fx.baTwoSubsView)));
+    add(idsOf(screenOf(fx.rangeActiveBadgeView)));
+    add(idsOf(screenOf(fx.mimoActiveBadgeView)));
     // The header's pills, and the job tray's cancels and history (U8).
     for (const view of [fx.splView, fx.staleView, fx.runningMimoView]) add(idsOf(<>{calibrateHeader(view, t).status}</>));
     const jobs = (["calibrate", "recommend_xo", "mimo"] as const).map((kind, i) => ({ type: "event" as const, at: T0 + i, event: { event: "started" as const, job: i + 1, kind } }));
@@ -2027,5 +2090,186 @@ describe("single-sub BA editor (ADR 0062)", () => {
     expect(must("calibrate.ba.none").textContent).toContain("0대");
     expect(ui("calibrate.ba.single_notice")).toBeNull();
     expect(ui("calibrate.ba.fixed")).toBeNull();
+  });
+});
+
+describe("advanced active badges, dynamic counts and Hide != Reset", () => {
+  it("shows a header badge on Mode when main_delay_off is active and toggles 고급 without resetting", async () => {
+    const actions = setup(fx.mainDelayOffViews.on);
+    const badge = must("calibrate.mode.active_badge");
+    expect(badge.textContent).toBe("메인 딜레이 넣지 않기");
+    expect(badge.getAttribute("title")).toBe("메인 딜레이 넣지 않기");
+    expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("true");
+    // Clicking the badge folds 고급 without sending any edit (Hide != Reset).
+    fireEvent.click(badge);
+    expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(must("calibrate.mode.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("1개");
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    // Clicking again expands it back.
+    fireEvent.click(badge);
+    expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("true");
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    cleanupAll();
+    // With main_delay_off off, no badge is shown and 고급 stays folded.
+    setup(fx.mainDelayOffViews.off);
+    expect(ui("calibrate.mode.active_badge")).toBeNull();
+    expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("false");
+    cleanupAll();
+    // Gallery specimen can force modeAdvanced: false while main_delay_off is true.
+    setup(fx.mainDelayOffViews.on, { initial: { modeAdvanced: false } });
+    expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(must("calibrate.mode.active_badge").textContent).toBe("메인 딜레이 넣지 않기");
+  });
+
+  it("shows Range active badge with 2-item cap +N overflow, excludes room volume/dims and zero-mode phase switches, and keeps Hide != Reset", () => {
+    // Physical room facts (room_volume_m3, room_dims_m) NEVER appear in the active badge.
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, room_volume_m3: 62.6, room_dims_m: [5.2, 4.3, 2.8] } });
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
+    cleanupAll();
+
+    // 3 non-default advanced items: folded on load, shows 2 + "+1", full list in title and aria-label, click expands without resetting and shares aria-controls with Advanced.
+    const actions = setup(fx.rangeActiveBadgeView);
+    const advBtn = must("calibrate.range.advanced");
+    expect(advBtn.getAttribute("aria-expanded")).toBe("false");
+    const badge = must("calibrate.range.active_badge");
+    expect(badge.textContent).toBe("부스트 상한 6.0 dB · 극저역 보호 자동 +1");
+    expect(badge.getAttribute("title")).toBe("부스트 상한 6.0 dB · 극저역 보호 자동 · 저음 도착 맞추기");
+    expect(badge.getAttribute("aria-label")).toBe("부스트 상한 6.0 dB, 극저역 보호 자동, 저음 도착 맞추기");
+    expect(badge.getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(badge);
+    expect(advBtn.getAttribute("aria-expanded")).toBe("true");
+    const panelId = advBtn.getAttribute("aria-controls");
+    expect(panelId).toBeTruthy();
+    expect(badge.getAttribute("aria-controls")).toBe(panelId);
+    expect(document.getElementById(panelId!)).not.toBeNull();
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    fireEvent.click(badge);
+    expect(advBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(badge.getAttribute("aria-controls")).toBeNull();
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    cleanupAll();
+
+    // Active badge reflects ONLY settings that actually apply:
+    // 1) agreement when positions < 3 cannot run -> excluded from badge; with 3+ positions -> included.
+    setup(fx.rangeViews.agreementShort);
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    cleanupAll();
+    setup(fx.rangeViews.agreement);
+    expect(must("calibrate.range.active_badge").textContent).toBe("측정 위치 일치도");
+    cleanupAll();
+
+    // 2) transition factor != 1 without positive room volume is not applied -> excluded; with room volume > 0 -> included.
+    setup(fx.rangeViews.strictTimes2);
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    cleanupAll();
+    setup({ ...fx.rangeViews.strictTimes2, settings: { ...fx.rangeViews.strictTimes2.settings, room_volume_m3: 50 } });
+    expect(must("calibrate.range.active_badge").textContent).toBe("전이 구간 ×2");
+    cleanupAll();
+
+    // 3) analytic derivatives: only included for the parts that actually apply.
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: false, mimo_fir: false, peq_analytic_derivatives: false, mimo_iir_analytic_derivatives: true } });
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    cleanupAll();
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: true, mimo_fir: true, peq_analytic_derivatives: false, mimo_iir_analytic_derivatives: true } });
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    cleanupAll();
+    setup({ ...fx.splView, positions: [1, 2], settings: { ...fx.splView.settings, mimo_on: true, mimo_fir: false, peq_analytic_derivatives: false, mimo_iir_analytic_derivatives: true } });
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+    cleanupAll();
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: true, mimo_fir: false, peq_analytic_derivatives: false, mimo_iir_analytic_derivatives: true } });
+    expect(must("calibrate.range.active_badge").textContent).toBe("해석적 미분 (MIMO IIR)");
+    cleanupAll();
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: false, mimo_fir: false, peq_analytic_derivatives: true, mimo_iir_analytic_derivatives: true } });
+    expect(must("calibrate.range.active_badge").textContent).toBe("해석적 미분 (PEQ)");
+    cleanupAll();
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: true, mimo_fir: false, peq_analytic_derivatives: true, mimo_iir_analytic_derivatives: true } });
+    expect(must("calibrate.range.active_badge").textContent).toBe("해석적 미분 (둘 다)");
+    cleanupAll();
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, mimo_on: true, mimo_fir: false, peq_analytic_derivatives: true, mimo_iir_analytic_derivatives: true } }, { locale: "en" });
+    expect(must("calibrate.range.active_badge").textContent).toBe("Analytic (both)");
+    cleanupAll();
+
+    // In Zero mode, lf_align and hf_phase are disabled so they are excluded from the badge, while mode_decay stays.
+    setup(fx.lfViews.zero);
+    const zeroBadge = must("calibrate.range.active_badge");
+    expect(zeroBadge.textContent).toBe("방 울림 줄이기");
+    expect(zeroBadge.getAttribute("title")).toBe("방 울림 줄이기");
+    expect(zeroBadge.textContent).not.toContain("저음 도착 맞추기");
+    expect(zeroBadge.textContent).not.toContain("고역 위상 맞추기");
+    cleanupAll();
+
+    // Zero mode with only lf_align and hf_phase stored on -> no badge at all.
+    setup({ ...fx.lfViews.zero, settings: { ...fx.lfViews.zero.settings, mode_decay: false } });
+    expect(ui("calibrate.range.active_badge")).toBeNull();
+  });
+
+  it("shows MIMO active badge only when enabled with 3+ positions, moves seat_guard first under 고급, and computes dynamic counts across cards", () => {
+    // MIMO off: no badge.
+    setup(fx.splView);
+    expect(ui("calibrate.mimo.active_badge")).toBeNull();
+    // XO count is 3 when xo_peq_on is true, 1 when false.
+    expect(must("calibrate.xo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("3개");
+    cleanupAll();
+
+    setup({ ...fx.splView, settings: { ...fx.splView.settings, xo_peq_on: false } });
+    expect(must("calibrate.xo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("1개");
+    cleanupAll();
+
+    // xoAdvanced opens the crossover 고급 panel initially.
+    setup(fx.splView, { initial: { xoAdvanced: true } });
+    expect(must("calibrate.xo.advanced").getAttribute("aria-expanded")).toBe("true");
+    expect(ui("calibrate.xo.peq")).not.toBeNull();
+    cleanupAll();
+
+    // MIMO on with fewer than 3 positions: no badge.
+    setup({ ...fx.mimoActiveBadgeView, positions: [1, 2] });
+    expect(ui("calibrate.mimo.active_badge")).toBeNull();
+    cleanupAll();
+
+    // MIMO on with 3+ positions and non-default advanced options (seat_guard, max=0, mimo_fir=false): 2 + "+1", count=5 when mimo_low=null.
+    const actions = setup(fx.mimoActiveBadgeView);
+    expect(must("calibrate.mimo.advanced").getAttribute("aria-expanded")).toBe("false");
+    expect(must("calibrate.mimo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("5개");
+    const badge = must("calibrate.mimo.active_badge");
+    expect(badge.textContent).toBe("위치별 가드 · 서포트 무제한 +1");
+    expect(badge.getAttribute("title")).toBe("위치별 가드 · 서포트 무제한 · IIR 서포트");
+    fireEvent.click(badge);
+    expect(must("calibrate.mimo.advanced").getAttribute("aria-expanded")).toBe("true");
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    const mimoPanel = must("calibrate.mimo.advanced").closest(".ui-advanced")!.querySelector(".ui-advanced__panel")!;
+    expect(mimoPanel.querySelector('[data-ui]')?.getAttribute("data-ui")).toBe("calibrate.mimo.seat_guard");
+    cleanupAll();
+
+    // When mimo_low is set, MIMO count dynamically becomes 6 and badge includes lower limit.
+    setup({ ...fx.mimoView, settings: { ...fx.mimoView.settings, mimo_fir: true, mimo_low: 30, mimo_early_ms: 25 } });
+    expect(must("calibrate.mimo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("6개");
+    expect(must("calibrate.mimo.active_badge").textContent).toBe("하한 30 Hz · 초기 구간 25 ms");
+  });
+
+  it("resyncs controlled 고급 open state when project identity changes", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    const actions = mockActions();
+    try {
+      await session.start();
+      await session.settled();
+      renderWith(<CalibrateScreen view={fx.splView} actions={actions} />, { session });
+      fireEvent.click(must("calibrate.mode.advanced"));
+      fireEvent.click(must("calibrate.range.advanced"));
+      expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("true");
+      expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");
+      await act(async () => {
+        await session.call({ method: "project_open", params: { path: "/other.secs" } });
+        await session.settled();
+      });
+      expect(must("calibrate.mode.advanced").getAttribute("aria-expanded")).toBe("false");
+      expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      cleanup();
+      session.dispose();
+      await session.settled();
+      mock.dispose();
+    }
   });
 });

@@ -573,7 +573,7 @@ export const TOUR_SCENES: TourScene[] = [
       await inProgress(mock);
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "analytic_derivatives", peq: true, mimo_iir: true } } });
     },
-    ops: [...choosePath("native", "calibrate"), reveal(ui("calibrate.range.advanced"))],
+    ops: [...choosePath("native", "calibrate"), reveal(ui("calibrate.analytic"))],
   },
   {
     id: "calibrate.sample-rate",

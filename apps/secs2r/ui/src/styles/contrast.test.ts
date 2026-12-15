@@ -36,6 +36,8 @@ const PAIRS: Pair[] = [
   { fg: "--border-control", bg: "--surface", min: GRAPHIC },
   { fg: "--border-control", bg: "--surface-sunken", min: GRAPHIC },
   { fg: "--accent", bg: "--surface", min: TEXT },
+  { fg: "--accent", bg: "--accent-soft", min: TEXT },
+  { fg: "--accent-hover", bg: "--accent-soft", min: TEXT },
   { fg: "--accent", bg: "--bg", min: GRAPHIC },
   { fg: "--on-accent", bg: "--accent", min: TEXT },
   { fg: "--on-accent", bg: "--accent-hover", min: TEXT },

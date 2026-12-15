@@ -2,6 +2,20 @@
 
 SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모두 사전 출시판이며 정식 출시는 1.0.0부터입니다(docs/adr/0006). 각 절의 내용이 그 버전의 릴리스 본문이 됩니다. 업스트림 SECS 2의 변경 기록은 [`docs/upstream/CHANGELOG.md`](docs/upstream/CHANGELOG.md)에 있습니다.
 
+## 미출시
+
+보정 설정 화면의 주 경로를 단순화하고 상황적·실험적 옵션을 '고급'으로 격리하며, 접힌 상태에서도 활성화된 숨김 옵션을 바로 확인할 수 있도록 카드 헤더 활성 배지를 도입했습니다(ADR 0063). 엔진 계산, 내보내는 파일, `.secs` 프로젝트 호환성과 CLI 동작은 그대로입니다.
+
+### 새 기능
+
+- **카드 헤더 활성 배지(`calibrate.mode.active_badge`, `calibrate.range.active_badge`, `calibrate.mimo.active_badge`):** 모드·보정 범위·MIMO 카드 헤더에 클릭 가능한 1줄 요약 알약을 추가해, '고급'이 접혀 있어도 기본값이 아닌 활성 숨김 옵션을 바로 확인하고 클릭해 펼칠 수 있습니다(물리적 방 크기·부피와 Zero 모드에서 비활성화된 위상 옵션은 제외; 접힘 상태는 저장 값을 초기화하지 않음).
+
+### 바뀐 것
+
+- **보정 설정 화면 레이아웃 정리:** 보정 범위 카드 본문에는 하한, 상한 방식(`calibrate.range.upper_mode`: 자동 / 직접 입력), 방 부피·치수·직접 상한, 상한 메모, `dip_limit`만 남기고, 자동 상한 세부 기준(`basis`·`transition`), 추가 보정 구간(`rc_bands`), 부스트 상한(`boost_max_db`), 극저역 보호(`low_protect`·`input_hp_hz`)는 보정 범위 '고급'으로 옮겼습니다.
+- **독립 `LfSection` 카드 폐지:** 별도 카드(`calibrate.settings.lf`)로 있던 `lf_align`, `hf_phase`, `mode_decay`를 보정 범위 '고급'의 '도착 시간, 위상, 울림' 묶음으로 통합하고, 채널 사이 위상 메모 안내(`notice.pair_phase.hint`)가 '보정 범위의 고급'을 가리키도록 바꿨습니다(ADR 0035 개정).
+- **MIMO `mimo_seat_guard` 격리:** 기본 MIMO 가드에 이미 광대역 `+3.0 dB` 좌석 소프트 가드가 포함됨에 따라(0.63.0), 협대역 `+1.0 dB` 위치별 엄격 가드(`calibrate.mimo.seat_guard`)를 MIMO 카드 본문에서 MIMO '고급'으로 옮겼습니다(ADR 0036 개정).
+
 ## 0.63.0 - 2026-12-15
 
 다중 방 보정 옵션 감사 결과를 바탕으로 새 프로젝트 기본값을 안전하게 조정하고, 1-서브 고정 보호 필터 편집을 열며, `low_protect`의 후행 서브 하이패스 불일치·룸 딥 오탐과 다채널 MIMO의 좌석 폭발을 고친 판입니다(ADR 0062). 기존 `.secs` 프로젝트 파일과 오라클 골든의 동작·저장 바이트는 유지합니다.

@@ -96,8 +96,8 @@ describe("settingRows", () => {
     const table = { toggle: rows("toggle"), number: rows("number"), segmented: rows("segmented"), select: rows("select") };
     const byHand = { toggle: count(/<Toggle\b/g), number: count(/<NumberField\b/g), segmented: count(/<Segmented\b/g), select: count(/<Select\b/g) };
     expect(table).toEqual({ toggle: 11, number: 12, segmented: 3, select: 0 });
-    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), and the toggle of ADR 0061.
+    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), the toggle of ADR 0061, and the upper-mode segmented control.
     expect({ toggle: table.toggle + byHand.toggle, number: table.number + byHand.number, segmented: table.segmented + byHand.segmented, select: table.select + byHand.select })
-      .toEqual({ toggle: 14, number: 27, segmented: 8, select: 6 });
+      .toEqual({ toggle: 14, number: 27, segmented: 9, select: 6 });
   });
 });

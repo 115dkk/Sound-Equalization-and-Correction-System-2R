@@ -839,6 +839,76 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   font-size: var(--text-title-s);
 }
 
+.calibrate-settings__card > .ui-card__header {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.calibrate-settings__card > .ui-card__header > .ui-card__actions {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Non-default options folded under 고급: a clickable pill in the card header
+   that toggles 고급 without changing any setting (Hide != Reset). */
+.calibrate-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: var(--control-h-sm);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2-5);
+  border: var(--border-w) solid var(--border-control);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.calibrate-active-badge:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.calibrate-active-badge:active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.calibrate-active-badge__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Logical subgroups inside a card's 고급 panel. */
+.calibrate-advanced-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--border-w) solid var(--border-subtle);
+  min-width: 0;
+}
+
+.calibrate-advanced-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.calibrate-advanced-group__title {
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+}
+
 .calibrate-fields {
   display: flex;
   flex-wrap: wrap;

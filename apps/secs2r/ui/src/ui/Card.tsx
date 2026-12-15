@@ -71,22 +71,37 @@ export function Section({
 export function Advanced({
   children,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
   id,
+  panelId: explicitPanelId,
   count,
   label,
 }: {
   children: ReactNode;
   defaultOpen?: boolean;
+  /** Controlled open state; when omitted, `Advanced` manages its own state from `defaultOpen`. */
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   /** Stable id for the toggle, so the tutorial can point at it. */
   id?: string;
+  /** Optional id for the expandable panel, shared with an external toggle (such as a header badge). */
+  panelId?: string | undefined;
   /** How many options are inside, shown while folded. */
   count?: number;
   /** Name the local settings; other sections keep the default 고급 label. */
   label?: ReactNode;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(defaultOpen);
-  const panelId = useId();
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const toggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
+  const generatedPanelId = useId();
+  const panelId = explicitPanelId ?? generatedPanelId;
   return (
     <div className={["ui-advanced", open && "ui-advanced--open"].filter(Boolean).join(" ")}>
       <button
@@ -96,7 +111,7 @@ export function Advanced({
         className="ui-advanced__toggle"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
         <Icon name="chevronRight" size={16} className="ui-advanced__chevron" />
         <span>{label ?? t("ui.advanced")}</span>

@@ -110,6 +110,7 @@ export const SETTING_ROWS = [
   {
     id: "calibrate.range.transition", control: "segmented", field: "rc_hi_transition", kind: "rc_hi_transition", param: "factor",
     label: "calibrate.range.transition", help: "calibrate.range.transition.help",
+    disabledWhen: (s) => s.rc_hi !== null || s.rc_hi_basis === "agreement",
     choices: TRANSITION_FACTORS.map((factor) => ({ value: factor, label: (number: FormatNumber) => `×${number(factor)}` })),
   },
   {

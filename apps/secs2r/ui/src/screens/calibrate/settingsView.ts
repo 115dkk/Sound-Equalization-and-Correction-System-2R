@@ -16,7 +16,7 @@ import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 /** Limits of every value the service clamps on an edit (generated from secs_types::rules). */
 export const LIMITS = CALIBRATION_LIMITS;
 
-export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS } from "../../ipc/bindings/rules";
+export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
 
 export const BAND_TYPES: readonly BandType[] = ["LR24", "LR12", "LR48", "BW12", "BW24"];
 const SUB_BUNDLES = ["A", "B"] as const;
@@ -52,6 +52,17 @@ export const xoRecOffByEdit = (settings: Pick<CalibrationSettings, "xo" | "xo_re
 };
 
 /* ── RC upper limit (ADR 0021) ──────────────────────────────────────────── */
+
+/** Primary upper-limit mode in the range card body: automatic (using `rc_hi_basis`) or manual (`rc_hi` set). */
+export type UpperMode = "auto" | "manual";
+export const UPPER_MODES: readonly UpperMode[] = ["auto", "manual"];
+
+/** Automatic upper-limit bases offered under 고급 while `rc_hi` is null. */
+export const AUTO_UPPER_BASES: readonly RcHiBasis[] = ["strict", "lenient", "agreement"];
+
+export function upperMode(settings: Pick<CalibrationSettings, "rc_hi">): UpperMode {
+  return settings.rc_hi === null ? "auto" : "manual";
+}
 
 /** The upper limit as the range card offers it: an automatic basis, or 직접 입력 (`rc_hi` set). */
 export type UpperChoice = RcHiBasis | "manual";

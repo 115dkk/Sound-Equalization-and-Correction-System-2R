@@ -97,7 +97,11 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
           help={help}
           hint={hint}
           value={String(value)}
-          options={row.choices.map((choice) => ({ value: String(choice.value), label: typeof choice.label === "function" ? choice.label(number) : t(choice.label) }))}
+          options={row.choices.map((choice) => ({
+            value: String(choice.value),
+            label: typeof choice.label === "function" ? choice.label(number) : t(choice.label),
+            disabled,
+          }))}
           onChange={(next) => send(row.choices.find((choice) => String(choice.value) === next)?.value ?? next)}
         />
       );

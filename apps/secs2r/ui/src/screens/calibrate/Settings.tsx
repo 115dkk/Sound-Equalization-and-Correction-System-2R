@@ -1,38 +1,42 @@
 import { HelpTip } from "../../ui/HelpTip";
 import { useProjectIdentity } from "../../state/react";
-// The settings that change the correction, in sections grouped by what they
-// change: 모드, 보정 범위, 크로스오버, 서브 정렬 (BA), 저음 도착과 울림,
-// MIMO. Every change goes through `changeSetting` (calibration_settings_edit)
-// and only marks the result stale. Experiments, resource budgets and rare
-// setups sit under 고급 (ADR 0038); every correction mode is available in the
-// mode selector. MIMO is chosen beside 보정 계산 too
-// (MIMO 함께 계산, P142); its card keeps the details and MIMO만 계산. So is
-// XO 추천 포함 (ADR 0028); the crossover card has its switch as well.
-// The simple controls are rows of settingRows.ts, drawn by `SettingRow`
-// (ADR 0055); the cards say which rows they show and where.
+// The settings that change the correction, in five sections grouped by what
+// they change: 모드, 보정 범위, 크로스오버, 서브 정렬 (BA), MIMO. Every change
+// goes through `changeSetting` (calibration_settings_edit) and only marks the
+// result stale. Experiments, resource budgets and secondary options sit under
+// 고급 (ADR 0038), with a card-header badge naming any non-default option while
+// folded; every correction mode stays in the mode selector. MIMO is chosen
+// beside 보정 계산 too (MIMO 함께 계산, P142); its card keeps the details and
+// MIMO만 계산. So is XO 추천 포함 (ADR 0028); the crossover card has its switch
+// as well. The simple controls are rows of settingRows.ts, drawn by
+// `SettingRow` (ADR 0055); the cards say which rows they show and where.
 import { ComputeControl, ComputeResult } from "./ComputeControl";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
 import { useNumber, useT } from "../../i18n/react";
 import type { BandType } from "../../ipc/bindings/BandType";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import type { RcBand } from "../../ipc/bindings/RcBand";
+import type { RcHiBasis } from "../../ipc/bindings/RcHiBasis";
 import { Advanced, Button, Card, ErrorNotice, IconButton, NumberField, Segmented, Select, Toggle, type Option } from "../../ui";
 import { Icon } from "../../ui/Icon";
 import { roleCode } from "../../ui/maps/geometry";
 import { colorTokens } from "../../ui/plot/series";
 import {
   AGREEMENT_MIN_POSITIONS,
+  AUTO_UPPER_BASES,
   BAND_TYPES,
   INFRA_DEFAULT_HZ,
   LIMITS,
   MAX_EXTRA_BANDS,
+  NEW_PROJECT_MIMO_MAX_SUPPORTS,
   SUB_LIMITS,
   MIMO_MIN_POSITIONS,
   ALLPASS_Q_DEFAULT,
-  UPPER_CHOICES,
+  UPPER_MODES,
   infraState,
   layoutOf,
+  mimoIncluded,
   rejectionPlace,
   roomVolume,
   subModeChoice,
@@ -40,25 +44,74 @@ import {
   subValuesApply,
   upperChoice,
   upperEdits,
+  upperMode,
   usesSchroeder,
   xoRecInclude,
   xoRecOffByEdit,
   type RejectionPlace,
-  type UpperChoice,
+  type UpperMode,
 } from "./settingsView";
 import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeNotices, rangeRejectionText, subRoles, xoGroups } from "./text";
 import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/outputRate";
 import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
 import { SettingRow } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
-import { rowShown } from "./settingRows";
+import { rowShown, type SettingRowId } from "./settingRows";
 
 type Props = { view: CalibrateView; actions: CalibrateActions };
 type FailureProps = Props & { onSampleRateSettings: () => void };
 
-function SettingsCard({ id, title, help, children }: { id: string; title: string; help: ReactNode; children: ReactNode }) {
+function useProjectOpen(defaultOpen: boolean): [boolean, (open: boolean) => void] {
+  const project = useProjectIdentity();
+  const [open, setOpen] = useState(defaultOpen);
+  const owner = useRef(project);
+  useLayoutEffect(() => {
+    if (owner.current !== project) {
+      owner.current = project;
+      setOpen(defaultOpen);
+    }
+  }, [project, defaultOpen]);
+  return [open, setOpen];
+}
+
+function ActiveBadge({
+  id,
+  panelId,
+  items,
+  open,
+  onToggle,
+}: {
+  id: string;
+  panelId: string;
+  items: readonly string[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const t = useT();
+  if (items.length === 0) return null;
+  const shown = items.slice(0, 2);
+  const overflow = items.length - shown.length;
+  const summary = overflow > 0 ? t("calibrate.advanced.active_more", { items: shown.join(" · "), more: overflow }) : shown.join(" · ");
+  const full = items.join(" · ");
   return (
-    <Card title={title} help={help} className="calibrate-settings__card" data-ui={`calibrate.settings.${id}`} id={`calibrate.settings.${id}`}>
+    <button
+      type="button"
+      className="calibrate-active-badge"
+      data-ui={id}
+      aria-expanded={open}
+      aria-controls={open ? panelId : undefined}
+      aria-label={items.join(", ")}
+      title={full}
+      onClick={onToggle}
+    >
+      <span className="calibrate-active-badge__label">{summary}</span>
+    </button>
+  );
+}
+
+function SettingsCard({ id, title, help, actions, children }: { id: string; title: string; help: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <Card title={title} help={help} actions={actions} className="calibrate-settings__card" data-ui={`calibrate.settings.${id}`} id={`calibrate.settings.${id}`}>
       {children}
     </Card>
   );
@@ -104,12 +157,24 @@ function SampleRateSettings({ view, actions, request }: Props & { request: numbe
 
 /* ── 모드 ───────────────────────────────────────────────────────────────── */
 
-function ModeSection({ view, actions }: Props) {
+/** The mode card (exported for the gallery's card specimens). */
+export function ModeSection({ view, actions, advancedOpen }: Props & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
   const s = view.settings;
+  const [open, setOpen] = useProjectOpen(advancedOpen ?? s.main_delay_off);
+  const panelId = useId();
+  const activeItems = s.main_delay_off ? [t("calibrate.mode.main_delay_off")] : [];
+  const modeRows: ReactNode[] = [
+    <SettingRow id="calibrate.mode.main_delay_off" key="main_delay_off" view={view} change={actions.changeSetting} />,
+  ];
   return (
-    <SettingsCard id="mode" title={t("calibrate.mode.title")} help={<>{t("calibrate.mode.description")}<p>{t(MODE_EFFECT[s.mode])}</p></>}>
+    <SettingsCard
+      id="mode"
+      title={t("calibrate.mode.title")}
+      help={<>{t("calibrate.mode.description")}<p>{t(MODE_EFFECT[s.mode])}</p></>}
+      actions={<ActiveBadge id="calibrate.mode.active_badge" panelId={panelId} items={activeItems} open={open} onToggle={() => setOpen(!open)} />}
+    >
       <SettingRow id="calibrate.mode" view={view} change={actions.changeSetting} />
       <div className="calibrate-mode-text">
         <p className="calibrate-line tabular" data-ui="calibrate.mode.latency">
@@ -130,8 +195,8 @@ function ModeSection({ view, actions }: Props) {
       <ChannelFirOver view={view} />
       <FirTapEstimate view={view} />
       {/* Left on, it stays in view: the section opens with it (ADR 0061). */}
-      <Advanced id="calibrate.mode.advanced" count={1} defaultOpen={s.main_delay_off}>
-        <SettingRow id="calibrate.mode.main_delay_off" view={view} change={actions.changeSetting} />
+      <Advanced id="calibrate.mode.advanced" panelId={panelId} count={modeRows.length} open={open} onOpenChange={setOpen}>
+        {modeRows}
       </Advanced>
     </SettingsCard>
   );
@@ -222,29 +287,32 @@ function analyticMimoHint(t: ReturnType<typeof useT>, scope: AnalyticScope, mimo
   return undefined;
 }
 
-const UPPER_NAME = {
+const UPPER_MODE_NAME = {
+  auto: "calibrate.range.upper_mode.auto",
+  manual: "calibrate.range.upper_mode.manual",
+} as const satisfies Record<UpperMode, string>;
+
+const AUTO_BASIS_NAME = {
   strict: "calibrate.range.basis.strict",
   lenient: "calibrate.range.basis.lenient",
   agreement: "calibrate.range.basis.agreement",
-  manual: "calibrate.range.basis.manual",
-} as const satisfies Record<UpperChoice, string>;
+} as const satisfies Record<RcHiBasis, string>;
 
-const UPPER_EFFECT = {
+const AUTO_BASIS_EFFECT = {
   strict: "calibrate.range.basis.strict.effect",
   lenient: "calibrate.range.basis.lenient.effect",
   agreement: "calibrate.range.basis.agreement.effect",
-  manual: "calibrate.range.basis.manual.effect",
-} as const satisfies Record<UpperChoice, string>;
+} as const satisfies Record<RcHiBasis, string>;
 
-/** Each basis in one sentence by its effect, then what a higher limit costs (ADR 0021 결과). */
+/** Each automatic basis in one sentence by its effect, then what a higher limit costs (ADR 0021 결과). */
 function BasisHelp() {
   const t = useT();
   return (
     <>
       <ul>
-        {UPPER_CHOICES.map((choice) => (
-          <li key={choice}>
-            <strong>{t(UPPER_NAME[choice])}</strong>: {t(UPPER_EFFECT[choice], { min: AGREEMENT_MIN_POSITIONS })}
+        {AUTO_UPPER_BASES.map((basis) => (
+          <li key={basis}>
+            <strong>{t(AUTO_BASIS_NAME[basis])}</strong>: {t(AUTO_BASIS_EFFECT[basis], { min: AGREEMENT_MIN_POSITIONS })}
           </li>
         ))}
       </ul>
@@ -358,13 +426,14 @@ function ExtraBands({ settings, primaryHi, rejection, change }: { settings: Cali
   );
 }
 
-/** `advancedOpen`: gallery and tests start with 고급 open. */
+/** `advancedOpen`: gallery and tests start with 고급 open or folded. */
 /** The range card (exported for the gallery's card specimens). */
-export function RangeSection({ view, actions, advancedOpen = false }: Props & { advancedOpen?: boolean | undefined }) {
+export function RangeSection({ view, actions, advancedOpen }: Props & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
   const s = view.settings;
   const analytic = analyticScope(s);
+  const mode = upperMode(s);
   const choice = upperChoice(s);
   const rcLimit = view.lines.rc_limit;
   const resolved = rcLimit?.kind === "legacy" ? rcLimit.hz : rcLimit?.note.code === "rc_limit" ? rcLimit.note.hz : Number.NaN;
@@ -373,9 +442,6 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
   // The measured positions the project reports (project_info.positions), as MIMO counts them.
   const count = view.positions.length;
   const short = count < AGREEMENT_MIN_POSITIONS;
-  const choose = async (next: UpperChoice) => {
-    for (const edit of upperEdits(s, next, shownHi)) if (!(await actions.changeSetting(edit))) return;
-  };
   const shortText = { count, min: AGREEMENT_MIN_POSITIONS };
   // A refused edge or band (ADR 0024): its reason at the input it concerns; the input keeps the stored value.
   const rejection: ShownRejection | null = view.rangeRejection
@@ -386,44 +452,140 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
     : null;
   const refusedAt = (at: "lower" | "upper" | "basis") => (rejection?.place.at === at ? rejection.text : undefined);
   const basisRefused = refusedAt("basis");
+  const defaultOpen = advancedOpen ?? (analytic !== "off" || (choice === "agreement" && short) || rejection?.place.at === "band" || rejection?.place.at === "add");
+  const [open, setOpen] = useProjectOpen(defaultOpen);
+  const panelId = useId();
+  useEffect(() => {
+    if (view.rangeRejection?.edit.kind === "rc_bands") setOpen(true);
+  }, [view.rangeRejection, setOpen]);
+  const chooseMode = async (next: UpperMode) => {
+    if (next === mode) return;
+    if (next === "manual") {
+      for (const edit of upperEdits(s, "manual", shownHi)) if (!(await actions.changeSetting(edit))) return;
+    } else {
+      await actions.changeSetting({ kind: "rc_hi", hz: null });
+    }
+  };
+  const chooseBasis = async (next: RcHiBasis) => {
+    if (s.rc_hi !== null || next === s.rc_hi_basis) return;
+    await actions.changeSetting({ kind: "rc_hi_basis", basis: next });
+  };
+  const activeItems: string[] = [];
+  if (s.rc_hi === null && s.rc_hi_basis === "lenient") activeItems.push(t("calibrate.range.basis.lenient"));
+  if (s.rc_hi === null && s.rc_hi_basis === "agreement" && !short) activeItems.push(t("calibrate.range.basis.agreement"));
+  if (usesSchroeder(choice) && (s.room_volume_m3 ?? 0) > 0 && s.rc_hi_transition !== 1) activeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
+  if (s.rc_bands.length > 0) activeItems.push(t("calibrate.range.badge.extra", { count: s.rc_bands.length }));
+  if (s.boost_max_db !== LIMITS.boost[1]) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
+  if (s.low_protect) activeItems.push(t("calibrate.range.badge.low_protect"));
+  if (s.input_hp_hz !== null) activeItems.push(t("calibrate.range.badge.input_hp", { hz: number(s.input_hp_hz) }));
+  if (s.mode !== "zero" && s.lf_align) activeItems.push(t("calibrate.lf_align"));
+  if (s.mode !== "zero" && s.hf_phase) activeItems.push(t("calibrate.hf_phase"));
+  if (s.mode_decay) activeItems.push(t("calibrate.mode_decay"));
+  const peqApplies = s.peq_analytic_derivatives;
+  const mimoIirApplies = s.mimo_iir_analytic_derivatives && mimoIncluded(s, count) && !s.mimo_fir;
+  if (peqApplies && mimoIirApplies) activeItems.push(t("calibrate.range.badge.analytic.both"));
+  else if (peqApplies) activeItems.push(t("calibrate.range.badge.analytic.peq"));
+  else if (mimoIirApplies) activeItems.push(t("calibrate.range.badge.analytic.mimo"));
+  const rangeGroups: ReactNode[] = [
+    <div key="auto_upper" className="calibrate-advanced-group" data-ui="calibrate.range.auto_upper">
+      <span className="calibrate-advanced-group__title">{t("calibrate.range.advanced.auto_upper")}</span>
+      <Segmented<RcHiBasis>
+        id="calibrate.range.basis"
+        label={t("calibrate.range.basis")}
+        help={<BasisHelp />}
+        // Manual mode keeps the stored basis visible and disabled so toggling Auto/Manual never shifts layout.
+        // In auto mode, a chosen agreement stays selectable (one tab stop) and says what to do; otherwise it is off with the reason.
+        hint={
+          s.rc_hi !== null ? (
+            t("calibrate.range.basis.manual_hint")
+          ) : !short ? undefined : s.rc_hi_basis === "agreement" ? (
+            <span className="calibrate-hint--warning calibrate-fir-over">
+              <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
+              <span>{t("calibrate.range.basis.agreement_short", shortText)}</span>
+            </span>
+          ) : (
+            t("calibrate.range.basis.agreement_unavailable", shortText)
+          )
+        }
+        value={s.rc_hi_basis}
+        options={AUTO_UPPER_BASES.map((value) => ({
+          value,
+          label: t(AUTO_BASIS_NAME[value]),
+          disabled: s.rc_hi !== null || (value === "agreement" && short && choice !== "agreement"),
+        }))}
+        onChange={(next) => void chooseBasis(next)}
+      />
+      <SettingRow id="calibrate.range.transition" view={view} change={actions.changeSetting} />
+    </div>,
+    <div key="extra" className="calibrate-advanced-group">
+      <span className="calibrate-advanced-group__title">{t("calibrate.range.advanced.extra")}</span>
+      <ExtraBands settings={s} primaryHi={shownHi} rejection={rejection} change={actions.changeSetting} />
+    </div>,
+    <div key="boost" className="calibrate-advanced-group">
+      <div className="calibrate-fields">
+        <SettingRow id="calibrate.range.boost" view={view} change={actions.changeSetting} />
+      </div>
+    </div>,
+    <div key="low_end" className="calibrate-advanced-group">
+      <LowEnd view={view} actions={actions} />
+    </div>,
+    <div key="lf" className="calibrate-advanced-group" role="group" aria-labelledby="calibrate.range.lf.label" data-ui="calibrate.range.lf">
+      <div className="ui-heading-help">
+        <span id="calibrate.range.lf.label" className="calibrate-advanced-group__title">{t("calibrate.lf.title")}</span>
+        <HelpTip id="calibrate.range.lf.help" labelledBy="calibrate.range.lf.label" content={t("calibrate.lf.description")} />
+      </div>
+      <SettingRow id="calibrate.lf_align" view={view} change={actions.changeSetting} />
+      <SettingRow id="calibrate.hf_phase" view={view} change={actions.changeSetting} />
+      <SettingRow id="calibrate.mode_decay" view={view} change={actions.changeSetting} />
+    </div>,
+    <div key="analytic" className="calibrate-advanced-group">
+      <Segmented<AnalyticScope>
+        id="calibrate.analytic"
+        label={t("calibrate.analytic.title")}
+        help={t("calibrate.analytic.help")}
+        hint={analyticMimoHint(t, analytic, s.mimo_on, s.mimo_fir)}
+        value={analytic}
+        options={ANALYTIC_SCOPES.map((scope) => ({ value: scope, label: t(`calibrate.analytic.${scope}`) }))}
+        onChange={(scope) =>
+          actions.changeSetting({ kind: "analytic_derivatives", peq: scope === "peq" || scope === "both", mimo_iir: scope === "mimo" || scope === "both" })
+        }
+      />
+    </div>,
+  ];
   return (
-    <SettingsCard id="range" title={t("calibrate.range.title")} help={t("calibrate.range.description")}>
+    <SettingsCard
+      id="range"
+      title={t("calibrate.range.title")}
+      help={t("calibrate.range.description")}
+      actions={<ActiveBadge id="calibrate.range.active_badge" panelId={panelId} items={activeItems} open={open} onToggle={() => setOpen(!open)} />}
+    >
       <div className="calibrate-fields">
         <SettingRow id="calibrate.range.lower" view={view} change={actions.changeSetting} rejected={refusedAt("lower")} />
-        <Segmented<UpperChoice>
-          id="calibrate.range.basis"
-          label={t("calibrate.range.basis")}
-          help={<BasisHelp />}
-          // A chosen agreement stays selectable (one tab stop) and says what to do; otherwise it is off with the reason.
-          // A refused 직접 입력 (its starting value not above the lower edge) gives the reason as a field error.
+        <Segmented<UpperMode>
+          id="calibrate.range.upper_mode"
+          label={t("calibrate.range.upper_mode")}
+          help={t("calibrate.range.upper_mode.help")}
           hint={
             basisRefused ? (
               <span className="ui-field__error" data-ui="calibrate.range.basis.rejected">
                 <Icon name="error" size={16} />
                 <span>{basisRefused}</span>
               </span>
-            ) : !short ? undefined : choice === "agreement" ? (
+            ) : choice === "agreement" && short ? (
               <span className="calibrate-hint--warning calibrate-fir-over">
                 <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
                 <span>{t("calibrate.range.basis.agreement_short", shortText)}</span>
               </span>
-            ) : (
-              t("calibrate.range.basis.agreement_unavailable", shortText)
-            )
+            ) : undefined
           }
-          value={choice}
-          options={UPPER_CHOICES.map((value) => ({
-            value,
-            label: t(UPPER_NAME[value]),
-            disabled: value === "agreement" && short && choice !== "agreement",
-          }))}
-          onChange={(next) => void choose(next)}
+          value={mode}
+          options={UPPER_MODES.map((value) => ({ value, label: t(UPPER_MODE_NAME[value]) }))}
+          onChange={(next) => void chooseMode(next)}
         />
       </div>
       <div className="calibrate-upper">
         <UpperPanel id="calibrate.range.schroeder" shown={usesSchroeder(choice)}>
           <div className="calibrate-fields">
-            <SettingRow id="calibrate.range.transition" view={view} change={actions.changeSetting} />
             <SettingRow id="calibrate.range.volume" view={view} change={actions.changeSetting} />
             <RoomDims settings={s} change={actions.changeSetting} />
           </div>
@@ -445,44 +607,26 @@ export function RangeSection({ view, actions, advancedOpen = false }: Props & { 
           ))}
         </ul>
       )}
-      <ExtraBands settings={s} primaryHi={shownHi} rejection={rejection} change={actions.changeSetting} />
-      <LowEnd view={view} actions={actions} />
-      {/* The boost limit and 딥 보정 제한 both limit how far the correction reaches, so they sit together in the body (ADR 0038). */}
-      <div className="calibrate-fields">
-        <SettingRow id="calibrate.range.boost" view={view} change={actions.changeSetting} />
-      </div>
       <SettingRow id="calibrate.range.dip_limit" view={view} change={actions.changeSetting} />
-      {/* Only the experiment is left under 고급 (ADR 0038). Left on, it stays in view: the section opens with it. */}
-      <Advanced id="calibrate.range.advanced" count={1} defaultOpen={advancedOpen || analytic !== "off"}>
-        <Segmented<AnalyticScope>
-          id="calibrate.analytic"
-          label={t("calibrate.analytic.title")}
-          help={t("calibrate.analytic.help")}
-          hint={analyticMimoHint(t, analytic, s.mimo_on, s.mimo_fir)}
-          value={analytic}
-          options={ANALYTIC_SCOPES.map((scope) => ({ value: scope, label: t(`calibrate.analytic.${scope}`) }))}
-          onChange={(scope) =>
-            actions.changeSetting({ kind: "analytic_derivatives", peq: scope === "peq" || scope === "both", mimo_iir: scope === "mimo" || scope === "both" })
-          }
-        />
+      <Advanced id="calibrate.range.advanced" panelId={panelId} count={rangeGroups.length} open={open} onOpenChange={setOpen}>
+        {rangeGroups}
       </Advanced>
     </SettingsCard>
   );
 }
 
 /**
- * 극저역 보호 in the range card, out of 고급 (the maintainer's 2026-10-31 rule
- * for this family), as one group with two settings (the maintainer's
- * 2026-11-01 framing): 자동 설정 holds boosts below each measured roll-off
- * (ADR 0022); 수동 설정 is the input cut, one high-pass at the user's
- * frequency on every input before the MIMO fork (ADR 0031), its frequency
- * shown while on. They are stored apart, so each switches on its own.
+ * 극저역 보호 under the range card's 고급 as one group with two settings:
+ * 자동 설정 holds boosts below each measured roll-off (ADR 0022); 수동 설정 is
+ * the input cut, one high-pass at the user's frequency on every input before
+ * the MIMO fork (ADR 0031), its frequency shown while on. They are stored
+ * apart, so each switches on its own.
  */
 function LowEnd({ view, actions }: Props) {
   const t = useT();
   return (
     <div role="group" aria-labelledby="calibrate.range.low_end.label" className="calibrate-low-end" data-ui="calibrate.range.low_end">
-      <span id="calibrate.range.low_end.label" className="calibrate-low-end__name" data-ui="calibrate.range.low_end.label">
+      <span id="calibrate.range.low_end.label" className="calibrate-advanced-group__title calibrate-low-end__name" data-ui="calibrate.range.low_end.label">
         {t("calibrate.range.low_end")}
       </span>
       <SettingRow id="calibrate.range.low_protect" view={view} change={actions.changeSetting} />
@@ -528,7 +672,7 @@ function FirTapEstimate({ view }: { view: CalibrateView }) {
 /* ── 크로스오버 ─────────────────────────────────────────────────────────── */
 
 /** The crossover card (exported for the gallery's card specimens). */
-export function XoSection({ view, actions, onSampleRateSettings }: FailureProps) {
+export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = false }: FailureProps & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
   const s = view.settings;
@@ -548,6 +692,44 @@ export function XoSection({ view, actions, onSampleRateSettings }: FailureProps)
   const recommended = groups.some((g) => s.xo_rec[g] !== undefined);
   const busy = view.running !== null;
   const include = xoRecInclude(s);
+  const xoPeqToggle = (
+    <Toggle
+      id="calibrate.xo.peq"
+      label={t("calibrate.xo.peq")}
+      help={t("calibrate.xo.peq.hint")}
+      checked={s.xo_peq_on}
+      onChange={(on) => actions.changeSetting({ kind: "xo_peq", on })}
+    />
+  );
+  const xoPeqFields: ReactNode[] = s.xo_peq_on
+    ? [
+        <NumberField
+          key="lo"
+          id="calibrate.xo.peq_lo"
+          label={t("calibrate.xo.peq_lo")}
+          value={s.xo_peq_lo}
+          min={LIMITS.xo_peq[0]}
+          max={LIMITS.xo_peq[1]}
+          step={1}
+          unit="Hz"
+          help={t("calibrate.xo.peq_lo.hint")}
+          onChange={(lo) => actions.changeSetting({ kind: "xo_peq", lo })}
+        />,
+        <NumberField
+          key="hi"
+          id="calibrate.xo.peq_hi"
+          label={t("calibrate.xo.peq_hi")}
+          value={s.xo_peq_hi}
+          min={LIMITS.xo_peq[0]}
+          max={LIMITS.xo_peq[1]}
+          step={1}
+          unit="Hz"
+          help={t("calibrate.xo.peq_hi.hint")}
+          onChange={(hi) => actions.changeSetting({ kind: "xo_peq", hi })}
+        />,
+      ]
+    : [];
+  const xoAdvancedControls = [xoPeqToggle, ...xoPeqFields];
   return (
     <SettingsCard id="xo" title={t("calibrate.xo.title")} help={t("calibrate.xo.description")}>
       <div className="calibrate-fields">
@@ -598,40 +780,9 @@ export function XoSection({ view, actions, onSampleRateSettings }: FailureProps)
           {t("calibrate.xo.rec_stale")}
         </p>
       )}
-      <Advanced id="calibrate.xo.advanced" count={3}>
-        <Toggle
-          id="calibrate.xo.peq"
-          label={t("calibrate.xo.peq")}
-          help={t("calibrate.xo.peq.hint")}
-          checked={s.xo_peq_on}
-          onChange={(on) => actions.changeSetting({ kind: "xo_peq", on })}
-        />
-        {s.xo_peq_on && (
-          <div className="calibrate-fields">
-            <NumberField
-              id="calibrate.xo.peq_lo"
-              label={t("calibrate.xo.peq_lo")}
-              value={s.xo_peq_lo}
-              min={LIMITS.xo_peq[0]}
-              max={LIMITS.xo_peq[1]}
-              step={1}
-              unit="Hz"
-              help={t("calibrate.xo.peq_lo.hint")}
-              onChange={(lo) => actions.changeSetting({ kind: "xo_peq", lo })}
-            />
-            <NumberField
-              id="calibrate.xo.peq_hi"
-              label={t("calibrate.xo.peq_hi")}
-              value={s.xo_peq_hi}
-              min={LIMITS.xo_peq[0]}
-              max={LIMITS.xo_peq[1]}
-              step={1}
-              unit="Hz"
-              help={t("calibrate.xo.peq_hi.hint")}
-              onChange={(hi) => actions.changeSetting({ kind: "xo_peq", hi })}
-            />
-          </div>
-        )}
+      <Advanced id="calibrate.xo.advanced" count={xoAdvancedControls.length} defaultOpen={advancedOpen}>
+        {xoPeqToggle}
+        {xoPeqFields.length > 0 && <div className="calibrate-fields">{xoPeqFields}</div>}
       </Advanced>
     </SettingsCard>
   );
@@ -827,7 +978,8 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
   );
 }
 
-function BaSection({ view, actions, onSampleRateSettings, editSub, advancedOpen = false }: FailureProps & { editSub?: string | undefined; advancedOpen?: boolean | undefined }) {
+/** The bass alignment card (exported for the gallery's card specimens). */
+export function BaSection({ view, actions, onSampleRateSettings, editSub, advancedOpen = false }: FailureProps & { editSub?: string | undefined; advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
   const s = view.settings;
@@ -870,6 +1022,55 @@ function BaSection({ view, actions, onSampleRateSettings, editSub, advancedOpen 
   const result = view.results.calibration;
   const canTake = !!result && result.sub_roles.length > 0;
   const busy = view.running !== null;
+  const baGroups: ReactNode[] = [
+    <fieldset key="infra" className="calibrate-group" data-ui="calibrate.ba.infra_group">
+      <legend className="ui-field__label">{t("calibrate.ba.infra_title")}</legend>
+      <div className="calibrate-fields">
+        <Select
+          id="calibrate.ba.infra"
+          label={t("calibrate.ba.infra")}
+          help={t("calibrate.ba.infra.hint")}
+          value={infra.role ?? ""}
+          options={[{ value: "", label: t("calibrate.ba.infra.none") }, ...subs.map((r) => ({ value: r, label: roleCode(r) }))]}
+          onChange={(value) =>
+            actions.changeSetting({ kind: "infra", role: value || null, hz: infra.hz || INFRA_DEFAULT_HZ, type: infra.type, subs })
+          }
+        />
+        {infra.role && (
+          <>
+            <NumberField
+              id="calibrate.ba.infra_hz"
+              label={t("calibrate.ba.infra_hz")}
+              value={infra.hz}
+              min={LIMITS.infra_hz[0]}
+              max={LIMITS.infra_hz[1]}
+              step={1}
+              unit="Hz"
+              size={5}
+              onChange={(hz) => actions.changeSetting({ kind: "infra", role: infra.role, hz, type: infra.type, subs })}
+            />
+            <Select
+              id="calibrate.ba.infra_type"
+              label={t("calibrate.ba.infra_type")}
+              value={infra.type}
+              options={BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))}
+              onChange={(type: BandType) => actions.changeSetting({ kind: "infra", role: infra.role, hz: infra.hz, type, subs })}
+            />
+          </>
+        )}
+        <SettingRow id="calibrate.ba.infra_boost" view={view} change={actions.changeSetting} />
+      </div>
+      {infra.role && (
+        <p className="calibrate-line tabular" data-ui="calibrate.ba.infra_note">
+          {t("calibrate.ba.infra.note", {
+            infra: roleCode(infra.role),
+            hz: number(infra.hz),
+            others: subs.filter((r) => r !== infra.role).map(roleCode).join(", "),
+          })}
+        </p>
+      )}
+    </fieldset>,
+  ];
   return (
     <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
       <div className="calibrate-sub-modes" data-ui="calibrate.ba.subs">
@@ -933,82 +1134,17 @@ function BaSection({ view, actions, onSampleRateSettings, editSub, advancedOpen 
         </div>
       )}
       {/* 고급 keeps only the infra sub, a rare setup (ADR 0038); the tutorial opens it for its infra quest (App.tsx). */}
-      <Advanced id="calibrate.ba.advanced" count={1} defaultOpen={advancedOpen}>
-        <fieldset className="calibrate-group" data-ui="calibrate.ba.infra_group">
-          <legend className="ui-field__label">{t("calibrate.ba.infra_title")}</legend>
-          <div className="calibrate-fields">
-            <Select
-              id="calibrate.ba.infra"
-              label={t("calibrate.ba.infra")}
-              help={t("calibrate.ba.infra.hint")}
-              value={infra.role ?? ""}
-              options={[{ value: "", label: t("calibrate.ba.infra.none") }, ...subs.map((r) => ({ value: r, label: roleCode(r) }))]}
-              onChange={(value) =>
-                actions.changeSetting({ kind: "infra", role: value || null, hz: infra.hz || INFRA_DEFAULT_HZ, type: infra.type, subs })
-              }
-            />
-            {infra.role && (
-              <>
-                <NumberField
-                  id="calibrate.ba.infra_hz"
-                  label={t("calibrate.ba.infra_hz")}
-                  value={infra.hz}
-                  min={LIMITS.infra_hz[0]}
-                  max={LIMITS.infra_hz[1]}
-                  step={1}
-                  unit="Hz"
-                  size={5}
-                  onChange={(hz) => actions.changeSetting({ kind: "infra", role: infra.role, hz, type: infra.type, subs })}
-                />
-                <Select
-                  id="calibrate.ba.infra_type"
-                  label={t("calibrate.ba.infra_type")}
-                  value={infra.type}
-                  options={BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))}
-                  onChange={(type: BandType) => actions.changeSetting({ kind: "infra", role: infra.role, hz: infra.hz, type, subs })}
-                />
-              </>
-            )}
-            <SettingRow id="calibrate.ba.infra_boost" view={view} change={actions.changeSetting} />
-          </div>
-          {infra.role && (
-            <p className="calibrate-line tabular" data-ui="calibrate.ba.infra_note">
-              {t("calibrate.ba.infra.note", {
-                infra: roleCode(infra.role),
-                hz: number(infra.hz),
-                others: subs.filter((r) => r !== infra.role).map(roleCode).join(", "),
-              })}
-            </p>
-          )}
-        </fieldset>
+      <Advanced id="calibrate.ba.advanced" count={baGroups.length} defaultOpen={advancedOpen}>
+        {baGroups}
       </Advanced>
-    </SettingsCard>
-  );
-}
-
-/* ── 저음 도착과 울림 (ADR 0025) ────────────────────────────────────────── */
-
-/**
- * Three official alternatives on the main screen, all off by default. Zero
- * mode does not change phase, so 저음 도착 맞추기 and 고역 위상 맞추기 are off
- * there with the reason; the stored choice is kept and comes back with
- * another mode. In Mixed mode the short delay aligns the bass only part of the
- * way, which its switch says while it is on.
- */
-function LfSection({ view, actions }: Props) {
-  const t = useT();
-  return (
-    <SettingsCard id="lf" title={t("calibrate.lf.title")} help={t("calibrate.lf.description")}>
-      <SettingRow id="calibrate.lf_align" view={view} change={actions.changeSetting} />
-      <SettingRow id="calibrate.hf_phase" view={view} change={actions.changeSetting} />
-      <SettingRow id="calibrate.mode_decay" view={view} change={actions.changeSetting} />
     </SettingsCard>
   );
 }
 
 /* ── MIMO ───────────────────────────────────────────────────────────────── */
 
-function MimoSection({ view, actions, onSampleRateSettings }: FailureProps) {
+/** The MIMO card (exported for the gallery's card specimens). */
+export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen }: FailureProps & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
   const s = view.settings;
@@ -1018,6 +1154,31 @@ function MimoSection({ view, actions, onSampleRateSettings }: FailureProps) {
   const result = view.results.calibration;
   const mimo = view.results.mimo;
   const busy = view.running !== null;
+  const [open, setOpen] = useProjectOpen(advancedOpen ?? false);
+  const panelId = useId();
+  const activeItems: string[] = [];
+  if (on) {
+    if (s.mimo_seat_guard) activeItems.push(t("calibrate.mimo.seat_guard"));
+    if (s.mimo_low !== null) activeItems.push(t("calibrate.mimo.badge.low", { hz: number(s.mimo_low) }));
+    if (s.mimo_max_supports !== NEW_PROJECT_MIMO_MAX_SUPPORTS) {
+      activeItems.push(
+        s.mimo_max_supports === 0
+          ? t("calibrate.mimo.badge.max_unlimited")
+          : t("calibrate.mimo.badge.max", { count: number(s.mimo_max_supports) }),
+      );
+    }
+    if (!s.mimo_fir) activeItems.push(t("calibrate.mimo.badge.iir"));
+    if (s.mimo_early_ms !== LIMITS.mimo_early_ms[1]) activeItems.push(t("calibrate.mimo.badge.early", { ms: number(s.mimo_early_ms) }));
+  }
+  const mimoRowIds: readonly SettingRowId[] = [
+    "calibrate.mimo.seat_guard",
+    "calibrate.mimo.low_auto",
+    "calibrate.mimo.low",
+    "calibrate.mimo.max",
+    "calibrate.mimo.fir",
+    "calibrate.mimo.early",
+  ];
+  const mimoAdvancedCount = mimoRowIds.filter((id) => rowShown(id, view)).length;
   const state = (): ReactNode => {
     if (view.running === "mimo" || view.runningMimo || view.failure?.job === "mimo") return null;
     if (!result) return <p className="calibrate-hint" data-ui="calibrate.mimo.reason">{t("calibrate.mimo.needs_result")}</p>;
@@ -1050,7 +1211,12 @@ function MimoSection({ view, actions, onSampleRateSettings }: FailureProps) {
     );
   };
   return (
-    <SettingsCard id="mimo" title={t("calibrate.mimo.title")} help={<>{t("calibrate.mimo.description")}<p>{t("calibrate.mimo.compute.help")}</p></>}>
+    <SettingsCard
+      id="mimo"
+      title={t("calibrate.mimo.title")}
+      help={<>{t("calibrate.mimo.description")}<p>{t("calibrate.mimo.compute.help")}</p></>}
+      actions={on ? <ActiveBadge id="calibrate.mimo.active_badge" panelId={panelId} items={activeItems} open={open} onToggle={() => setOpen(!open)} /> : undefined}
+    >
       <SettingRow id="calibrate.mimo.on" view={view} change={actions.changeSetting} />
       {on && (
         <>
@@ -1078,8 +1244,8 @@ function MimoSection({ view, actions, onSampleRateSettings }: FailureProps) {
               </ul>
             </details>
           )}
-          <SettingRow id="calibrate.mimo.seat_guard" view={view} change={actions.changeSetting} />
-          <Advanced id="calibrate.mimo.advanced" count={4}>
+          <Advanced id="calibrate.mimo.advanced" panelId={panelId} count={mimoAdvancedCount} open={open} onOpenChange={setOpen}>
+            <SettingRow id="calibrate.mimo.seat_guard" view={view} change={actions.changeSetting} />
             <SettingRow id="calibrate.mimo.low_auto" view={view} change={actions.changeSetting} />
             <div className="calibrate-fields">
               <SettingRow id="calibrate.mimo.low" view={view} change={actions.changeSetting} />
@@ -1100,11 +1266,22 @@ export function Settings({
   view,
   actions,
   editSub,
+  modeAdvanced,
   rangeAdvanced,
+  xoAdvanced,
   baAdvanced,
+  mimoAdvanced,
   sampleRateRequest,
   onSampleRateSettings,
-}: FailureProps & { editSub?: string | undefined; rangeAdvanced?: boolean | undefined; baAdvanced?: boolean | undefined; sampleRateRequest: number }) {
+}: FailureProps & {
+  editSub?: string | undefined;
+  modeAdvanced?: boolean | undefined;
+  rangeAdvanced?: boolean | undefined;
+  xoAdvanced?: boolean | undefined;
+  baAdvanced?: boolean | undefined;
+  mimoAdvanced?: boolean | undefined;
+  sampleRateRequest: number;
+}) {
   const t = useT();
   return (
     <section className="calibrate-settings" aria-labelledby="calibrate.settings.title" data-ui="calibrate.settings">
@@ -1115,12 +1292,11 @@ export function Settings({
         </div>
       </header>
       <SampleRateSettings view={view} actions={actions} request={sampleRateRequest} />
-      <ModeSection view={view} actions={actions} />
+      <ModeSection view={view} actions={actions} advancedOpen={modeAdvanced} />
       <RangeSection view={view} actions={actions} advancedOpen={rangeAdvanced} />
-      <XoSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} />
+      <XoSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} advancedOpen={xoAdvanced} />
       <BaSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} editSub={editSub} advancedOpen={baAdvanced} />
-      <LfSection view={view} actions={actions} />
-      <MimoSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} />
+      <MimoSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} advancedOpen={mimoAdvanced} />
     </section>
   );
 }

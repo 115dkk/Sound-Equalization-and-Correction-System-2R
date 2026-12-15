@@ -884,3 +884,31 @@ export const gpuIirReferenceView: CalibrateView = {
     ...fx.cpuComputeReport, requested: "gpu", reason: "iir_reference",
   } } }),
 };
+
+/** Explicit 2-subwoofer BA view (SW1, SW2) for 2-sub BA card and infra Advanced specimens. */
+const twoSubsConfig = fx.configOf("2.2", speakersOf(["L", "R", "SW1", "SW2"]), "MOTU M4");
+const twoSubsBaLines: SubResultLines = {
+  ...baLines,
+  rows: baLines.rows.filter((row) => row.role === "SW1" || row.role === "SW2"),
+};
+
+export const baTwoSubsView: CalibrateView = {
+  ...base,
+  config: twoSubsConfig,
+  measuredRoles: ["L", "R", "SW1", "SW2"],
+  lines: lines({ roles: ["L", "R"], ba: twoSubsBaLines }),
+  results: resultFixture({ calibration: { ...summary(), sub_roles: ["SW1", "SW2"] }, mimo: null, mimo_export: "off" }),
+  settings: { ...baseSettings, xo: { 프론트: 80 }, xo_rec: { 프론트: 80 } },
+};
+
+/** Range card folded with non-default advanced options active in its header badge. */
+export const rangeActiveBadgeView: CalibrateView = {
+  ...base,
+  settings: { ...baseSettings, low_protect: true, boost_max_db: 6, lf_align: true },
+};
+
+/** MIMO card folded with non-default advanced options active in its header badge. */
+export const mimoActiveBadgeView: CalibrateView = {
+  ...mimoView,
+  settings: { ...mimoView.settings, mimo_seat_guard: true, mimo_max_supports: 0 },
+};
