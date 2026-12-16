@@ -20,6 +20,7 @@ mod mimo;
 mod mimo_iir;
 mod mimo_run;
 mod mode_decay;
+mod phase_strength;
 mod prep;
 mod preview;
 mod progress;

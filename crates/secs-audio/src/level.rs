@@ -1,4 +1,4 @@
-//! Deterministic pink-noise and subwoofer-sine level checks.
+//! Deterministic pink-noise and sine level checks.
 use crate::audio::*;
 use crate::calibration::{MicCalibration, SplReference};
 use crate::invalid;
@@ -15,11 +15,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
 
 pub const TARGET_WINDOW: (f64, f64) = (-30.0, -15.0);
+const SUB_BAND_HZ: std::ops::RangeInclusive<f64> = 30.0..=80.0;
 
 #[derive(Clone, Copy, Debug)]
 pub enum LevelSignal {
     Pink,
-    SubSine { frequency: f64 },
+    SubSine {
+        frequency: f64,
+    },
+    /// Pink noise from 30 to 80 Hz to reduce sensitivity to individual room modes.
+    SubNoise,
 }
 #[derive(Clone, Debug)]
 pub struct LevelOutput {
@@ -73,12 +78,17 @@ pub fn level_signal(
                 .map(|i| (2.0 * PI * frequency * i as f64 / f64::from(sample_rate)).sin())
                 .collect::<Vec<_>>()
         }
-        LevelSignal::Pink => {
+        LevelSignal::Pink | LevelSignal::SubNoise => {
+            let band = if matches!(signal, LevelSignal::SubNoise) {
+                SUB_BAND_HZ
+            } else {
+                20.0..=20_000.0_f64.min(f64::from(sample_rate) * 0.45)
+            };
             let mut rng = Noise::new(0x53454353);
             let mut spectrum = vec![fft::Complex64::default(); n / 2 + 1];
             for (i, x) in spectrum.iter_mut().enumerate().skip(1) {
                 let f = i as f64 * f64::from(sample_rate) / n as f64;
-                if (20.0..=20_000.0_f64.min(f64::from(sample_rate) * 0.45)).contains(&f) {
+                if band.contains(&f) {
                     *x = fft::Complex64::from_polar(
                         1.0 / f.sqrt(),
                         rng.sample() / 3_f64.sqrt() * PI,
