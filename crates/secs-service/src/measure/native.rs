@@ -120,7 +120,7 @@ impl NativeMeasurer {
                 channel,
                 sample_rate: audio.sample_rate,
                 signal: if role.to_ascii_uppercase().starts_with("SW") {
-                    LevelSignal::SubSine { frequency: 50.0 }
+                    LevelSignal::SubNoise
                 } else {
                     LevelSignal::Pink
                 },
@@ -237,6 +237,19 @@ impl Measurer for NativeMeasurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_level_check_uses_band_noise_only_for_subs() {
+        let project = secs_project::Project::from_preset("2.1").unwrap();
+        let settings = MeasurementSettings::from_project(&project).unwrap();
+        let plan = crate::measure::plan_for(&project, &settings);
+        let (room, _) = crate::measure::sample::room(&plan, 1).unwrap();
+        let measurer = NativeMeasurer::from_backend(Box::new(room), settings);
+        let signal = |role| measurer.level_io(&plan, role).unwrap().0.signal;
+        assert!(matches!(signal("SW1"), LevelSignal::SubNoise));
+        assert!(matches!(signal("L"), LevelSignal::Pink));
+        assert!(matches!(signal("R"), LevelSignal::Pink));
+    }
 
     #[test]
     fn native_sweeps_carry_the_project_mic_calibration() {
