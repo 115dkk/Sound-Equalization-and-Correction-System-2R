@@ -10,7 +10,7 @@ import type { MessageKey } from "../../i18n";
 import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
-import { INPUT_HP_START, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
+import { NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
 import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
@@ -122,20 +122,9 @@ export const SETTING_ROWS = [
     id: "calibrate.range.upper", control: "number", field: "rc_hi", kind: "rc_hi", param: "hz",
     label: "calibrate.range.upper", limits: "rc_hi", step: 50, unit: "Hz", showRange: true,
   },
-  // 극저역 보호: 자동 설정 (ADR 0022) and 수동 설정, the input cut (ADR 0031), its frequency shown while on.
   {
     id: "calibrate.range.low_protect", control: "toggle", field: "low_protect", kind: "low_protect", param: "on",
     label: "calibrate.range.low_protect", help: "calibrate.range.low_protect.help",
-  },
-  {
-    id: "calibrate.range.input_hp", control: "toggle", field: "input_hp_hz", kind: "input_hp", param: "hz",
-    label: "calibrate.range.input_hp", help: "calibrate.range.input_hp.help",
-    nullable: { null: "off", start: INPUT_HP_START },
-  },
-  {
-    id: "calibrate.range.input_hp.hz", control: "number", field: "input_hp_hz", kind: "input_hp", param: "hz",
-    label: "calibrate.range.input_hp.hz", help: "calibrate.range.input_hp.hz.hint", limits: "input_hp", step: 1, unit: "Hz", showRange: true,
-    shownWhen: (s) => s.input_hp_hz !== null,
   },
   {
     id: "calibrate.range.boost", control: "number", field: "boost_max_db", kind: "boost_max", param: "db",

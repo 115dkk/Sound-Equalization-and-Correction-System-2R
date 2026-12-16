@@ -33,7 +33,6 @@ fn calibration_parse_store_and_saved_bytes_match_oracle() {
         assert_eq!(object.remove("hf_phase"), Some(false.into()));
         assert_eq!(object.remove("dip_limit"), Some(false.into()));
         assert_eq!(object.remove("main_delay_off"), Some(false.into()));
-        assert_eq!(object.remove("input_hp_hz"), Some(Value::Null));
         assert_eq!(
             object.remove("peq_analytic_derivatives"),
             Some(false.into())
@@ -221,40 +220,6 @@ fn fresh_and_legacy_support_limits_round_trip() {
     assert_eq!(json["calibration"]["dip_limit"], true);
     let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
     assert_eq!(calibration_from_project(&reopened), fresh);
-}
-
-#[test]
-fn input_hp_round_trip_clamps_and_legacy_default() {
-    let mut project = Project::from_preset("2.1").unwrap();
-    let mut settings = calibration_from_project(&project);
-    assert_eq!(settings.input_hp_hz, None);
-    store_calibration(&mut project, &settings);
-    let baseline = project.save_text();
-    assert!(!baseline.contains("input_hp_hz"));
-
-    settings.input_hp_hz = Some(27.0);
-    store_calibration(&mut project, &settings);
-    let saved = project.save_text();
-    let saved_json: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved_json["calibration"]["input_hp_hz"], 27.0);
-    let mut reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
-    let mut parsed = calibration_from_project(&reopened);
-    assert_eq!(parsed.input_hp_hz, Some(27.0));
-
-    parsed.input_hp_hz = None;
-    store_calibration(&mut reopened, &parsed);
-    assert_eq!(reopened.save_text(), baseline);
-
-    for (raw, expected) in [
-        (r#"9.9"#, Some(10.0)),
-        (r#"50.1"#, Some(50.0)),
-        (r#""NaN""#, None),
-        ("null", None),
-    ] {
-        let json = format!(r#"{{"extra":{{"calibration":{{"input_hp_hz":{raw}}}}}}}"#);
-        let project = Project::from_json(loads(&json).unwrap()).unwrap();
-        assert_eq!(calibration_from_project(&project).input_hp_hz, expected);
-    }
 }
 
 #[test]
@@ -557,4 +522,28 @@ fn xo_recommendation_metadata_round_trips_and_defaults_are_compatible() {
     )
     .unwrap();
     assert!(!calibration_from_project(&manual).xo_rec_include);
+}
+
+#[test]
+fn removed_input_hp_is_ignored_even_without_a_settings_edit() {
+    for value in ["null", "27", "{}"] {
+        let mut project = Project::load_text(&format!(
+            r#"{{"calibration":{{"input_hp_hz":{value},"future":1}}}}"#
+        ))
+        .unwrap();
+        assert!(project.had_input_hp());
+        let settings = calibration_from_project(&project);
+        assert_eq!(
+            settings,
+            calibration_from_project(
+                &Project::load_text(r#"{"calibration":{"future":1}}"#).unwrap()
+            )
+        );
+        assert!(!project.save_text().contains("input_hp_hz"));
+        store_calibration(&mut project, &settings);
+        let saved = project.save_text();
+        assert!(!saved.contains("input_hp_hz"));
+        assert!(saved.contains("future"));
+        assert!(!Project::load_text(&saved).unwrap().had_input_hp());
+    }
 }

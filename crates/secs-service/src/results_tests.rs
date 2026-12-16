@@ -115,7 +115,6 @@ fn cache(project: &Project, supports: usize, compute: ComputeIdentity) -> Cached
     CachedResults {
         calibration: calibration_summary(),
         calibration_chain: SignalChain {
-            input_hp_hz: None,
             sample_rate: 48_000,
             mains: vec![],
             subs: vec![],
@@ -553,7 +552,6 @@ fn inputs_unchanged_since_is_false_after_a_config_settings_or_target_change() {
 
 pub(super) fn empty_chain() -> SignalChain {
     SignalChain {
-        input_hp_hz: None,
         sample_rate: 48_000,
         mains: vec![],
         subs: vec![],

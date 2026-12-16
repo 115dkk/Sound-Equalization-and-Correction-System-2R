@@ -103,10 +103,6 @@ export function groupOf(config: ConfigResult, role: string): string | null {
 
 const num = (value: string | undefined) => (value === undefined ? Number.NaN : Number(value));
 
-// ADR 0031 / secs-types::chain::SignalChain::input_hp_hz: the common Butterworth cut
-// is eighth order. rules.ts exports no order constant; the catalog names it.
-const INPUT_HP_ORDER = 8;
-
 type PhaseNote = Extract<Note, { code: "phase_strength" | "phase_band" }>;
 
 /** phase_band's `hz` is the same fraction as phase_strength, not hertz
@@ -215,8 +211,8 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
     }
     case "dip_limit":
       return note.dips.length === 0 ? [] : [t("notice.dip_limit", { code: roleCode(note.role), dips: note.dips.map(({ hz, depth_db, fill_db }) => t("notice.dip_limit.dip", { hz: number(hz), depth: number(depth_db, 1), fill: number(fill_db, 1) })).join(", ") })];
-    case "input_hp":
-      return [t("notice.input_hp", { hz: number(note.hz), order: INPUT_HP_ORDER })];
+    case "input_hp_removed":
+      return [t("notice.input_hp_removed")];
     case "latency":
       return [t("notice.latency", { latency_ms: number(note.latency_ms, 1), lift_ms: number(note.lift_ms, 1), main_extra_ms: number(note.main_extra_ms, 1) })];
     case "phase_strength":
@@ -475,10 +471,6 @@ function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, ru
     case "mimo_iir_seed_fallback":
       // The support fit for one input kept its starting filters (secs-engine mimo/iir.rs, status -1).
       params.code = code("input");
-      break;
-    case "input_hp":
-      // Once per result (ADR 0031): the common cut on every input; its order is fixed at 8 (48 dB/oct).
-      params.hz = f("hz");
       break;
     case "polarity_reversed":
       Object.assign(params, { code: code(), compared: f("compared"), opposite: f("opposite"), confidence: f("confidence", 2) });

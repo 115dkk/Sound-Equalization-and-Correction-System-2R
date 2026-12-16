@@ -28,7 +28,6 @@ pub(crate) const SCALAR_FLAGS: &[(&str, &str)] = &[
     ("hf-phase", "hf_phase"),
     ("dip-limit", "dip_limit"),
     ("main-delay-off", "main_delay_off"),
-    ("input-hp", "input_hp"),
 ];
 
 fn main() -> ExitCode {

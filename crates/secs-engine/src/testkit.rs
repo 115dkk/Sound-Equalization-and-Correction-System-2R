@@ -195,7 +195,6 @@ pub fn load_fixture(store: &dyn FixtureStore, dir: &str, name: &str, fixture: &V
         rc_hi_basis: secs_types::calibration::RcHiBasis::Strict,
         rc_hi_transition: 1,
         low_guard: crate::input::LowGuard::Off,
-        input_hp_hz: None,
         lf_align: false,
         mode_decay: false,
         hf_phase: false,

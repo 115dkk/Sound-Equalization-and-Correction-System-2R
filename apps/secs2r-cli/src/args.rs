@@ -206,9 +206,6 @@ pub(crate) enum ProjectAction {
         /// Leave the mains without alignment delay between them.
         #[arg(long, value_enum)]
         main_delay_off: Option<Switch>,
-        /// Low-end protection, manual: one high-pass on every input (ADR 0031), in Hz, or off.
-        #[arg(long, value_name = "Hz|off")]
-        input_hp: Option<InputHpArg>,
         /// MIMO supports as FIR or as IIR (PEQ and all-pass) filters.
         #[arg(long, value_enum)]
         mimo_supports: Option<SupportKind>,
@@ -228,23 +225,6 @@ pub(crate) enum ProjectAction {
         #[arg(long)]
         rc_bands: Option<RcBandsArg>,
     },
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InputHpArg(pub(crate) Option<f64>);
-
-impl std::str::FromStr for InputHpArg {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "off" {
-            return Ok(Self(None));
-        }
-        value
-            .parse::<f64>()
-            .map(|hz| Self(Some(hz)))
-            .map_err(|_| "input high-pass must be a frequency in Hz or off".into())
-    }
 }
 
 #[derive(Debug, Clone)]

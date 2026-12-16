@@ -26,12 +26,7 @@ dip_limit: boolean,
 /**
  * Leave the mains without alignment delay between them (ADR 0061).
  */
-main_delay_off: boolean, 
-/**
- * Common 8th-order Butterworth high-pass on every input before the MIMO
- * fork, in Hz; `None` is off (ADR 0031).
- */
-input_hp_hz: number | null, rc_lo: number, rc_hi: number | null, rc_hi_basis: RcHiBasis, rc_hi_transition: number, 
+main_delay_off: boolean, rc_lo: number, rc_hi: number | null, rc_hi_basis: RcHiBasis, rc_hi_transition: number, 
 /**
  * Extra correction bands, sorted by `lo_hz`, at most four (ADR 0024).
  */

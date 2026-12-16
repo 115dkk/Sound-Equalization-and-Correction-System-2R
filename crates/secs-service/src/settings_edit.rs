@@ -637,14 +637,6 @@ mod tests {
     }
 
     #[test]
-    fn input_hp_edits_store_valid_values_and_accept_off() {
-        let enabled = validate_edit(SettingEdit::InputHp { hz: Some(27.0) }).unwrap();
-        assert_eq!(edited(enabled).input_hp_hz, Some(27.0));
-        let disabled = validate_edit(SettingEdit::InputHp { hz: None }).unwrap();
-        assert_eq!(edited(disabled).input_hp_hz, None);
-    }
-
-    #[test]
     fn rc_band_edits_reject_invalid_values_and_sort_valid_bands() {
         use secs_types::calibration::RcBand;
 
@@ -652,18 +644,6 @@ mod tests {
             (
                 SettingEdit::RcLo { hz: 19.0 },
                 serde_json::json!({"field":"rc_lo","reason":"rc_lo_range","min":"20","max":"200"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(9.9) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(50.1) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(f64::NAN) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
             ),
             (
                 SettingEdit::RcHi { hz: Some(20_001.0) },

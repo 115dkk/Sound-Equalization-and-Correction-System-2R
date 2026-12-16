@@ -131,9 +131,9 @@ exports[`typed note text parity (en) > keeps hf_phase text 1`] = `
 ]
 `;
 
-exports[`typed note text parity (en) > keeps input_hp text 1`] = `
+exports[`typed note text parity (en) > keeps input_hp_removed text 1`] = `
 [
-  "Low-end protection (manual, all inputs): 25 Hz high-pass, 8th-order Butterworth (48 dB/oct)",
+  "The input low cut has been removed. Use the low limit instead.",
 ]
 `;
 
@@ -378,9 +378,9 @@ exports[`typed note text parity (ko) > keeps hf_phase text 1`] = `
 ]
 `;
 
-exports[`typed note text parity (ko) > keeps input_hp text 1`] = `
+exports[`typed note text parity (ko) > keeps input_hp_removed text 1`] = `
 [
-  "극저역 보호(수동, 모든 입력): 25 Hz 하이패스, 8차 버터워스(48 dB/oct)",
+  "입력 저역 컷은 없어졌습니다. 저역 하한을 쓰십시오.",
 ]
 `;
 

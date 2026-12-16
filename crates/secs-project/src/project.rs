@@ -361,8 +361,25 @@ impl Project {
                 value.map(|value| ((*key).to_owned(), value.clone()))
             })
             .collect();
+        // Keep the original key in `loaded` for the session's migration note,
+        // but never expose it to the calculation or write it back (ADR 0064).
+        if let Some(raw) = project
+            .extra
+            .iter_mut()
+            .find(|(k, _)| k == "calibration")
+            .and_then(|(_, v)| v.object_mut())
+        {
+            raw.retain(|(key, _)| key != "input_hp_hz");
+        }
         let warnings = project.config.repair_output_numbers();
         Ok((project, warnings))
+    }
+
+    /// Whether the project as opened specified the retired input cut, even as null.
+    pub fn had_input_hp(&self) -> bool {
+        get(&self.loaded, "calibration")
+            .and_then(|raw| raw.get("input_hp_hz"))
+            .is_some()
     }
 
     /// `value` merged with the loaded value of `key`, if the file had one.

@@ -336,7 +336,15 @@ impl ResultBook {
 
     /// What `results`, the curves, the export and the CLI read.
     pub(crate) fn summary(&self, project: &Project, compute: &ComputeIdentity) -> ResultsSummary {
-        let calibration = self.calibration(project).map(RunView::summary);
+        let mut calibration = self.calibration(project).map(RunView::summary);
+        // Adapter notes belong to the opened file, not the cached design. This
+        // also covers an already cached result and drops the note on reopen.
+        if let Some(summary) = &mut calibration {
+            let adapter_notes = project
+                .had_input_hp()
+                .then_some(secs_types::notes::Note::InputHpRemoved);
+            summary.notes.extend(adapter_notes);
+        }
         let verdict = self.mimo(project, compute);
         let mimo = verdict.result.map(|view| {
             let mut summary = match view {

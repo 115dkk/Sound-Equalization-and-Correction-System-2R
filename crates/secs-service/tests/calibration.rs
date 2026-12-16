@@ -287,63 +287,48 @@ fn lf_align_and_mode_decay_edits_persist_and_mark_results_stale() {
 }
 
 #[test]
-fn input_hp_edits_validate_persist_and_mark_results_stale() {
-    use secs_types::settings_edit::SettingEdit;
-
-    let root = temp_root("input-hp");
+fn removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened() {
+    let root = temp_root("removed-input-hp");
     fs::create_dir_all(&root).unwrap();
     let (path, settings) = write_case(&root, "room");
-    let initial = service();
-    open(&initial, &path);
-    let events = Arc::new(Events::default());
-    let job = start_calibration(&initial, events.clone(), settings.clone());
-    finished_result(events.wait(job, Duration::from_secs(120)));
-    assert!(!read_results(&initial).calibration.unwrap().stale);
-
-    let Response::CalibrationSettingsEdit(enabled) = call_ok(
-        &initial,
-        Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: SettingEdit::InputHp { hz: Some(27.0) },
-        }),
-        Arc::new(NoEvents),
-    ) else {
-        panic!()
+    let compute = || {
+        let service = deterministic_service();
+        open(&service, &path);
+        let events = Arc::new(Events::default());
+        let job = start_calibration(&service, events.clone(), settings.clone());
+        finished_result(events.wait(job, Duration::from_secs(120)));
+        let summary = read_results(&service).calibration.unwrap();
+        (service, summary)
     };
-    assert_eq!(enabled.input_hp_hz, Some(27.0));
-    assert_ne!(enabled.engine_key(), settings.engine_key());
-    let summary = read_results(&initial).calibration.unwrap();
-    assert!(summary.stale);
-    assert_eq!(summary.stale_reason.as_deref(), Some("settings"));
+    let (_, baseline) = compute();
+    let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    file["calibration"]["input_hp_hz"] = 27.0.into();
+    fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let (opened, mut migrated) = compute();
+    assert_eq!(
+        migrated.notes.pop(),
+        Some(secs_types::notes::Note::InputHpRemoved)
+    );
+    assert_eq!(
+        serde_json::to_vec(&baseline).unwrap(),
+        serde_json::to_vec(&migrated).unwrap()
+    );
     call_ok(
-        &initial,
+        &opened,
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
         Arc::new(NoEvents),
     );
-
-    let reopened = service();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("input_hp_hz"));
+    let reopened = deterministic_service();
     open(&reopened, &path);
-    let Response::CalibrationSettingsGet(stored) = call_ok(
-        &reopened,
-        Request::CalibrationSettingsGet,
-        Arc::new(NoEvents),
-    ) else {
-        panic!()
-    };
-    assert_eq!(stored.input_hp_hz, Some(27.0));
-    assert!(read_results(&reopened).calibration.unwrap().stale);
-
-    let Response::CalibrationSettingsEdit(disabled) = call_ok(
-        &reopened,
-        Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: SettingEdit::InputHp { hz: None },
-        }),
-        Arc::new(NoEvents),
-    ) else {
-        panic!()
-    };
-    assert_eq!(disabled.input_hp_hz, None);
-    assert_eq!(disabled.engine_key(), settings.engine_key());
-    assert!(!read_results(&reopened).calibration.unwrap().stale);
+    assert!(
+        !read_results(&reopened)
+            .calibration
+            .unwrap()
+            .notes
+            .contains(&secs_types::notes::Note::InputHpRemoved)
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

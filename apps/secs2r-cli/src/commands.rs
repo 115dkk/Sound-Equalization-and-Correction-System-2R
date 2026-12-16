@@ -48,7 +48,6 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 hf_phase,
                 dip_limit,
                 main_delay_off,
-                input_hp,
                 peq_derivatives,
                 mimo_iir_derivatives,
                 rc_bands,
@@ -96,10 +95,6 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                     (
                         "main-delay-off",
                         main_delay_off.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    ),
-                    (
-                        "input-hp",
-                        input_hp.map(|InputHpArg(hz)| ScalarValue::OptionalNumber(hz)),
                     ),
                 ];
                 let scalar_edit = |(flag, kind): &(&str, &str)| {

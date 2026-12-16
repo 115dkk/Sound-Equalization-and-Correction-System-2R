@@ -256,7 +256,6 @@ pub fn engine_inputs(
             } else {
                 crate::input::LowGuard::Off
             },
-            input_hp_hz: settings.input_hp_hz,
             lf_align: settings.lf_align,
             mode_decay: settings.mode_decay,
             hf_phase: settings.hf_phase,

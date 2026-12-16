@@ -185,7 +185,6 @@
 | 추가 구간 1~4(범위 `고급`): 하한과 상한 20–20000 Hz(1 kHz 아래 5 단위, 그 위 50 단위), 빼기, 거부된 값은 그 입력 옆에 이유 표시 | `calibrate.range.extra.<n>`, `calibrate.range.extra.<n>.lower`, `calibrate.range.extra.<n>.upper`, `calibrate.range.extra.<n>.remove` | D48 | P148 (ADR 0024), ADR 0063 |
 | 부스트 상한 0–10 dB, 기본 10(범위 `고급`으로 이동) | `calibrate.range.boost` | 없음 | P31b, P179 (ADR 0038), ADR 0063 |
 | 극저역 보호의 자동 설정(롤오프 아래 부스트 막기, 범위 `고급`), 기본 꺼짐 | `calibrate.range.low_end`, `calibrate.range.low_protect`, 근거 줄은 계산 메모, 막지 못한 채널은 `calibrate.verdict.low_protect` 경고 | D47 | P145 (ADR 0022), ADR 0062, ADR 0063 |
-| 극저역 보호의 수동 설정(입력단 공통 BW48 하이패스 10–50 Hz, 기본 25 Hz, 범위 `고급`), 기본 꺼짐 | `calibrate.range.input_hp`, `calibrate.range.input_hp.hz` | D53 | ADR 0031, ADR 0063 |
 | 도착 시간, 위상, 울림(범위 `고급`, 단독 `LfSection` 카드 폐지): 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기(Zero 모드 비활성화 항목은 배지 제외) | `calibrate.lf_align`, `calibrate.hf_phase`, `calibrate.mode_decay` | D49, D52 | ADR 0025, ADR 0030, ADR 0063 |
 | 해석적 미분 실험 설정(끔 / 일반 PEQ / MIMO IIR / 둘 다, 범위 `고급`) | `calibrate.analytic` | D43, D44 | ADR 0012, ADR 0063 |
 | XO 그룹 | `calibrate.xo.group` | 없음 | P31b |

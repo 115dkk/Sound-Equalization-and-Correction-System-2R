@@ -159,12 +159,6 @@ fn every_scalar_flag_makes_its_edit() {
             "main_delay_off",
             vec![("on", Value::Bool(true)), ("off", Value::Bool(false))],
         ),
-        (
-            "input-hp",
-            "input_hp",
-            "input_hp_hz",
-            vec![("25", serde_json::json!(25.0)), ("off", Value::Null)],
-        ),
     ];
     assert_eq!(flags.len(), cases.len());
     let unique: std::collections::BTreeSet<_> = flags.iter().map(|(flag, _)| flag).collect();
@@ -291,21 +285,8 @@ fn project_set_persists_hf_phase_switch() {
     let path = project.to_string_lossy();
     assert_success(&run(&["project", "new", &path, "--preset", "2.1"]).0);
 
-    for (phase, input_hp, expected_phase, expected_hp) in
-        [("on", "27", true, Some(27.0)), ("off", "off", false, None)]
-    {
-        let result = assert_success(
-            &run(&[
-                "project",
-                "set",
-                &path,
-                "--hf-phase",
-                phase,
-                "--input-hp",
-                input_hp,
-            ])
-            .0,
-        );
+    for (phase, expected_phase) in [("on", true), ("off", false)] {
+        let result = assert_success(&run(&["project", "set", &path, "--hf-phase", phase]).0);
         let settings = result
             .iter()
             .find(|item| item["reply"]["data"]["method"] == "calibration_settings_get")
@@ -314,18 +295,10 @@ fn project_set_persists_hf_phase_switch() {
             settings["reply"]["data"]["data"]["hf_phase"],
             expected_phase
         );
-        assert_eq!(
-            settings["reply"]["data"]["data"]["input_hp_hz"],
-            expected_hp.map_or(Value::Null, Value::from)
-        );
         let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
         assert_eq!(
             saved["calibration"].get("hf_phase"),
             expected_phase.then_some(&Value::Bool(true))
-        );
-        assert_eq!(
-            saved["calibration"].get("input_hp_hz"),
-            expected_hp.map(Value::from).as_ref()
         );
     }
     fs::remove_dir_all(root).unwrap();

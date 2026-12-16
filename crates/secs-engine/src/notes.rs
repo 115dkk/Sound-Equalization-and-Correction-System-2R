@@ -32,7 +32,7 @@ const RECORD_CODES: &[&str] = &[
     "hf_phase",
     "hf_phase_none",
     "dip_limit",
-    "input_hp",
+    "input_hp_removed",
     "latency",
     "phase_strength",
     "phase_band",
@@ -298,10 +298,7 @@ impl NoteRecords for Note {
                     )
                 })
                 .collect(),
-            Self::InputHp { hz } => vec![record(
-                "input_hp",
-                vec![("hz", hz.to_string()), ("order", "8".into())],
-            )],
+            Self::InputHpRemoved => vec![record("input_hp_removed", vec![])],
             Self::Latency {
                 latency_ms,
                 lift_ms,
@@ -948,7 +945,7 @@ mod tests {
                 rotation_deg: None,
                 limited: false,
             },
-            Note::InputHp { hz: 27.0 },
+            Note::InputHpRemoved,
             Note::PhaseStrength {
                 values: role_values(&[("L", 0.5), ("R", 1.0)]),
             },
@@ -1030,7 +1027,7 @@ mod tests {
                     ],
                 ),
                 record("hf_phase_none", &[("role", "R")]),
-                record("input_hp", &[("hz", "27"), ("order", "8")]),
+                record("input_hp_removed", &[]),
                 record("phase_strength", &[("role", "L"), ("strength", "0.5")]),
                 record("phase_strength", &[("role", "R"), ("strength", "1")]),
                 record(
@@ -1173,7 +1170,7 @@ mod tests {
                 role: "L".into(),
                 dips: dips(&[(90.0, 7.0, 4.5)]),
             },
-            Note::InputHp { hz: 20.0 },
+            Note::InputHpRemoved,
             Note::Latency {
                 latency_ms: 10.0,
                 lift_ms: 2.0,

@@ -718,15 +718,6 @@ export const lowProtectNotes: Notice[] = [
   { code: "low_protect", params: { role: "SW1 + SW2", rolloff_hz: "22", limited: "false" } },
 ];
 
-/* ── 입력 저역 컷 (ADR 0031) ────────────────────────────────────────────── */
-
-export const inputHpViews = {
-  /** On at 25 Hz: its frequency field under the switch, and the recorded calculation's note. */
-  on: recordedView({ input_hp_hz: 25 }),
-  /** Both protections on, side by side; the notes are the input cut's record (none has both). */
-  both: recordedView({ input_hp_hz: 25 }, { input_hp_hz: 25, low_protect: true }),
-} satisfies Record<string, CalibrateView>;
-
 /* ── 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기 (ADR 0025, 0030) ─────── */
 
 /**

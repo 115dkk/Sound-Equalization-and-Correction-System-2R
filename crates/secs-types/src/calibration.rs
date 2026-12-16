@@ -216,9 +216,6 @@ macro_rules! optional_project_scalar_keys {
     (@collect [$($fields:expr,)*] $field:ident => true_only; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
-    (@collect [$($fields:expr,)*] $field:ident => present_number; $($rest:tt)*) => {
-        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
-    };
     (@collect [$($fields:expr,)*] $field:ident => non_default_number; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
@@ -468,9 +465,6 @@ macro_rules! scalar_key {
     ($value:expr, $field:ident, none) => {
         String::new()
     };
-    ($value:expr, $field:ident, $prefix:literal) => {
-        $value.map_or_else(String::new, |v| format!("|{}{}", $prefix, number(v)))
-    };
 }
 macro_rules! scalar_policy {
     (identity()) => {
@@ -678,9 +672,6 @@ macro_rules! write_project_scalar {
     ($v:expr, $default:expr, optional_number) => {
         Some(ScalarValue::OptionalNumber(*$v))
     };
-    ($v:expr, $default:expr, present_number) => {
-        $v.map(ScalarValue::Number)
-    };
     ($v:expr, $default:expr, integer) => {
         Some(ScalarValue::Integer(*$v))
     };
@@ -733,10 +724,6 @@ calibration_settings! {
     /// Leave the mains without alignment delay between them (ADR 0061).
     #[serde(default)]
     main_delay_off: bool = false; identity(); flag; project(boolean, true_only);
-    /// Common 8th-order Butterworth high-pass on every input before the MIMO
-    /// fork, in Hz; `None` is off (ADR 0031).
-    #[serde(default)]
-    input_hp_hz: Option<f64> = None; optional_refuse(input_hp, "input_hp", "input_hp_range"); "input_hp="; project(optional_number, present_number);
     rc_lo: f64 = 20.0; refuse(rc_lo, "rc_lo", "rc_lo_range"); number; project(number, number);
     rc_hi: Option<f64> = None; optional_refuse(rc_hi, "rc_hi", "rc_hi_range"); none; project(optional_number, optional_number);
     #[serde(default)]
@@ -822,10 +809,6 @@ calibration_settings! {
     MainDelayOff {
         on: bool,
         } ["main_delay_off", main_delay_off] => |s| { s.main_delay_off = Self::main_delay_off(*on)?; Ok(Applied::Applied) };
-    /// The common input high-pass in Hz, `None` to turn it off (ADR 0031).
-    InputHp {
-        hz: Option<f64>,
-        } ["input_hp", input_hp_hz] => |s| { s.input_hp_hz = Self::input_hp_hz(*hz)?; Ok(Applied::Applied) };
     RcLo {
         hz: f64,
         } ["rc_lo", rc_lo] => |s| { s.rc_lo = Self::rc_lo(*hz)?; Ok(Applied::Applied) };
@@ -940,7 +923,7 @@ calibration_settings! {
         }  => |s| { if let Some(v) = peq { s.peq_analytic_derivatives = *v; }
             if let Some(v) = mimo_iir { s.mimo_iir_analytic_derivatives = *v; } Ok(Applied::Applied) };
     }
-    project_order { "mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "input_hp_hz", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include" }
+    project_order { "mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include" }
     engine_key {
         mode => mode;
         rc_lo => scalar_separated;
@@ -963,7 +946,6 @@ calibration_settings! {
         mode_decay => scalar;
         hf_phase => scalar;
         dip_limit => scalar;
-        input_hp_hz => scalar;
         peq_analytic_derivatives => scalar;
         main_delay_off => scalar;
     }
@@ -998,7 +980,6 @@ impl From<SettingsRefusal> for crate::ipc::IpcError {
         let detail = match value.reason {
             "rc_lo_range" => "RC lower limit is outside its range",
             "rc_hi_range" => "RC upper limit is outside its range",
-            "input_hp_range" => "input high-pass is outside its range",
             "mimo_early_range" => "MIMO early interval is outside its range",
             "rc_hi_transition" => "RC transition factor must be 1, 2 or 4",
             _ => "calibration setting is outside its range",
@@ -1441,12 +1422,6 @@ mod tests {
             SettingEdit::scalar("mimo_early", ScalarValue::Number(20.0)),
             Some(SettingEdit::MimoEarly { ms: 20.0 })
         );
-        for hz in [None, Some(25.0)] {
-            assert_eq!(
-                SettingEdit::scalar("input_hp", ScalarValue::OptionalNumber(hz)),
-                Some(SettingEdit::InputHp { hz })
-            );
-        }
         assert_eq!(
             SettingEdit::scalar("rc_hi_transition", ScalarValue::Number(2.0)),
             Some(SettingEdit::RcHiTransition { factor: 2 })
@@ -1530,13 +1505,6 @@ mod tests {
                 min: 20.0,
                 max: 200.0,
             })
-        );
-        assert_eq!(
-            settings
-                .apply_scalar(&SettingEdit::InputHp { hz: Some(f64::NAN) })
-                .unwrap_err()
-                .field,
-            "input_hp"
         );
         settings
             .apply_scalar(&SettingEdit::DipLimit { on: true })
@@ -1632,7 +1600,6 @@ mod tests {
             ("mode_decay", unchanged, |s| s.mode_decay = true),
             ("hf_phase", unchanged, |s| s.hf_phase = true),
             ("dip_limit", unchanged, |s| s.dip_limit = true),
-            ("input_hp_hz", unchanged, |s| s.input_hp_hz = Some(25.0)),
             ("peq_analytic_derivatives", unchanged, |s| {
                 s.peq_analytic_derivatives = true
             }),
@@ -1907,39 +1874,6 @@ mod tests {
         json.as_object_mut().unwrap().remove("dip_limit");
         let parsed: CalibrationSettings = serde_json::from_value(json).unwrap();
         assert!(!parsed.dip_limit);
-    }
-
-    #[test]
-    fn input_hp_defaults_off_and_extends_the_key_only_when_set() {
-        let baseline = CalibrationSettings::default();
-        assert_eq!(baseline.input_hp_hz, None);
-        let key = baseline.engine_key();
-        assert!(!key.contains("input_hp"));
-        let mut json = serde_json::to_value(&baseline).unwrap();
-        json.as_object_mut().unwrap().remove("input_hp_hz");
-        let mut legacy: CalibrationSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy, baseline);
-        legacy.input_hp_hz = Some(27.0);
-        assert_eq!(
-            legacy.engine_key(),
-            format!("{key}|input_hp={}", number(27.0))
-        );
-        legacy.input_hp_hz = Some(27.5);
-        assert_ne!(
-            legacy.engine_key(),
-            format!("{key}|input_hp={}", number(27.0))
-        );
-        for (hz, expected) in [
-            (serde_json::json!(25), Some(25.0)),
-            (serde_json::json!(null), None),
-        ] {
-            let edit: crate::settings_edit::SettingEdit =
-                serde_json::from_value(serde_json::json!({"kind": "input_hp", "hz": hz})).unwrap();
-            assert_eq!(
-                edit,
-                crate::settings_edit::SettingEdit::InputHp { hz: expected }
-            );
-        }
     }
 
     #[test]
