@@ -48,11 +48,10 @@ ALLOWED_FLAGS = frozenset(
         "--mimo-seat-guard",
         "--lf-align",
         "--mode-decay",
-        "--low-protect",
+        "--low-limit",
         "--hf-phase",
         "--dip-limit",
         "--main-delay-off",
-        "--input-hp",
         "--rc-bands",
     }
 )
