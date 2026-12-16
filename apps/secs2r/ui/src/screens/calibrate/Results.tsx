@@ -7,6 +7,7 @@ import { useNumber, useT } from "../../i18n/react";
 import { Button, Card, DataTable, ErrorNotice, Spinner, StatusPill, Toggle, type Column } from "../../ui";
 import { roleCode } from "../../ui/maps/geometry";
 import { Stat } from "./controls";
+import { requestedGpuBlocked } from "./ComputeControl";
 import { availableTabs } from "./ResultGraph";
 import { scorecardModel, type ChangeValues, type LatePositions, type ScoreRow } from "./scorecard";
 import { MIMO_MIN_POSITIONS, mimoIncluded, xoRecInclude, xoRecOffByEdit as offByEdit } from "./settingsView";
@@ -141,7 +142,8 @@ function RunControls({ view, actions, blocked, again, current = false }: { view:
     );
   }
   // Another of this screen's jobs runs: the header pill names it, as the step's blocked reason names a block.
-  const off = blocked || view.running !== null || count === 0;
+  const gpuBlocked = mimoIncluded(view.settings, count) && (view.compute.saving || requestedGpuBlocked(view));
+  const off = blocked || view.running !== null || count === 0 || gpuBlocked;
   const reason = blocked ? "frame.header.calibrate.blocked" : view.running !== null ? "frame.header.calibrate.status" : undefined;
   // The run's switches and the button they change wrap as one.
   const compute = (

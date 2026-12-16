@@ -23,13 +23,15 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   micCalBusy: MicCalibrationView["busy"]; micCalError: MicCalibrationView["error"];
   /** 연결·점검: the refusal of the REW executable path sent last (the project stores the path). */
   rewExecutableError: IpcError | null;
+  /** Monotonic event id of the last live MIMO GPU fallback in this project; reset on project replacement. */
+  gpuFallbackEventId: number | null;
   /** Projects opened or created in this window; screens reset what they hid for the previous one when it changes. */
   opened: number;
 };
 
 /** Host fields the window owns: a replacement keeps them. */
 export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
-  computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null;
+  computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null; computeDeviceFailed: boolean;
   current: StepId;
   tab: CalibrateView["tab"];
   targetEdit: CalibrateView["targetEdit"]; xoEdit: CalibrateView["xoEdit"];
@@ -62,6 +64,7 @@ export function projectHostDefaults() {
     ...initialExportRun(), applyRuns: {},
     failure: null, rangeRejection: null,
     micCalBusy: null, micCalError: null, rewExecutableError: null,
+    gpuFallbackEventId: null,
   } satisfies Omit<ProjectHostState, "opened">;
 }
 export const PROJECT_HOST_DEFAULTS = projectHostDefaults();

@@ -32,7 +32,7 @@ export type CalibrateJob = "calibrate" | "calibrate_subs" | "recommend_xo" | "mi
 export type StaleReason = "settings" | "target" | "measurements" | "config";
 
 export type CalibrateView = {
-  compute: { preference: ComputePreference; status: ComputeStatus | null; loading: boolean; saving: boolean; error: IpcError | null; locked: boolean };
+  compute: { preference: ComputePreference; status: ComputeStatus | null; loading: boolean; saving: boolean; error: IpcError | null; locked: boolean; deviceFailed?: boolean | undefined; fallbackEventId?: number | null | undefined };
   /** `results`: the latest calibration and MIMO summaries, with their stale flags. */
   results: ResultsSummary;
   /** `result_lines`: per-channel lines, RC notes and the BA lines. */

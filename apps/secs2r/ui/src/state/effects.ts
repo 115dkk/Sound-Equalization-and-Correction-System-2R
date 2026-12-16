@@ -7,7 +7,11 @@ import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
 import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
+import { isGpuFallbackReport } from "../screens/calibrate/ComputeControl";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
+import { sessionGpuBlocked } from "./calibration";
+
+let gpuFallbackSequence = 0;
 
 export type Trigger =
   | { request: Request["method"] }
@@ -44,7 +48,7 @@ const reloads = {
   subWarnings: { mutations: [...settings, ...config, "undo"], finished: ["calibrate"] },
   rew: { mutations: ["rew_launch"], finished: [] },
   folder: { mutations: ["export_folder_set", "project_save"], finished: [] },
-  computeStatus: { mutations: ["app_settings_set"], finished: [] },
+  computeStatus: { mutations: ["app_settings_set"], finished: ["calibrate", "mimo"] },
   appSettings: { mutations: ["app_settings_set", "apply_settings_set", "project_open", "project_save", "project_new"], finished: [] },
 } as const satisfies Record<string, { mutations: readonly Request["method"][]; finished: readonly JobKind[] }>;
 
@@ -168,10 +172,22 @@ export const RULES: readonly Rule[] = [
     },
   },
   {
+    name: "compute.gpu_fallback",
+    when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && ["calibrate", "mimo"].includes(trigger.finished),
+    apply: ({ source, stores, host }) => {
+      if (!("event" in source) || source.event.event !== "finished") return;
+      if (source.job.kind === "calibrate" && source.request?.method === "calibrate" && (source.request.params.subs_only || !source.request.params.mimo)) return;
+      const mimo = stores.results.getSnapshot()?.mimo;
+      if (mimo && !mimo.stale && isGpuFallbackReport(mimo.compute)) {
+        host.set({ computeDeviceFailed: true, gpuFallbackEventId: ++gpuFallbackSequence });
+      }
+    },
+  },
+  {
     name: "xo.recalibrate", when: (trigger) => "finished" in trigger && trigger.finished === "recommend_xo" && ["succeeded", "failed"].includes(trigger.status),
     // Recommended settings must be reloaded before starting the full calibration.
     // The same MIMO choice 보정 계산 sends (P142): on, with three or more positions.
-    apply: async ({ call, stores, source, canContinueRefresh }) => {
+    apply: async ({ call, stores, host, source, canContinueRefresh }) => {
       if (!("event" in source) || source.event.event !== "finished") return;
       const request = source.request;
       // Full correction can use the current XO when scoring fails. The dedicated
@@ -180,6 +196,7 @@ export const RULES: readonly Rule[] = [
       if (request?.autoRefreshRevision !== undefined && !canContinueRefresh(request.autoRefreshRevision)) return;
       const settings = stores.settings.getSnapshot();
       const mimo = request?.mimo ?? (!!settings && mimoIncluded(settings, stores.project.getSnapshot()?.positions.length ?? 0));
+      if (mimo && sessionGpuBlocked(stores, host)) return;
       await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
     },
   },

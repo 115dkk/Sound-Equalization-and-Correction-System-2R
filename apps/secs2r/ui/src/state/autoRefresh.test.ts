@@ -253,10 +253,11 @@ describe("full correction routing", () => {
 
   it("does not continue a cancelled recommendation from full correction", async () => {
     const job = await startCalibration(session);
-    await session.jobs.cancel(job.job);
+    expect(job).not.toBeNull();
+    await session.jobs.cancel(job!.job);
     mock.drain(); await session.settled();
     expect(starts()).toEqual([{ method: "recommend_xo" }]);
-    expect(session.jobs.getSnapshot().jobs.find((entry) => entry.job === job.job)?.status).toBe("cancelled");
+    expect(session.jobs.getSnapshot().jobs.find((entry) => entry.job === job!.job)?.status).toBe("cancelled");
   });
 
   it("clears the automatic-off notice on undo and leaves it clear when inclusion is then turned off manually", async () => {

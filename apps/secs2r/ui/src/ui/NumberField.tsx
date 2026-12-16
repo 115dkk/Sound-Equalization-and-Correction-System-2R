@@ -57,6 +57,8 @@ type NumberFieldProps = {
    * as the field's error, beside the stored value, until a new draft is typed.
    */
   rejected?: ReactNode;
+  /** Highlights the input box with the warning accent when not invalid (e.g. missing room volume). */
+  warning?: boolean | undefined;
 };
 
 export function NumberField({
@@ -76,6 +78,7 @@ export function NumberField({
   size = 7,
   onDraftValidity,
   rejected,
+  warning,
 }: NumberFieldProps) {
   const t = useT();
   const number = useNumber();
@@ -129,7 +132,7 @@ export function NumberField({
 
   return (
     <Field id={id} label={label} hint={inlineHint} help={help} error={error}>
-      <div className={["ui-number", error && "ui-number--invalid", disabled && "ui-number--disabled"].filter(Boolean).join(" ")}>
+      <div className={["ui-number", error && "ui-number--invalid", !error && warning && "ui-number--warning", disabled && "ui-number--disabled"].filter(Boolean).join(" ")}>
         <input
           id={id}
           data-ui={id}

@@ -53,17 +53,6 @@ export const xoRecOffByEdit = (settings: Pick<CalibrationSettings, "xo" | "xo_re
 
 /* ── RC upper limit (ADR 0021) ──────────────────────────────────────────── */
 
-/** Primary upper-limit mode in the range card body: automatic (using `rc_hi_basis`) or manual (`rc_hi` set). */
-export type UpperMode = "auto" | "manual";
-export const UPPER_MODES: readonly UpperMode[] = ["auto", "manual"];
-
-/** Automatic upper-limit bases offered under 고급 while `rc_hi` is null. */
-export const AUTO_UPPER_BASES: readonly RcHiBasis[] = ["strict", "lenient", "agreement"];
-
-export function upperMode(settings: Pick<CalibrationSettings, "rc_hi">): UpperMode {
-  return settings.rc_hi === null ? "auto" : "manual";
-}
-
 /** The upper limit as the range card offers it: an automatic basis, or 직접 입력 (`rc_hi` set). */
 export type UpperChoice = RcHiBasis | "manual";
 export const UPPER_CHOICES: readonly UpperChoice[] = ["strict", "lenient", "agreement", "manual"];

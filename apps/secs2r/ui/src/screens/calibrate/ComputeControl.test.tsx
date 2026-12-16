@@ -4,12 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../../i18n";
 import { renderWith } from "../../test/render";
 import { cpuComputeReport } from "../../ipc/fixtures";
-import { ComputeControl, ComputeResult } from "./ComputeControl";
+import { ComputeControl, gpuDeviceFailed, isGpuFallbackReport, requestedGpuBlocked } from "./ComputeControl";
 import * as fx from "./fixtures";
 import { noActions } from "./specimens";
 
 afterEach(cleanup);
-describe("compute preference and provenance", () => {
+describe("compute preference and fallback", () => {
   it("defaults to Automatic with a supported GPU and offers explicit CPU/GPU", () => {
     const changeCompute = vi.fn();
     renderWith(<ComputeControl view={fx.gpuView} actions={{ ...noActions, changeCompute }} />);
@@ -17,7 +17,7 @@ describe("compute preference and provenance", () => {
     expect(select.value).toBe("auto");
     expect(select.disabled).toBe(false);
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
-    expect(screen.getByText(/FIR 가속 장치: GPU/)).toBeTruthy();
+    expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
     fireEvent.change(select, { target: { value: "cpu" } });
     expect(changeCompute).toHaveBeenCalledWith("cpu");
     fireEvent.change(select, { target: { value: "gpu" } });
@@ -27,7 +27,7 @@ describe("compute preference and provenance", () => {
     renderWith(<ComputeControl view={fx.mimoView} actions={noActions} />);
     expect((screen.getByRole("combobox") as HTMLSelectElement).disabled).toBe(false);
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(true);
-    expect(screen.getByText("다음 계산: CPU")).toBeTruthy();
+    expect(screen.getByText("계산에 CPU 사용 예정")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
   it.each(["ko", "en"] as const)("retains unavailable explicit GPU and offers CPU recovery without claiming automatic fallback (%s)", (locale) => {
@@ -47,33 +47,27 @@ describe("compute preference and provenance", () => {
     fireEvent.change(select, { target: { value: "cpu" } });
     expect(changeCompute).toHaveBeenCalledWith("cpu");
   });
-  it.each(["ko", "en"] as const)("keeps a GPU preference but shows CPU for IIR and the actual IIR result (%s)", (locale) => {
-    renderWith(<>
-      <ComputeControl view={fx.gpuIirReferenceView} actions={noActions} />
-      <ComputeResult report={fx.gpuIirReferenceView.results.mimo!.compute} />
-    </>, { locale });
+  it.each(["ko", "en"] as const)("keeps a GPU preference enabled and shows CPU for IIR without treating it as GPU failure (%s)", (locale) => {
+    renderWith(<ComputeControl view={fx.gpuIirReferenceView} actions={noActions} />, { locale });
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("gpu");
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
     expect(screen.getByText(translate(locale, "compute.selected.cpu"))).toBeTruthy();
-    expect(screen.getByText(translate(locale, "compute.result.cpu"))).toBeTruthy();
     expect(screen.getByText(translate(locale, "compute.reason.iir_reference"))).toBeTruthy();
-    expect(screen.getByText(translate(locale, "compute.result.iir_reference"))).toBeTruthy();
     expect(screen.queryByText(translate(locale, "compute.selected.gpu", { device: "NVIDIA GeForce RTX 2080 SUPER" }))).toBeNull();
-    expect(screen.queryByText(translate(locale, "compute.result.gpu", { device: "NVIDIA GeForce RTX 2080 SUPER" }))).toBeNull();
   });
-  it("shows the available FIR accelerator when FIR is selected", () => {
+  it("shows the available GPU planned copy when FIR is selected", () => {
     const { unmount } = renderWith(<ComputeControl view={fx.gpuIirReferenceView} actions={noActions} />);
-    expect(screen.getByText("다음 계산: CPU")).toBeTruthy();
+    expect(screen.getByText("계산에 CPU 사용 예정")).toBeTruthy();
     unmount();
     renderWith(<ComputeControl view={{ ...fx.gpuIirReferenceView, settings: { ...fx.gpuIirReferenceView.settings, mimo_fir: true } }} actions={noActions} />);
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("gpu");
-    expect(screen.getByText(/FIR 가속 장치: GPU/)).toBeTruthy();
+    expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
   });
-  it("shows persisted manual CPU separately from a previous GPU result", () => {
-    renderWith(<><ComputeControl view={fx.cpuSelectedView} actions={noActions} /><ComputeResult report={fx.gpuView.results.mimo!.compute} /></>);
+  it("shows persisted manual CPU preference with planned CPU copy", () => {
+    renderWith(<ComputeControl view={fx.cpuSelectedView} actions={noActions} />);
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("cpu");
-    expect(screen.getByText("다음 계산: CPU")).toBeTruthy();
-    expect(screen.getByText(/지난 결과: GPU FIR 서포트 설계/)).toBeTruthy();
+    expect(screen.getByText("계산에 CPU 사용 예정")).toBeTruthy();
+    expect(screen.queryByTestId("calibrate.compute.result")).toBeNull();
   });
   it.each([fx.runningMimoView, fx.computeLoadingView, { ...fx.mimoView, compute: { ...fx.mimoView.compute, saving: true } }])("disables changes while running, loading or saving", (view) => {
     renderWith(<ComputeControl view={view} actions={noActions} />);
@@ -90,18 +84,64 @@ describe("compute preference and provenance", () => {
   it("offers explicit GPU setup help for missing components", () => {
     const openGpuHelp = vi.fn();
     renderWith(<ComputeControl view={fx.runtimeMissingView} actions={{ ...noActions, openGpuHelp }} />, { locale: "en" });
-    expect(screen.getByText("Next run: CPU")).toBeTruthy();
+    expect(screen.getByText("Will use CPU for calculation")).toBeTruthy();
     fireEvent.click(screen.getByText("GPU setup"));
     fireEvent.click(screen.getByRole("button", { name: "Open installation guide" }));
     expect(openGpuHelp).toHaveBeenCalledOnce();
     expect(screen.getByText(/CUDA Toolkit 13/)).toBeTruthy();
   });
-  it("reports actual CPU fallback despite an available GPU, and explains small CPU jobs", () => {
-    const { unmount } = renderWith(<ComputeResult report={fx.gpuFallbackView.results.mimo!.compute} />);
-    expect(screen.getByText("지난 결과: CPU 필터 설계")).toBeTruthy();
-    expect(screen.getByText(/1개 입력을 CPU로 다시 계산/)).toBeTruthy();
-    unmount();
-    renderWith(<ComputeResult report={{ ...cpuComputeReport, reason: "small_problem" }} />, { locale: "en" });
-    expect(screen.getByText("The calculation was small enough to use the CPU.")).toBeTruthy();
+  it.each(["ko", "en"] as const)("disables GPU and shows CPU planned + device_failure reason after a runtime GPU failure (%s)", (locale) => {
+    renderWith(<ComputeControl view={fx.gpuFallbackView} actions={noActions} />, { locale });
+    expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(true);
+    expect(screen.getByText(translate(locale, "compute.selected.cpu"))).toBeTruthy();
+    expect(screen.getByText(translate(locale, "compute.reason.device_failure"))).toBeTruthy();
+    expect(screen.queryByText(/GPU 사용 예정|Will use GPU/)).toBeNull();
+    cleanup();
+    // Explicit GPU preference after device failure reports unavailable GPU and prompts recovery.
+    renderWith(<ComputeControl view={{ ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" } }} actions={noActions} />, { locale });
+    expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(true);
+    expect(screen.getByText(translate(locale, "compute.selected.unavailable"))).toBeTruthy();
+    expect(screen.getByText(translate(locale, "compute.selected.unavailable.next"))).toBeTruthy();
+  });
+  it("never disables GPU on small_problem or iir_reference reports", () => {
+    expect(isGpuFallbackReport(null)).toBe(false);
+    expect(isGpuFallbackReport(undefined)).toBe(false);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "small_problem", fallbacks: 0 })).toBe(false);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "small_problem", fallbacks: 1 })).toBe(false);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "iir_reference", fallbacks: 0 })).toBe(false);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "iir_reference", fallbacks: 1 })).toBe(false);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "device_failure", fallbacks: 0 })).toBe(true);
+    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "recommended", fallbacks: 1 })).toBe(true);
+
+    const smallProblemView = {
+      ...fx.gpuView,
+      results: {
+        ...fx.gpuView.results,
+        mimo: { ...fx.gpuView.results.mimo!, compute: { ...cpuComputeReport, reason: "small_problem" as const, fallbacks: 0 } },
+      },
+    };
+    expect(gpuDeviceFailed(smallProblemView)).toBe(false);
+    expect(gpuDeviceFailed({ ...fx.gpuView, compute: { ...fx.gpuView.compute, deviceFailed: true } })).toBe(true);
+    expect(gpuDeviceFailed(fx.gpuFallbackView)).toBe(true);
+    expect(requestedGpuBlocked(fx.gpuFallbackView)).toBe(false);
+    expect(requestedGpuBlocked({ ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" } })).toBe(true);
+    expect(requestedGpuBlocked(fx.requestedGpuUnavailableView)).toBe(true);
+    expect(requestedGpuBlocked(fx.gpuSelectedView)).toBe(false);
+    renderWith(<ComputeControl view={smallProblemView} actions={noActions} />);
+    expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
+    expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
+  });
+
+  it("never locks GPU from historical saved MIMO fallback results alone", () => {
+    const historicalFallbackView = {
+      ...fx.gpuView,
+      compute: { ...fx.gpuView.compute, deviceFailed: false, fallbackEventId: null },
+      results: fx.gpuFallbackView.results,
+    };
+    expect(gpuDeviceFailed(historicalFallbackView)).toBe(false);
+    expect(requestedGpuBlocked({ ...historicalFallbackView, compute: { ...historicalFallbackView.compute, preference: "gpu" } })).toBe(false);
+    renderWith(<ComputeControl view={historicalFallbackView} actions={noActions} />);
+    expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
+    expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
   });
 });

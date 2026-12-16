@@ -14,7 +14,7 @@ import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
 import { effectsOf, isJobStarted, projectEdits, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
-import { calibrationMimo, startCalibration } from "./calibration";
+import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
 import type { AppSettings } from "../ipc/bindings/AppSettings";
 import type { ApplySettings } from "../ipc/bindings/ApplySettings";
@@ -118,7 +118,7 @@ export function createSession(ipc: Ipc) {
     };
   }
   const host = createPatchStore<HostState>({
-    computeLoading: true, computeSaving: false, computeError: null,
+    computeLoading: true, computeSaving: false, computeError: null, computeDeviceFailed: false,
     ...projectHostDefaults(),
     current: "system", graphHidden: false, plotRange: { x: null, y: null },
     tab: "spl", targetEdit: "idle", xoEdit: "idle",
@@ -338,13 +338,19 @@ export function createSession(ipc: Ipc) {
   autoRefresh = createAutoRefresh({
     enabled: () => stores.appSettings.getSnapshot()?.auto_refresh === true,
     stale: () => stores.results.getSnapshot()?.calibration?.stale === true,
-    blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen,
+    blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen || calibrationGpuBlocked(stores, host),
     jobs: () => jobs.getSnapshot().jobs,
-    start: () => run(() => startCalibration({ stores, call }, true)),
+    start: () => run(() => startCalibration({ stores, host, call }, true)),
     cancel: (job) => run(() => jobs.cancel(job)),
   });
   jobs.subscribe(() => { queueMicrotask(() => autoRefresh?.check()); });
   stores.appSettings.subscribe(() => autoRefresh?.check());
+  stores.computeStatus.subscribe(() => {
+    if (!host.getSnapshot().computeDeviceFailed && stores.computeStatus.getSnapshot()?.reason === "device_failure") {
+      host.set({ computeDeviceFailed: true });
+    }
+    autoRefresh?.check();
+  });
   stores.results.subscribe(() => autoRefresh?.check());
   // One ordered writer per settings bundle (A-80, TD-68; see writers.ts). A
   // project bundle's edit counts as a pending project edit from the moment it

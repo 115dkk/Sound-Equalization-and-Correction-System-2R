@@ -149,15 +149,16 @@ function Scoped({ tutorial, children }: { tutorial?: boolean; children: ReactNod
 
 const frame = (id: string, title: string, render: () => ReactNode): SpecimenDef => ({ id: `screen.calibrate.${id}`, title: `보정 · ${title}`, width: 1280, height: 800, render });
 
-/** The range card on each recorded upper-limit case (ADR 0021), its RC line from the service's recorded calibration. */
+/** The range card on each upper-limit case (ADR 0021). */
 const RANGE_SPECIMENS: [string, string, CalibrateView, boolean][] = [
-  ["strict", "strict Schroeder ×1 (default) without a room volume: 500 Hz and the hint to enter it", fx.rangeViews.strict, false],
-  ["strict-x2", "strict Schroeder ×2", fx.rangeViews.strictTimes2, true],
-  ["strict-x4", "strict Schroeder ×4", fx.rangeViews.strictTimes4, true],
-  ["lenient", "lenient Schroeder without a room volume", fx.rangeViews.lenient, true],
-  ["agreement", "position agreement at nine positions: no room volume, the time it takes", fx.rangeViews.agreement, true],
-  ["agreement-unavailable", "two measured positions: agreement off, with the reason", fx.rangeViews.agreementUnavailable, true],
-  ["agreement-short", "agreement chosen, a position cleared since: still chosen, with what to do", fx.rangeViews.agreementShort, true],
+  ["volume", "strict Schroeder with room volume (42 m³): 154 Hz RC upper display", fx.rangeViews.strictWithVolume, false],
+  ["strict", "strict Schroeder ×1 (default) without a room volume: 500 Hz default warning state", fx.rangeViews.strict, false],
+  ["strict-x2", "strict Schroeder ×2 under 고급", fx.rangeViews.strictTimes2, true],
+  ["strict-x4", "strict Schroeder ×4 under 고급", fx.rangeViews.strictTimes4, true],
+  ["lenient", "lenient Schroeder without a room volume", fx.rangeViews.lenient, false],
+  ["agreement", "position agreement at nine positions: position count and note", fx.rangeViews.agreement, false],
+  ["agreement-unavailable", "two measured positions: agreement off, with the reason", fx.rangeViews.agreementUnavailable, false],
+  ["agreement-short", "agreement chosen, a position cleared since: still chosen, with what to do", fx.rangeViews.agreementShort, false],
   ["manual", "직접 입력: the number field", fx.rangeViews.manual, false],
 ];
 
@@ -355,7 +356,9 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("gpu-running", "compute device locked during a job", () => <CalibrateFrame view={fx.runningMimoView} jobs={runningJobs("mimo", "engine.mimo_iir", 11)} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-loading", "compute devices loading", () => <CalibrateFrame view={fx.computeLoadingView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-error", "compute status failed with retry", () => <CalibrateFrame view={fx.computeErrorView} scrollTo="calibrate.settings.mimo" />),
-  frame("gpu-fallback", "GPU selected but previous result recovered on CPU", () => <CalibrateFrame view={fx.gpuFallbackView} scrollTo="calibrate.settings.mimo" />),
+  frame("gpu-fallback", "GPU failure recovered on CPU: top warning toast and disabled GPU selector", () => (
+    <CalibrateFrame view={fx.gpuFallbackView} initial={{ gpuFallbackToastDuration: 0 }} scrollTo="calibrate.settings.mimo" />
+  )),
   { id: "screen.calibrate.gpu.min", title: "보정 · GPU at the smallest window", width: 1024, height: 700,
     render: () => <CalibrateFrame view={fx.gpuView} scrollTo="calibrate.settings.mimo" /> },
   frame("mimo-budget-96k", "MIMO FIR supports counted at the miniDSP's 96 kHz: past its FIR budget, the rate named in the line", () => (
@@ -390,7 +393,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
       </div>
     ),
   },
-  frame("mode-active-badge", "mode card folded with main delay off active in its header badge", () => (
+  frame("mode-active-badge", "mode card folded with main delay off in the 고급 row summary", () => (
     <CalibrateFrame view={fx.mainDelayOffViews.on} initial={{ modeAdvanced: false }} scrollTo="calibrate.settings.mode" />
   )),
   {
@@ -403,7 +406,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
       </div>
     ),
   },
-  frame("range-active-badge", "range card folded with non-default advanced options in its header badge", () => (
+  frame("range-active-badge", "range card folded with non-default advanced options in the 고급 row summary", () => (
     <CalibrateFrame view={fx.rangeActiveBadgeView} initial={{ rangeAdvanced: false }} scrollTo="calibrate.settings.range" />
   )),
   {
@@ -436,9 +439,19 @@ export const calibrateSpecimens: SpecimenDef[] = [
       </div>
     ),
   },
-  frame("mimo-active-badge", "MIMO card folded with non-default advanced options in its header badge", () => (
+  frame("mimo-active-badge", "MIMO card folded with non-default advanced options in the 고급 row summary", () => (
     <CalibrateFrame view={fx.mimoActiveBadgeView} initial={{ mimoAdvanced: false }} scrollTo="calibrate.settings.mimo" />
   )),
+  {
+    id: "screen.calibrate.mimo-summary.narrow",
+    title: "보정 · MIMO card folded at narrow width (500 px): 고급 row summary wraps cleanly",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <MimoSection view={fx.mimoActiveBadgeView} actions={noActions} onSampleRateSettings={noop} advancedOpen={false} />
+      </div>
+    ),
+  },
   {
     id: "screen.calibrate.mimo-advanced-open",
     title: "보정 · MIMO card with 고급 open showing per-position guard and advanced options",
@@ -456,11 +469,31 @@ export const calibrateSpecimens: SpecimenDef[] = [
     )),
   ),
   {
+    id: "screen.calibrate.range-volume.narrow",
+    title: "보정 · RC upper limit with room volume at narrow width (500 px): accent summary strip",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.strictWithVolume} actions={noActions} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.range-strict.narrow",
+    title: "보정 · RC upper limit without room volume at narrow width (500 px): warning summary strip",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.strict} actions={noActions} />
+      </div>
+    ),
+  },
+  {
     id: "screen.calibrate.range.min",
-    title: "보정 · RC upper limit at the smallest window (1024 × 700): strict Schroeder ×2, the row wraps",
+    title: "보정 · RC upper limit at the smallest window (1024 × 700): strict Schroeder without room volume",
     width: 1024,
     height: 700,
-    render: () => <CalibrateFrame view={fx.rangeViews.strictTimes2} initial={{ rangeAdvanced: true }} scrollTo="calibrate.settings.range" />,
+    render: () => <CalibrateFrame view={fx.rangeViews.strict} scrollTo="calibrate.settings.range" />,
   },
   { id: "screen.calibrate.rc-lines", title: "보정 · the RC line for each kind of evidence, then a missing volume and a note from before the bases", width: 720, render: () => <RcLines /> },
   // Extra correction bands (ADR 0024) under Range 고급.

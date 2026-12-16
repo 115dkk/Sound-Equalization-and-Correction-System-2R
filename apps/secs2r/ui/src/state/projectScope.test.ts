@@ -13,8 +13,9 @@ const projectValues = {
   rangeRejection: { edit: { kind: "rc_lo", hz: 15 }, error: { code: "invalid_request", params: {}, retryable: false, detail: "" } },
   micCalBusy: "set", micCalError: { code: "internal", params: {}, retryable: false, detail: "" },
   rewExecutableError: { code: "measurement_input", params: { field: "rew_executable" }, retryable: false, detail: "" },
+  gpuFallbackEventId: 7,
 } as const;
-const appValues = { current: "export", tab: "gd", camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000] } as const;
+const appValues = { current: "export", tab: "gd", computeDeviceFailed: true, camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000] } as const;
 
 it.each(["request", "external"] as const)("a %s replacement empties every project store and host field and keeps the window's", async (source) => {
   const mock = createMockService({ tickMs: 0 });

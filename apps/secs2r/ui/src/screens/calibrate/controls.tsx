@@ -31,12 +31,13 @@ export function Stat({ id, label, detail, children, lead }: { id: string; label:
  * passes the refusal of an edge (`rejected`) and, for a number that is unset,
  * the value to show instead (`unset`, 0 when not given).
  */
-export function SettingRow({ id, view, change, rejected, unset = 0 }: {
+export function SettingRow({ id, view, change, rejected, unset = 0, warning }: {
   id: SettingRowId;
   view: CalibrateView;
   change: CalibrateActions["changeSetting"];
   rejected?: ReactNode;
   unset?: number;
+  warning?: boolean | undefined;
 }) {
   const t = useT();
   const number = useNumber();
@@ -84,6 +85,7 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
           help={help}
           hint={hint}
           rejected={rejected}
+          warning={warning}
           onChange={send}
         />
       );

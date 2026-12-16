@@ -12,6 +12,25 @@
   min-width: 0;
 }
 
+/* Sticky zero-height wrapper at the top of the visible content area for
+   runtime GPU fallback warnings: shifts zero layout height and stays visible
+   when scrolled down to MIMO. */
+.calibrate-top-toast {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-toast);
+  display: flex;
+  justify-content: center;
+  height: 0;
+  margin-bottom: calc(var(--space-5) * -1);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.calibrate-top-toast__list {
+  width: min(460px, 100%);
+}
+
 /* ── Verdict ───────────────────────────────────────────────────────────── */
 /* Every stat has one form, on three rows it shares with the other stats of
    its row (subgrid): the label line, the band line (empty when the stat has
@@ -849,43 +868,10 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   max-width: 100%;
 }
 
-/* Non-default options folded under 고급: a clickable pill in the card header
-   that toggles 고급 without changing any setting (Hide != Reset). */
-.calibrate-active-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  min-height: var(--control-h-sm);
+/* Narrow range cards wrap the 4-option upper-limit basis cleanly onto two lines. */
+.calibrate-settings__card [data-ui="calibrate.range.basis"] {
+  flex-wrap: wrap;
   max-width: 100%;
-  padding: var(--space-1) var(--space-2-5);
-  border: var(--border-w) solid var(--border-control);
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--text-ui);
-  font-weight: var(--weight-medium);
-  line-height: var(--leading-ui);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-
-.calibrate-active-badge:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-}
-
-.calibrate-active-badge:active {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.calibrate-active-badge__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* Logical subgroups inside a card's 고급 panel. */
@@ -962,9 +948,22 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 
 /* The upper limit's controls for each basis share one place: the hidden ones
    still take their room, so the card keeps the height of the tallest and
-   choosing a basis moves nothing below it (the RC lines stay put). */
+   choosing a basis moves nothing below it. */
+.calibrate-range-upper {
+  container: calibrate-range / inline-size;
+  min-width: 0;
+}
+
+.calibrate-range-upper__layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
 .calibrate-upper {
   display: grid;
+  min-width: 0;
 }
 
 .calibrate-upper__panel {
@@ -974,6 +973,190 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 
 .calibrate-upper__panel[inert] {
   visibility: hidden;
+}
+
+.calibrate-range-schroeder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-range-agreement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.calibrate-range-agreement__positions {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
+/* Dedicated RC upper-limit display: card on the right when wide, summary strip below when narrow. */
+.calibrate-rc-upper-slot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.calibrate-rc-upper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.calibrate-rc-upper--warning {
+  background: var(--warning-soft);
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.calibrate-rc-upper__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-rc-upper__strip-icon {
+  flex: none;
+  order: 0;
+  color: var(--warning);
+}
+
+.calibrate-rc-upper__label {
+  order: 1;
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+}
+
+.calibrate-rc-upper--warning .calibrate-rc-upper__label,
+.calibrate-rc-upper--warning .ui-help {
+  color: var(--text);
+}
+
+.calibrate-rc-upper__value-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  order: 2;
+}
+
+.calibrate-rc-upper__help {
+  display: inline-flex;
+  align-items: center;
+  order: 3;
+}
+
+.calibrate-rc-upper__value {
+  color: var(--text);
+  font-size: var(--text-title-s);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+
+.calibrate-rc-upper__default {
+  color: var(--warning);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.calibrate-rc-upper__strip-warn {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+}
+
+.calibrate-rc-upper__strip-reserve {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  visibility: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+.calibrate-rc-upper__wide-warn {
+  margin: 0;
+}
+
+.calibrate-rc-upper__warn-reserve {
+  visibility: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+@container calibrate-range (max-width: 679.98px) {
+  .calibrate-rc-upper__wide-warn {
+    display: none;
+  }
+}
+
+@container calibrate-range (min-width: 680px) {
+  .calibrate-range-upper__layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-4);
+  }
+
+  .calibrate-rc-upper {
+    min-width: 176px;
+    padding: var(--space-3) var(--space-4);
+    border: var(--border-w) solid var(--border);
+    box-shadow: none;
+  }
+
+  .calibrate-rc-upper--warning {
+    border-color: var(--warning);
+  }
+
+  .calibrate-rc-upper__row {
+    display: grid;
+    grid-template-columns: auto auto;
+    align-items: center;
+    justify-content: start;
+    gap: var(--space-1) var(--space-1);
+  }
+
+  .calibrate-rc-upper__strip-icon,
+  .calibrate-rc-upper__strip-warn,
+  .calibrate-rc-upper__strip-reserve {
+    display: none;
+  }
+
+  .calibrate-rc-upper__label {
+    grid-column: 1;
+    grid-row: 1;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__help {
+    grid-column: 2;
+    grid-row: 1;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__value-line {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__value {
+    font-size: var(--text-title);
+  }
 }
 
 /* 극저역 보호 (ADR 0022, ADR 0031) keeps the card body's rhythm inside its
@@ -1038,7 +1221,6 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 .calibrate-compute > .ui-error, .calibrate-compute__help { grid-column: 1 / -1; }
 .calibrate-compute .ui-details summary { min-height: var(--hit-min); align-content: center; }
 .calibrate-compute .ui-button { min-height: var(--hit-min); }
-.calibrate-compute-result { font-size: var(--text-ui); overflow-wrap: anywhere; }
 @container (max-width: 560px) {
   .calibrate-compute { grid-template-columns: minmax(0, 1fr); }
 }

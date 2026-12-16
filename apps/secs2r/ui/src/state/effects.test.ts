@@ -99,8 +99,8 @@ it("reloads attached counts and stale results without making the project dirty",
 
 it("covers settings, results, export and explicit mutations without timers", () => {
   expect(effectsOf({ request: "calibration_settings_edit" }).reload).toEqual(expect.arrayContaining(["settings", "modeSpec", "subWarnings", "project", "results"]));
-  expect(effectsOf({ finished: "calibrate", status: "succeeded" }).reload).toEqual(expect.arrayContaining(["results", "resultCurves", "lines"]));
-  expect(effectsOf({ finished: "mimo", status: "succeeded" }).reload).toContain("results");
+  expect(effectsOf({ finished: "calibrate", status: "succeeded" }).reload).toEqual(expect.arrayContaining(["results", "resultCurves", "lines", "computeStatus"]));
+  expect(effectsOf({ finished: "mimo", status: "succeeded" }).reload).toEqual(expect.arrayContaining(["results", "computeStatus"]));
   expect(effectsOf({ request: "project_save" }).reload).toContain("project");
   expect(effectsOf({ request: "position_clear" }).reload).toContain("records");
 });
@@ -308,6 +308,32 @@ const finishedCases = [
     mock.drain(); await session.settled();
     expect(session.host.getSnapshot().runs.camilla_dsp).toMatchObject({ status: "done", folder: "/export" });
     expect(mock.calls).toContainEqual({ method: "open_folder", params: { path: "/export" } });
+  } },
+  { name: "compute.gpu_fallback", trigger: { finished: "mimo", status: "succeeded" }, run: async (session, mock) => {
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
+    mock.drain(); await session.settled();
+    const original = mock.request;
+    vi.spyOn(mock, "request").mockImplementation(async (request) => {
+      const response = await original(request);
+      if (request.method === "results") {
+        const summary = response as import("../ipc/bindings/ResultsSummary").ResultsSummary;
+        if (summary.mimo) {
+          return {
+            ...summary,
+            mimo: { ...summary.mimo, stale: false, compute: { ...summary.mimo.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 } },
+          } as never;
+        }
+      }
+      return response;
+    });
+    mock.calls.length = 0;
+    await session.call({ method: "mimo", params: { settings: null } });
+    mock.drain(); await session.settled();
+    expect(mock.calls.some((call) => call.method === "compute_status")).toBe(true);
+    expect(session.host.getSnapshot().computeDeviceFailed).toBe(true);
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
+    vi.restoreAllMocks();
   } },
   { name: "xo.recalibrate", trigger: { finished: "recommend_xo", status: "succeeded" }, run: async (session, mock) => {
     await session.call({ method: "recommend_xo" });

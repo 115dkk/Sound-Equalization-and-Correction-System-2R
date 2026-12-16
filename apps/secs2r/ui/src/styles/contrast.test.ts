@@ -46,6 +46,7 @@ const PAIRS: Pair[] = [
   { fg: "--danger", bg: "--surface", min: TEXT },
   { fg: "--info", bg: "--surface", min: TEXT },
   { fg: "--success", bg: "--success-soft", min: TEXT },
+  { fg: "--text", bg: "--warning-soft", min: TEXT },
   { fg: "--warning", bg: "--warning-soft", min: TEXT },
   { fg: "--danger", bg: "--danger-soft", min: TEXT },
   { fg: "--info", bg: "--info-soft", min: TEXT },

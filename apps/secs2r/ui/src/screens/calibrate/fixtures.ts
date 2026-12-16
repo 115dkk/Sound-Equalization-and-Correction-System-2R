@@ -565,6 +565,18 @@ function rangeView(patch: Partial<CalibrationSettings>, positions: number[] = NI
 /** One view per recorded upper-limit case (a new project has no room volume, so the Schroeder bases stay at 500 Hz). */
 export const rangeViews = {
   strict: rangeView({}),
+  /** Strict Schroeder with room volume 42 m³ (4.2 × 4.0 × 2.5 m) and resolved 154 Hz Schroeder ceiling (synthetic RC ceiling for gallery/tests). */
+  strictWithVolume: {
+    ...rangeView({ room_volume_m3: 42, room_dims_m: [4.2, 4.0, 2.5] }, NINE_POSITIONS, {}),
+    lines: {
+      ...lines(),
+      rc_limit: {
+        kind: "note",
+        note: { code: "rc_limit", hz: 154, auto: true, schroeder_hz: 154, basis: "strict", factor: 1, band_hz: null, band_t60_s: null, positions: null },
+      },
+      rc: [{ code: "rc_room_volume", params: { volume_m3: "42" } }],
+    },
+  },
   strictTimes2: rangeView({ rc_hi_transition: 2 }),
   strictTimes4: rangeView({ rc_hi_transition: 4 }),
   lenient: rangeView({ rc_hi_basis: "lenient" }),
@@ -864,9 +876,13 @@ export const cpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuVie
 export const runtimeMissingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: { ...fx.computeStatus, reason: "runtime_unavailable" } } };
 export const computeLoadingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, loading: true } };
 export const computeErrorView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, error: ipcError("internal", "device probe failed") } };
-export const gpuFallbackView: CalibrateView = { ...gpuView, results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
-  ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
-} } }) };
+export const gpuFallbackView: CalibrateView = {
+  ...gpuView,
+  compute: { ...gpuView.compute, deviceFailed: true, fallbackEventId: 1 },
+  results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
+    ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
+  } } }),
+};
 
 export const gpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "gpu", status: {
   ...fx.gpuComputeStatus, preference: "gpu", reason: "user_gpu",
@@ -901,13 +917,13 @@ export const baTwoSubsView: CalibrateView = {
   settings: { ...baseSettings, xo: { 프론트: 80 }, xo_rec: { 프론트: 80 } },
 };
 
-/** Range card folded with non-default advanced options active in its header badge. */
+/** Range card folded with non-default advanced options in its inline summary. */
 export const rangeActiveBadgeView: CalibrateView = {
   ...base,
   settings: { ...baseSettings, low_protect: true, boost_max_db: 6, lf_align: true },
 };
 
-/** MIMO card folded with non-default advanced options active in its header badge. */
+/** MIMO card folded with non-default advanced options in its inline summary. */
 export const mimoActiveBadgeView: CalibrateView = {
   ...mimoView,
   settings: { ...mimoView.settings, mimo_seat_guard: true, mimo_max_supports: 0 },
