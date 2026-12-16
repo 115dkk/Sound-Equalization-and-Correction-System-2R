@@ -194,7 +194,7 @@ pub fn load_fixture(store: &dyn FixtureStore, dir: &str, name: &str, fixture: &V
         room_volume_m3: optional(&v["room_volume_m3"]),
         rc_hi_basis: secs_types::calibration::RcHiBasis::Strict,
         rc_hi_transition: 1,
-        low_protect: false,
+        low_guard: crate::input::LowGuard::Off,
         input_hp_hz: None,
         lf_align: false,
         mode_decay: false,

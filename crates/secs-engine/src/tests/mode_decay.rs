@@ -161,7 +161,7 @@ fn mode_decay_survives_a_misplaced_estimate() {
 fn mode_decay_zero_mode_carries_the_cut() {
     let h = synthetic(50.0);
     let mut config = config(&h, Mode::Zero);
-    config.low_protect = true;
+    config.low_guard = crate::input::LowGuard::Measured;
     let mut setup = Setup::new(&config);
     setup.mode_decay = true;
     let out = correct(h, &config, &setup);

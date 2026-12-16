@@ -514,13 +514,13 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
     use secs_compute::{CancelToken, MemoryBudget, NoProgress};
     let case = cases::load(&crate::tests::Oracle, "room");
     let mut off_cfg = case.config.clone();
-    off_cfg.low_protect = false;
+    off_cfg.low_guard = crate::input::LowGuard::Off;
     let off_setup = crate::setup::Setup::new(&off_cfg);
     assert!(off_setup.layouts.is_empty());
     assert!(!off_cfg.subs.is_empty());
 
     let mut on_cfg = off_cfg.clone();
-    on_cfg.low_protect = true;
+    on_cfg.low_guard = crate::input::LowGuard::Measured;
     let on_setup = crate::setup::Setup::new(&on_cfg);
 
     let off = design::DesignBytes::new(&case.measurements, &off_cfg, &off_setup, false);
@@ -546,7 +546,7 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
         + off.channel;
     assert!(needed_on > needed_off);
 
-    // Budget that only fits low_protect=false must refuse low_protect=true before allocating.
+    // Budget that only fits unguarded designs must refuse measured protection before allocating.
     let tight = budget(needed_off);
     let built = crate::measurement::SPECTRA_BUILT.with(std::cell::Cell::get);
     let result = design::design(
@@ -570,7 +570,7 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
     );
     assert_eq!(tight.budget().available(), needed_off);
 
-    // Exact budget for low_protect=true succeeds and returns every reserved byte.
+    // Exact budget for measured protection succeeds and returns every reserved byte.
     let exact = budget(needed_on);
     let ok = design::design(
         &DesignRequest {

@@ -484,7 +484,7 @@ impl DesignBytes {
     /// mains (none for a subs-only design):
     ///
     /// - retained: `used` cells replaced by BA's `alignment.h_subs` (each sub
-    ///   cell once per layout, plus one pass when `low_protect` may inject an
+    ///   cell once per layout, plus one pass when measured protection may inject an
     ///   automatic sub HPF) and the top PEQ (each main cell), BA's
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
@@ -512,8 +512,9 @@ impl DesignBytes {
         let ba = if config.subs.is_empty() {
             0
         } else {
-            let sub_passes =
-                (setup.layouts.len() as u64).saturating_add(u64::from(config.low_protect));
+            let sub_passes = (setup.layouts.len() as u64).saturating_add(u64::from(
+                config.low_guard == crate::input::LowGuard::Measured,
+            ));
             measurement::cells(set, Some(&config.subs))
                 .saturating_mul(sub_passes)
                 .saturating_add(measurement::cells(set, Some(&config.mains)))
@@ -1341,7 +1342,9 @@ fn rc_stage(
                 config,
                 tuning: pass.req.tuning,
                 positions: &level.positions,
-                bus_rolloff_hz: if config.low_protect && xo_hz.is_some_and(|hz| hz != 0.0) {
+                bus_rolloff_hz: if config.low_guard == crate::input::LowGuard::Measured
+                    && xo_hz.is_some_and(|hz| hz != 0.0)
+                {
                     ba.alignment.bus_rolloff_hz
                 } else {
                     None

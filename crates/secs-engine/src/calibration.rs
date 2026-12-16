@@ -251,7 +251,11 @@ pub fn engine_inputs(
             max_latency_ms: Some(mode.max_latency_ms),
             rc_range: (settings.rc_lo, settings.rc_hi),
             rc_bands: rc_bands(&settings.rc_bands),
-            low_protect: settings.low_protect,
+            low_guard: if settings.low_protect {
+                crate::input::LowGuard::Measured
+            } else {
+                crate::input::LowGuard::Off
+            },
             input_hp_hz: settings.input_hp_hz,
             lf_align: settings.lf_align,
             mode_decay: settings.mode_decay,

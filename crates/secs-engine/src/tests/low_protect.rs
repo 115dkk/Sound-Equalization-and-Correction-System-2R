@@ -504,6 +504,60 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
     }
 }
 
+#[test]
+fn fixed_guard_bounds_bundle_and_bus_without_highpass() {
+    let settings = CalibrationSettings {
+        mode: Mode::Linear,
+        rc_lo: 40.0,
+        xo_peq_on: false,
+        subs_manual: vec![(
+            "SW1".into(),
+            SubEntry {
+                mode: "bundle".into(),
+                bundle: "A".into(),
+                ..Default::default()
+            },
+        )],
+        bundle_layouts: vec![(
+            "A".into(),
+            secs_types::calibration::BundleLayoutEntry {
+                kind: "multi".into(),
+                rear_trim_ms: 0.0,
+            },
+        )],
+        ..Default::default()
+    };
+    let (set, mut config) = inputs(0.0, Some(30.0), &settings);
+    config.low_guard = crate::input::LowGuard::Fixed(40.0);
+    let design = crate::design(
+        &DesignRequest {
+            measurements: &set,
+            config: &config,
+            tuning: &Tuning::default(),
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &Context::serial(),
+        &|stage| {
+            let ba = matches!(stage, crate::FitStage::Ba);
+            Box::new(move |request| {
+                if ba {
+                    assert_eq!(request.lo, 40.0);
+                }
+                vec![(45.0, 1.0, 6.0)]
+            })
+        },
+    )
+    .unwrap();
+    let sub = &design.chain.subs[0];
+    assert_eq!(sub.hp_hz, 0.0);
+    for peq in [&sub.peq, &design.chain.sub_bus_peq] {
+        assert!(!peq.is_empty());
+        assert!(max_below(&response::peq_response(design_freqs(), peq), 40.0) <= 0.5);
+    }
+    assert!(design.notes.iter().any(|note| matches!(note, Note::LowProtect {role,rolloff_hz:Some(40.0),hp_hz:None,limited:true,..} if role=="SW1")));
+}
+
 fn check_scores(design: &crate::Design) {
     let main = &design.mains[0];
     let output = crate::chain::input_response(design, &main.role, &design.spectra.used, 1).unwrap();
@@ -859,7 +913,7 @@ fn low_protect_flat_channels_leave_the_design_unchanged() {
     };
     let off = run(&config);
     let mut on_config = config;
-    on_config.low_protect = true;
+    on_config.low_guard = crate::input::LowGuard::Measured;
     let on = run(&on_config);
     assert_eq!(off.chain, on.chain);
     assert_eq!(off.notes, on.notes);
@@ -958,14 +1012,14 @@ fn low_protect_room_bass_survives() {
     };
     let mut failures = Vec::new();
     for rc_lo in [20.0, 40.0] {
-        let run = |low_protect| {
+        let run = |low_guard| {
             let settings = CalibrationSettings {
                 mode: Mode::Linear,
                 rc_lo,
-                low_protect,
                 ..base.clone()
             };
-            let inputs = engine_inputs(&view, &case.measurements, &settings).unwrap();
+            let mut inputs = engine_inputs(&view, &case.measurements, &settings).unwrap();
+            inputs.config.low_guard = low_guard;
             let ctx = Context::serial();
             crate::design(
                 &DesignRequest {
@@ -980,8 +1034,9 @@ fn low_protect_room_bass_survives() {
             )
             .unwrap()
         };
-        let off = run(false);
-        let on = run(true);
+        use crate::input::LowGuard;
+        let off = run(LowGuard::Off);
+        let on = run(LowGuard::Measured);
         for (tag, design) in [("off", &off), ("on", &on)] {
             for main in &design.chain.mains {
                 let fir = crate::measurement::spectrum(&main.fir);
@@ -1046,6 +1101,29 @@ fn low_protect_room_bass_survives() {
             );
             diff.iter().all(|d| d.abs() <= 1.5)
         };
+        if rc_lo == 40.0 {
+            let fixed = run(LowGuard::Fixed(rc_lo));
+            assert!(fixed.chain.subs.iter().all(|sub| sub.hp_hz == 0.0));
+            let bus = response::peq_response(design_freqs(), &fixed.chain.sub_bus_peq);
+            assert!(max_below(&bus, rc_lo) <= 0.5);
+            for (before, after) in off.mains.iter().zip(&fixed.mains) {
+                assert!(fixed.notes.iter().any(|note| matches!(note, Note::LowProtect {role, rolloff_hz: Some(40.0), hp_hz: None, limited:true, ..} if role == &after.role)));
+                assert!(max_below(&after.response, rc_lo) <= 0.5);
+                if !check_bass(&after.role, &before.after, &after.after) {
+                    failures.push(format!(
+                        "fixed {} bass changed by more than 1.5 dB",
+                        after.role
+                    ));
+                }
+            }
+            if !check_bass(
+                "fixed sub sum",
+                &off.subs.as_ref().unwrap().sum_at_reference,
+                &fixed.subs.as_ref().unwrap().sum_at_reference,
+            ) {
+                failures.push("fixed sub sum bass changed by more than 1.5 dB".to_string());
+            }
+        }
         let bus_role = case.config.subs.join(" + ");
         let (bus_hz, reduced, cuts) = on
             .notes
