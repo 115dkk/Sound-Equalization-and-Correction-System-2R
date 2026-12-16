@@ -124,10 +124,14 @@ fn every_scalar_flag_makes_its_edit() {
             vec![("on", Value::Bool(true)), ("off", Value::Bool(false))],
         ),
         (
-            "low-protect",
-            "low_protect",
-            "low_protect",
-            vec![("on", Value::Bool(true)), ("off", Value::Bool(false))],
+            "low-limit",
+            "low_limit",
+            "low_limit",
+            vec![
+                ("auto", serde_json::json!({"kind":"auto"})),
+                ("off", serde_json::json!({"kind":"off"})),
+                ("25", serde_json::json!({"kind":"manual","hz":25.0})),
+            ],
         ),
         (
             "lf-align",
@@ -158,12 +162,6 @@ fn every_scalar_flag_makes_its_edit() {
             "main_delay_off",
             "main_delay_off",
             vec![("on", Value::Bool(true)), ("off", Value::Bool(false))],
-        ),
-        (
-            "input-hp",
-            "input_hp",
-            "input_hp_hz",
-            vec![("25", serde_json::json!(25.0)), ("off", Value::Null)],
         ),
     ];
     assert_eq!(flags.len(), cases.len());
@@ -199,22 +197,32 @@ fn every_scalar_flag_makes_its_edit() {
 }
 
 #[test]
-fn project_set_persists_low_protect_switch() {
-    let root = root("low-protect");
+fn project_set_persists_low_limit() {
+    let root = root("low-limit");
     let project = root.join("room.secs");
     let path = project.to_string_lossy();
     assert_success(&run(&["project", "new", &path, "--preset", "2.1"]).0);
-    for (value, expected) in [("on", true), ("off", false)] {
-        let result = assert_success(&run(&["project", "set", &path, "--low-protect", value]).0);
-        let settings = result
-            .iter()
-            .find(|v| v["reply"]["data"]["method"] == "calibration_settings_get")
-            .unwrap();
-        assert_eq!(settings["reply"]["data"]["data"]["low_protect"], expected);
+    for (value, tag, hz) in [
+        ("auto", Some("auto"), 20.0),
+        ("20", Some("manual"), 20.0),
+        ("37.5", None, 37.5),
+        ("off", None, 20.0),
+    ] {
+        assert_success(&run(&["project", "set", &path, "--low-limit", value]).0);
         let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
         assert_eq!(
-            saved["calibration"].get("low_protect"),
-            expected.then_some(&Value::Bool(true))
+            saved["calibration"].get("low_limit"),
+            tag.map(Value::from).as_ref()
+        );
+        assert_eq!(saved["calibration"]["rc_lo"], hz);
+        assert!(saved["calibration"].get("low_protect").is_none());
+    }
+    for value in ["19", "201", "bogus"] {
+        assert!(
+            !run(&["project", "set", &path, "--low-limit", value])
+                .0
+                .status
+                .success()
         );
     }
     fs::remove_dir_all(root).unwrap();
@@ -291,21 +299,8 @@ fn project_set_persists_hf_phase_switch() {
     let path = project.to_string_lossy();
     assert_success(&run(&["project", "new", &path, "--preset", "2.1"]).0);
 
-    for (phase, input_hp, expected_phase, expected_hp) in
-        [("on", "27", true, Some(27.0)), ("off", "off", false, None)]
-    {
-        let result = assert_success(
-            &run(&[
-                "project",
-                "set",
-                &path,
-                "--hf-phase",
-                phase,
-                "--input-hp",
-                input_hp,
-            ])
-            .0,
-        );
+    for (phase, expected_phase) in [("on", true), ("off", false)] {
+        let result = assert_success(&run(&["project", "set", &path, "--hf-phase", phase]).0);
         let settings = result
             .iter()
             .find(|item| item["reply"]["data"]["method"] == "calibration_settings_get")
@@ -314,18 +309,10 @@ fn project_set_persists_hf_phase_switch() {
             settings["reply"]["data"]["data"]["hf_phase"],
             expected_phase
         );
-        assert_eq!(
-            settings["reply"]["data"]["data"]["input_hp_hz"],
-            expected_hp.map_or(Value::Null, Value::from)
-        );
         let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
         assert_eq!(
             saved["calibration"].get("hf_phase"),
             expected_phase.then_some(&Value::Bool(true))
-        );
-        assert_eq!(
-            saved["calibration"].get("input_hp_hz"),
-            expected_hp.map(Value::from).as_ref()
         );
     }
     fs::remove_dir_all(root).unwrap();

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use secs_types::{
-    calibration::{CalibrationSettings, RcBand, SubEntry, mode_params, rc_band_is_valid},
+    calibration::{CalibrationSettings, LowLimit, RcBand, SubEntry, mode_params, rc_band_is_valid},
     chain::BandType,
     rules::CALIBRATION_LIMITS,
     target::TargetCurve,
@@ -11,7 +11,10 @@ use secs_types::{
 
 use crate::{
     EngineError,
-    input::{BundleLayout, DbaRow, EngineConfig, LayoutKind, MeasurementSet, SubManual, SubMode},
+    input::{
+        BundleLayout, DbaRow, EngineConfig, LayoutKind, LowGuard, MeasurementSet, SubManual,
+        SubMode,
+    },
 };
 
 #[derive(Debug)]
@@ -108,6 +111,17 @@ pub(crate) fn prepare_inputs(
     inputs.measurements =
         crate::normalize::normalize_measurements(&inputs.measurements, policy, ctx)?;
     Ok((inputs, resampled))
+}
+
+fn low_limit_inputs(limit: LowLimit) -> (f64, LowGuard) {
+    let guard = match limit {
+        LowLimit::Off => LowGuard::Off,
+        LowLimit::Auto => LowGuard::Measured,
+        // D48: the old RC band may start below the bus and bundle fit floor.
+        LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => LowGuard::Off,
+        LowLimit::Manual { hz } => LowGuard::Fixed(hz),
+    };
+    (limit.rc_start_hz(), guard)
 }
 
 pub fn engine_inputs(
@@ -229,6 +243,7 @@ pub fn engine_inputs(
         )]
     };
 
+    let (rc_lo, low_guard) = low_limit_inputs(settings.low_limit);
     Ok(EngineInputs {
         measurements: MeasurementSet { positions },
         config: EngineConfig {
@@ -249,10 +264,9 @@ pub fn engine_inputs(
             max_boost_db: 10.0_f64.min(settings.boost_max_db),
             peq_bands: mode.peq_bands,
             max_latency_ms: Some(mode.max_latency_ms),
-            rc_range: (settings.rc_lo, settings.rc_hi),
+            rc_range: (rc_lo, settings.rc_hi),
             rc_bands: rc_bands(&settings.rc_bands),
-            low_protect: settings.low_protect,
-            input_hp_hz: settings.input_hp_hz,
+            low_guard,
             lf_align: settings.lf_align,
             mode_decay: settings.mode_decay,
             hf_phase: settings.hf_phase,
@@ -347,6 +361,24 @@ mod direct_tests {
     use super::*;
     use crate::input::{Measurement, Samples};
     use std::sync::Arc;
+
+    #[test]
+    fn low_limit_maps_rc_edge_and_guard_together() {
+        assert_eq!(low_limit_inputs(LowLimit::Off), (20.0, LowGuard::Off));
+        assert_eq!(low_limit_inputs(LowLimit::Auto), (20.0, LowGuard::Measured));
+        for hz in [10.0, 15.0, 19.99] {
+            assert_eq!(
+                low_limit_inputs(LowLimit::Manual { hz }),
+                (hz, LowGuard::Off)
+            );
+        }
+        for hz in [20.0, 25.0, 40.0, 200.0] {
+            assert_eq!(
+                low_limit_inputs(LowLimit::Manual { hz }),
+                (hz, LowGuard::Fixed(hz))
+            );
+        }
+    }
 
     fn measurement() -> Measurement {
         Measurement {

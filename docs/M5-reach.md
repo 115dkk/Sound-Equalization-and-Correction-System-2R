@@ -83,7 +83,7 @@
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
 | 채널 줄(`ordered_speakers` 순서): 재생/멈춤, 역할, 이름, 미터, 값; 저장된 값 미리 채움 | `connect.level`, `connect.level.row.<role>`, `connect.level.meter.<role>` | 없음 | P30 |
-| 재생(핑크 노이즈, 서브 50 Hz 사인), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 없음 | P30 |
+| 재생(핑크 노이즈, 서브는 자체·모의 측정에서 30~80 Hz 대역의 핑크 노이즈, REW 연동에서 50 Hz 사인파), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 서브 점검 신호 변경(#236) | P30, P249 |
 | 레벨 기록(`extra['levels']`, `extra['spl']`), 단계가 보이는 동안 모니터 | `connect.level.meter.<role>`, `connect.mic.state` | 없음 | P30 |
 | 마스터 출력 −40…0 dBFS, 0.5 단계, 기본 −20; "재생 중 · 코드" 알약 | `connect.level.master`, `connect.level.playing` | 없음 | P30 |
 | [전 채널 자동 순차 재생] | `connect.level.play_all`, `connect.level.stop` | 없음 | P30 |
@@ -172,7 +172,7 @@
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
 | 모드 카드 헤더 활성 배지와 '메인 딜레이 넣지 않기'(모드 `고급`, 모든 모드에서 사용 가능, 켜면 헤더 배지로 표시) | `calibrate.mode.active_badge`, `calibrate.mode.advanced`, `calibrate.mode.main_delay_off` | 없음 | ADR 0061, ADR 0063 |
-| RC 하한 20–200 Hz, 5 단위, 기본 20(본문; 직접 입력한 상한 이상이면 거부, 이유는 입력 옆) | `calibrate.range.lower` | D48 | P31b, P148 (ADR 0024) |
+| 수동 저역 하한 20–200 Hz, 5 단위, 기본 꺼짐(본문; 직접 입력한 상한 이상이면 거부, 이유는 입력 옆) | `calibrate.range.lower` | D48, D66 | P31b, P148 (ADR 0024), P247 (ADR 0064) |
 | RC 상한 방식(자동 / 직접 입력, 본문)과 범위 카드 헤더 활성 배지(접힌 고급의 비기본 활성 옵션 요약) | `calibrate.range.upper_mode`, `calibrate.range.active_badge` | 없음 | ADR 0063 |
 | RC 상한 세부 기준(엄격한·너그러운 슈뢰더, 측정 위치 일치도, 범위 `고급` 안 자동 상한 세부 설정; 직접 입력일 때는 비활성 + 안내) | `calibrate.range.advanced`, `calibrate.range.basis` | 없음 | P140 (ADR 0021), ADR 0063 |
 | RC 전이 구간 ×1·×2·×4(범위 `고급` 안 자동 상한 세부 설정; 직접 입력·측정 위치 일치도에서는 비활성), 기본 ×1 | `calibrate.range.transition` | 없음 | P140 (ADR 0021), ADR 0063 |
@@ -184,8 +184,7 @@
 | 보정 구간 추가(범위 `고급`; 추가 구간이 없으면 이 단추만 보임, 4개를 채우면 숨김), 새 구간은 15000–20000 Hz부터 | `calibrate.range.extra.add` | D48 | P148 (ADR 0024), ADR 0063 |
 | 추가 구간 1~4(범위 `고급`): 하한과 상한 20–20000 Hz(1 kHz 아래 5 단위, 그 위 50 단위), 빼기, 거부된 값은 그 입력 옆에 이유 표시 | `calibrate.range.extra.<n>`, `calibrate.range.extra.<n>.lower`, `calibrate.range.extra.<n>.upper`, `calibrate.range.extra.<n>.remove` | D48 | P148 (ADR 0024), ADR 0063 |
 | 부스트 상한 0–10 dB, 기본 10(범위 `고급`으로 이동) | `calibrate.range.boost` | 없음 | P31b, P179 (ADR 0038), ADR 0063 |
-| 극저역 보호의 자동 설정(롤오프 아래 부스트 막기, 범위 `고급`), 기본 꺼짐 | `calibrate.range.low_end`, `calibrate.range.low_protect`, 근거 줄은 계산 메모, 막지 못한 채널은 `calibrate.verdict.low_protect` 경고 | D47 | P145 (ADR 0022), ADR 0062, ADR 0063 |
-| 극저역 보호의 수동 설정(입력단 공통 BW48 하이패스 10–50 Hz, 기본 25 Hz, 범위 `고급`), 기본 꺼짐 | `calibrate.range.input_hp`, `calibrate.range.input_hp.hz` | D53 | ADR 0031, ADR 0063 |
+| 저역 하한 자동 설정(롤오프 아래 부스트 막기, 범위 `고급`), 기본 꺼짐 | `calibrate.range.low_end`, `calibrate.range.low_protect`, 근거 줄은 계산 메모, 막지 못한 채널은 `calibrate.verdict.low_protect` 경고 | D47 | P145 (ADR 0022), ADR 0062, ADR 0063, P247 (ADR 0064) |
 | 도착 시간, 위상, 울림(범위 `고급`, 단독 `LfSection` 카드 폐지): 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기(Zero 모드 비활성화 항목은 배지 제외) | `calibrate.lf_align`, `calibrate.hf_phase`, `calibrate.mode_decay` | D49, D52 | ADR 0025, ADR 0030, ADR 0063 |
 | 해석적 미분 실험 설정(끔 / 일반 PEQ / MIMO IIR / 둘 다, 범위 `고급`) | `calibrate.analytic` | D43, D44 | ADR 0012, ADR 0063 |
 | XO 그룹 | `calibrate.xo.group` | 없음 | P31b |

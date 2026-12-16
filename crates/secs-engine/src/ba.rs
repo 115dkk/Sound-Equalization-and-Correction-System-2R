@@ -716,6 +716,12 @@ fn level(input: &BaInput<'_>, by_pos: &[(u32, Arc<[C]>)]) -> f64 {
     assert!(!values.is_empty(), "BA level median requires samples");
     median(&values)
 }
+fn sub_guard(input: &BaInput<'_>, by_pos: &[(u32, Arc<[C]>)]) -> Option<f64> {
+    input.config.low_guard.frequency(|| {
+        crate::low_protect::rolloff(by_pos, input.config.main_position, Some((0.0, 0.0)))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn target_peq(
     input: &BaInput<'_>,
@@ -727,11 +733,7 @@ fn target_peq(
     fmax: Option<f64>,
     fitter: &mut Fitter<'_>,
 ) -> (Vec<Peq>, Option<f64>, crate::low_protect::LimitOutcome) {
-    let rolloff = input
-        .config
-        .low_protect
-        .then(|| crate::low_protect::rolloff(by_pos, input.config.main_position, Some((0.0, 0.0))))
-        .flatten();
+    let rolloff = sub_guard(input, by_pos);
     let by_pos: Vec<_> = by_pos
         .iter()
         .map(|(p, h)| (weight(*p, input.config.main_position), h.as_ref()))
@@ -763,13 +765,7 @@ fn bus_fit(
     fitter: &mut Fitter<'_>,
 ) -> (Vec<Peq>, Option<f64>, crate::low_protect::LimitOutcome) {
     if !input.tuning.xo_stage || input.xo_of.is_empty() {
-        let rolloff = input
-            .config
-            .low_protect
-            .then(|| {
-                crate::low_protect::rolloff(by_pos, input.config.main_position, Some((0.0, 0.0)))
-            })
-            .flatten();
+        let rolloff = sub_guard(input, by_pos);
         return (vec![], rolloff, Default::default());
     }
     let xo: Vec<_> = input.xo_of.iter().map(|(_, v)| *v).collect();
@@ -1158,7 +1154,10 @@ fn layout_stage(
             fitter,
         );
         check(input)?;
-        if let Some(hz) = rolloff.filter(|_| outcome.reduced.len() + outcome.cuts > 0) {
+        if let Some(hz) = rolloff.filter(|_| {
+            matches!(input.config.low_guard, crate::input::LowGuard::Fixed(_))
+                || outcome.reduced.len() + outcome.cuts > 0
+        }) {
             out.notes.push(Note::LowProtect {
                 role: lay.members.join(" + "),
                 rolloff_hz: Some(hz),
@@ -1342,7 +1341,7 @@ fn align_with(
         * 1.5;
     let mut h = input.prepared.h.clone();
     layout_stage(input, &mut h, &mut out, hi, fitter)?;
-    if input.config.low_protect {
+    if input.config.low_guard == crate::input::LowGuard::Measured {
         out.protect_subs(input, &mut h)?;
     }
     let search = Search::new(input, &out);
@@ -1445,7 +1444,10 @@ fn align_with(
     let (peq, rolloff, outcome) = bus_fit(input, &out.sub_sum_by_pos, fitter);
     out.bus_peq = peq;
     out.bus_rolloff_hz = rolloff;
-    if let Some(hz) = rolloff.filter(|_| outcome.reduced.len() + outcome.cuts > 0) {
+    if let Some(hz) = rolloff.filter(|_| {
+        matches!(input.config.low_guard, crate::input::LowGuard::Fixed(_))
+            || outcome.reduced.len() + outcome.cuts > 0
+    }) {
         out.notes.push(Note::LowProtect {
             role: input.config.subs.join(" + "),
             rolloff_hz: Some(hz),

@@ -587,8 +587,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   if (usesSchroeder(choice) && (s.room_volume_m3 ?? 0) > 0 && s.rc_hi_transition !== 1) activeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
   if (s.rc_bands.length > 0) activeItems.push(t("calibrate.range.badge.extra", { count: s.rc_bands.length }));
   if (s.boost_max_db !== LIMITS.boost[1]) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
-  if (s.low_protect) activeItems.push(t("calibrate.range.badge.low_protect"));
-  if (s.input_hp_hz !== null) activeItems.push(t("calibrate.range.badge.input_hp", { hz: number(s.input_hp_hz) }));
+  if (s.low_limit.kind === "auto") activeItems.push(t("calibrate.range.badge.low_protect"));
   if (s.mode !== "zero" && s.lf_align) activeItems.push(t("calibrate.lf_align"));
   if (s.mode !== "zero" && s.hf_phase) activeItems.push(t("calibrate.hf_phase"));
   if (s.mode_decay) activeItems.push(t("calibrate.mode_decay"));
@@ -733,11 +732,9 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
 }
 
 /**
- * 극저역 보호 under the range card's 고급 as one group with two settings:
- * 자동 설정 holds boosts below each measured roll-off (ADR 0022); 수동 설정 is
- * the input cut, one high-pass at the user's frequency on every input before
- * the MIMO fork (ADR 0031), its frequency shown while on. They are stored
- * apart, so each switches on its own.
+ * 극저역 보호 under the range card's 고급: 자동 설정 holds boosts below each
+ * measured roll-off (ADR 0022). The input cut that sat beside it is gone
+ * (ADR 0064).
  */
 function LowEnd({ view, actions }: Props) {
   const t = useT();
@@ -747,12 +744,6 @@ function LowEnd({ view, actions }: Props) {
         {t("calibrate.range.low_end")}
       </span>
       <SettingRow id="calibrate.range.low_protect" view={view} change={actions.changeSetting} />
-      <SettingRow id="calibrate.range.input_hp" view={view} change={actions.changeSetting} />
-      {rowShown("calibrate.range.input_hp.hz", view) && (
-        <div className="calibrate-fields">
-          <SettingRow id="calibrate.range.input_hp.hz" view={view} change={actions.changeSetting} />
-        </div>
-      )}
     </div>
   );
 }

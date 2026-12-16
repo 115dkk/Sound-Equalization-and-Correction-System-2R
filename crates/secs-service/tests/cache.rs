@@ -1078,8 +1078,10 @@ fn reopened_stale_cache_blocks_mdat_but_allows_camilla() {
     call_ok(
         &reopened,
         Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: secs_types::settings_edit::SettingEdit::RcLo {
-                hz: settings.rc_lo + 5.0,
+            edit: secs_types::settings_edit::SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Manual {
+                    hz: settings.low_limit.rc_start_hz() + 5.0,
+                },
             },
         }),
         Arc::new(NoEvents),

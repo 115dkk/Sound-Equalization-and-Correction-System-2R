@@ -22,13 +22,12 @@ pub(crate) const SCALAR_FLAGS: &[(&str, &str)] = &[
     ("mimo-supports", "mimo_fir"),
     ("mimo-early", "mimo_early"),
     ("mimo-seat-guard", "mimo_seat_guard"),
-    ("low-protect", "low_protect"),
+    ("low-limit", "low_limit"),
     ("lf-align", "lf_align"),
     ("mode-decay", "mode_decay"),
     ("hf-phase", "hf_phase"),
     ("dip-limit", "dip_limit"),
     ("main-delay-off", "main_delay_off"),
-    ("input-hp", "input_hp"),
 ];
 
 fn main() -> ExitCode {

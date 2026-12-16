@@ -78,7 +78,42 @@ fn default_rc_hi_transition() -> u8 {
     1
 }
 
-/// One extra room-correction band beside `rc_lo..rc_hi`, both edges set by
+/// Low-frequency correction policy (ADR 0064). Manual never adds a high-pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum LowLimit {
+    #[default]
+    Off,
+    Auto,
+    Manual {
+        hz: f64,
+    },
+}
+
+impl LowLimit {
+    /// Lower edge of the primary RC band, also written as `rc_lo` in `.secs`.
+    pub fn rc_start_hz(self) -> f64 {
+        match self {
+            Self::Off | Self::Auto => CALIBRATION_LIMITS.low_limit.0,
+            Self::Manual { hz } => hz,
+        }
+    }
+
+    fn checked(self) -> Result<Self, SettingsRefusal> {
+        if let Self::Manual { hz } = self {
+            refuse_value(
+                hz,
+                CALIBRATION_LIMITS.low_limit,
+                "low_limit",
+                "low_limit_range",
+            )?;
+        }
+        Ok(self)
+    }
+}
+
+/// One extra room-correction band beside the primary band, both edges set by
 /// hand (ADR 0024). `20 <= lo_hz < hi_hz <= 20000`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -198,6 +233,10 @@ macro_rules! engine_key_fields {
     (@collect [$($fields:expr,)*]) => {
         &[$($fields,)*]
     };
+    // The low limit occupies the two old key positions, but is one setting.
+    (@collect [$($fields:expr,)*] low_limit => guard; $($rest:tt)*) => {
+        engine_key_fields!(@collect [$($fields,)*] $($rest)*)
+    };
     (@collect [$($fields:expr,)*] manual_key => manual; $($rest:tt)*) => {
         engine_key_fields!(@collect [$($fields,)*] $($rest)*)
     };
@@ -214,9 +253,6 @@ macro_rules! optional_project_scalar_keys {
         &[$($fields,)*]
     };
     (@collect [$($fields:expr,)*] $field:ident => true_only; $($rest:tt)*) => {
-        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
-    };
-    (@collect [$($fields:expr,)*] $field:ident => present_number; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
     (@collect [$($fields:expr,)*] $field:ident => non_default_number; $($rest:tt)*) => {
@@ -237,6 +273,19 @@ macro_rules! optional_project_scalar_keys {
 }
 
 macro_rules! write_engine_key_part {
+    ($out:ident, $settings:ident, $field:ident, low_edge) => {
+        $out.push('|');
+        $out.push_str(&number($settings.$field.rc_start_hz()));
+    };
+    ($out:ident, $settings:ident, $field:ident, guard) => {
+        match $settings.$field {
+            LowLimit::Off => (),
+            LowLimit::Auto => $out.push_str("|low_protect"),
+            // Pre-ADR 0064 files below the edit floor still use unguarded RC.
+            LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => (),
+            LowLimit::Manual { .. } => $out.push_str("|low_limit=manual"),
+        }
+    };
     ($out:ident, $settings:ident, $field:ident, mode) => {
         write!(&mut $out, "{:?}", $settings.$field).unwrap();
     };
@@ -412,6 +461,9 @@ macro_rules! calibration_settings {
 trait ScalarKind {
     const KIND: crate::rules::ScalarEditValue;
 }
+impl ScalarKind for LowLimit {
+    const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::LowLimit;
+}
 impl ScalarKind for bool {
     const KIND: crate::rules::ScalarEditValue = crate::rules::ScalarEditValue::Boolean;
 }
@@ -468,11 +520,11 @@ macro_rules! scalar_key {
     ($value:expr, $field:ident, none) => {
         String::new()
     };
-    ($value:expr, $field:ident, $prefix:literal) => {
-        $value.map_or_else(String::new, |v| format!("|{}{}", $prefix, number(v)))
-    };
 }
 macro_rules! scalar_policy {
+    (low_limit()) => {
+        ("low_limit", "refuse", false)
+    };
     (identity()) => {
         ("-", "-", false)
     };
@@ -499,6 +551,9 @@ macro_rules! scalar_policy {
     };
 }
 macro_rules! check_scalar {
+    ($v:ident, $f:expr, low_limit()) => {
+        $v.checked()
+    };
     ($v:ident, $f:expr, xo()) => {
         Ok($v)
     };
@@ -542,6 +597,7 @@ macro_rules! check_scalar {
 /// Typed scalar values shared by edit constructors and project-file adapters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScalarValue {
+    LowLimit(LowLimit),
     Bool(bool),
     Number(f64),
     OptionalNumber(Option<f64>),
@@ -565,6 +621,7 @@ macro_rules! scalar_payload {
         }
     };
 }
+scalar_payload!(LowLimit, LowLimit);
 scalar_payload!(bool, Bool);
 scalar_payload!(f64, Number);
 scalar_payload!(Option<f64>, OptionalNumber);
@@ -619,9 +676,6 @@ fn xo_maps_equal(left: &[(String, f64)], right: &[(String, f64)]) -> bool {
 }
 
 macro_rules! project_bounds {
-    (refuse(rc_lo, $($rest:tt)*)) => {
-        crate::rules::RC_LO_READ
-    };
     (volume()) => {
         (5.0, CALIBRATION_LIMITS.volume.1)
     };
@@ -678,9 +732,6 @@ macro_rules! write_project_scalar {
     ($v:expr, $default:expr, optional_number) => {
         Some(ScalarValue::OptionalNumber(*$v))
     };
-    ($v:expr, $default:expr, present_number) => {
-        $v.map(ScalarValue::Number)
-    };
     ($v:expr, $default:expr, integer) => {
         Some(ScalarValue::Integer(*$v))
     };
@@ -717,7 +768,7 @@ calibration_settings! {
     #[serde(default)]
     sample_rate_policy: SampleRatePolicy = SampleRatePolicy::Reject; identity(); none; project(policy, policy);
     #[serde(default)]
-    low_protect: bool = false; identity(); flag; project(boolean, true_only);
+    low_limit: LowLimit = LowLimit::Off; low_limit(); none; project(manual, manual);
     /// Common LF arrival for the mains (ADR 0025); off keeps upstream phase.
     #[serde(default)]
     lf_align: bool = false; identity(); flag; project(boolean, true_only);
@@ -733,11 +784,6 @@ calibration_settings! {
     /// Leave the mains without alignment delay between them (ADR 0061).
     #[serde(default)]
     main_delay_off: bool = false; identity(); flag; project(boolean, true_only);
-    /// Common 8th-order Butterworth high-pass on every input before the MIMO
-    /// fork, in Hz; `None` is off (ADR 0031).
-    #[serde(default)]
-    input_hp_hz: Option<f64> = None; optional_refuse(input_hp, "input_hp", "input_hp_range"); "input_hp="; project(optional_number, present_number);
-    rc_lo: f64 = 20.0; refuse(rc_lo, "rc_lo", "rc_lo_range"); number; project(number, number);
     rc_hi: Option<f64> = None; optional_refuse(rc_hi, "rc_hi", "rc_hi_range"); none; project(optional_number, optional_number);
     #[serde(default)]
     rc_hi_basis: RcHiBasis = RcHiBasis::Strict; identity(); none; project(basis, basis);
@@ -804,9 +850,9 @@ calibration_settings! {
     UltraMs {
         ms: f64,
         } ["ultra_ms", ultra_ms] => |s| { s.ultra_ms = Self::ultra_ms(*ms)?; Ok(Applied::Applied) };
-    LowProtect {
-        on: bool,
-        } ["low_protect", low_protect] => |s| { s.low_protect = Self::low_protect(*on)?; Ok(Applied::Applied) };
+    LowLimit {
+        value: LowLimit,
+        } ["low_limit", low_limit] => |s| { s.low_limit = Self::low_limit(*value)?; Ok(Applied::Applied) };
     LfAlign {
         on: bool,
         } ["lf_align", lf_align] => |s| { s.lf_align = Self::lf_align(*on)?; Ok(Applied::Applied) };
@@ -822,13 +868,6 @@ calibration_settings! {
     MainDelayOff {
         on: bool,
         } ["main_delay_off", main_delay_off] => |s| { s.main_delay_off = Self::main_delay_off(*on)?; Ok(Applied::Applied) };
-    /// The common input high-pass in Hz, `None` to turn it off (ADR 0031).
-    InputHp {
-        hz: Option<f64>,
-        } ["input_hp", input_hp_hz] => |s| { s.input_hp_hz = Self::input_hp_hz(*hz)?; Ok(Applied::Applied) };
-    RcLo {
-        hz: f64,
-        } ["rc_lo", rc_lo] => |s| { s.rc_lo = Self::rc_lo(*hz)?; Ok(Applied::Applied) };
     RcHi {
         hz: Option<f64>,
         } ["rc_hi", rc_hi] => |s| { s.rc_hi = Self::rc_hi(*hz)?; Ok(Applied::Applied) };
@@ -940,10 +979,10 @@ calibration_settings! {
         }  => |s| { if let Some(v) = peq { s.peq_analytic_derivatives = *v; }
             if let Some(v) = mimo_iir { s.mimo_iir_analytic_derivatives = *v; } Ok(Applied::Applied) };
     }
-    project_order { "mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "input_hp_hz", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include" }
+    project_order { "mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_limit", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include" }
     engine_key {
         mode => mode;
-        rc_lo => scalar_separated;
+        low_limit => low_edge;
         rc_hi => optional_number;
         room_volume_m3 => optional_number;
         xo => sorted_f64_map;
@@ -958,12 +997,11 @@ calibration_settings! {
         rc_hi_transition => transition;
         rc_bands => rc_bands;
         sample_rate_policy => sample_rate_policy;
-        low_protect => scalar;
+        low_limit => guard;
         lf_align => scalar;
         mode_decay => scalar;
         hf_phase => scalar;
         dip_limit => scalar;
-        input_hp_hz => scalar;
         peq_analytic_derivatives => scalar;
         main_delay_off => scalar;
     }
@@ -996,9 +1034,8 @@ impl SettingsRefusal {
 impl From<SettingsRefusal> for crate::ipc::IpcError {
     fn from(value: SettingsRefusal) -> Self {
         let detail = match value.reason {
-            "rc_lo_range" => "RC lower limit is outside its range",
+            "low_limit_range" => "RC lower limit is outside its range",
             "rc_hi_range" => "RC upper limit is outside its range",
-            "input_hp_range" => "input high-pass is outside its range",
             "mimo_early_range" => "MIMO early interval is outside its range",
             "rc_hi_transition" => "RC transition factor must be 1, 2 or 4",
             _ => "calibration setting is outside its range",
@@ -1036,11 +1073,14 @@ fn clamp_value(value: f64, bounds: (f64, f64), field: &str) -> Result<f64, Setti
 }
 impl CalibrationSettings {
     fn check_structured(&mut self) -> Result<(), SettingsRefusal> {
-        if self.rc_hi.is_some_and(|hi| self.rc_lo >= hi) {
+        if self
+            .rc_hi
+            .is_some_and(|hi| self.low_limit.rc_start_hz() >= hi)
+        {
             return Err(SettingsRefusal::new(
-                "rc_lo",
-                "rc_lo_above_hi",
-                CALIBRATION_LIMITS.rc_lo,
+                "low_limit",
+                "low_limit_above_hi",
+                CALIBRATION_LIMITS.low_limit,
             ));
         }
         if self.rc_bands.len() > CALIBRATION_LIMITS.rc_bands_max.1 as usize {
@@ -1441,12 +1481,6 @@ mod tests {
             SettingEdit::scalar("mimo_early", ScalarValue::Number(20.0)),
             Some(SettingEdit::MimoEarly { ms: 20.0 })
         );
-        for hz in [None, Some(25.0)] {
-            assert_eq!(
-                SettingEdit::scalar("input_hp", ScalarValue::OptionalNumber(hz)),
-                Some(SettingEdit::InputHp { hz })
-            );
-        }
         assert_eq!(
             SettingEdit::scalar("rc_hi_transition", ScalarValue::Number(2.0)),
             Some(SettingEdit::RcHiTransition { factor: 2 })
@@ -1523,20 +1557,15 @@ mod tests {
         );
         assert_eq!(settings.boost_max_db, 10.0);
         assert_eq!(
-            settings.apply_scalar(&SettingEdit::RcLo { hz: 5.0 }),
+            settings.apply_scalar(&SettingEdit::LowLimit {
+                value: LowLimit::Manual { hz: 5.0 }
+            }),
             Err(SettingsRefusal {
-                field: "rc_lo".into(),
-                reason: "rc_lo_range",
+                field: "low_limit".into(),
+                reason: "low_limit_range",
                 min: 20.0,
                 max: 200.0,
             })
-        );
-        assert_eq!(
-            settings
-                .apply_scalar(&SettingEdit::InputHp { hz: Some(f64::NAN) })
-                .unwrap_err()
-                .field,
-            "input_hp"
         );
         settings
             .apply_scalar(&SettingEdit::DipLimit { on: true })
@@ -1548,11 +1577,11 @@ mod tests {
         let mut settings = CalibrationSettings {
             boost_max_db: 1e9,
             ultra_ms: 1.0,
-            rc_lo: 5.0,
+            low_limit: LowLimit::Manual { hz: 5.0 },
             ..Default::default()
         };
-        assert_eq!(settings.clone().checked().unwrap_err().field, "rc_lo");
-        settings.rc_lo = 20.0;
+        assert_eq!(settings.clone().checked().unwrap_err().field, "low_limit");
+        settings.low_limit = LowLimit::Off;
         let checked = settings.checked().unwrap();
         assert_eq!(checked.boost_max_db, 10.0);
         assert_eq!(checked.ultra_ms, 30.0);
@@ -1603,7 +1632,9 @@ mod tests {
 
         let changes: &[Change] = &[
             ("mode", unchanged, |s| s.mode = Mode::Zero),
-            ("rc_lo", unchanged, |s| s.rc_lo = 21.0),
+            ("low_limit", unchanged, |s| {
+                s.low_limit = LowLimit::Manual { hz: 21.0 }
+            }),
             ("rc_hi", unchanged, |s| s.rc_hi = Some(100.0)),
             ("room_volume_m3", unchanged, |s| {
                 s.room_volume_m3 = Some(50.0)
@@ -1627,12 +1658,10 @@ mod tests {
             ("sample_rate_policy", unchanged, |s| {
                 s.sample_rate_policy = SampleRatePolicy::Resample
             }),
-            ("low_protect", unchanged, |s| s.low_protect = true),
             ("lf_align", unchanged, |s| s.lf_align = true),
             ("mode_decay", unchanged, |s| s.mode_decay = true),
             ("hf_phase", unchanged, |s| s.hf_phase = true),
             ("dip_limit", unchanged, |s| s.dip_limit = true),
-            ("input_hp_hz", unchanged, |s| s.input_hp_hz = Some(25.0)),
             ("peq_analytic_derivatives", unchanged, |s| {
                 s.peq_analytic_derivatives = true
             }),
@@ -1757,25 +1786,54 @@ mod tests {
     }
 
     #[test]
-    fn low_protect_defaults_off_and_preserves_legacy_engine_key() {
-        let baseline = CalibrationSettings::default();
-        assert!(!baseline.low_protect);
-        let key = baseline.engine_key();
-        assert!(!key.contains("low_protect"));
-        let mut json = serde_json::to_value(&baseline).unwrap();
-        json.as_object_mut().unwrap().remove("low_protect");
-        let mut legacy: CalibrationSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy, baseline);
-        legacy.low_protect = true;
-        assert_eq!(legacy.engine_key(), format!("{key}|low_protect"));
-        legacy.low_protect = false;
-        assert_eq!(legacy.engine_key(), key);
-        let edit: crate::settings_edit::SettingEdit =
-            serde_json::from_value(serde_json::json!({"kind":"low_protect","on":true})).unwrap();
+    fn low_limit_preserves_legacy_keys_and_distinguishes_manual() {
+        let mut settings = CalibrationSettings::default();
+        let key = settings.engine_key();
+        assert_eq!(settings.low_limit, LowLimit::Off);
+        let mut json = serde_json::to_value(&settings).unwrap();
         assert_eq!(
-            edit,
-            crate::settings_edit::SettingEdit::LowProtect { on: true }
+            json.as_object_mut().unwrap().remove("low_limit"),
+            Some(serde_json::json!({"kind":"off"}))
         );
+        assert_eq!(
+            serde_json::from_value::<CalibrationSettings>(json).unwrap(),
+            settings
+        );
+        settings.low_limit = LowLimit::Auto;
+        assert_eq!(settings.engine_key(), format!("{key}|low_protect"));
+        settings.low_limit = LowLimit::Manual { hz: 15.0 };
+        assert_eq!(
+            settings.engine_key(),
+            "Mixed|402e000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000"
+        );
+        assert_eq!(
+            settings.clone().checked().unwrap_err().reason,
+            "low_limit_range"
+        );
+        settings.low_limit = LowLimit::Manual { hz: 20.0 };
+        assert_eq!(settings.engine_key(), format!("{key}|low_limit=manual"));
+        for hz in [20.0, 25.0, 200.0] {
+            let edit: SettingEdit = serde_json::from_value(
+                serde_json::json!({"kind":"low_limit", "value":{"kind":"manual","hz":hz}}),
+            )
+            .unwrap();
+            settings.apply_scalar(&edit).unwrap();
+            assert_eq!(settings.low_limit, LowLimit::Manual { hz });
+            assert_eq!(settings.clone().checked().unwrap(), settings);
+            assert!(
+                settings
+                    .engine_key()
+                    .starts_with(&format!("Mixed|{}|", number(hz)))
+            );
+        }
+        for hz in [15.0, 19.99, 200.01, f64::NAN, f64::INFINITY] {
+            let value = LowLimit::Manual { hz };
+            let err = settings
+                .apply_scalar(&SettingEdit::LowLimit { value })
+                .unwrap_err();
+            assert_eq!(err.reason, "low_limit_range");
+            assert_eq!(settings.low_limit, LowLimit::Manual { hz: 200.0 });
+        }
     }
 
     #[test]
@@ -1907,39 +1965,6 @@ mod tests {
         json.as_object_mut().unwrap().remove("dip_limit");
         let parsed: CalibrationSettings = serde_json::from_value(json).unwrap();
         assert!(!parsed.dip_limit);
-    }
-
-    #[test]
-    fn input_hp_defaults_off_and_extends_the_key_only_when_set() {
-        let baseline = CalibrationSettings::default();
-        assert_eq!(baseline.input_hp_hz, None);
-        let key = baseline.engine_key();
-        assert!(!key.contains("input_hp"));
-        let mut json = serde_json::to_value(&baseline).unwrap();
-        json.as_object_mut().unwrap().remove("input_hp_hz");
-        let mut legacy: CalibrationSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy, baseline);
-        legacy.input_hp_hz = Some(27.0);
-        assert_eq!(
-            legacy.engine_key(),
-            format!("{key}|input_hp={}", number(27.0))
-        );
-        legacy.input_hp_hz = Some(27.5);
-        assert_ne!(
-            legacy.engine_key(),
-            format!("{key}|input_hp={}", number(27.0))
-        );
-        for (hz, expected) in [
-            (serde_json::json!(25), Some(25.0)),
-            (serde_json::json!(null), None),
-        ] {
-            let edit: crate::settings_edit::SettingEdit =
-                serde_json::from_value(serde_json::json!({"kind": "input_hp", "hz": hz})).unwrap();
-            assert_eq!(
-                edit,
-                crate::settings_edit::SettingEdit::InputHp { hz: expected }
-            );
-        }
     }
 
     #[test]

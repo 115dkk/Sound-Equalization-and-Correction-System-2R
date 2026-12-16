@@ -694,10 +694,10 @@ describe("mock 극저역 보호 (ADR 0022)", () => {
   it("applies the edit, marks the result stale and leaves no notes while off", async () => {
     const mock = createMockService({ tickMs: 0, results: resultsSummary });
     try {
-      expect((await mock.request({ method: "calibration_settings_get" })).low_protect).toBe(false);
+      expect((await mock.request({ method: "calibration_settings_get" })).low_limit).toEqual({ kind: "off" });
       expect(await calibrate(mock)).toEqual([]);
-      const settings = await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "low_protect", on: true } } });
-      expect(settings.low_protect).toBe(true);
+      const settings = await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "auto" } } } });
+      expect(settings.low_limit).toEqual({ kind: "auto" });
       expect((await mock.request({ method: "results" })).calibration).toMatchObject({ stale: true, stale_reason: "settings" });
     } finally { mock.dispose(); }
   });

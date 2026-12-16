@@ -15,6 +15,7 @@ import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 
 /** Limits of every value the service clamps on an edit (generated from secs_types::rules). */
 export const LIMITS = CALIBRATION_LIMITS;
+export const rcStartHz = ({ low_limit }: CalibrationSettings) => low_limit.kind === "manual" ? low_limit.hz : LIMITS.low_limit[0];
 
 export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
 
@@ -74,7 +75,7 @@ export const usesSchroeder = (choice: UpperChoice) => choice === "strict" || cho
  */
 export function upperEdits(settings: CalibrationSettings, choice: UpperChoice, shownHi: number): SettingEdit[] {
   if (choice === upperChoice(settings)) return [];
-  if (choice === "manual") return [{ kind: "rc_hi", hz: Math.max(shownHi, LIMITS.rc_hi[0], (Math.floor(settings.rc_lo / 50) + 1) * 50) }];
+  if (choice === "manual") return [{ kind: "rc_hi", hz: Math.max(shownHi, LIMITS.rc_hi[0], (Math.floor(rcStartHz(settings) / 50) + 1) * 50) }];
   if (settings.rc_hi === null) return [{ kind: "rc_hi_basis", basis: choice }];
   return [
     { kind: "rc_hi_basis", basis: choice },
@@ -94,13 +95,13 @@ const BAND_LADDER: readonly (readonly [number, number])[] = [
 
 /**
  * Where a new extra band starts: the first span of the ladder that keeps a
- * gap to the primary band (`rc_lo` to the manual upper limit, or `primaryHi`,
+ * gap to the primary band (the low limit to the manual upper limit, or `primaryHi`,
  * the limit in force) and to every band already there. Each span is a valid
  * band, so adding one never draws a rejection; when none is clear it starts
  * at 15–20 kHz, which the engine merges with what covers it.
  */
 export function nextBand(settings: CalibrationSettings, primaryHi: number): RcBand {
-  const taken: (readonly [number, number])[] = [[settings.rc_lo, settings.rc_hi ?? primaryHi], ...settings.rc_bands.map((band) => [band.lo_hz, band.hi_hz] as const)];
+  const taken: (readonly [number, number])[] = [[rcStartHz(settings), settings.rc_hi ?? primaryHi], ...settings.rc_bands.map((band) => [band.lo_hz, band.hi_hz] as const)];
   const clear = ([lo, hi]: readonly [number, number]) => taken.every(([a, b]) => hi < a || lo > b);
   const [lo_hz, hi_hz] = BAND_LADDER.find(clear) ?? BAND_LADDER[0]!;
   return { lo_hz, hi_hz };
@@ -112,11 +113,11 @@ export function withBandEdge(bands: readonly RcBand[], index: number, edge: "low
 }
 
 /** The edits whose refusal the range card shows at the input it concerns. */
-type RangeEdit = Extract<SettingEdit, { kind: "rc_lo" | "rc_hi" | "rc_bands" }>;
-export const isRangeEdit = (edit: SettingEdit): edit is RangeEdit => edit.kind === "rc_lo" || edit.kind === "rc_hi" || edit.kind === "rc_bands";
+type RangeEdit = Extract<SettingEdit, { kind: "low_limit" | "rc_hi" | "rc_bands" }>;
+export const isRangeEdit = (edit: SettingEdit): edit is RangeEdit => edit.kind === "low_limit" || edit.kind === "rc_hi" || edit.kind === "rc_bands";
 
 /** The reasons the service gives when it refuses a range edit (`invalid_request` params, ADR 0024). */
-const RANGE_REASONS: ReadonlySet<string> = new Set(["rc_lo_range", "rc_lo_above_hi", "rc_hi_range", "rc_hi_below_lo", "rc_band_range", "rc_band_count"]);
+const RANGE_REASONS: ReadonlySet<string> = new Set(["low_limit_range", "low_limit_above_hi", "rc_hi_range", "rc_hi_below_lo", "rc_band_range", "rc_band_count"]);
 
 /** A range edit the service refused, with its reason; the range card shows it in place of a global notice. */
 export type RangeRejection = { edit: RangeEdit; error: IpcError };
@@ -139,7 +140,7 @@ export function rangeRejection(edit: SettingEdit, error: IpcError): RangeRejecti
 export type RejectionPlace = { at: "lower" | "upper" | "basis" | "add" } | { at: "band"; index: number; edge: "lower" | "upper" };
 
 export function rejectionPlace({ edit, error }: RangeRejection, settings: CalibrationSettings): RejectionPlace {
-  if (edit.kind === "rc_lo") return { at: "lower" };
+  if (edit.kind === "low_limit") return { at: "lower" };
   if (edit.kind === "rc_hi") return { at: upperChoice(settings) === "manual" ? "upper" : "basis" };
   const index = Number(error.params.index) - 1;
   if (error.params.reason !== "rc_band_range" || !Number.isInteger(index) || index < 0 || index >= settings.rc_bands.length) return { at: "add" };

@@ -1037,10 +1037,6 @@ fn make_config_with_boundary(
         pipeline.push(pipeline_all_filter("secs_headroom", "secs:headroom", n_in));
     }
     pipeline.push(pipeline_mixer("route_in"));
-    if let Some(hz) = chain.input_hp_hz {
-        filters.push(("input_hp".into(), combo("ButterworthHighpass", hz, 8)));
-        pipeline.push(pipeline_all_filter("input_hp", "secs:input_hp", n_in));
-    }
     let fork = if paths.is_empty() {
         None
     } else {

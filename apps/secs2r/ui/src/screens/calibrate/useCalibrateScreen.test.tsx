@@ -606,7 +606,7 @@ describe("useCalibrateScreen", () => {
     const toggle = at("calibrate.range.low_protect")!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await perform(() => fireEvent.click(toggle));
-    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_protect", on: true } } });
+    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "auto" } } } });
     expect(at("calibrate.range.low_protect")!.getAttribute("aria-checked")).toBe("true");
     await perform(() => fireEvent.click(at("calibrate.compute")!));
     await perform(mock.drain);
@@ -640,14 +640,14 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.rangeRejection).toBeNull();
     expect(result.current.view?.settings.rc_bands).toEqual([{ lo_hz: 2000, hi_hz: 4000 }, { lo_hz: 15000, hi_hz: 20000 }]);
     // The primary lower edge below 20 Hz: its reason with the limits.
-    await perform(() => a.changeSetting({ kind: "rc_lo", hz: 15 }));
-    expect(result.current.view?.rangeRejection?.error.params).toEqual({ field: "rc_lo", reason: "rc_lo_range", min: "20", max: "200" });
-    expect(result.current.view?.settings.rc_lo).toBe(20);
+    await perform(() => a.changeSetting({ kind: "low_limit", value: { kind: "manual", hz: 15 } }));
+    expect(result.current.view?.rangeRejection?.error.params).toEqual({ field: "low_limit", reason: "low_limit_range", min: "20", max: "200" });
+    expect(result.current.view?.settings.low_limit).toEqual({ kind: "off" });
     expect(session.errors.getSnapshot()).toBeNull();
     // Another edit's refusal is still a global notice and leaves the card's refusal alone.
     await perform(() => a.changeSetting({ kind: "rc_hi_transition", factor: 3 }));
     expect(session.errors.getSnapshot()).not.toBeNull();
-    expect(result.current.view?.rangeRejection?.error.params.reason).toBe("rc_lo_range");
+    expect(result.current.view?.rangeRejection?.error.params.reason).toBe("low_limit_range");
     // Choosing another basis replaces it.
     await perform(() => a.changeSetting({ kind: "rc_hi_basis", basis: "lenient" }));
     expect(result.current.view?.rangeRejection).toBeNull();

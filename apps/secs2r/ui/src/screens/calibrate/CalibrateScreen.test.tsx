@@ -579,7 +579,7 @@ describe("보정 screen", () => {
     fireEvent.click(must("calibrate.mode.linear"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "mode", mode: "linear" });
     commitNumber("calibrate.range.lower", "30");
-    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_lo", hz: 30 });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "low_limit", value: { kind: "manual", hz: 30 } });
     // 직접 입력 starts from the recorded RC line's 500 Hz.
     fireEvent.click(must("calibrate.range.basis.manual"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 500 });
@@ -1715,7 +1715,7 @@ describe("극저역 보호 자동 설정 (ADR 0022)", () => {
     expect(toggle.closest(".ui-advanced")).not.toBeNull();
     expect(ui("calibrate.range.low_protect.help")).not.toBeNull();
     fireEvent.click(toggle);
-    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: true });
+    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_limit", value: { kind: "auto" } });
   });
 
   it("keeps 고급 folded when on with an inline summary on the 고급 row, and turns it off when expanded", () => {
@@ -1728,7 +1728,7 @@ describe("극저역 보호 자동 설정 (ADR 0022)", () => {
     const toggle = must("calibrate.range.low_protect");
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
-    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: false });
+    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_limit", value: { kind: "off" } });
     cleanupAll();
     setup(fx.lowProtectViews.off, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.range.low_protect").textContent).toBe("Automatic");
@@ -1772,38 +1772,6 @@ describe("polarity warning and dip-limit line specimens (ADR 0033, 0034)", () =>
     const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
     expect(lines).toContain("딥 보정 제한(L): 94 Hz 7.5 dB 딥을 4.8 dB까지, 137 Hz 9.2 dB 딥을 5.6 dB까지");
     expect(lines.some((line) => line.includes("극성"))).toBe(false);
-  });
-});
-
-describe("극저역 보호 수동 설정, the input cut (ADR 0031)", () => {
-  it("follows 자동 설정 in the same group under Range 고급, off by default, and turns on at 25 Hz", () => {
-    const actions = setup(fx.lowProtectViews.off, { initial: { rangeAdvanced: true } });
-    const group = within(must("calibrate.settings.range")).getByRole("group", { name: "극저역 보호" });
-    const toggle = within(group).getByRole("switch", { name: "수동 설정" });
-    expect(toggle.getAttribute("data-ui")).toBe("calibrate.range.input_hp");
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(must("calibrate.range.low_protect").compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(toggle.closest(".ui-advanced")).not.toBeNull();
-    expect(ui("calibrate.range.input_hp.hz")).toBeNull();
-    fireEvent.click(toggle);
-    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "input_hp", hz: 25 });
-  });
-
-  it("shows its frequency while on, sends a new one, and turns off", () => {
-    const actions = setup(fx.inputHpViews.on, { initial: { rangeAdvanced: true } });
-    expect(must("calibrate.range.input_hp").getAttribute("aria-checked")).toBe("true");
-    expect((must("calibrate.range.input_hp.hz") as HTMLInputElement).value).toBe("25");
-    commitNumber("calibrate.range.input_hp.hz", "30");
-    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "input_hp", hz: 30 });
-    fireEvent.click(must("calibrate.range.input_hp"));
-    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "input_hp", hz: null });
-  });
-
-  it("lists the cut once in the calculation notes", () => {
-    // The recorded calculation with the cut at 25 Hz.
-    setup(fx.inputHpViews.on, { initial: { notesOpen: true } });
-    const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
-    expect(lines.filter((line) => line === t("notice.input_hp", { hz: "25" }))).toHaveLength(1);
   });
 });
 
@@ -2080,12 +2048,12 @@ describe("extra correction bands (ADR 0024)", () => {
       rangeRejection: { edit, error: ipcError("invalid_request", "", { field: edit.kind, ...params }) },
     });
     const manual = fx.rangeViews.manual;
-    setup(refused(manual, { kind: "rc_lo", hz: 500 }, { reason: "rc_lo_above_hi", hi_hz: "500" }));
+    setup(refused(manual, { kind: "low_limit", value: { kind: "manual", hz: 500 } }, { reason: "low_limit_above_hi", hi_hz: "500" }));
     expect(errorOf("calibrate.range.lower")).toBe("상한 500 Hz보다 낮은 값을 넣으십시오.");
     expect((must("calibrate.range.lower") as HTMLInputElement).value).toBe("20");
     expect(errorOf("calibrate.range.upper")).toBeNull();
     cleanupAll();
-    setup(refused(manual, { kind: "rc_lo", hz: 10 }, { reason: "rc_lo_range", min: "20", max: "200" }));
+    setup(refused(manual, { kind: "low_limit", value: { kind: "manual", hz: 10 } }, { reason: "low_limit_range", min: "20", max: "200" }));
     expect(errorOf("calibrate.range.lower")).toBe("20–200 Hz 사이의 값을 넣으십시오.");
     cleanupAll();
     setup(refused(manual, { kind: "rc_hi", hz: 20 }, { reason: "rc_hi_below_lo", lo_hz: "20" }));
@@ -2176,8 +2144,6 @@ describe("reach table", () => {
     add(idsOf(screenOf(fx.extraBandViews.two)));
     // The mains without alignment delay (ADR 0061): the mode card's 고급 opens with it.
     add(idsOf(screenOf(fx.mainDelayOffViews.on)));
-    // The input cut on (ADR 0031): its frequency row.
-    add(idsOf(screenOf(fx.inputHpViews.on)));
     // 1-sub BA editor (single_notice), 2-sub BA, and active header badges.
     add(idsOf(screenOf(fx.planViews.oneSub)));
     add(idsOf(screenOf(fx.baTwoSubsView)));

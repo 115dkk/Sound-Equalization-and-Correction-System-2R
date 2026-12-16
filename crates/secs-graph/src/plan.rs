@@ -143,8 +143,6 @@ pub struct FilterPlan {
     pub inputs: Vec<String>,
     /// Main roles followed by sub roles.
     pub outputs: Vec<String>,
-    /// Common operations before input correction and the MIMO fork, including LFE.
-    pub pre_ops: Vec<Op>,
     /// Input-correction operations by role.
     pub input_ops: Vec<(String, Vec<Op>)>,
     /// Main-path operations by role.
@@ -300,8 +298,10 @@ impl FilterPlan {
             .into_iter()
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
-        let operations = std::iter::once(self.pre_ops.as_slice())
-            .chain(self.input_ops.iter().map(|(_, ops)| ops.as_slice()))
+        let operations = self
+            .input_ops
+            .iter()
+            .map(|(_, ops)| ops.as_slice())
             .chain(self.main_ops.iter().map(|(_, ops)| ops.as_slice()))
             .chain(self.send_ops.iter().map(|(_, ops)| ops.as_slice()))
             .chain(std::iter::once(self.lfe_ops.as_slice()))
@@ -384,15 +384,6 @@ pub(crate) fn make(
             .iter()
             .map(|main| main.role.clone())
             .chain(chain.subs.iter().map(|sub| sub.role.clone()))
-            .collect(),
-        pre_ops: chain
-            .input_hp_hz
-            .into_iter()
-            .map(|frequency| Op::Hp {
-                frequency,
-                kind: BandType::Bw48,
-                fixed: false,
-            })
             .collect(),
         input_ops: Vec::new(),
         main_ops: Vec::new(),
@@ -783,14 +774,6 @@ fn plan_responses_prepared(
             );
         }
     }
-    // Every route starts at the same input. Factor its common response out
-    // of the sum so base and MIMO contributions receive it exactly once.
-    if !plan.pre_ops.is_empty() {
-        let common = response_chain(&plan.pre_ops, f, false)?;
-        for (_, response) in &mut out {
-            multiply(response, common.iter().copied());
-        }
-    }
     Ok(out)
 }
 
@@ -860,7 +843,6 @@ mod tests {
             main_extra_ms: 0.0,
             lift_ms: 0.0,
             latency_ms: 0.0,
-            input_hp_hz: None,
         };
         ExportGraph::build(&chain, None, LfeChoice::Omit)
             .unwrap()

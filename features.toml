@@ -956,9 +956,17 @@ id = "measure.level_check"
 kind = "measure"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-audio::level_known_signals_and_clipping", "secs-audio::level_check_uses_simulated_capture_and_calibration", "secs-audio::level_check_rejects_each_recording_issue"]
+tests = [
+    "secs-audio::level_known_signals_and_clipping",
+    "secs-audio::level_check_uses_simulated_capture_and_calibration",
+    "secs-audio::level_check_rejects_each_recording_issue",
+    "secs-audio::sub_noise_is_deterministic_band_limited_pink",
+    "secs-audio::sub_noise_accepts_every_pink_level",
+    "secs-audio::sub_noise_resists_a_50_hz_room_null",
+    "secs-service::native_level_check_uses_band_noise_only_for_subs",
+]
 upstream = "wizard/step3_level.py, wizard/mic_meter.py"
-note = "native pink/sine RMS, peak, clip and calibrated SPL"
+note = "native pink noise (30–80 Hz on subwoofers), RMS, peak, clip and calibrated SPL"
 
 [[feature]]
 id = "measure.mic_calibration"
@@ -2205,11 +2213,11 @@ upstream = "ADR 0021; calibration_settings_edit RcHiTransition"
 tests = ["secs-service::rc_upper_edits_persist_and_reject_invalid_factors", "secs-service::rc_upper_edits_mark_calibration_stale"]
 
 [[feature]]
-id = "engine.low_protect"
+id = "engine.low_limit"
 kind = "engine"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0022 (D47), correction_engine.py RC and sub PEQ"
+upstream = "new; ADR 0022 and ADR 0064 (D47, D66), correction_engine.py RC and sub PEQ"
 tests = [
   "secs-engine::low_protect_rolloff_uses_weighted_power_and_filtered_passband",
   "secs-engine::low_protect_realized_guard_reduces_boosts_and_cuts_fixed_leakage",
@@ -2231,26 +2239,29 @@ tests = [
   "secs-engine::low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra",
   "secs-engine::low_protect_shares_sub_hp_only_within_alignment_group",
   "secs-engine::low_protect_preserves_two_way_matching_with_infra_highpass",
-  "secs-types::low_protect_defaults_off_and_preserves_legacy_engine_key",
-  "secs-project::low_protect_round_trip_and_legacy_default",
+  "secs-engine::low_limit_maps_rc_edge_and_guard_together",
+  "secs-engine::fixed_guard_bounds_bundle_and_bus_without_highpass",
+  "secs-types::low_limit_preserves_legacy_keys_and_distinguishes_manual",
+  "secs-project::low_limit_round_trip_and_default_project_bytes",
+  "secs-project::low_limit_legacy_table_and_unknown_tag",
 ]
-note = "Default off. Weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
+note = "Off by default. Manual uses the fixed RC edge for bus and bundle fits and the +0.5 dB response check, without a high-pass. Auto: weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
 
 [[feature]]
-id = "calibration.edit_low_protect"
+id = "calibration.edit_low_limit"
 kind = "workflow"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0022, calibration_settings_edit LowProtect"
-tests = ["secs-service::low_protect_edits_persist_and_mark_results_stale", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
+upstream = "new; ADR 0064, calibration_settings_edit LowLimit"
+tests = ["secs-service::low_limit_edits_persist_and_mark_results_stale", "secs-project::removed_input_hp_is_ignored_even_without_a_settings_edit", "secs-service::removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
 
 [[feature]]
-id = "cli.low_protect"
+id = "cli.low_limit"
 kind = "workflow"
 milestone = "M5"
 status = "implemented"
-upstream = "new; project set --low-protect on|off"
-tests = ["secs2r-cli::project_set_persists_low_protect_switch"]
+upstream = "new; project set --low-limit off|auto|Hz"
+tests = ["secs2r-cli::project_set_persists_low_limit"]
 
 [[feature]]
 id = "calibration.hf_phase"
@@ -2368,22 +2379,6 @@ tests = [
 ]
 
 [[feature]]
-id = "calibration.input_hp"
-kind = "workflow"
-milestone = "M5"
-status = "implemented"
-upstream = "new; ADR 0031, project input_hp_hz and project set --input-hp Hz|off"
-tests = [
-  "secs-service::rc_band_edits_reject_invalid_values_and_sort_valid_bands",
-  "secs-service::input_hp_edits_store_valid_values_and_accept_off",
-  "secs-service::input_hp_edits_validate_persist_and_mark_results_stale",
-  "secs-service::input_hp_result_curves_show_the_cut_without_changing_the_verdict",
-  "secs-project::input_hp_round_trip_clamps_and_legacy_default",
-  "secs2r-cli::project_set_persists_hf_phase_switch",
-]
-note = "ADR 0031 (D53): 10–50 Hz edit check, input_hp_hz stored only when on, result curves show the cut while the verdict stays, export summary and CLI flag."
-
-[[feature]]
 id = "calibration.edit_lf_align"
 kind = "workflow"
 milestone = "M5"
@@ -2470,15 +2465,6 @@ milestone = "M6"
 status = "implemented"
 upstream = "new"
 tests = ["secs2r-host::one_child_exit_schedules_the_first_backoff_and_counts_it", "secs2r-host::five_exits_within_five_minutes_give_up", "secs2r-host::port_busy_backs_off_and_gives_up_on_the_fifth", "secs2r-host::set_managed_accepts_takeover_and_logoff_while_work_is_pending", "secs2r-host::owner_console_disconnect_stops_the_child_and_marks_no_session", "secs2r-host::owner_console_connect_launches_and_repairs", "secs2r-host::other_users_console_connect_marks_other_user"]
-
-[[feature]]
-id = "engine.input_hp"
-kind = "engine"
-milestone = "M5"
-status = "implemented"
-upstream = "new"
-note = "ADR 0031: common BW48 input high-pass after RC/BA design, before input correction and the MIMO fork in every export; the MIMO scorecard divides it back out and the engine refuses a cut outside 10-50 Hz."
-tests = ["secs-engine::design_rejects_invalid_settings_before_allocation", "secs-engine::room_volume_predicate_ignores_zero_and_nonfinite", "secs-engine::input_hp_keeps_rc_ba_bits_and_filters_export_and_mimo_once", "secs-engine::input_hp_setting_reaches_engine_without_changing_other_fields", "secs-engine::input_hp_leaves_the_mimo_scorecard_as_without_it", "secs-engine::design_rejects_an_input_cut_outside_its_limits", "secs-graph::input_hp_plan_cuts_every_input_and_mimo_once", "secs-filters::input_hp_render_collector_prefixes_every_route", "secs-filters::input_hp_eqapo_precedes_raw_copies_and_cuts_every_input", "secs-filters::input_hp_playback_filters_raw_inputs_before_full_and_lowrate_support", "secs-camilla::input_hp_camilla_is_one_all_input_step_before_mimo_fork"]
 
 [[feature]]
 id = "calibration.settings_declaration"

@@ -138,11 +138,18 @@ function validRcBands(bands: CalibrationSettings["rc_bands"]) {
 const mimoKey = (settings: CalibrationSettings) => settingsProjection(settings, MIMO_KEY_FIELDS);
 const SCALAR = new Map<string, (typeof SCALAR_EDITS)[number]>(SCALAR_EDITS.map((rule) => [rule.kind, rule]));
 /** Apply the declared payload type, limit and rounding; refusals come from the recorder. */
-function scalar(edit: SettingEdit, rule: (typeof SCALAR_EDITS)[number] | undefined): number | boolean | string | null | undefined {
+function scalar(edit: SettingEdit, rule: (typeof SCALAR_EDITS)[number] | undefined): number | boolean | string | CalibrationSettings["low_limit"] | null | undefined {
   if (!rule) return undefined;
   const value = (edit as unknown as Record<string, unknown>)[rule.payload];
   const refuse = (): never => { throw new MockError(recordedRefusal(edit, true) ?? ipcError("invalid_request", "invalid scalar payload", { field: rule.field })); };
   switch (rule.value.kind) {
+    case "low_limit": {
+      if (edit.kind !== "low_limit") return refuse();
+      const limit = edit.value;
+      if (limit?.kind === "off" || limit?.kind === "auto") return clone(limit);
+      const [lo, hi] = LIMITS.low_limit;
+      return limit?.kind === "manual" && Number.isFinite(limit.hz) && limit.hz >= lo && limit.hz <= hi ? clone(limit) : refuse();
+    }
     case "boolean": return typeof value === "boolean" ? value : refuse();
     case "enum": return typeof value === "string" && (rule.value.values as readonly string[]).includes(value) ? value : refuse();
     case "number_enum": return typeof value === "number" && (rule.value.values as readonly number[]).includes(value) ? value : refuse();
@@ -729,7 +736,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     }
     return { tab: params.tab, grid: [...fx.curveGrid], curves,
       axes: { frequency_hz: [5, params.tab === "ba" ? 300 : params.tab === "xo" ? 500 : 20000], value: params.tab === "gd" ? [-10, 90] : [-30, 15], unit: params.tab === "gd" ? "ms" : "db" },
-      stale: results.calibration?.stale ?? false, subs_only: subsOnly, rc_band_hz: [settings.rc_lo, settings.rc_hi],
+      stale: results.calibration?.stale ?? false, subs_only: subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
       // The extra bands (ADR 0024) where the graph shows the RC band.
       rc_bands_hz: params.tab === "spl" || params.tab === "gd" ? settings.rc_bands.map((band) => [band.lo_hz, band.hi_hz] as [number, number]) : [],
       xo_hz: params.tab === "xo" ? params.xo_hz ?? settings.xo[params.group ?? fx.GROUP_KEYS[fx.groupOf(role)]!] ?? 80 : null };

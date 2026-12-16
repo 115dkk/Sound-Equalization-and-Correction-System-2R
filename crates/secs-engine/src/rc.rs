@@ -33,14 +33,19 @@ pub struct RcInput<'a> {
     pub bus_rolloff_hz: Option<f64>,
 }
 
+// Only a measured roll-off changes the main PEQ fitter's seed interval.
+// A fixed lower limit already enters the RC target through rc_lo (ADR 0064).
+fn fit_rolloff(input: &RcInput<'_>, rolloff: Option<f64>) -> Option<f64> {
+    rolloff.filter(|_| input.config.low_guard == crate::input::LowGuard::Measured)
+}
+
 fn protection_rolloff(input: &RcInput<'_>, channel_rolloff: Option<f64>) -> Option<f64> {
-    if !input.config.low_protect {
-        return None;
-    }
-    channel_rolloff
-        .into_iter()
-        .chain(input.bus_rolloff_hz)
-        .reduce(f64::max)
+    input.config.low_guard.frequency(|| {
+        channel_rolloff
+            .into_iter()
+            .chain(input.bus_rolloff_hz)
+            .reduce(f64::max)
+    })
 }
 #[derive(Debug, Clone)]
 pub struct LfAlignOutcome {
@@ -690,8 +695,8 @@ impl HfPhaseRegion {
 }
 
 struct Realizer<'a> {
-    excess: &'a [f64],
-    band: &'a [bool],
+    excess: Vec<f64>,
+    band: Vec<bool>,
     lift: f64,
     taps: usize,
     beta: Option<&'a [f64]>,
@@ -733,7 +738,7 @@ impl Realizer<'_> {
             let mut limited = false;
             let spec = m
                 .iter()
-                .zip(self.excess)
+                .zip(&self.excess)
                 .enumerate()
                 .map(|(i, (&m, &e))| {
                     let mut value = applied(i, e);
@@ -756,7 +761,7 @@ impl Realizer<'_> {
             // Preserve the legacy loop and its arithmetic order when off or
             // when less than an octave remains above the phase fade.
             m.iter()
-                .zip(self.excess)
+                .zip(&self.excess)
                 .enumerate()
                 .map(|(i, (&m, &e))| {
                     let applied = if let Some(beta) = self.beta {
@@ -773,7 +778,7 @@ impl Realizer<'_> {
         let err: Vec<_> = f
             .iter()
             .zip(m)
-            .zip(self.band)
+            .zip(&self.band)
             .filter(|(_, b)| **b)
             .map(|((&f, &m), _)| db(f) - db(m))
             .collect();
@@ -831,8 +836,19 @@ pub(crate) fn correction_traced(
     trace: &mut Trace,
 ) -> RcOutput {
     let ctx = secs_compute::Context::serial();
+    let caps =
+        reference_strengths(input, &[phase_frac], &mut fit::fit_peq, &ctx).expect("serial context");
     let prepared = prepare_correction(input, fitter, trace, &ctx).expect("serial context");
-    finish_correction(input, phase_frac, &prepared, fitter, trace, &ctx).expect("serial context")
+    finish_correction(
+        input,
+        phase_frac,
+        caps.first().copied(),
+        &prepared,
+        fitter,
+        trace,
+        &ctx,
+    )
+    .expect("serial context")
 }
 
 fn prepare_correction(
@@ -920,7 +936,7 @@ fn prepare_correction(
     });
     let mut notes = Vec::new();
     let mut nb = no_boost_mask(input);
-    let channel_rolloff = (c.low_protect || s.lf_align)
+    let channel_rolloff = (c.low_guard == crate::input::LowGuard::Measured || s.lf_align)
         .then(|| crate::low_protect::rolloff(input.comb, input.main_position, None))
         .flatten();
     let rolloff = protection_rolloff(input, channel_rolloff);
@@ -939,7 +955,8 @@ fn prepare_correction(
             if nb[i] {
                 value = value.min(0.0);
             }
-            if let Some(hz) = rolloff
+            if c.low_guard == crate::input::LowGuard::Measured
+                && let Some(hz) = rolloff
                 && f[i] >= hz
                 && f[i] < 2.0 * hz
             {
@@ -1023,7 +1040,7 @@ fn prepare_correction(
             &g,
             &low,
             s.peq_bands / 2,
-            rolloff.map_or(15.0_f64.max(s.rc_lo / 1.4), |hz| {
+            fit_rolloff(input, rolloff).map_or(15.0_f64.max(s.rc_lo / 1.4), |hz| {
                 hz.max(15.0).max(s.rc_lo / 1.4)
             }),
             400.0,
@@ -1083,7 +1100,7 @@ fn prepare_correction(
             &g,
             &cg,
             s.peq_bands,
-            rolloff.map_or(20.0, |hz| hz.max(20.0)),
+            fit_rolloff(input, rolloff).map_or(20.0, |hz| hz.max(20.0)),
             500.0,
             Some(s.rc_hi),
             fitter,
@@ -1183,33 +1200,27 @@ fn prepare_correction(
     }))
 }
 
-fn finish_correction(
+struct PhaseChoice<'a> {
+    realizer: Realizer<'a>,
+    bands: Vec<(f64, f64)>,
+    strength: f64,
+    h: Vec<f64>,
+    response: Vec<C>,
+    hf_phase: Option<HfPhaseOutcome>,
+}
+
+fn phase_ladder<'a>(
     input: &RcInput<'_>,
     phase_frac: f64,
-    prepared: &RcPreparation,
-    fitter: &mut Fitter<'_>,
+    prepared: &'a FirPreparation,
     trace: &mut Trace,
     ctx: &secs_compute::Context,
-) -> Result<RcOutput, EngineError> {
-    ctx.cancel().check()?;
-    let RcPreparation::Fir(prepared) = prepared else {
-        let RcPreparation::Complete(out) = prepared else {
-            unreachable!()
-        };
-        return Ok(out.clone());
-    };
+) -> Result<PhaseChoice<'a>, EngineError> {
     let f = design_freqs();
     let (s, c) = (input.setup, input.config);
-    let mut protection = prepared.protection.clone();
-    let mut peq = prepared.peq.clone();
-    let mut p = prepared.p.clone();
-    let mut m = prepared.m.clone();
     let u = &prepared.u;
-    let nb = &prepared.nb;
-    let g = &prepared.g;
+    let m = &prepared.m;
     let lo_fir = prepared.lo_fir;
-    let design_db = prepared.design_db.clone();
-    let notes = prepared.notes.clone();
     let phase =
         unwrap(&smooth::smooth_complex(f, u, Fraction::Scalar(phase_frac)).expect("design grid"));
     let tau = smooth(&gradient(&phase), phase_frac);
@@ -1269,23 +1280,23 @@ fn finish_correction(
         .collect();
     let band: Vec<_> = f.iter().map(|&f| phase_error_band(f, lo_fir, s)).collect();
     let realizer = Realizer {
-        excess: &excess,
-        band: &band,
+        hf_phase: (s.hf_phase && s.lift_ms > 0.0).then(|| HfPhaseRegion::new(s, &excess)),
+        excess,
+        band,
         lift: s.lift_ms / 1000.0,
         taps: c.taps,
         beta: prepared.lf.as_ref().map(|lf| lf.beta.as_slice()),
-        protect_dc: c.low_protect,
-        hf_phase: (s.hf_phase && s.lift_ms > 0.0).then(|| HfPhaseRegion::new(s, &excess)),
+        protect_dc: c.low_guard != crate::input::LowGuard::Off,
     };
-    let (mut h, mut response, rms0, max0, mut hf_phase) = realizer.realize(0.0, &m);
+    let (mut h, mut response, rms0, max0, mut hf_phase) = realizer.realize(0.0, m);
     trace.ladder.push((0.0, rms0, max0));
     let mut strength = 0.0;
     if s.lift_ms <= 0.0 {
-        (h, response) = truncate(&m, c.taps, c.low_protect);
+        (h, response) = truncate(m, c.taps, c.low_guard != crate::input::LowGuard::Off);
     } else {
         for fraction in [0.9, 0.7, 0.5, 0.3] {
             ctx.cancel().check()?;
-            let (hh, ff, rms, max, outcome) = realizer.realize(fraction, &m);
+            let (hh, ff, rms, max, outcome) = realizer.realize(fraction, m);
             trace.ladder.push((fraction, rms, max));
             if rms <= 0.5_f64.max(rms0 + 0.3) && max <= 2_f64.max(max0 + 1.0) {
                 h = hh;
@@ -1296,6 +1307,98 @@ fn finish_correction(
             }
         }
     }
+    Ok(PhaseChoice {
+        realizer,
+        bands,
+        strength,
+        h,
+        response,
+        hf_phase,
+    })
+}
+
+pub(crate) fn needs_phase_reference(setup: &Setup, config: &EngineConfig) -> bool {
+    setup.lift_ms > 0.0 && (setup.rc_lo != 20.0 || config.low_guard != crate::input::LowGuard::Off)
+}
+
+/// D64: compare like phase resolutions. Only the ladder strengths survive
+/// this call, so the reference and actual preparations share one reservation.
+fn reference_strengths(
+    input: &RcInput<'_>,
+    phases: &[f64],
+    fitter: &mut Fitter<'_>,
+    ctx: &secs_compute::Context,
+) -> Result<Vec<f64>, EngineError> {
+    if !needs_phase_reference(input.setup, input.config) {
+        return Ok(Vec::new());
+    }
+    let mut setup = input.setup.clone();
+    setup.rc_lo = 20.0;
+    let mut config = input.config.clone();
+    config.rc_range.0 = setup.rc_lo;
+    config.low_guard = crate::input::LowGuard::Off;
+    let reference = RcInput {
+        setup: &setup,
+        config: &config,
+        bus_rolloff_hz: None,
+        ..*input
+    };
+    let mut trace = Trace::default();
+    let RcPreparation::Fir(prepared) = prepare_correction(&reference, fitter, &mut trace, ctx)?
+    else {
+        unreachable!("positive lift requires FIR taps")
+    };
+    phases
+        .iter()
+        .map(|&phase| {
+            ctx.cancel().check()?;
+            Ok(phase_ladder(&reference, phase, &prepared, &mut trace, ctx)?.strength)
+        })
+        .collect()
+}
+
+fn finish_correction(
+    input: &RcInput<'_>,
+    phase_frac: f64,
+    cap: Option<f64>,
+    prepared: &RcPreparation,
+    fitter: &mut Fitter<'_>,
+    trace: &mut Trace,
+    ctx: &secs_compute::Context,
+) -> Result<RcOutput, EngineError> {
+    ctx.cancel().check()?;
+    let RcPreparation::Fir(prepared) = prepared else {
+        let RcPreparation::Complete(out) = prepared else {
+            unreachable!()
+        };
+        return Ok(out.clone());
+    };
+    let f = design_freqs();
+    let (s, c) = (input.setup, input.config);
+    let PhaseChoice {
+        realizer,
+        bands,
+        mut strength,
+        mut h,
+        mut response,
+        mut hf_phase,
+    } = phase_ladder(input, phase_frac, prepared, trace, ctx)?;
+    if let Some(cap) = cap
+        && cap < strength
+    {
+        ctx.cancel().check()?;
+        strength = cap;
+        (h, response, _, _, hf_phase) = realizer.realize(strength, &prepared.m);
+    }
+    let mut protection = prepared.protection.clone();
+    let mut peq = prepared.peq.clone();
+    let mut p = prepared.p.clone();
+    let mut m = prepared.m.clone();
+    let nb = &prepared.nb;
+    let g = &prepared.g;
+    let lo_fir = prepared.lo_fir;
+    let design_db = prepared.design_db.clone();
+    let notes = prepared.notes.clone();
     if s.peq_bands > 0 {
         let resid: Vec<_> = (0..BINS)
             .map(|i| {
@@ -1309,7 +1412,7 @@ fn finish_correction(
             g,
             &cg,
             s.peq_bands,
-            prepared.rolloff.map_or(20.0, |hz| hz.max(20.0)),
+            fit_rolloff(input, prepared.rolloff).map_or(20.0, |hz| hz.max(20.0)),
             500.0,
             Some(s.rc_hi),
             fitter,
@@ -1386,7 +1489,7 @@ fn finish_correction(
                 let (h, f, _, _, _) = realizer.realize(strength, &m2);
                 (h, f)
             } else {
-                truncate(&m2, c.taps, c.low_protect)
+                truncate(&m2, c.taps, c.low_guard != crate::input::LowGuard::Off)
             };
             if design_error(&f2) >= design_error(&response) {
                 break;
@@ -1397,6 +1500,7 @@ fn finish_correction(
         }
     }
     let lf_align = prepared.lf.as_ref().map(|lf| {
+        let excess = &realizer.excess;
         let mut limited = lf.f_lin >= 200.0 || strength == 0.0;
         for i in 0..BINS {
             if lf.beta[i] >= 0.5 {
@@ -1469,7 +1573,14 @@ pub fn channel(
     fitter: &mut Fitter<'_>,
     ctx: &secs_compute::Context,
 ) -> Result<ChannelRc, EngineError> {
-    channel_progress(input, fitter, ctx, &ChannelWork::new(input.config), None)
+    channel_progress(
+        input,
+        fitter,
+        &mut |req| fit::fit_peq_until(req, ctx),
+        ctx,
+        &ChannelWork::new(input.config),
+        None,
+    )
 }
 
 /// Phase candidates in their evaluation order, shared with progress admission.
@@ -1497,6 +1608,7 @@ impl ChannelWork {
 pub(crate) fn channel_progress(
     input: &RcInput<'_>,
     fitter: &mut Fitter<'_>,
+    reference_fitter: &mut Fitter<'_>,
     ctx: &secs_compute::Context,
     work: &ChannelWork,
     progress: Option<&secs_compute::StageProgress<'_>>,
@@ -1505,6 +1617,7 @@ pub(crate) fn channel_progress(
     channel_with_cuts_progress(
         input,
         fitter,
+        reference_fitter,
         &mut |h, lo, hi| {
             if input.setup.rc_bands.is_empty() {
                 fit::fit_gd_cuts_until(design_freqs(), h, lo, hi, 6, 3.0, ctx)
@@ -1529,6 +1642,7 @@ pub(crate) fn channel_with_cuts(
     channel_with_cuts_progress(
         input,
         fitter,
+        &mut |req| fit::fit_peq_until(req, ctx),
         cuts,
         ctx,
         &ChannelWork::new(input.config),
@@ -1539,12 +1653,14 @@ pub(crate) fn channel_with_cuts(
 fn channel_with_cuts_progress(
     input: &RcInput<'_>,
     fitter: &mut Fitter<'_>,
+    reference_fitter: &mut Fitter<'_>,
     cuts: &mut GdFitter<'_>,
     ctx: &secs_compute::Context,
     work: &ChannelWork,
     progress: Option<&secs_compute::StageProgress<'_>>,
 ) -> Result<ChannelRc, EngineError> {
     let (&requested, alternatives) = work.phases.split_first().expect("requested phase");
+    let mut caps = reference_strengths(input, &work.phases, reference_fitter, ctx)?.into_iter();
     let prepared = prepare_correction(input, fitter, &mut Trace::default(), ctx)?;
     if let Some(progress) = progress {
         progress.advance(PREPARATION_STEPS);
@@ -1552,6 +1668,7 @@ fn channel_with_cuts_progress(
     let mut out = finish_correction(
         input,
         requested,
+        caps.next(),
         &prepared,
         fitter,
         &mut Trace::default(),
@@ -1562,7 +1679,15 @@ fn channel_with_cuts_progress(
     }
     let mut used = None;
     for &phase in alternatives {
-        let other = finish_correction(input, phase, &prepared, fitter, &mut Trace::default(), ctx)?;
+        let other = finish_correction(
+            input,
+            phase,
+            caps.next(),
+            &prepared,
+            fitter,
+            &mut Trace::default(),
+            ctx,
+        )?;
         if let Some(progress) = progress {
             progress.advance(1);
         }

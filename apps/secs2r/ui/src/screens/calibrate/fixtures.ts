@@ -26,7 +26,7 @@ import { ipcError } from "../../ipc/mock";
 import { recordedEngineKey, recordedCalibration, recordedFirTaps } from "../../ipc/recorded";
 import { bandLayout } from "../../ui/plot/bands";
 import { targetAt } from "../../ui/plot/targetEdit";
-import type { RangeRejection } from "./settingsView";
+import { rcStartHz, type RangeRejection } from "./settingsView";
 import type { CalibrateView } from "./types";
 
 /* ── The recorded calibration ───────────────────────────────────────────── */
@@ -41,7 +41,7 @@ const SUBS = RECORDED_SUMMARY.sub_roles;
 const SAMPLE_ROLES = [...MAINS.slice(0, 3), ...SUBS, ...MAINS.slice(3)];
 const NINE_POSITIONS = [...new Set(RECORDED_SUMMARY.late_energy.map((late) => late.position))];
 /** The RC band the recorded calibration used (its rc_limit note), which the curves draw. */
-const RC: [number, number] = [fx.newProjectSettings.rc_lo, RECORDED_SUMMARY.notes.find((note) => note.code === "rc_limit")!.hz];
+const RC: [number, number] = [rcStartHz(fx.newProjectSettings), RECORDED_SUMMARY.notes.find((note) => note.code === "rc_limit")!.hz];
 
 /* ── Project ────────────────────────────────────────────────────────────── */
 
@@ -710,11 +710,11 @@ export const lowProtectViews = {
   /** The switch off (the default): the results as before. */
   off: base,
   /** On: the recorded calculation with it, which notes no channel in the sample room. */
-  on: recordedView({ low_protect: true }),
-  /** On with the RC lower limit at 15 Hz: the sub bus cannot hold its boost below the roll-off, a warning with what to do. */
+  on: recordedView({ low_limit: { kind: "auto" } }),
+  /** Automatic protection: the sub bus cannot hold its boost below the roll-off, a warning with what to do. */
   unheld: (() => {
     const notes = [...NOTES, ...UNHELD_NOTES];
-    return { ...base, settings: { ...baseSettings, low_protect: true, rc_lo: 15 }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
+    return { ...base, settings: { ...baseSettings, low_limit: { kind: "auto" } }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
   })(),
 } satisfies Record<string, CalibrateView>;
 
@@ -729,15 +729,6 @@ export const lowProtectNotes: Notice[] = [
   { code: "low_protect", params: { role: "L", rolloff_hz: "30", limited: "true" } },
   { code: "low_protect", params: { role: "SW1 + SW2", rolloff_hz: "22", limited: "false" } },
 ];
-
-/* ── 입력 저역 컷 (ADR 0031) ────────────────────────────────────────────── */
-
-export const inputHpViews = {
-  /** On at 25 Hz: its frequency field under the switch, and the recorded calculation's note. */
-  on: recordedView({ input_hp_hz: 25 }),
-  /** Both protections on, side by side; the notes are the input cut's record (none has both). */
-  both: recordedView({ input_hp_hz: 25 }, { input_hp_hz: 25, low_protect: true }),
-} satisfies Record<string, CalibrateView>;
 
 /* ── 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기 (ADR 0025, 0030) ─────── */
 
@@ -920,7 +911,7 @@ export const baTwoSubsView: CalibrateView = {
 /** Range card folded with non-default advanced options in its inline summary. */
 export const rangeActiveBadgeView: CalibrateView = {
   ...base,
-  settings: { ...baseSettings, low_protect: true, boost_max_db: 6, lf_align: true },
+  settings: { ...baseSettings, low_limit: { kind: "auto" }, boost_max_db: 6, lf_align: true },
 };
 
 /** MIMO card folded with non-default advanced options in its inline summary. */

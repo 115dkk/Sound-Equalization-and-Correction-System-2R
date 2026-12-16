@@ -306,14 +306,20 @@ fn valid_edits() -> Vec<SettingEdit> {
             policy: secs_types::calibration::SampleRatePolicy::Resample,
         },
         SettingEdit::UltraMs { ms: 120.0 },
-        SettingEdit::LowProtect { on: true },
+        SettingEdit::LowLimit {
+            value: secs_types::calibration::LowLimit::Auto,
+        },
+        SettingEdit::LowLimit {
+            value: secs_types::calibration::LowLimit::Off,
+        },
         SettingEdit::LfAlign { on: true },
         SettingEdit::ModeDecay { on: true },
         SettingEdit::HfPhase { on: true },
         SettingEdit::DipLimit { on: true },
         SettingEdit::MainDelayOff { on: true },
-        SettingEdit::InputHp { hz: Some(25.0) },
-        SettingEdit::RcLo { hz: 30.0 },
+        SettingEdit::LowLimit {
+            value: secs_types::calibration::LowLimit::Manual { hz: 30.0 },
+        },
         SettingEdit::RcHi { hz: Some(500.0) },
         SettingEdit::RcHiBasis {
             basis: RcHiBasis::Lenient,
@@ -378,7 +384,6 @@ fn valid_edits() -> Vec<SettingEdit> {
         SettingEdit::MimoMax { count: 2.0 },
         SettingEdit::MimoMax { count: 2.5 },
         SettingEdit::MimoMax { count: 3.5 },
-        SettingEdit::InputHp { hz: None },
         SettingEdit::RcHi { hz: None },
         SettingEdit::MimoLow { hz: None },
         SettingEdit::MimoFir { on: false },
@@ -394,8 +399,9 @@ fn valid_edits() -> Vec<SettingEdit> {
 fn invalid_edits() -> Vec<SettingEdit> {
     vec![
         SettingEdit::UltraMs { ms: 1_000.0 },
-        SettingEdit::InputHp { hz: Some(1.0) },
-        SettingEdit::RcLo { hz: 1.0 },
+        SettingEdit::LowLimit {
+            value: secs_types::calibration::LowLimit::Manual { hz: 1.0 },
+        },
         SettingEdit::RcHi { hz: Some(50_000.0) },
         SettingEdit::RcHiTransition { factor: 3 },
         SettingEdit::RcBands {
@@ -512,8 +518,18 @@ fn result_cases() -> Vec<(&'static str, Vec<SettingEdit>)> {
         ),
         ("manual", vec![SettingEdit::RcHi { hz: Some(500.0) }]),
         ("no_volume", vec![SettingEdit::RoomVolume { m3: 0.0 }]),
-        ("low_protect", vec![SettingEdit::LowProtect { on: true }]),
-        ("input_hp", vec![SettingEdit::InputHp { hz: Some(25.0) }]),
+        (
+            "low_limit_manual",
+            vec![SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Manual { hz: 25.0 },
+            }],
+        ),
+        (
+            "low_limit_auto",
+            vec![SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Auto,
+            }],
+        ),
         (
             "extra_bands",
             vec![SettingEdit::RcBands {

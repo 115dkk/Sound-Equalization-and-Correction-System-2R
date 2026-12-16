@@ -76,22 +76,28 @@ fn validate_against_settings(
     edit: &SettingEdit,
 ) -> Result<(), IpcError> {
     match edit {
-        SettingEdit::RcLo { hz } if settings.rc_hi.is_some_and(|hi| *hz >= hi) => Err(invalid(
-            "RC lower limit must be below its manual upper limit",
-            [
-                ("field", "rc_lo".into()),
-                ("reason", "rc_lo_above_hi".into()),
-                ("hi_hz", settings.rc_hi.unwrap().to_string()),
-            ],
-        )),
-        SettingEdit::RcHi { hz: Some(hz) } if *hz <= settings.rc_lo => Err(invalid(
-            "RC upper limit must be above its lower limit",
-            [
-                ("field", "rc_hi".into()),
-                ("reason", "rc_hi_below_lo".into()),
-                ("lo_hz", settings.rc_lo.to_string()),
-            ],
-        )),
+        SettingEdit::LowLimit { value }
+            if settings.rc_hi.is_some_and(|hi| value.rc_start_hz() >= hi) =>
+        {
+            Err(invalid(
+                "Low limit must be below its manual upper limit",
+                [
+                    ("field", "low_limit".into()),
+                    ("reason", "low_limit_above_hi".into()),
+                    ("hi_hz", settings.rc_hi.unwrap().to_string()),
+                ],
+            ))
+        }
+        SettingEdit::RcHi { hz: Some(hz) } if *hz <= settings.low_limit.rc_start_hz() => {
+            Err(invalid(
+                "RC upper limit must be above its lower limit",
+                [
+                    ("field", "rc_hi".into()),
+                    ("reason", "rc_hi_below_lo".into()),
+                    ("lo_hz", settings.low_limit.rc_start_hz().to_string()),
+                ],
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -637,33 +643,15 @@ mod tests {
     }
 
     #[test]
-    fn input_hp_edits_store_valid_values_and_accept_off() {
-        let enabled = validate_edit(SettingEdit::InputHp { hz: Some(27.0) }).unwrap();
-        assert_eq!(edited(enabled).input_hp_hz, Some(27.0));
-        let disabled = validate_edit(SettingEdit::InputHp { hz: None }).unwrap();
-        assert_eq!(edited(disabled).input_hp_hz, None);
-    }
-
-    #[test]
     fn rc_band_edits_reject_invalid_values_and_sort_valid_bands() {
         use secs_types::calibration::RcBand;
 
         for (edit, expected) in [
             (
-                SettingEdit::RcLo { hz: 19.0 },
-                serde_json::json!({"field":"rc_lo","reason":"rc_lo_range","min":"20","max":"200"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(9.9) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(50.1) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
-            ),
-            (
-                SettingEdit::InputHp { hz: Some(f64::NAN) },
-                serde_json::json!({"field":"input_hp","reason":"input_hp_range","min":"10","max":"50"}),
+                SettingEdit::LowLimit {
+                    value: secs_types::calibration::LowLimit::Manual { hz: 19.0 },
+                },
+                serde_json::json!({"field":"low_limit","reason":"low_limit_range","min":"20","max":"200"}),
             ),
             (
                 SettingEdit::RcHi { hz: Some(20_001.0) },
@@ -738,13 +726,19 @@ mod tests {
     #[test]
     fn rc_primary_band_edits_reject_crossed_manual_edges() {
         let settings = CalibrationSettings {
-            rc_lo: 120.0,
+            low_limit: secs_types::calibration::LowLimit::Manual { hz: 120.0 },
             rc_hi: Some(150.0),
             ..Default::default()
         };
         assert_invalid(
-            validate_against_settings(&settings, &SettingEdit::RcLo { hz: 150.0 }).unwrap_err(),
-            serde_json::json!({"field":"rc_lo","reason":"rc_lo_above_hi","hi_hz":"150"}),
+            validate_against_settings(
+                &settings,
+                &SettingEdit::LowLimit {
+                    value: secs_types::calibration::LowLimit::Manual { hz: 150.0 },
+                },
+            )
+            .unwrap_err(),
+            serde_json::json!({"field":"low_limit","reason":"low_limit_above_hi","hi_hz":"150"}),
         );
         assert_invalid(
             validate_against_settings(&settings, &SettingEdit::RcHi { hz: Some(120.0) })

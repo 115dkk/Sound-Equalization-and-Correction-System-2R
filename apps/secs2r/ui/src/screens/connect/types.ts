@@ -142,7 +142,7 @@ export type ConnectActions = {
   clearMicCalibration: () => void;
   /** mic_calibration_attach: the project's file goes to the sweeps measured without a mic curve. */
   attachMicCalibration: () => void;
-  /** level_play { role, master_dbfs } (level_monitor_start first when the monitor is off or failed); subs play 50 Hz, 2.5 s. */
+  /** level_play { role, master_dbfs } (level_monitor_start first when the monitor is off or failed); subs play 30 to 80 Hz band noise (a 50 Hz sine through REW), 2.5 s. */
   playLevel: (role: string) => void;
   /** Stops the playing channel and the queue (`level_stop`). */
   stopLevel: () => void;

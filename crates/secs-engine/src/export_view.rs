@@ -62,30 +62,12 @@ pub(crate) fn export_view_prepared(
             )
         })
         .collect();
-    let mut spectra =
+    let spectra =
         measurement::long_spectra_until(measurements, prepared, &sub_filters, 2000.0, ctx)?;
-    if let Some(hz) = design.chain.input_hp_hz {
-        let highpass =
-            secs_dsp::response::band_filter(crate::grid::design_freqs(), hz, "HP", "BW48")?;
-        for position in spectra.positions().to_vec() {
-            let roles: Vec<_> = spectra.roles_at(position).map(str::to_owned).collect();
-            for role in roles {
-                ctx.cancel().check()?;
-                let response = spectra.get(position, &role).expect("spectrum role");
-                let filtered = response
-                    .iter()
-                    .zip(&highpass)
-                    .map(|(h, hp)| h * hp)
-                    .collect();
-                spectra.set(position, &role, filtered);
-            }
-        }
-    }
     Ok(ExportView {
         spectra,
         #[cfg(test)]
         base_s: prepared.base_s,
-        // The export tail must not reuse unfiltered design spectra (ADR 0031).
-        has_sub_filters: !sub_filters.is_empty() || design.chain.input_hp_hz.is_some(),
+        has_sub_filters: !sub_filters.is_empty(),
     })
 }

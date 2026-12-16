@@ -371,11 +371,7 @@ pub enum Note {
         role: String,
         dips: Vec<Dip>,
     },
-    InputHp {
-        #[serde(with = "finite")]
-        #[ts(type = "number")]
-        hz: f64,
-    },
+    InputHpRemoved,
     Latency {
         #[serde(with = "finite")]
         #[ts(type = "number")]
@@ -471,7 +467,7 @@ mod tests {
             r#"{"code":"mode_decay","role":"L","target_t60_s":0.25,"modes":[{"hz":63.0,"t60_s":0.8,"cut_db":-6.5}]}"#,
             r#"{"code":"hf_phase","role":"L","rotation_deg":-90.0,"limited":false}"#,
             r#"{"code":"dip_limit","role":"L","dips":[{"hz":80.0,"depth_db":6.1,"fill_db":3.0}]}"#,
-            r#"{"code":"input_hp","hz":20.0}"#,
+            r#"{"code":"input_hp_removed"}"#,
             r#"{"code":"latency","latency_ms":10.0,"lift_ms":2.0,"main_extra_ms":1.0}"#,
             r#"{"code":"phase_strength","values":[{"role":"L","value":0.5}]}"#,
             r#"{"code":"phase_band","values":[{"role":"L","hz":100.0}]}"#,
