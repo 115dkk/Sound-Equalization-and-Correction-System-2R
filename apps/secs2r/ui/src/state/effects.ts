@@ -7,11 +7,13 @@ import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
 import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
+import type { ResultsSummary } from "../ipc/bindings/ResultsSummary";
 import { isGpuFallbackReport } from "../screens/calibrate/ComputeControl";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
 import { sessionGpuBlocked } from "./calibration";
 
 let gpuFallbackSequence = 0;
+const resultsBeforeJob = new WeakMap<LedgerJob, ResultsSummary | null>();
 
 export type Trigger =
   | { request: Request["method"] }
@@ -174,11 +176,27 @@ export const RULES: readonly Rule[] = [
   {
     name: "compute.gpu_fallback",
     when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && ["calibrate", "mimo"].includes(trigger.finished),
-    apply: ({ source, stores, host }) => {
+    beforeReload: ({ source, stores }) => {
       if (!("event" in source) || source.event.event !== "finished") return;
-      if (source.job.kind === "calibrate" && source.request?.method === "calibrate" && (source.request.params.subs_only || !source.request.params.mimo)) return;
-      const mimo = stores.results.getSnapshot()?.mimo;
-      if (mimo && !mimo.stale && isGpuFallbackReport(mimo.compute)) {
+      resultsBeforeJob.set(source.job, stores.results.getSnapshot());
+    },
+    apply: async ({ source, stores, jobs, host }) => {
+      if (!("event" in source) || source.event.event !== "finished") return;
+      const before = resultsBeforeJob.get(source.job);
+      resultsBeforeJob.delete(source.job);
+      const ranMimo =
+        source.job.kind === "mimo" ||
+        (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !source.request.params.subs_only && source.request.params.mimo === true);
+      if (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !ranMimo) return;
+      let results = stores.results.getSnapshot();
+      if (results === before) {
+        await stores.results.load();
+        if (source.job.epoch !== jobs.epoch) return;
+        results = stores.results.getSnapshot();
+        if (results === before) return;
+      }
+      const mimo = results?.mimo;
+      if (mimo && (ranMimo || !mimo.stale) && isGpuFallbackReport(mimo.compute)) {
         host.set({ computeDeviceFailed: true, gpuFallbackEventId: ++gpuFallbackSequence });
       }
     },
