@@ -49,6 +49,12 @@ fn settings_edits_and_sub_warnings_replay_upstream_oracle() {
             .zip(fixture["outputs"]["steps"].as_array().unwrap())
             .enumerate()
         {
+            // Translate the oracle's old edit name, not its expected value.
+            let edit = if edit["kind"] == "rc_lo" {
+                serde_json::json!({"kind":"low_limit","value":{"kind":"manual","hz":edit["hz"]}})
+            } else {
+                edit.clone()
+            };
             let request: Request = serde_json::from_value(serde_json::json!({
                 "method": "calibration_settings_edit", "params": {"edit": edit}
             }))
@@ -73,10 +79,16 @@ fn settings_edits_and_sub_warnings_replay_upstream_oracle() {
             };
             let mut expected_settings: CalibrationSettings =
                 serde_json::from_value(expected["settings"].clone()).unwrap();
+            if let Some(hz) = expected["settings"]["rc_lo"]
+                .as_f64()
+                .filter(|hz| *hz > 20.0)
+            {
+                expected_settings.low_limit = secs_types::calibration::LowLimit::Manual { hz };
+            }
             if name == "limits" && index >= 3 {
-                assert_eq!(settings.rc_lo, 20.0);
+                assert_eq!(settings.low_limit.rc_start_hz(), 20.0);
                 assert_eq!(settings.rc_hi, None);
-                expected_settings.rc_lo = settings.rc_lo;
+                expected_settings.low_limit = settings.low_limit;
                 expected_settings.rc_hi = settings.rc_hi;
             }
             if edit["kind"] == "xo" {

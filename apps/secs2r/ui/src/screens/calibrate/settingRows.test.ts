@@ -13,7 +13,7 @@ import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, SCALAR_EDITS } from 
 import { renderWith } from "../../test/render";
 import { SettingRow } from "./controls";
 import * as fx from "./fixtures";
-import { SETTING_ROWS, rowEdit } from "./settingRows";
+import { SETTING_ROWS, rowEdit, rowValue, settingRow } from "./settingRows";
 
 const rules = new Map<string, (typeof SCALAR_EDITS)[number]>(SCALAR_EDITS.map((rule) => [rule.kind, rule]));
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "Settings.tsx"), "utf8");
@@ -25,7 +25,7 @@ describe("settingRows", () => {
     const rule = rules.get(row.kind);
     expect(rule).toBeDefined();
     expect(row.field).toBe(rule!.field);
-    expect(Object.keys(rowEdit(row, 1))).toEqual(["kind", row.param]);
+    expect(Object.keys(rowEdit(row, 1, fx.splView.settings))).toEqual(["kind", row.param]);
     if ("limits" in row) {
       expect(Object.keys(CALIBRATION_LIMITS)).toContain(row.limits);
       expect(row.limits).toBe(rule!.limit);
@@ -38,7 +38,20 @@ describe("settingRows", () => {
     }
   });
 
-  // The screen tests drive the input cut (null is off) and the transition factor; this is the switch whose on state is null.
+  it("projects the low limit onto the existing toggle and number", () => {
+    const toggle = settingRow("calibrate.range.low_protect");
+    const number = settingRow("calibrate.range.lower");
+    for (const low_limit of [{ kind: "off" }, { kind: "auto" }, { kind: "manual", hz: 15 }, { kind: "manual", hz: 35 }] as const) {
+      const settings = { ...fx.splView.settings, low_limit };
+      expect(rowValue(toggle, settings)).toBe(low_limit.kind === "auto");
+      expect(rowValue(number, settings)).toBe(low_limit.kind === "manual" ? low_limit.hz : 20);
+      expect(rowEdit(toggle, true, settings)).toEqual({ kind: "low_limit", value: { kind: "auto" } });
+      expect(rowEdit(toggle, false, settings)).toEqual({ kind: "low_limit", value: { kind: "off" } });
+      expect(rowEdit(number, 25, settings)).toEqual({ kind: "low_limit", value: { kind: "manual", hz: 25 } });
+      expect(rowEdit(number, 20, settings)).toEqual({ kind: "low_limit", value: low_limit.kind === "auto" ? { kind: "manual", hz: 20 } : { kind: "off" } });
+    }
+  });
+
   it("sends null from MIMO 하한 자동 and 20 Hz when it is turned off", () => {
     const change = vi.fn(async () => true);
     for (const [mimo_low, sent] of [[30, null], [null, 20]] as const) {

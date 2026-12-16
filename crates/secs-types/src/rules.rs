@@ -15,9 +15,8 @@ use crate::role::{HEIGHT_GROUP, PRESETS, TOP_GROUP};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[ts(export)]
 pub struct CalibrationLimits {
-    /// RC low edge (Hz) an edit accepts. SECS 2R rejects below 20 Hz (ADR
-    /// 0024); a project file is read with `RC_LO_READ` instead.
-    pub rc_lo: (f64, f64),
+    /// Manual low limit in Hz (ADR 0064).
+    pub low_limit: (f64, f64),
     /// RC high edge (Hz) when it is not automatic.
     pub rc_hi: (f64, f64),
     /// Either edge of an extra correction band (Hz, ADR 0024).
@@ -62,8 +61,10 @@ pub struct CalibrationLimits {
 /// project files so a stored 10–19 Hz still computes as before (ADR 0024, D48).
 pub const RC_LO_READ: (f64, f64) = (10.0, 200.0);
 
+pub const LOW_LIMIT_MANUAL_START_HZ: f64 = 25.0;
+
 pub const CALIBRATION_LIMITS: CalibrationLimits = CalibrationLimits {
-    rc_lo: (20.0, 200.0),
+    low_limit: (20.0, 200.0),
     rc_hi: (100.0, 20000.0),
     rc_band: (20.0, 20000.0),
     rc_bands_max: (0.0, 4.0),
@@ -220,6 +221,7 @@ job_stages! {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScalarEditValue {
+    LowLimit,
     Number,
     OptionalNumber,
     Boolean,
@@ -397,6 +399,11 @@ mod typescript {
             constant("ALLPASS_Q_DEFAULT", None, &ALLPASS_Q_DEFAULT),
             constant("TRANSITION_FACTORS", None, &TRANSITION_FACTORS),
             constant("AGREEMENT_MIN_POSITIONS", None, &AGREEMENT_MIN_POSITIONS),
+            constant(
+                "LOW_LIMIT_MANUAL_START_HZ",
+                None,
+                &LOW_LIMIT_MANUAL_START_HZ,
+            ),
             constant("REPETITIONS", None, &REPETITIONS),
             constant("NEW_PROJECT_PRESETS", None, &NEW_PROJECT_PRESETS),
             constant("NEW_PROJECT_DIP_LIMIT", None, &NEW_PROJECT_DIP_LIMIT),
@@ -442,7 +449,7 @@ mod tests {
         let limits = constant("LIMITS", Some("CalibrationLimits"), &CALIBRATION_LIMITS);
         assert!(
             limits.starts_with(
-                "export const LIMITS: CalibrationLimits = {\n  rc_lo: [20, 200],\n  rc_hi: [100, 20000],\n  rc_band: [20, 20000],\n  rc_bands_max: [0, 4],\n"
+                "export const LIMITS: CalibrationLimits = {\n  low_limit: [20, 200],\n  rc_hi: [100, 20000],\n  rc_band: [20, 20000],\n  rc_bands_max: [0, 4],\n"
             ),
             "{limits}"
         );
@@ -480,6 +487,7 @@ mod tests {
             "ALLPASS_Q_DEFAULT",
             "TRANSITION_FACTORS",
             "AGREEMENT_MIN_POSITIONS",
+            "LOW_LIMIT_MANUAL_START_HZ",
             "REPETITIONS",
             "NEW_PROJECT_PRESETS",
             "NEW_PROJECT_DIP_LIMIT",

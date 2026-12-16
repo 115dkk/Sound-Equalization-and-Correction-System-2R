@@ -1209,7 +1209,7 @@ fn unknown_nested_keys_survive_open_change_and_save_f16() {
     // Open, change a setting in each object, save.
     let mut store = MeasurementStore::open(&path).unwrap();
     let mut settings = calibration_from_project(store.project());
-    settings.rc_lo = 30.0;
+    settings.low_limit = secs_types::calibration::LowLimit::Manual { hz: 30.0 };
     store_calibration(store.project_mut(), &settings);
     store.project_mut().config.speakers[0].size = "large".into();
     store.project_mut().dsp.fir_taps = 4096;

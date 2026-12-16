@@ -740,13 +740,13 @@ mod tests {
     fn calibrate_params_settings_are_checked_like_edits() {
         let (service, root) = snapshot_service();
         let settings = CalibrationSettings {
-            rc_lo: 5.0,
+            low_limit: secs_types::calibration::LowLimit::Manual { hz: 5.0 },
             ..Default::default()
         };
         let error = service.snapshot(Some(settings)).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert_eq!(error.params["field"], "rc_lo");
-        assert_eq!(error.params["reason"], "rc_lo_range");
+        assert_eq!(error.params["field"], "low_limit");
+        assert_eq!(error.params["reason"], "low_limit_range");
         for m3 in [-1.0, f64::NAN, f64::INFINITY, 0.0] {
             let settings = CalibrationSettings {
                 room_volume_m3: Some(m3),
@@ -768,12 +768,20 @@ mod tests {
                 store_calibration(
                     project,
                     &CalibrationSettings {
-                        rc_lo: 10.0,
+                        low_limit: secs_types::calibration::LowLimit::Manual { hz: 10.0 },
                         ..Default::default()
                     },
                 );
             });
-        assert_eq!(service.snapshot(None).unwrap().settings.rc_lo, 10.0);
+        assert_eq!(
+            service
+                .snapshot(None)
+                .unwrap()
+                .settings
+                .low_limit
+                .rc_start_hz(),
+            10.0
+        );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

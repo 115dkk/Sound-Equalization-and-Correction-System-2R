@@ -5,13 +5,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -999,13 +1000,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -1998,13 +2000,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "lenient",
         "rc_hi_transition": 1,
@@ -2997,13 +3000,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "agreement",
         "rc_hi_transition": 1,
@@ -4010,13 +4014,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -5009,13 +5014,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 2,
@@ -6008,13 +6014,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 4,
@@ -7007,13 +7014,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": 500.0,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -8001,13 +8009,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -8996,17 +9005,19 @@
   },
   {
     "params": {
-      "case": "low_protect",
+      "case": "low_limit_manual",
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": true,
+        "low_limit": {
+          "kind": "manual",
+          "hz": 25.0
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,
@@ -9036,8 +9047,1090 @@
       },
       "edits": [
         {
-          "kind": "low_protect",
-          "on": true
+          "kind": "low_limit",
+          "value": {
+            "kind": "manual",
+            "hz": 25.0
+          }
+        }
+      ],
+      "engine_key": "Mixed|4039000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|low_limit=manual|dip_limit"
+    },
+    "data": {
+      "stale": false,
+      "channels": [
+        {
+          "role": "L",
+          "within_1db_pct": [
+            14.02439024390244,
+            81.09756097560977
+          ],
+          "gd_spread_ms": [
+            39.692511573758985,
+            52.74114821413453
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "R",
+          "within_1db_pct": [
+            7.113821138211382,
+            69.10569105691057
+          ],
+          "gd_spread_ms": [
+            33.33376643843614,
+            51.66883275865865
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "C",
+          "within_1db_pct": [
+            21.951219512195124,
+            72.35772357723577
+          ],
+          "gd_spread_ms": [
+            34.47080466904025,
+            50.53132092299684
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Ls",
+          "within_1db_pct": [
+            14.83739837398374,
+            75.40650406504065
+          ],
+          "gd_spread_ms": [
+            45.6544144112041,
+            47.71784233195744
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Rs",
+          "within_1db_pct": [
+            6.300813008130081,
+            81.91056910569105
+          ],
+          "gd_spread_ms": [
+            41.676230826869705,
+            48.19791576805419
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Lb",
+          "within_1db_pct": [
+            7.317073170731707,
+            67.27642276422763
+          ],
+          "gd_spread_ms": [
+            35.57861396189152,
+            49.226224049370714
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Rb",
+          "within_1db_pct": [
+            21.138211382113823,
+            80.6910569105691
+          ],
+          "gd_spread_ms": [
+            30.937783139066696,
+            47.15472473604038
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Tfl",
+          "within_1db_pct": [
+            7.520325203252034,
+            75.20325203252033
+          ],
+          "gd_spread_ms": [
+            35.23096717218483,
+            47.9985293870685
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Tfr",
+          "within_1db_pct": [
+            21.951219512195124,
+            77.84552845528455
+          ],
+          "gd_spread_ms": [
+            34.84650400470713,
+            47.78897882045935
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Tbl",
+          "within_1db_pct": [
+            20.73170731707317,
+            86.78861788617887
+          ],
+          "gd_spread_ms": [
+            42.13599101556126,
+            51.536915300366914
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        },
+        {
+          "role": "Tbr",
+          "within_1db_pct": [
+            7.926829268292683,
+            85.36585365853658
+          ],
+          "gd_spread_ms": [
+            42.09752292459096,
+            50.01796105908607
+          ],
+          "peq_count": 16,
+          "fir_taps": 2048,
+          "xo_hz": 80.0,
+          "mimo_support_count": null
+        }
+      ],
+      "total_delay_ms": 8.0,
+      "notes": [
+        {
+          "code": "rc_limit",
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        },
+        {
+          "code": "ba_cost",
+          "value": 153.0022530865336
+        },
+        {
+          "code": "low_protect",
+          "role": "SW1 + SW2 + SW3",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.69140625,
+              "t60_s": 1.7778781038780036
+            },
+            {
+              "hz": 40.4296875,
+              "t60_s": 1.648720977572254
+            },
+            {
+              "hz": 112.939453125,
+              "t60_s": 1.9624405493014818
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "L",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.057912708656273,
+              "fill_db": 4.528956354328137
+            },
+            {
+              "hz": 37.353515625,
+              "depth_db": 6.988379110923389,
+              "fill_db": 4.494189555461695
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.096547901428666,
+              "fill_db": 4.048273950714333
+            },
+            {
+              "hz": 212.7685546875,
+              "depth_db": 5.621604882165103,
+              "fill_db": 3.8108024410825516
+            },
+            {
+              "hz": 59.6923828125,
+              "depth_db": 4.789721276301357,
+              "fill_db": 3.3948606381506785
+            },
+            {
+              "hz": 203.2470703125,
+              "depth_db": 4.531101099666648,
+              "fill_db": 3.265550549833324
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "L",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.544921875,
+              "t60_s": 1.8761239266196603
+            },
+            {
+              "hz": 40.13671875,
+              "t60_s": 1.7500139199379707
+            },
+            {
+              "hz": 46.142578125,
+              "t60_s": 1.7459758400737178
+            },
+            {
+              "hz": 112.79296875,
+              "t60_s": 2.09490528915454
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "R",
+          "dips": [
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.754281409259461,
+              "fill_db": 4.37714070462973
+            },
+            {
+              "hz": 32.2265625,
+              "depth_db": 6.21048262710317,
+              "fill_db": 4.105241313551585
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.126511808008646,
+              "fill_db": 4.063255904004323
+            },
+            {
+              "hz": 83.1298828125,
+              "depth_db": 5.979968941852903,
+              "fill_db": 3.9899844709264514
+            },
+            {
+              "hz": 271.3623046875,
+              "depth_db": 5.869759907694939,
+              "fill_db": 3.9348799538474695
+            },
+            {
+              "hz": 288.57421875,
+              "depth_db": 5.449541035302357,
+              "fill_db": 3.7247705176511783
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "R",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.69140625,
+              "t60_s": 1.7768249341847433
+            },
+            {
+              "hz": 46.435546875,
+              "t60_s": 1.8974916691420394
+            },
+            {
+              "hz": 123.193359375,
+              "t60_s": 1.9728401640858182
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "C",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.113128530686215,
+              "fill_db": 4.556564265343107
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.859619926674689,
+              "fill_db": 4.429809963337345
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.101044154087726,
+              "fill_db": 4.050522077043863
+            },
+            {
+              "hz": 83.8623046875,
+              "depth_db": 5.977290096520165,
+              "fill_db": 3.9886450482600826
+            },
+            {
+              "hz": 91.9189453125,
+              "depth_db": 5.814223140521298,
+              "fill_db": 3.907111570260649
+            },
+            {
+              "hz": 59.6923828125,
+              "depth_db": 4.690362174863774,
+              "fill_db": 3.345181087431887
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "C",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.69140625,
+              "t60_s": 1.8784267994022719
+            },
+            {
+              "hz": 112.646484375,
+              "t60_s": 2.220889763155985
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Ls",
+          "dips": [
+            {
+              "hz": 89.35546875,
+              "depth_db": 7.9347397397598645,
+              "fill_db": 4.967369869879932
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.942609426895687,
+              "fill_db": 4.471304713447843
+            },
+            {
+              "hz": 32.5927734375,
+              "depth_db": 6.910599778290283,
+              "fill_db": 4.455299889145142
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.0807754217091965,
+              "fill_db": 4.040387710854598
+            },
+            {
+              "hz": 84.228515625,
+              "depth_db": 5.463325764263324,
+              "fill_db": 3.731662882131662
+            },
+            {
+              "hz": 205.4443359375,
+              "depth_db": 5.179026965537201,
+              "fill_db": 3.5895134827686004
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Ls",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.544921875,
+              "t60_s": 1.8498356806770198
+            },
+            {
+              "hz": 112.5,
+              "t60_s": 2.1377783495992664
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Rs",
+          "dips": [
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.793486376120939,
+              "fill_db": 4.396743188060469
+            },
+            {
+              "hz": 32.2265625,
+              "depth_db": 6.161960931739886,
+              "fill_db": 4.080980465869943
+            },
+            {
+              "hz": 83.49609375,
+              "depth_db": 6.145576257841903,
+              "fill_db": 4.072788128920951
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.069078577892064,
+              "fill_db": 4.034539288946032
+            },
+            {
+              "hz": 201.7822265625,
+              "depth_db": 4.887592047236449,
+              "fill_db": 3.4437960236182246
+            },
+            {
+              "hz": 213.8671875,
+              "depth_db": 4.760041912797096,
+              "fill_db": 3.380020956398548
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Rs",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "dip_limit",
+          "role": "Lb",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.055947110977478,
+              "fill_db": 4.527973555488739
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.830174095895477,
+              "fill_db": 4.415087047947738
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.106977231652534,
+              "fill_db": 4.053488615826267
+            },
+            {
+              "hz": 212.40234375,
+              "depth_db": 6.098631237132919,
+              "fill_db": 4.049315618566459
+            },
+            {
+              "hz": 86.0595703125,
+              "depth_db": 5.619024256125389,
+              "fill_db": 3.8095121280626945
+            },
+            {
+              "hz": 282.3486328125,
+              "depth_db": 5.002691105748029,
+              "fill_db": 3.5013455528740147
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Lb",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.837890625,
+              "t60_s": 1.8614687265055878
+            },
+            {
+              "hz": 46.58203125,
+              "t60_s": 1.8574999821113127
+            },
+            {
+              "hz": 123.33984375,
+              "t60_s": 2.058010930104403
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Rb",
+          "dips": [
+            {
+              "hz": 37.353515625,
+              "depth_db": 7.050934065378733,
+              "fill_db": 4.525467032689367
+            },
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.037767541153443,
+              "fill_db": 4.518883770576721
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.103098597607625,
+              "fill_db": 4.051549298803812
+            },
+            {
+              "hz": 82.763671875,
+              "depth_db": 5.807754005501087,
+              "fill_db": 3.9038770027505434
+            },
+            {
+              "hz": 212.0361328125,
+              "depth_db": 5.056000163834733,
+              "fill_db": 3.5280000819173667
+            },
+            {
+              "hz": 90.8203125,
+              "depth_db": 4.704407917682823,
+              "fill_db": 3.3522039588414114
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Rb",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "dip_limit",
+          "role": "Tfl",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.007832727006663,
+              "fill_db": 4.503916363503332
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.871435855728636,
+              "fill_db": 4.435717927864318
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.0854548020396635,
+              "fill_db": 4.042727401019832
+            },
+            {
+              "hz": 276.123046875,
+              "depth_db": 5.381603743425044,
+              "fill_db": 3.690801871712522
+            },
+            {
+              "hz": 98.876953125,
+              "depth_db": 5.134422578534395,
+              "fill_db": 3.5672112892671977
+            },
+            {
+              "hz": 83.8623046875,
+              "depth_db": 5.054812188456092,
+              "fill_db": 3.527406094228046
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Tfl",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 112.79296875,
+              "t60_s": 2.0013460709894995
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Tfr",
+          "dips": [
+            {
+              "hz": 86.0595703125,
+              "depth_db": 8.472405714685397,
+              "fill_db": 5.236202857342699
+            },
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.0911200919054,
+              "fill_db": 4.5455600459526995
+            },
+            {
+              "hz": 37.353515625,
+              "depth_db": 6.963278792954318,
+              "fill_db": 4.481639396477159
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.109176630268182,
+              "fill_db": 4.054588315134091
+            },
+            {
+              "hz": 213.134765625,
+              "depth_db": 5.182788139204106,
+              "fill_db": 3.591394069602053
+            },
+            {
+              "hz": 230.3466796875,
+              "depth_db": 4.631470729582278,
+              "fill_db": 3.315735364791139
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Tfr",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 33.69140625,
+              "t60_s": 1.7338629638838199
+            },
+            {
+              "hz": 112.939453125,
+              "t60_s": 1.985304857783624
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Tbl",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.0118859976110555,
+              "fill_db": 4.505942998805528
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.720259910193905,
+              "fill_db": 4.360129955096952
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.1082691334623895,
+              "fill_db": 4.054134566731195
+            },
+            {
+              "hz": 59.6923828125,
+              "depth_db": 5.176172613380045,
+              "fill_db": 3.5880863066900224
+            },
+            {
+              "hz": 270.6298828125,
+              "depth_db": 5.053508586991764,
+              "fill_db": 3.526754293495882
+            },
+            {
+              "hz": 141.7236328125,
+              "depth_db": 4.147406195134371,
+              "fill_db": 3.0737030975671855
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Tbl",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "long_mode_boost",
+          "cap_db": 3.0,
+          "modes": [
+            {
+              "hz": 46.435546875,
+              "t60_s": 1.9099735072861561
+            }
+          ]
+        },
+        {
+          "code": "dip_limit",
+          "role": "Tbr",
+          "dips": [
+            {
+              "hz": 32.5927734375,
+              "depth_db": 7.123439070414834,
+              "fill_db": 4.561719535207417
+            },
+            {
+              "hz": 203.9794921875,
+              "depth_db": 6.768525962213015,
+              "fill_db": 4.384262981106508
+            },
+            {
+              "hz": 37.7197265625,
+              "depth_db": 6.678416828620762,
+              "fill_db": 4.339208414310381
+            },
+            {
+              "hz": 26.0009765625,
+              "depth_db": 6.0999506772181995,
+              "fill_db": 4.0499753386091
+            },
+            {
+              "hz": 83.1298828125,
+              "depth_db": 4.932776149868135,
+              "fill_db": 3.4663880749340676
+            },
+            {
+              "hz": 59.6923828125,
+              "depth_db": 4.733653715728124,
+              "fill_db": 3.366826857864062
+            }
+          ]
+        },
+        {
+          "code": "low_protect",
+          "role": "Tbr",
+          "rolloff_hz": 25.0,
+          "hp_hz": null,
+          "limited": true,
+          "reduced": 0,
+          "cuts": 0
+        },
+        {
+          "code": "latency",
+          "latency_ms": 8.0,
+          "lift_ms": 8.0,
+          "main_extra_ms": 0.0
+        },
+        {
+          "code": "phase_strength",
+          "values": [
+            {
+              "role": "L",
+              "value": 0.5
+            },
+            {
+              "role": "R",
+              "value": 0.7
+            },
+            {
+              "role": "C",
+              "value": 0.5
+            },
+            {
+              "role": "Ls",
+              "value": 0.5
+            },
+            {
+              "role": "Rs",
+              "value": 0.5
+            },
+            {
+              "role": "Lb",
+              "value": 0.5
+            },
+            {
+              "role": "Rb",
+              "value": 0.5
+            },
+            {
+              "role": "Tfl",
+              "value": 0.5
+            },
+            {
+              "role": "Tfr",
+              "value": 0.5
+            },
+            {
+              "role": "Tbl",
+              "value": 0.7
+            },
+            {
+              "role": "Tbr",
+              "value": 0.5
+            }
+          ]
+        },
+        {
+          "code": "phase_band",
+          "values": [
+            {
+              "role": "L",
+              "hz": 0.5
+            },
+            {
+              "role": "R",
+              "hz": 0.7
+            },
+            {
+              "role": "C",
+              "hz": 0.5
+            },
+            {
+              "role": "Ls",
+              "hz": 0.5
+            },
+            {
+              "role": "Rs",
+              "hz": 0.5
+            },
+            {
+              "role": "Lb",
+              "hz": 0.5
+            },
+            {
+              "role": "Rb",
+              "hz": 0.5
+            },
+            {
+              "role": "Tfl",
+              "hz": 0.5
+            },
+            {
+              "role": "Tfr",
+              "hz": 0.5
+            },
+            {
+              "role": "Tbl",
+              "hz": 0.7
+            },
+            {
+              "role": "Tbr",
+              "hz": 0.5
+            }
+          ]
+        }
+      ],
+      "notices": [],
+      "rc_limit": {
+        "kind": "note",
+        "note": {
+          "code": "rc_limit",
+          "hz": 500.0,
+          "auto": true,
+          "schroeder_hz": null,
+          "basis": "strict",
+          "factor": 1,
+          "band_hz": null,
+          "band_t60_s": null,
+          "positions": null
+        }
+      },
+      "rc": [
+        {
+          "code": "rc_no_room_volume",
+          "params": {}
+        }
+      ],
+      "ba": {
+        "stale": false,
+        "subs_only": false,
+        "band_hz": [
+          20.0,
+          120.0
+        ],
+        "flatness_db": [
+          11.9920968052603,
+          4.2440206724327565
+        ],
+        "seat_spread_db": [
+          1.0327472806529352,
+          1.0327829435517857
+        ],
+        "positions": 9,
+        "rows": [
+          {
+            "role": "SW1",
+            "mode": "auto",
+            "gain_db": -10.431577324318514,
+            "delay_ms": 11.084447770682706,
+            "polarity": -1,
+            "allpass": [],
+            "high_pass": [
+              0.0,
+              "LR24"
+            ],
+            "low_pass": [
+              0.0,
+              "LR24"
+            ],
+            "peq": []
+          },
+          {
+            "role": "SW2",
+            "mode": "auto",
+            "gain_db": -13.171526448306485,
+            "delay_ms": 3.5943691154084068,
+            "polarity": -1,
+            "allpass": [],
+            "high_pass": [
+              0.0,
+              "LR24"
+            ],
+            "low_pass": [
+              0.0,
+              "LR24"
+            ],
+            "peq": []
+          },
+          {
+            "role": "SW3",
+            "mode": "auto",
+            "gain_db": -14.607298254766906,
+            "delay_ms": 21.18010562719521,
+            "polarity": -1,
+            "allpass": [],
+            "high_pass": [
+              0.0,
+              "LR24"
+            ],
+            "low_pass": [
+              0.0,
+              "LR24"
+            ],
+            "peq": []
+          }
+        ],
+        "layouts": [],
+        "warnings": []
+      }
+    }
+  },
+  {
+    "params": {
+      "case": "low_limit_auto",
+      "settings": {
+        "mode": "mixed",
+        "sample_rate_policy": "reject",
+        "low_limit": {
+          "kind": "auto"
+        },
+        "lf_align": false,
+        "mode_decay": false,
+        "hf_phase": false,
+        "dip_limit": true,
+        "main_delay_off": false,
+        "rc_hi": null,
+        "rc_hi_basis": "strict",
+        "rc_hi_transition": 1,
+        "rc_bands": [],
+        "room_volume_m3": null,
+        "room_dims_m": null,
+        "mimo_on": false,
+        "fsiso": 150.0,
+        "mimo_low": null,
+        "mimo_max_supports": 4,
+        "mimo_fir": true,
+        "mimo_early_ms": 60.0,
+        "mimo_seat_guard": false,
+        "peq_analytic_derivatives": false,
+        "mimo_iir_analytic_derivatives": false,
+        "xo": {},
+        "xo_rec": {},
+        "ultra_ms": 200.0,
+        "subs_manual": {},
+        "sub_main_delay_ms": 0.0,
+        "bundle_layouts": {},
+        "infra_boost_max_db": 24.0,
+        "xo_peq_on": true,
+        "boost_max_db": 10.0,
+        "xo_peq_lo": 0.0,
+        "xo_peq_hi": 0.0
+      },
+      "edits": [
+        {
+          "kind": "low_limit",
+          "value": {
+            "kind": "auto"
+          }
         }
       ],
       "engine_key": "Mixed|4034000000000000|-|-||-||-|4038000000000000|true|0|0|4024000000000000|low_protect|dip_limit"
@@ -9999,13 +11092,14 @@
       "settings": {
         "mode": "mixed",
         "sample_rate_policy": "reject",
-        "low_protect": false,
+        "low_limit": {
+          "kind": "off"
+        },
         "lf_align": false,
         "mode_decay": false,
         "hf_phase": false,
         "dip_limit": true,
         "main_delay_off": false,
-        "rc_lo": 20.0,
         "rc_hi": null,
         "rc_hi_basis": "strict",
         "rc_hi_transition": 1,

@@ -13,13 +13,14 @@
         "data": {
           "mode": "linear",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -64,13 +65,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "resample",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -115,13 +117,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -155,8 +158,10 @@
   {
     "params": {
       "edit": {
-        "kind": "low_protect",
-        "on": true
+        "kind": "low_limit",
+        "value": {
+          "kind": "auto"
+        }
       }
     },
     "data": {
@@ -166,13 +171,68 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": true,
+          "low_limit": {
+            "kind": "auto"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
+          "rc_hi": null,
+          "rc_hi_basis": "strict",
+          "rc_hi_transition": 1,
+          "rc_bands": [],
+          "room_volume_m3": null,
+          "room_dims_m": null,
+          "mimo_on": false,
+          "fsiso": 150.0,
+          "mimo_low": null,
+          "mimo_max_supports": 4,
+          "mimo_fir": true,
+          "mimo_early_ms": 60.0,
+          "mimo_seat_guard": false,
+          "peq_analytic_derivatives": false,
+          "mimo_iir_analytic_derivatives": false,
+          "xo": {},
+          "xo_rec": {},
+          "ultra_ms": 200.0,
+          "subs_manual": {},
+          "sub_main_delay_ms": 0.0,
+          "bundle_layouts": {},
+          "infra_boost_max_db": 24.0,
+          "xo_peq_on": true,
+          "boost_max_db": 10.0,
+          "xo_peq_lo": 0.0,
+          "xo_peq_hi": 0.0
+        }
+      }
+    }
+  },
+  {
+    "params": {
+      "edit": {
+        "kind": "low_limit",
+        "value": {
+          "kind": "off"
+        }
+      }
+    },
+    "data": {
+      "ok": true,
+      "data": {
+        "method": "calibration_settings_edit",
+        "data": {
+          "mode": "mixed",
+          "sample_rate_policy": "reject",
+          "low_limit": {
+            "kind": "off"
+          },
+          "lf_align": false,
+          "mode_decay": false,
+          "hf_phase": false,
+          "dip_limit": true,
+          "main_delay_off": false,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -217,13 +277,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": true,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -268,13 +329,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": true,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -319,13 +381,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": true,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -370,13 +433,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -421,13 +485,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": true,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -461,8 +526,11 @@
   {
     "params": {
       "edit": {
-        "kind": "rc_lo",
-        "hz": 30.0
+        "kind": "low_limit",
+        "value": {
+          "kind": "manual",
+          "hz": 30.0
+        }
       }
     },
     "data": {
@@ -472,13 +540,15 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "manual",
+            "hz": 30.0
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 30.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -523,13 +593,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": 500.0,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -574,13 +645,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "lenient",
           "rc_hi_transition": 1,
@@ -625,13 +697,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 2,
@@ -681,13 +754,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -737,13 +811,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -792,13 +867,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -847,13 +923,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -899,13 +976,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -953,13 +1031,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1007,13 +1086,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1065,13 +1145,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1162,13 +1243,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1214,13 +1296,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1282,13 +1365,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1339,13 +1423,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1398,13 +1483,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1467,13 +1553,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1534,13 +1621,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1585,13 +1673,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1636,13 +1725,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1687,13 +1777,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1738,13 +1829,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1789,13 +1881,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1840,13 +1933,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1891,13 +1985,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1942,13 +2037,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -1993,13 +2089,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2044,13 +2141,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2095,13 +2193,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2147,13 +2246,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2198,13 +2298,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2238,8 +2339,11 @@
   {
     "params": {
       "edit": {
-        "kind": "rc_lo",
-        "hz": 1.0
+        "kind": "low_limit",
+        "value": {
+          "kind": "manual",
+          "hz": 1.0
+        }
       }
     },
     "data": {
@@ -2247,10 +2351,10 @@
       "error": {
         "code": "invalid_request",
         "params": {
-          "field": "rc_lo",
+          "field": "low_limit",
           "max": "200",
           "min": "20",
-          "reason": "rc_lo_range"
+          "reason": "low_limit_range"
         },
         "retryable": false,
         "detail": "RC lower limit is outside its range"
@@ -2340,13 +2444,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2395,13 +2500,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2450,13 +2556,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2502,13 +2609,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2557,13 +2665,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2615,13 +2724,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2712,13 +2822,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2764,13 +2875,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2826,13 +2938,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2893,13 +3006,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2944,13 +3058,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -2995,13 +3110,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3046,13 +3162,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3119,13 +3236,14 @@
         "data": {
           "mode": "zero",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3170,13 +3288,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3221,13 +3340,14 @@
         "data": {
           "mode": "linear",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3272,13 +3392,14 @@
         "data": {
           "mode": "ultra",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3323,13 +3444,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3374,115 +3496,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "resample",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
-          "rc_hi": null,
-          "rc_hi_basis": "strict",
-          "rc_hi_transition": 1,
-          "rc_bands": [],
-          "room_volume_m3": null,
-          "room_dims_m": null,
-          "mimo_on": false,
-          "fsiso": 150.0,
-          "mimo_low": null,
-          "mimo_max_supports": 4,
-          "mimo_fir": true,
-          "mimo_early_ms": 60.0,
-          "mimo_seat_guard": false,
-          "peq_analytic_derivatives": false,
-          "mimo_iir_analytic_derivatives": false,
-          "xo": {},
-          "xo_rec": {},
-          "ultra_ms": 200.0,
-          "subs_manual": {},
-          "sub_main_delay_ms": 0.0,
-          "bundle_layouts": {},
-          "infra_boost_max_db": 24.0,
-          "xo_peq_on": true,
-          "boost_max_db": 10.0,
-          "xo_peq_lo": 0.0,
-          "xo_peq_hi": 0.0
-        }
-      }
-    }
-  },
-  {
-    "params": {
-      "edit": {
-        "kind": "low_protect",
-        "on": false
-      }
-    },
-    "data": {
-      "ok": true,
-      "data": {
-        "method": "calibration_settings_edit",
-        "data": {
-          "mode": "mixed",
-          "sample_rate_policy": "reject",
-          "low_protect": false,
-          "lf_align": false,
-          "mode_decay": false,
-          "hf_phase": false,
-          "dip_limit": true,
-          "main_delay_off": false,
-          "rc_lo": 20.0,
-          "rc_hi": null,
-          "rc_hi_basis": "strict",
-          "rc_hi_transition": 1,
-          "rc_bands": [],
-          "room_volume_m3": null,
-          "room_dims_m": null,
-          "mimo_on": false,
-          "fsiso": 150.0,
-          "mimo_low": null,
-          "mimo_max_supports": 4,
-          "mimo_fir": true,
-          "mimo_early_ms": 60.0,
-          "mimo_seat_guard": false,
-          "peq_analytic_derivatives": false,
-          "mimo_iir_analytic_derivatives": false,
-          "xo": {},
-          "xo_rec": {},
-          "ultra_ms": 200.0,
-          "subs_manual": {},
-          "sub_main_delay_ms": 0.0,
-          "bundle_layouts": {},
-          "infra_boost_max_db": 24.0,
-          "xo_peq_on": true,
-          "boost_max_db": 10.0,
-          "xo_peq_lo": 0.0,
-          "xo_peq_hi": 0.0
-        }
-      }
-    }
-  },
-  {
-    "params": {
-      "edit": {
-        "kind": "low_protect",
-        "on": true
-      }
-    },
-    "data": {
-      "ok": true,
-      "data": {
-        "method": "calibration_settings_edit",
-        "data": {
-          "mode": "mixed",
-          "sample_rate_policy": "reject",
-          "low_protect": true,
-          "lf_align": false,
-          "mode_decay": false,
-          "hf_phase": false,
-          "dip_limit": true,
-          "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3527,13 +3548,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3578,13 +3600,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": true,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3629,13 +3652,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3680,13 +3704,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": true,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3731,13 +3756,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3782,13 +3808,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": true,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3833,13 +3860,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": false,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3884,13 +3912,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3935,13 +3964,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -3986,13 +4016,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": true,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4037,13 +4068,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4088,13 +4120,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "lenient",
           "rc_hi_transition": 1,
@@ -4139,13 +4172,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "agreement",
           "rc_hi_transition": 1,
@@ -4190,13 +4224,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4241,13 +4276,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 2,
@@ -4292,13 +4328,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 4,
@@ -4343,13 +4380,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4395,13 +4433,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4446,13 +4485,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4497,13 +4537,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4548,13 +4589,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4599,13 +4641,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4650,13 +4693,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,
@@ -4701,13 +4745,14 @@
         "data": {
           "mode": "mixed",
           "sample_rate_policy": "reject",
-          "low_protect": false,
+          "low_limit": {
+            "kind": "off"
+          },
           "lf_align": false,
           "mode_decay": false,
           "hf_phase": false,
           "dip_limit": true,
           "main_delay_off": false,
-          "rc_lo": 20.0,
           "rc_hi": null,
           "rc_hi_basis": "strict",
           "rc_hi_transition": 1,

@@ -672,10 +672,10 @@ export function rangeRejectionText(t: Translate, number: FormatNumber, { error }
   const outside = (min: string | number | undefined, max: string | number | undefined) => t("ui.number.out_of_range", { range: range(min, max) });
   const hz = (key: string) => number(num(p[key]));
   switch (p.reason) {
-    case "rc_lo_range":
+    case "low_limit_range":
     case "rc_hi_range":
       return outside(p.min, p.max);
-    case "rc_lo_above_hi":
+    case "low_limit_above_hi":
       return t("calibrate.range.rejected.below", { hz: hz("hi_hz") });
     case "rc_hi_below_lo":
       return t("calibrate.range.rejected.above", { hz: hz("lo_hz") });

@@ -188,9 +188,9 @@ pub(crate) enum ProjectAction {
         /// Compute MIMO support paths after calibrating.
         #[arg(long, value_enum)]
         mimo: Option<Switch>,
-        /// Low-end protection, automatic: prevent boosts below measured rolloff and protect sub outputs.
-        #[arg(long, value_enum)]
-        low_protect: Option<Switch>,
+        /// Low limit: off, automatic roll-off protection, or a manual frequency in Hz.
+        #[arg(long, value_name = "off|auto|Hz", value_parser = parse_low_limit)]
+        low_limit: Option<secs_types::calibration::LowLimit>,
         /// Align bass arrival across main channels.
         #[arg(long, value_enum)]
         lf_align: Option<Switch>,
@@ -225,6 +225,18 @@ pub(crate) enum ProjectAction {
         #[arg(long)]
         rc_bands: Option<RcBandsArg>,
     },
+}
+
+fn parse_low_limit(value: &str) -> Result<secs_types::calibration::LowLimit, String> {
+    use secs_types::calibration::LowLimit;
+    match value {
+        "off" => Ok(LowLimit::Off),
+        "auto" => Ok(LowLimit::Auto),
+        _ => value
+            .parse::<f64>()
+            .map(|hz| LowLimit::Manual { hz })
+            .map_err(|_| "low limit must be off, auto or a frequency in Hz".into()),
+    }
 }
 
 #[derive(Debug, Clone)]

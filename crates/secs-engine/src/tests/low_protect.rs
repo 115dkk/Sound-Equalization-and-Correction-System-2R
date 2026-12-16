@@ -7,7 +7,7 @@ use secs_dsp::{
     response,
 };
 use secs_types::{
-    calibration::{CalibrationSettings, Mode, SubEntry},
+    calibration::{CalibrationSettings, LowLimit, Mode, SubEntry},
     chain::BandType,
     target::TargetCurve,
 };
@@ -299,7 +299,7 @@ fn low_protect_dc_does_not_stop_leaking_boost_reduction() {
 fn low_protect_rc_realized_response_in_peq_and_fir_modes() {
     for mode in [Mode::Zero, Mode::Mixed, Mode::Linear, Mode::Ultra] {
         let settings = CalibrationSettings {
-            low_protect: true,
+            low_limit: LowLimit::Auto,
             mode,
             rc_hi: Some(500.0),
             ..Default::default()
@@ -377,7 +377,7 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
     for (user_hp, bundle) in [(false, false), (true, false), (false, true)] {
         let mut settings = CalibrationSettings {
             mode: Mode::Zero,
-            low_protect: true,
+            low_limit: LowLimit::Auto,
             xo_peq_on: false,
             ..Default::default()
         };
@@ -508,7 +508,7 @@ fn low_protect_sub_export_bus_bundle_and_user_highpass() {
 fn fixed_guard_bounds_bundle_and_bus_without_highpass() {
     let settings = CalibrationSettings {
         mode: Mode::Linear,
-        rc_lo: 40.0,
+        low_limit: LowLimit::Manual { hz: 40.0 },
         xo_peq_on: false,
         subs_manual: vec![(
             "SW1".into(),
@@ -527,8 +527,7 @@ fn fixed_guard_bounds_bundle_and_bus_without_highpass() {
         )],
         ..Default::default()
     };
-    let (set, mut config) = inputs(0.0, Some(30.0), &settings);
-    config.low_guard = crate::input::LowGuard::Fixed(40.0);
+    let (set, config) = inputs(0.0, Some(30.0), &settings);
     let design = crate::design(
         &DesignRequest {
             measurements: &set,
@@ -581,7 +580,7 @@ fn low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra() {
     use secs_graph::{ExportGraph, LfeChoice, Op};
     for lp in [0.0, 40.0] {
         let settings = CalibrationSettings {
-            low_protect: true,
+            low_limit: LowLimit::Auto,
             mode: Mode::Zero,
             xo_peq_on: false,
             subs_manual: vec![(
@@ -651,7 +650,7 @@ fn low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra() {
 #[test]
 fn low_protect_preserves_two_way_matching_with_infra_highpass() {
     let settings = CalibrationSettings {
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         mode: Mode::Zero,
         xo_peq_on: false,
         subs_manual: vec![
@@ -699,7 +698,7 @@ fn low_protect_preserves_two_way_matching_with_infra_highpass() {
     // When the computed automatic HP corner would meet or exceed the sub's LP,
     // automatic HPF injection is skipped instead of creating hp_hz >= lp_hz.
     let tight = CalibrationSettings {
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         mode: Mode::Zero,
         xo_peq_on: false,
         subs_manual: vec![(
@@ -733,7 +732,7 @@ fn low_protect_preserves_two_way_matching_with_infra_highpass() {
 #[test]
 fn low_protect_shares_sub_hp_only_within_alignment_group() {
     let settings = CalibrationSettings {
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         mode: Mode::Zero,
         xo_peq_on: false,
         subs_manual: vec![
@@ -842,7 +841,7 @@ fn low_protect_shares_sub_hp_only_within_alignment_group() {
     // the lower-corner sub keeps its own rolloff_hz while attributing the
     // higher shared HPF to the donor.
     let auto_settings = CalibrationSettings {
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         mode: Mode::Zero,
         xo_peq_on: false,
         ..Default::default()
@@ -923,7 +922,7 @@ fn low_protect_flat_channels_leave_the_design_unchanged() {
 fn low_protect_mains_use_the_bus_rolloff() {
     let settings = CalibrationSettings {
         mode: Mode::Zero,
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         ..Default::default()
     };
     let (_, mut config) = inputs(0.0, Some(30.0), &settings);
@@ -1015,11 +1014,18 @@ fn low_protect_room_bass_survives() {
         let run = |low_guard| {
             let settings = CalibrationSettings {
                 mode: Mode::Linear,
-                rc_lo,
+                low_limit: match low_guard {
+                    LowGuard::Off => LowLimit::Off,
+                    LowGuard::Measured => LowLimit::Auto,
+                    LowGuard::Fixed(hz) => LowLimit::Manual { hz },
+                },
                 ..base.clone()
             };
             let mut inputs = engine_inputs(&view, &case.measurements, &settings).unwrap();
-            inputs.config.low_guard = low_guard;
+            // The historical 40 Hz off/auto comparison predates the unified setting.
+            if !matches!(low_guard, LowGuard::Fixed(_)) {
+                inputs.config.rc_range.0 = rc_lo;
+            }
             let ctx = Context::serial();
             crate::design(
                 &DesignRequest {
@@ -1222,7 +1228,11 @@ fn low_protect_main_fit_floor_uses_the_protection_rolloff() {
         for low_protect in [false, true] {
             let settings = CalibrationSettings {
                 mode,
-                low_protect,
+                low_limit: if low_protect {
+                    LowLimit::Auto
+                } else {
+                    LowLimit::Off
+                },
                 rc_hi: Some(500.0),
                 ..Default::default()
             };
@@ -1344,7 +1354,7 @@ fn low_protect_counts_unique_output_bands_across_passes() {
         assert_eq!(state.cuts, 0);
     }
     let settings = CalibrationSettings {
-        low_protect: true,
+        low_limit: LowLimit::Auto,
         mode: Mode::Linear,
         rc_hi: Some(500.0),
         ..Default::default()
@@ -1437,7 +1447,7 @@ fn low_protect_dc_correction_uses_dc_and_handles_short_firs() {
 fn low_protect_small_dc_correction_preserves_main_rolloff_band() {
     let settings = CalibrationSettings {
         mode: Mode::Linear,
-        low_protect: false,
+        low_limit: LowLimit::Off,
         rc_hi: Some(500.0),
         ..Default::default()
     };

@@ -2,7 +2,7 @@
 import type { CalibrationLimits } from "./CalibrationLimits";
 
 export const CALIBRATION_LIMITS: CalibrationLimits = {
-  rc_lo: [20, 200],
+  low_limit: [20, 200],
   rc_hi: [100, 20000],
   rc_band: [20, 20000],
   rc_bands_max: [0, 4],
@@ -221,7 +221,7 @@ export const ROLES = ["L", "R", "C", "SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "
 export const PRESETS = [["2.0", ["L", "R"]], ["2.1", ["L", "R", "SW1"]], ["2.2", ["L", "R", "SW1", "SW2"]], ["4.0", ["L", "R", "Ls", "Rs"]], ["4.1", ["L", "R", "SW1", "Ls", "Rs"]], ["4.2", ["L", "R", "SW1", "SW2", "Ls", "Rs"]], ["5.1", ["L", "R", "C", "SW1", "Ls", "Rs"]], ["7.1", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb"]], ["7.1.4", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Tbl", "Tbr"]], ["9.1.6", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr", "Tbl", "Tbr"]]] as const;
 export const ARRANGEMENT_COUNTS = [1, 9, 13, 17] as const;
 export const JOB_HISTORY_MAX = 32;
-export const ENGINE_KEY_FIELDS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "xo", "ultra_ms", "infra_boost_max_db", "xo_peq_on", "xo_peq_lo", "xo_peq_hi", "boost_max_db", "rc_hi_basis", "rc_hi_transition", "rc_bands", "sample_rate_policy", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "peq_analytic_derivatives", "main_delay_off"] as const;
+export const ENGINE_KEY_FIELDS = ["mode", "low_limit", "rc_hi", "room_volume_m3", "xo", "ultra_ms", "infra_boost_max_db", "xo_peq_on", "xo_peq_lo", "xo_peq_hi", "boost_max_db", "rc_hi_basis", "rc_hi_transition", "rc_bands", "sample_rate_policy", "lf_align", "mode_decay", "hf_phase", "dip_limit", "peq_analytic_derivatives", "main_delay_off"] as const;
 export const MANUAL_KEY_FIELDS = ["subs_manual", "bundle_layouts", "sub_main_delay_ms"] as const;
 export const MIMO_KEY_FIELDS = ["fsiso", "mimo_low", "subs_manual", "mimo_max_supports", "mimo_fir", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms"] as const;
 export const JOB_GROUPS = [["device", ["measure", "sample_load", "mdat_import", "level_monitor"]], ["compute", ["calibrate", "recommend_xo", "mimo"]], ["export", ["export", "apply"]], ["status_watch", ["status_watch"]]] as const;
@@ -396,14 +396,14 @@ export const SCALAR_EDITS = [{
   kind: "number",
 },
 }, {
-  kind: "low_protect",
-  field: "low_protect",
-  limit: "-",
-  policy: "-",
+  kind: "low_limit",
+  field: "low_limit",
+  limit: "low_limit",
+  policy: "refuse",
   round: false,
-  payload: "on",
+  payload: "value",
   value: {
-  kind: "boolean",
+  kind: "low_limit",
 },
 }, {
   kind: "lf_align",
@@ -454,16 +454,6 @@ export const SCALAR_EDITS = [{
   payload: "on",
   value: {
   kind: "boolean",
-},
-}, {
-  kind: "rc_lo",
-  field: "rc_lo",
-  limit: "rc_lo",
-  policy: "refuse",
-  round: false,
-  payload: "hz",
-  value: {
-  kind: "number",
 },
 }, {
   kind: "rc_hi",
@@ -638,7 +628,7 @@ export const SCALAR_EDITS = [{
   kind: "boolean",
 },
 }] as const;
-export const KNOWN_KEYS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_protect", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include"] as const;
+export const KNOWN_KEYS = ["mode", "rc_lo", "rc_hi", "room_volume_m3", "room_dims_m", "mimo_on", "fsiso", "mimo_low", "mimo_max_supports", "mimo_fir", "xo", "xo_rec", "ultra_ms", "subs_manual", "sub_main_delay_ms", "bundle_layouts", "infra_boost_max_db", "xo_peq_on", "boost_max_db", "xo_peq_lo", "xo_peq_hi", "rc_bands", "low_limit", "lf_align", "mode_decay", "hf_phase", "dip_limit", "main_delay_off", "rc_hi_basis", "rc_hi_transition", "sample_rate_policy", "peq_analytic_derivatives", "mimo_iir_analytic_derivatives", "mimo_seat_guard", "mimo_early_ms", "xo_rec_key", "xo_rec_include"] as const;
 export const EXPORT_FOLDER_TAGS = [["camilla_dsp", "camilla"], ["before_after_mdat", "mdat"], ["staged_mdat", "mdat"], ["filter_text", "text"], ["equalizer_apo", "eqapo"], ["convolution", "convolution"]] as const;
 export const DESIGN_NAME_MAX_CHARS = 64;
 export const DESIGN_NAME_FORBIDDEN = "\\/:*?\"<>|";
@@ -658,6 +648,7 @@ export const INFRA_DEFAULT_HZ = 25;
 export const ALLPASS_Q_DEFAULT = 0.71;
 export const TRANSITION_FACTORS = [1, 2, 4] as const;
 export const AGREEMENT_MIN_POSITIONS = 3;
+export const LOW_LIMIT_MANUAL_START_HZ = 25;
 export const REPETITIONS = [1, 2, 4, 8] as const;
 export const NEW_PROJECT_PRESETS = ["2.0", "2.1", "2.2", "4.0", "4.1", "4.2", "5.1", "7.1", "7.1.4", "9.1.6"] as const;
 export const NEW_PROJECT_DIP_LIMIT = true;

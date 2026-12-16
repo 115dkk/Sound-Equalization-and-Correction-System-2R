@@ -68,7 +68,7 @@ fn status_project_and_results_come_from_the_same_open_project() {
 }
 
 #[test]
-fn low_protect_edits_persist_and_mark_results_stale() {
+fn low_limit_edits_persist_and_mark_results_stale() {
     let root = temp_root("low-protect");
     fs::create_dir_all(&root).unwrap();
     let (path, settings) = write_case(&root, "room");
@@ -81,7 +81,9 @@ fn low_protect_edits_persist_and_mark_results_stale() {
     call_ok(
         &initial,
         Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: secs_types::settings_edit::SettingEdit::LowProtect { on: true },
+            edit: secs_types::settings_edit::SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Auto,
+            },
         }),
         Arc::new(NoEvents),
     );
@@ -100,12 +102,14 @@ fn low_protect_edits_persist_and_mark_results_stale() {
     ) else {
         panic!()
     };
-    assert!(settings.low_protect);
+    assert_eq!(settings.low_limit, secs_types::calibration::LowLimit::Auto);
     assert!(read_results(&reopened).calibration.unwrap().stale);
     call_ok(
         &reopened,
         Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: secs_types::settings_edit::SettingEdit::LowProtect { on: false },
+            edit: secs_types::settings_edit::SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Off,
+            },
         }),
         Arc::new(NoEvents),
     );
@@ -1352,7 +1356,9 @@ fn room_dba_mimo_runs_and_becomes_stale_after_recalibration() {
         );
         assert!(!export_auto(current).folder.contains("_MIMO_"));
         let mut stale = settings.clone();
-        stale.rc_lo += 1.0;
+        stale.low_limit = secs_types::calibration::LowLimit::Manual {
+            hz: stale.low_limit.rc_start_hz() + 1.0,
+        };
         call_ok(
             current,
             Request::CalibrationSettingsSet(secs_types::ipc::CalibrationSettingsParams {
@@ -1365,7 +1371,9 @@ fn room_dba_mimo_runs_and_becomes_stale_after_recalibration() {
         assert!(!stale.folder.contains("_MIMO_"));
     }
 
-    settings.rc_lo += 1.0;
+    settings.low_limit = secs_types::calibration::LowLimit::Manual {
+        hz: settings.low_limit.rc_start_hz() + 1.0,
+    };
     let recalibration_events = Arc::new(Events::default());
     let recalibration = start_calibration(&service, recalibration_events.clone(), settings);
     finished_result(recalibration_events.wait(recalibration, Duration::from_secs(120)));
@@ -1391,8 +1399,10 @@ fn calibration_preserves_settings_edited_while_the_job_runs() {
     call_ok(
         &service,
         Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
-            edit: secs_types::settings_edit::SettingEdit::RcLo {
-                hz: settings.rc_lo + 5.0,
+            edit: secs_types::settings_edit::SettingEdit::LowLimit {
+                value: secs_types::calibration::LowLimit::Manual {
+                    hz: settings.low_limit.rc_start_hz() + 5.0,
+                },
             },
         }),
         Arc::new(NoEvents),
@@ -1407,7 +1417,10 @@ fn calibration_preserves_settings_edited_while_the_job_runs() {
     ) else {
         panic!()
     };
-    assert_eq!(current.rc_lo, settings.rc_lo + 5.0);
+    assert_eq!(
+        current.low_limit.rc_start_hz(),
+        settings.low_limit.rc_start_hz() + 5.0
+    );
     let summary = read_results(&service).calibration.unwrap();
     assert!(summary.stale);
     assert_eq!(summary.stale_reason.as_deref(), Some("settings"));

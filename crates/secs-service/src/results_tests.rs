@@ -334,7 +334,9 @@ fn cached_result_book_centralizes_staleness_reasons_and_mimo_export_decisions() 
     assert_eq!(summary.mimo_export, MimoExportDecision::TooFewPositions);
 
     let mut stale_settings = calibration_from_project(&current);
-    stale_settings.rc_lo += 1.0;
+    stale_settings.low_limit = secs_types::calibration::LowLimit::Manual {
+        hz: stale_settings.low_limit.rc_start_hz() + 1.0,
+    };
     let summary = live_book_with_settings(&current, stale_settings, 3, 1, cpu.clone())
         .summary(&current, &cpu);
     assert_eq!(

@@ -476,7 +476,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   if (usesSchroeder(choice) && (s.room_volume_m3 ?? 0) > 0 && s.rc_hi_transition !== 1) activeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
   if (s.rc_bands.length > 0) activeItems.push(t("calibrate.range.badge.extra", { count: s.rc_bands.length }));
   if (s.boost_max_db !== LIMITS.boost[1]) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
-  if (s.low_protect) activeItems.push(t("calibrate.range.badge.low_protect"));
+  if (s.low_limit.kind === "auto") activeItems.push(t("calibrate.range.badge.low_protect"));
   if (s.mode !== "zero" && s.lf_align) activeItems.push(t("calibrate.lf_align"));
   if (s.mode !== "zero" && s.hf_phase) activeItems.push(t("calibrate.hf_phase"));
   if (s.mode_decay) activeItems.push(t("calibrate.mode_decay"));

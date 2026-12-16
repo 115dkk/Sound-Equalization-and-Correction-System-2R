@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { useNumber, useT } from "../../i18n/react";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import { NumberField, Segmented, Toggle } from "../../ui";
-import { rowEdit, settingRow, type SettingRowId } from "./settingRows";
+import { rowEdit, rowValue, settingRow, type SettingRowId } from "./settingRows";
 import type { CalibrateActions, CalibrateView } from "./types";
 
 /**
@@ -43,8 +43,8 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
   const row = settingRow(id);
   const s = view.settings;
   if (row.shownWhen && !row.shownWhen(s, view)) return null;
-  const value = s[row.field];
-  const send = (next: unknown) => void change(rowEdit(row, next));
+  const value = rowValue(row, s);
+  const send = (next: unknown) => void change(rowEdit(row, next, s));
   const label = t(row.label);
   const help = row.help && (typeof row.help === "function" ? row.help(t) : t(row.help));
   const shown = row.hint?.(s, view, t) ?? null;

@@ -370,6 +370,7 @@ impl Project {
             .and_then(|(_, v)| v.object_mut())
         {
             raw.retain(|(key, _)| key != "input_hp_hz");
+            crate::calibration::migrate_low_limit(raw);
         }
         let warnings = project.config.repair_output_numbers();
         Ok((project, warnings))

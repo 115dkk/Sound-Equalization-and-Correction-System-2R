@@ -399,9 +399,9 @@ describe("extra correction bands (ADR 0024)", () => {
       return rangeRejectionText(t, number, rejection, rejectionPlace(rejection, settings));
     };
     const refusal = (edit: RangeRejection["edit"], params: Record<string, string>): RangeRejection => ({ edit, error: ipcError("invalid_request", "", { field: edit.kind, ...params }) });
-    expect(text("ko", refusal({ kind: "rc_lo", hz: 15 }, { reason: "rc_lo_range", min: "20", max: "200" }))).toBe("20–200 Hz 사이의 값을 넣으십시오.");
-    expect(text("en", refusal({ kind: "rc_lo", hz: 15 }, { reason: "rc_lo_range", min: "20", max: "200" }))).toBe("Enter a value in 20–200 Hz.");
-    expect(text("ko", refusal({ kind: "rc_lo", hz: 160 }, { reason: "rc_lo_above_hi", hi_hz: "150" }))).toBe("상한 150 Hz보다 낮은 값을 넣으십시오.");
+    expect(text("ko", refusal({ kind: "low_limit", value: { kind: "manual", hz: 15 } }, { reason: "low_limit_range", min: "20", max: "200" }))).toBe("20–200 Hz 사이의 값을 넣으십시오.");
+    expect(text("en", refusal({ kind: "low_limit", value: { kind: "manual", hz: 15 } }, { reason: "low_limit_range", min: "20", max: "200" }))).toBe("Enter a value in 20–200 Hz.");
+    expect(text("ko", refusal({ kind: "low_limit", value: { kind: "manual", hz: 160 } }, { reason: "low_limit_above_hi", hi_hz: "150" }))).toBe("상한 150 Hz보다 낮은 값을 넣으십시오.");
     expect(text("ko", refusal({ kind: "rc_hi", hz: 120 }, { reason: "rc_hi_below_lo", lo_hz: "150" }))).toBe("하한 150 Hz보다 높은 값을 넣으십시오.");
     expect(text("en", refusal({ kind: "rc_hi", hz: 120 }, { reason: "rc_hi_below_lo", lo_hz: "150" }))).toBe("Enter a value above the lower limit, 150 Hz.");
     expect(text("ko", refusal({ kind: "rc_hi", hz: 30000 }, { reason: "rc_hi_range", min: "100", max: "20000" }))).toBe("100–20000 Hz 사이의 값을 넣으십시오.");

@@ -372,6 +372,9 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
         range("rc_range", hi, limits.rc_hi, "Hz")?;
     }
     range("rc_range", config.rc_range.0, RC_LO_READ, "Hz")?;
+    if let crate::input::LowGuard::Fixed(hz) = config.low_guard {
+        range("low_limit", hz, limits.low_limit, "Hz")?;
+    }
     if let Some(bands) = config.peq_bands
         && bands > limits.peq_bands.1 as usize
     {

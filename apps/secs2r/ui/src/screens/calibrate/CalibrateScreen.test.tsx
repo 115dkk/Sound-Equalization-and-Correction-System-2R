@@ -578,7 +578,7 @@ describe("보정 screen", () => {
     fireEvent.click(must("calibrate.mode.linear"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "mode", mode: "linear" });
     commitNumber("calibrate.range.lower", "30");
-    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_lo", hz: 30 });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "low_limit", value: { kind: "manual", hz: 30 } });
     // 직접 입력 starts from the recorded RC line's 500 Hz.
     fireEvent.click(must("calibrate.range.upper_mode.manual"));
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 500 });
@@ -1579,7 +1579,7 @@ describe("극저역 보호 자동 설정 (ADR 0022)", () => {
     expect(toggle.closest(".ui-advanced")).not.toBeNull();
     expect(ui("calibrate.range.low_protect.help")).not.toBeNull();
     fireEvent.click(toggle);
-    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: true });
+    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_limit", value: { kind: "auto" } });
   });
 
   it("keeps 고급 folded when on with an active badge in the header, and turns it off when expanded", () => {
@@ -1591,7 +1591,7 @@ describe("극저역 보호 자동 설정 (ADR 0022)", () => {
     const toggle = must("calibrate.range.low_protect");
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
-    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_protect", on: false });
+    expect(actions.changeSetting).toHaveBeenCalledWith({ kind: "low_limit", value: { kind: "off" } });
     cleanupAll();
     setup(fx.lowProtectViews.off, { locale: "en", initial: { rangeAdvanced: true } });
     expect(must("calibrate.range.low_protect").textContent).toBe("Automatic");
@@ -1911,12 +1911,12 @@ describe("extra correction bands (ADR 0024)", () => {
       rangeRejection: { edit, error: ipcError("invalid_request", "", { field: edit.kind, ...params }) },
     });
     const manual = fx.rangeViews.manual;
-    setup(refused(manual, { kind: "rc_lo", hz: 500 }, { reason: "rc_lo_above_hi", hi_hz: "500" }));
+    setup(refused(manual, { kind: "low_limit", value: { kind: "manual", hz: 500 } }, { reason: "low_limit_above_hi", hi_hz: "500" }));
     expect(errorOf("calibrate.range.lower")).toBe("상한 500 Hz보다 낮은 값을 넣으십시오.");
     expect((must("calibrate.range.lower") as HTMLInputElement).value).toBe("20");
     expect(errorOf("calibrate.range.upper")).toBeNull();
     cleanupAll();
-    setup(refused(manual, { kind: "rc_lo", hz: 10 }, { reason: "rc_lo_range", min: "20", max: "200" }));
+    setup(refused(manual, { kind: "low_limit", value: { kind: "manual", hz: 10 } }, { reason: "low_limit_range", min: "20", max: "200" }));
     expect(errorOf("calibrate.range.lower")).toBe("20–200 Hz 사이의 값을 넣으십시오.");
     cleanupAll();
     setup(refused(manual, { kind: "rc_hi", hz: 20 }, { reason: "rc_hi_below_lo", lo_hz: "20" }));

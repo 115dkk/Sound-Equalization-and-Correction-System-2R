@@ -1,10 +1,10 @@
 //! Read and write the calibration half of an upstream-compatible `.secs` file.
 
 use secs_types::calibration::{
-    BundleLayoutEntry, CalibrationSettings, OPTIONAL_PROJECT_SCALAR_KEYS, ProjectScalarInput,
-    RcBand, ScalarValue, SubEntry, rc_band_is_valid,
+    BundleLayoutEntry, CalibrationSettings, LowLimit, OPTIONAL_PROJECT_SCALAR_KEYS,
+    ProjectScalarInput, RcBand, ScalarValue, SubEntry, rc_band_is_valid,
 };
-use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS, SUB_LIMITS};
+use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS, RC_LO_READ, SUB_LIMITS};
 
 use crate::pyjson::Shape;
 use crate::{Project, PyJson};
@@ -18,8 +18,14 @@ static BUNDLE_LAYOUT_SHAPE: Shape = Shape::Record {
     nested: &[],
 };
 // Also exclude retired keys from unknown-field preservation (F16).
-const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] =
-    &["rc_bands", "xo_rec_key", "xo_rec_include", "input_hp_hz"];
+const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] = &[
+    "rc_bands",
+    "xo_rec_key",
+    "xo_rec_include",
+    "input_hp_hz",
+    "low_protect",
+    "low_limit",
+];
 const OPTIONAL_KEY_COUNT: usize =
     OPTIONAL_PROJECT_SCALAR_KEYS.len() + HAND_WRITTEN_OPTIONAL_KEYS.len();
 const fn calibration_optional_keys() -> [&'static str; OPTIONAL_KEY_COUNT] {
@@ -51,6 +57,63 @@ pub(crate) static CALIBRATION_SHAPE: Shape = Shape::Record {
     ],
 };
 
+fn low_limit(raw: &[(String, PyJson)]) -> LowLimit {
+    let get = |key: &str| {
+        raw.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    // Stored RC edges may predate the 20 Hz edit floor (ADR 0024, D48).
+    let default = LowLimit::Off.rc_start_hz();
+    let hz = num(get("rc_lo"), RC_LO_READ.0, RC_LO_READ.1).unwrap_or(default);
+    match get("low_limit").and_then(PyJson::str) {
+        Some("auto") => LowLimit::Auto,
+        Some("manual") => LowLimit::Manual { hz },
+        _ if get("low_protect").is_some_and(PyJson::is_truthy) => LowLimit::Auto,
+        _ if hz != default => LowLimit::Manual { hz },
+        _ => LowLimit::Off,
+    }
+}
+
+fn limit_tag(value: LowLimit) -> Option<&'static str> {
+    match value {
+        LowLimit::Off => None,
+        LowLimit::Auto => Some("auto"),
+        // Only 20 Hz needs a tag to distinguish a manual guard from Off.
+        LowLimit::Manual { hz } => (hz == LowLimit::Off.rc_start_hz()).then_some("manual"),
+    }
+}
+
+/// Migrate only the affected keys even if the user saves without editing settings.
+pub(crate) fn migrate_low_limit(raw: &mut Vec<(String, PyJson)>) {
+    if !raw
+        .iter()
+        .any(|(k, _)| matches!(k.as_str(), "low_protect" | "low_limit" | "rc_lo"))
+    {
+        return;
+    }
+    let value = low_limit(raw);
+    let tag = limit_tag(value);
+    raw.retain(|(key, _)| key != "low_protect" && (key != "low_limit" || tag.is_some()));
+    // Update in place so repeatedly opening a file never reorders its keys.
+    let mut put = |key: &str, value: PyJson| {
+        if let Some((_, current)) = raw.iter_mut().find(|(k, _)| k == key) {
+            *current = value;
+        } else {
+            let predecessors = &KNOWN_KEYS[..KNOWN_KEYS.iter().position(|k| *k == key).unwrap()];
+            let index = raw
+                .iter()
+                .rposition(|(k, _)| predecessors.contains(&k.as_str()))
+                .map_or(0, |i| i + 1);
+            raw.insert(index, (key.into(), value));
+        }
+    };
+    put("rc_lo", PyJson::Float(value.rc_start_hz()));
+    if let Some(tag) = tag {
+        put("low_limit", PyJson::Str(tag.into()));
+    }
+}
+
 pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
     let Some(raw) = project
         .extra
@@ -68,6 +131,7 @@ pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
             .map(|(_, value)| value)
     };
 
+    out.low_limit = low_limit(raw);
     out.rc_bands = rc_bands(get("rc_bands"));
     out.room_dims_m = room_dims(get("room_dims_m"));
     out.xo = xo_map(get("xo"));
@@ -125,6 +189,7 @@ fn calibration_json(settings: &CalibrationSettings) -> PyJson {
     for &key in KNOWN_KEYS {
         let value = if let Some(value) = settings.project_scalar(key) {
             match value {
+                ScalarValue::LowLimit(_) => unreachable!("low_limit spans two project keys"),
                 ScalarValue::Bool(value) => PyJson::Bool(value),
                 ScalarValue::Number(value) => PyJson::Float(value),
                 ScalarValue::OptionalNumber(value) => optional_float(value),
@@ -133,6 +198,11 @@ fn calibration_json(settings: &CalibrationSettings) -> PyJson {
             }
         } else {
             match key {
+                "rc_lo" => PyJson::Float(settings.low_limit.rc_start_hz()),
+                "low_limit" => match limit_tag(settings.low_limit) {
+                    Some(tag) => PyJson::Str(tag.into()),
+                    None => continue,
+                },
                 "room_dims_m" => settings.room_dims_m.map_or(PyJson::Null, |dims| {
                     PyJson::Array(dims.into_iter().map(PyJson::Float).collect())
                 }),
@@ -443,6 +513,7 @@ mod tests {
         let mut expected = vec![
             "sample_rate_policy",
             "low_protect",
+            "low_limit",
             "lf_align",
             "mode_decay",
             "hf_phase",

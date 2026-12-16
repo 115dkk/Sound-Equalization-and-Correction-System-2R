@@ -11,7 +11,7 @@ import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import { NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
-import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
+import { LIMITS, MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, rcStartHz, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
 
@@ -48,7 +48,7 @@ export type ToggleRow = Common & {
   control: "toggle";
   /**
    * A switch over a number that may be null: null is its on state (MIMO 하한
-   * 자동) or its off state (the input cut), and the other state sends `start`.
+   * 자동) or its off state, and the other state sends `start`.
    */
   nullable?: { null: "on" | "off"; start: number };
 };
@@ -104,8 +104,8 @@ export const SETTING_ROWS = [
 
   /* ── 보정 범위 ────────────────────────────────────────────────────────── */
   {
-    id: "calibrate.range.lower", control: "number", field: "rc_lo", kind: "rc_lo", param: "hz",
-    label: "calibrate.range.lower", limits: "rc_lo", step: 5, unit: "Hz", showRange: true,
+    id: "calibrate.range.lower", control: "number", field: "low_limit", kind: "low_limit", param: "value",
+    label: "calibrate.range.lower", limits: "low_limit", step: 5, unit: "Hz", showRange: true,
   },
   {
     id: "calibrate.range.transition", control: "segmented", field: "rc_hi_transition", kind: "rc_hi_transition", param: "factor",
@@ -123,7 +123,7 @@ export const SETTING_ROWS = [
     label: "calibrate.range.upper", limits: "rc_hi", step: 50, unit: "Hz", showRange: true,
   },
   {
-    id: "calibrate.range.low_protect", control: "toggle", field: "low_protect", kind: "low_protect", param: "on",
+    id: "calibrate.range.low_protect", control: "toggle", field: "low_limit", kind: "low_limit", param: "value",
     label: "calibrate.range.low_protect", help: "calibrate.range.low_protect.help",
   },
   {
@@ -225,7 +225,18 @@ export function rowShown(id: SettingRowId, view: CalibrateView): boolean {
   return settingRow(id).shownWhen?.(view.settings, view) ?? true;
 }
 
+/** The existing switch and number both read the same tagged setting. */
+export function rowValue(row: SettingRow, settings: CalibrationSettings) {
+  if (row.kind !== "low_limit") return settings[row.field];
+  return row.control === "toggle" ? settings.low_limit.kind === "auto" : rcStartHz(settings);
+}
+
 /** The edit row `row` sends to store `value`. */
-export function rowEdit(row: SettingRow, value: unknown): SettingEdit {
+export function rowEdit(row: SettingRow, value: unknown, settings: CalibrationSettings): SettingEdit {
+  if (row.kind === "low_limit") {
+    if (row.control === "toggle") return { kind: "low_limit", value: { kind: value ? "auto" : "off" } };
+    const hz = Number(value);
+    return { kind: "low_limit", value: hz === LIMITS.low_limit[0] && settings.low_limit.kind !== "auto" ? { kind: "off" } : { kind: "manual", hz } };
+  }
   return { kind: row.kind, [row.param]: value } as SettingEdit;
 }

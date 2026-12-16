@@ -238,8 +238,11 @@ fn curves_from(
         },
         rc_band_hz: matches!(params.tab, ResultTab::Spl | ResultTab::Gd).then(|| {
             run.as_ref().map_or(
-                (project_settings.rc_lo, project_settings.rc_hi),
-                |(design, settings)| (settings.rc_lo, Some(design.rc_hi)),
+                (
+                    project_settings.low_limit.rc_start_hz(),
+                    project_settings.rc_hi,
+                ),
+                |(design, settings)| (settings.low_limit.rc_start_hz(), Some(design.rc_hi)),
             )
         }),
         rc_bands_hz: if matches!(params.tab, ResultTab::Spl | ResultTab::Gd) {
