@@ -411,7 +411,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   )),
   {
     id: "screen.calibrate.range-advanced-open",
-    title: "보정 · range card with 고급 open showing all six groups",
+    title: "보정 · range card with 고급 open showing all five groups",
     width: 720,
     render: () => (
       <div className="calibrate-settings">
@@ -520,14 +520,27 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("dip-limit-notes", "calculation notes open: the dip-limit line naming each dip and how far it was filled", () => (
     <CalibrateFrame view={fx.polarityDipView} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />
   )),
-  // 극저역 보호 자동 설정 (ADR 0022) under Range 고급.
-  frame("low-protect-off", "극저역 보호 자동 설정 off (the default) under Range 고급", () => (
-    <CalibrateFrame view={fx.lowProtectViews.off} initial={{ rangeAdvanced: true }} scrollTo="calibrate.range.low_end" />
+  // Unified low-limit control (ADR 0064) in the Range card body.
+  frame("low-protect-off", "unified low limit off (the default) in the Range card body", () => (
+    <CalibrateFrame view={fx.lowProtectViews.off} scrollTo="calibrate.settings.range" />
   )),
-  frame("low-protect-on", "극저역 보호 자동 설정 on under Range 고급", () => (
-    <CalibrateFrame view={fx.lowProtectViews.on} initial={{ rangeAdvanced: true }} scrollTo="calibrate.range.low_end" />
+  frame("low-protect-on", "unified low limit automatic lower limit in the Range card body", () => (
+    <CalibrateFrame view={fx.lowProtectViews.on} scrollTo="calibrate.settings.range" />
   )),
-  frame("low-protect-result", "극저역 보호 on with the RC lower limit at 15 Hz: the sub bus warning and the notes open, a line per channel", () => (
+  frame("low-limit-manual", "unified low limit manual (25 Hz) in the Range card body", () => (
+    <CalibrateFrame view={fx.lowProtectViews.manual} scrollTo="calibrate.settings.range" />
+  )),
+  {
+    id: "screen.calibrate.low-limit-manual.narrow",
+    title: "보정 · unified low limit manual (25 Hz) at narrow width (500 px)",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.lowProtectViews.manual} actions={noActions} />
+      </div>
+    ),
+  },
+  frame("low-protect-result", "automatic low limit with an unheld sub bus boost warning and the notes open, a line per channel", () => (
     <CalibrateFrame view={fx.lowProtectViews.unheld} initial={{ notesOpen: true }} />
   )),
   { id: "screen.calibrate.low-protect-lines", title: "보정 · the 극저역 보호 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <LowProtectLines /> },

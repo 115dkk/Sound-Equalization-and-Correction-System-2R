@@ -3,15 +3,15 @@
 // through one `SettingEdit` kind. A card lists the ids it shows, in its body
 // or under 고급 (ADR 0038); `SettingRow` (controls.tsx) draws a row with the
 // kit component its `control` names. The structured editors stay in
-// Settings.tsx: the upper limit's basis, the room dimensions, the extra
-// correction bands, the analytic scope, the crossover card, the sub editor
-// and the infra sub.
+// Settings.tsx: the low limit, the upper limit's basis, the room dimensions,
+// the extra correction bands, the analytic scope, the crossover card, the sub
+// editor and the infra sub.
 import type { MessageKey } from "../../i18n";
 import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import { NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
-import { LIMITS, MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, rcStartHz, subOf } from "./settingsView";
+import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
 
@@ -104,10 +104,6 @@ export const SETTING_ROWS = [
 
   /* ── 보정 범위 ────────────────────────────────────────────────────────── */
   {
-    id: "calibrate.range.lower", control: "number", field: "low_limit", kind: "low_limit", param: "value",
-    label: "calibrate.range.lower", limits: "low_limit", step: 5, unit: "Hz", showRange: true,
-  },
-  {
     id: "calibrate.range.transition", control: "segmented", field: "rc_hi_transition", kind: "rc_hi_transition", param: "factor",
     label: "calibrate.range.transition", help: "calibrate.range.transition.help",
     disabledWhen: (s) => s.rc_hi !== null || s.rc_hi_basis === "agreement",
@@ -121,10 +117,6 @@ export const SETTING_ROWS = [
   {
     id: "calibrate.range.upper", control: "number", field: "rc_hi", kind: "rc_hi", param: "hz",
     label: "calibrate.range.upper", limits: "rc_hi", step: 50, unit: "Hz", showRange: true,
-  },
-  {
-    id: "calibrate.range.low_protect", control: "toggle", field: "low_limit", kind: "low_limit", param: "value",
-    label: "calibrate.range.low_protect", help: "calibrate.range.low_protect.help",
   },
   {
     id: "calibrate.range.boost", control: "number", field: "boost_max_db", kind: "boost_max", param: "db",
@@ -225,18 +217,12 @@ export function rowShown(id: SettingRowId, view: CalibrateView): boolean {
   return settingRow(id).shownWhen?.(view.settings, view) ?? true;
 }
 
-/** The existing switch and number both read the same tagged setting. */
+/** The settings value row `row` shows. */
 export function rowValue(row: SettingRow, settings: CalibrationSettings) {
-  if (row.kind !== "low_limit") return settings[row.field];
-  return row.control === "toggle" ? settings.low_limit.kind === "auto" : rcStartHz(settings);
+  return settings[row.field];
 }
 
 /** The edit row `row` sends to store `value`. */
-export function rowEdit(row: SettingRow, value: unknown, settings: CalibrationSettings): SettingEdit {
-  if (row.kind === "low_limit") {
-    if (row.control === "toggle") return { kind: "low_limit", value: { kind: value ? "auto" : "off" } };
-    const hz = Number(value);
-    return { kind: "low_limit", value: hz === LIMITS.low_limit[0] && settings.low_limit.kind !== "auto" ? { kind: "off" } : { kind: "manual", hz } };
-  }
+export function rowEdit(row: SettingRow, value: unknown): SettingEdit {
   return { kind: row.kind, [row.param]: value } as SettingEdit;
 }

@@ -868,10 +868,24 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   max-width: 100%;
 }
 
-/* Narrow range cards wrap the 4-option upper-limit basis cleanly onto two lines. */
+/* Narrow range cards wrap multi-option segmented controls cleanly. */
+.calibrate-settings__card [data-ui="calibrate.range.low_limit"],
 .calibrate-settings__card [data-ui="calibrate.range.basis"] {
   flex-wrap: wrap;
   max-width: 100%;
+}
+
+/* Unified low-limit control (ADR 0064): compact vertical stack of the 3-way
+   selector and its contextual notice, hint, or manual frequency input. */
+.calibrate-range-low {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-range-low > .calibrate-hint {
+  margin: 0;
 }
 
 /* Logical subgroups inside a card's 고급 panel. */
@@ -1157,18 +1171,6 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   .calibrate-rc-upper__value {
     font-size: var(--text-title);
   }
-}
-
-/* 극저역 보호 (ADR 0022, ADR 0031) keeps the card body's rhythm inside its
-   group: its name, the 자동 and 수동 switches, then the cut's frequency. */
-.calibrate-low-end {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.calibrate-low-end__name {
-  font-weight: var(--weight-semibold);
 }
 
 /* Extra correction bands (ADR 0024): a row per band, its name with 빼기

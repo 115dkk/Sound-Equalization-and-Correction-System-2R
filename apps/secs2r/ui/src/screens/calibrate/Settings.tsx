@@ -27,6 +27,8 @@ import {
   BAND_TYPES,
   INFRA_DEFAULT_HZ,
   LIMITS,
+  LOW_LIMIT_KINDS,
+  LOW_LIMIT_MANUAL_START_HZ,
   MAX_EXTRA_BANDS,
   NEW_PROJECT_MIMO_MAX_SUPPORTS,
   SUB_LIMITS,
@@ -46,6 +48,7 @@ import {
   usesSchroeder,
   xoRecInclude,
   xoRecOffByEdit,
+  type LowLimitKind,
   type RejectionPlace,
   type UpperChoice,
 } from "./settingsView";
@@ -246,6 +249,108 @@ function analyticMimoHint(t: ReturnType<typeof useT>, scope: AnalyticScope, mimo
   if (!mimoOn) return t("calibrate.analytic.mimo_off");
   if (mimoFir) return t("calibrate.analytic.mimo_fir");
   return undefined;
+}
+
+const LOW_LIMIT_NAME = {
+  off: "calibrate.range.low_limit.off",
+  auto: "calibrate.range.low_limit.auto",
+  manual: "calibrate.range.low_limit.manual",
+} as const satisfies Record<LowLimitKind, string>;
+
+const LOW_LIMIT_EFFECT = {
+  off: "calibrate.range.low_limit.off.effect",
+  auto: "calibrate.range.low_limit.auto.effect",
+  manual: "calibrate.range.low_limit.manual.effect",
+} as const satisfies Record<LowLimitKind, string>;
+
+/** Each low-limit choice in one sentence by its effect (ADR 0064). */
+function LowLimitHelp() {
+  const t = useT();
+  return (
+    <ul>
+      {LOW_LIMIT_KINDS.map((kind) => (
+        <li key={kind}>
+          <strong>{t(LOW_LIMIT_NAME[kind])}</strong>: {t(LOW_LIMIT_EFFECT[kind])}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Decimal places needed to show a legacy fractional low limit without rounding < 20 Hz up to 20 Hz. */
+function lowLimitDigits(hz: number): number {
+  if (Number.isInteger(hz)) return 0;
+  for (const d of [1, 2, 3]) {
+    const rounded = Number(hz.toFixed(d));
+    if (Math.abs(rounded - hz) < 1e-9 && !(hz < LIMITS.low_limit[0] && rounded >= LIMITS.low_limit[0])) return d;
+  }
+  return 3;
+}
+
+/**
+ * Unified low-limit control in the range card body (ADR 0064): Off, Automatic
+ * lower limit (measured roll-off boost protection + sub high-pass), or Manual
+ * frequency (20–200 Hz, stopping main RC and sub-bus/bundle PEQ without a sub
+ * high-pass).
+ */
+function LowLimitControl({ view, actions, lowRefused }: Props & { lowRefused?: string | undefined }) {
+  const t = useT();
+  const s = view.settings;
+  const kind = s.low_limit.kind;
+  const choose = (next: LowLimitKind) => {
+    if (next === kind) return;
+    if (next === "off") void actions.changeSetting({ kind: "low_limit", value: { kind: "off" } });
+    else if (next === "auto") void actions.changeSetting({ kind: "low_limit", value: { kind: "auto" } });
+    else void actions.changeSetting({ kind: "low_limit", value: { kind: "manual", hz: LOW_LIMIT_MANUAL_START_HZ } });
+  };
+  return (
+    <div className="calibrate-range-low">
+      <Segmented<LowLimitKind>
+        id="calibrate.range.low_limit"
+        label={t("calibrate.range.low_limit")}
+        help={<LowLimitHelp />}
+        hint={
+          lowRefused && kind !== "manual" ? (
+            <span className="ui-field__error" data-ui="calibrate.range.low_limit.rejected">
+              <Icon name="error" size={16} />
+              <span>{lowRefused}</span>
+            </span>
+          ) : undefined
+        }
+        value={kind}
+        options={LOW_LIMIT_KINDS.map((value) => ({ value, label: t(LOW_LIMIT_NAME[value]) }))}
+        onChange={choose}
+      />
+      {kind === "off" && (
+        <p className="calibrate-hint" data-ui="calibrate.range.low_limit.off_notice">
+          {t("calibrate.range.low_limit.off_notice")}
+        </p>
+      )}
+      {kind === "auto" && (
+        <p className="calibrate-hint" data-ui="calibrate.range.low_limit.auto_hint">
+          {t("calibrate.range.low_limit.auto_hint")}
+        </p>
+      )}
+      {s.low_limit.kind === "manual" && (
+        <div className="calibrate-fields">
+          <NumberField
+            id="calibrate.range.lower"
+            label={t("calibrate.range.lower")}
+            value={s.low_limit.hz}
+            min={LIMITS.low_limit[0]}
+            max={LIMITS.low_limit[1]}
+            step={5}
+            digits={lowLimitDigits(s.low_limit.hz)}
+            unit="Hz"
+            showRange
+            rejected={lowRefused}
+            rejectionToken={view.rangeRejection}
+            onChange={(hz) => void actions.changeSetting({ kind: "low_limit", value: { kind: "manual", hz } })}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 const BASIS_NAME = {
@@ -473,7 +578,7 @@ type ShownRejection = { place: RejectionPlace; text: string };
  * service answers it sorted. Focus follows a band just added to its lower
  * edge, and goes to the add action after a removal.
  */
-function ExtraBands({ settings, primaryHi, rejection, change }: { settings: CalibrationSettings; primaryHi: number; rejection: ShownRejection | null; change: CalibrateActions["changeSetting"] }) {
+function ExtraBands({ settings, primaryHi, rejection, rejectionToken, change }: { settings: CalibrationSettings; primaryHi: number; rejection: ShownRejection | null; rejectionToken?: unknown; change: CalibrateActions["changeSetting"] }) {
   const t = useT();
   const bands = settings.rc_bands;
   const root = useRef<HTMLDivElement>(null);
@@ -524,6 +629,7 @@ function ExtraBands({ settings, primaryHi, rejection, change }: { settings: Cali
                     step={bandStep(hz)}
                     unit="Hz"
                     rejected={refused(index, edge)}
+                    rejectionToken={rejectionToken}
                     onChange={(value) => void change({ kind: "rc_band_edge", band, edge, hz: value })}
                   />
                 );
@@ -587,7 +693,6 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   if (usesSchroeder(choice) && (s.room_volume_m3 ?? 0) > 0 && s.rc_hi_transition !== 1) activeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
   if (s.rc_bands.length > 0) activeItems.push(t("calibrate.range.badge.extra", { count: s.rc_bands.length }));
   if (s.boost_max_db !== LIMITS.boost[1]) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
-  if (s.low_limit.kind === "auto") activeItems.push(t("calibrate.range.badge.low_protect"));
   if (s.mode !== "zero" && s.lf_align) activeItems.push(t("calibrate.lf_align"));
   if (s.mode !== "zero" && s.hf_phase) activeItems.push(t("calibrate.hf_phase"));
   if (s.mode_decay) activeItems.push(t("calibrate.mode_decay"));
@@ -602,15 +707,12 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
     </div>,
     <div key="extra" className="calibrate-advanced-group">
       <span className="calibrate-advanced-group__title">{t("calibrate.range.advanced.extra")}</span>
-      <ExtraBands settings={s} primaryHi={shownHi} rejection={rejection} change={actions.changeSetting} />
+      <ExtraBands settings={s} primaryHi={shownHi} rejection={rejection} rejectionToken={view.rangeRejection} change={actions.changeSetting} />
     </div>,
     <div key="boost" className="calibrate-advanced-group">
       <div className="calibrate-fields">
         <SettingRow id="calibrate.range.boost" view={view} change={actions.changeSetting} />
       </div>
-    </div>,
-    <div key="low_end" className="calibrate-advanced-group">
-      <LowEnd view={view} actions={actions} />
     </div>,
     <div key="lf" className="calibrate-advanced-group" role="group" aria-labelledby="calibrate.range.lf.label" data-ui="calibrate.range.lf">
       <div className="ui-heading-help">
@@ -641,36 +743,34 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
       title={t("calibrate.range.title")}
       help={t("calibrate.range.description")}
     >
-      <div className="calibrate-fields">
-        <SettingRow id="calibrate.range.lower" view={view} change={actions.changeSetting} rejected={refusedAt("lower")} />
-        <Segmented<UpperChoice>
-          id="calibrate.range.basis"
-          label={t("calibrate.range.basis")}
-          help={<BasisHelp />}
-          hint={
-            basisRefused ? (
-              <span className="ui-field__error" data-ui="calibrate.range.basis.rejected">
-                <Icon name="error" size={16} />
-                <span>{basisRefused}</span>
-              </span>
-            ) : !short ? undefined : choice === "agreement" ? (
-              <span className="calibrate-hint--warning calibrate-fir-over">
-                <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
-                <span>{t("calibrate.range.basis.agreement_short", shortText)}</span>
-              </span>
-            ) : (
-              t("calibrate.range.basis.agreement_unavailable", shortText)
-            )
-          }
-          value={choice}
-          options={UPPER_CHOICES.map((value) => ({
-            value,
-            label: t(BASIS_NAME[value]),
-            disabled: value === "agreement" && short,
-          }))}
-          onChange={(next) => void choose(next)}
-        />
-      </div>
+      <LowLimitControl view={view} actions={actions} lowRefused={refusedAt("lower")} />
+      <Segmented<UpperChoice>
+        id="calibrate.range.basis"
+        label={t("calibrate.range.basis")}
+        help={<BasisHelp />}
+        hint={
+          basisRefused ? (
+            <span className="ui-field__error" data-ui="calibrate.range.basis.rejected">
+              <Icon name="error" size={16} />
+              <span>{basisRefused}</span>
+            </span>
+          ) : !short ? undefined : choice === "agreement" ? (
+            <span className="calibrate-hint--warning calibrate-fir-over">
+              <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
+              <span>{t("calibrate.range.basis.agreement_short", shortText)}</span>
+            </span>
+          ) : (
+            t("calibrate.range.basis.agreement_unavailable", shortText)
+          )
+        }
+        value={choice}
+        options={UPPER_CHOICES.map((value) => ({
+          value,
+          label: t(BASIS_NAME[value]),
+          disabled: value === "agreement" && short,
+        }))}
+        onChange={(next) => void choose(next)}
+      />
       <div className="calibrate-range-upper">
         <div className="calibrate-range-upper__layout">
           <div className="calibrate-upper">
@@ -712,7 +812,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
             </UpperPanel>
             <UpperPanel id="calibrate.range.manual" shown={choice === "manual"}>
               <div className="calibrate-fields">
-                <SettingRow id="calibrate.range.upper" view={view} change={actions.changeSetting} unset={shownHi} rejected={refusedAt("upper")} />
+                <SettingRow id="calibrate.range.upper" view={view} change={actions.changeSetting} unset={shownHi} rejected={refusedAt("upper")} rejectionToken={view.rangeRejection} />
               </div>
             </UpperPanel>
           </div>
@@ -728,23 +828,6 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
         {rangeGroups}
       </Advanced>
     </SettingsCard>
-  );
-}
-
-/**
- * 극저역 보호 under the range card's 고급: 자동 설정 holds boosts below each
- * measured roll-off (ADR 0022). The input cut that sat beside it is gone
- * (ADR 0064).
- */
-function LowEnd({ view, actions }: Props) {
-  const t = useT();
-  return (
-    <div role="group" aria-labelledby="calibrate.range.low_end.label" className="calibrate-low-end" data-ui="calibrate.range.low_end">
-      <span id="calibrate.range.low_end.label" className="calibrate-advanced-group__title calibrate-low-end__name" data-ui="calibrate.range.low_end.label">
-        {t("calibrate.range.low_end")}
-      </span>
-      <SettingRow id="calibrate.range.low_protect" view={view} change={actions.changeSetting} />
-    </div>
   );
 }
 

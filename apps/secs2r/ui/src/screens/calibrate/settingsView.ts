@@ -7,6 +7,7 @@
 import type { BandType } from "../../ipc/bindings/BandType";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
 import type { IpcError } from "../../ipc/bindings/IpcError";
+import type { LowLimit } from "../../ipc/bindings/LowLimit";
 import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { RcHiBasis } from "../../ipc/bindings/RcHiBasis";
 import type { SubEntry } from "../../ipc/bindings/SubEntry";
@@ -17,7 +18,11 @@ import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 export const LIMITS = CALIBRATION_LIMITS;
 export const rcStartHz = ({ low_limit }: CalibrationSettings) => low_limit.kind === "manual" ? low_limit.hz : LIMITS.low_limit[0];
 
-export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
+export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, LOW_LIMIT_MANUAL_START_HZ, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
+
+/** The three choices of the unified low-limit control (ADR 0064). */
+export type LowLimitKind = LowLimit["kind"];
+export const LOW_LIMIT_KINDS: readonly LowLimitKind[] = ["off", "auto", "manual"];
 
 export const BAND_TYPES: readonly BandType[] = ["LR24", "LR12", "LR48", "BW12", "BW24"];
 const SUB_BUNDLES = ["A", "B"] as const;

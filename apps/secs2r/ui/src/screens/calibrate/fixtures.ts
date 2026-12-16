@@ -707,10 +707,12 @@ const UNHELD_NOTES: Note[] = [
 ];
 
 export const lowProtectViews = {
-  /** The switch off (the default): the results as before. */
+  /** Off (the default): corrects from 20 Hz without limiting boost below the lower edge. */
   off: base,
-  /** On: the recorded calculation with it, which notes no channel in the sample room. */
+  /** Automatic lower limit: the recorded calculation with it, which notes no channel in the sample room. */
   on: recordedView({ low_limit: { kind: "auto" } }),
+  /** Manual lower limit (25 Hz): the recorded calculation with low_limit_manual. */
+  manual: recordedView({ low_limit: { kind: "manual", hz: 25 } }),
   /** Automatic protection: the sub bus cannot hold its boost below the roll-off, a warning with what to do. */
   unheld: (() => {
     const notes = [...NOTES, ...UNHELD_NOTES];
@@ -911,7 +913,7 @@ export const baTwoSubsView: CalibrateView = {
 /** Range card folded with non-default advanced options in its inline summary. */
 export const rangeActiveBadgeView: CalibrateView = {
   ...base,
-  settings: { ...baseSettings, low_limit: { kind: "auto" }, boost_max_db: 6, lf_align: true },
+  settings: { ...baseSettings, boost_max_db: 6, lf_align: true, mode_decay: true },
 };
 
 /** MIMO card folded with non-default advanced options in its inline summary. */

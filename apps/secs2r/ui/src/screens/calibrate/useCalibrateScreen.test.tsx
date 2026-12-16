@@ -591,7 +591,7 @@ describe("useCalibrateScreen", () => {
     expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
   });
 
-  it("turns 극저역 보호 on from the range card's switch, runs with it, and shows a stored unheld sub bus as a warning (ADR 0022)", async () => {
+  it("switches unified low limit between manual and automatic lower limit in the range body, runs with it, and shows a stored unheld sub bus as a warning (ADR 0022, ADR 0064)", async () => {
     installFakeCanvas();
     await recordedRoom();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: false } } });
@@ -601,13 +601,15 @@ describe("useCalibrateScreen", () => {
     }
     renderWith(<Live />, { session });
     const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
-    const range = at("calibrate.settings.range")!;
-    fireEvent.click(range.querySelector<HTMLElement>(".ui-advanced__toggle")!);
-    const toggle = at("calibrate.range.low_protect")!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await perform(() => fireEvent.click(toggle));
+    expect(at("calibrate.range.low_limit.off")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.lower")).toBeNull();
+    await perform(() => fireEvent.click(at("calibrate.range.low_limit.manual")!));
+    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "manual", hz: 25 } } } });
+    expect((at("calibrate.range.lower") as HTMLInputElement).value).toBe("25");
+    await perform(() => fireEvent.click(at("calibrate.range.low_limit.auto")!));
     expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "auto" } } } });
-    expect(at("calibrate.range.low_protect")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.low_limit.auto")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.lower")).toBeNull();
     await perform(() => fireEvent.click(at("calibrate.compute")!));
     await perform(mock.drain);
     // The recorded calculation with it on notes no channel of the sample room.

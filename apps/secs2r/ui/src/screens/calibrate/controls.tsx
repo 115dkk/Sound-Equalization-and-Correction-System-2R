@@ -31,11 +31,12 @@ export function Stat({ id, label, detail, children, lead }: { id: string; label:
  * passes the refusal of an edge (`rejected`) and, for a number that is unset,
  * the value to show instead (`unset`, 0 when not given).
  */
-export function SettingRow({ id, view, change, rejected, unset = 0, warning }: {
+export function SettingRow({ id, view, change, rejected, rejectionToken, unset = 0, warning }: {
   id: SettingRowId;
   view: CalibrateView;
   change: CalibrateActions["changeSetting"];
   rejected?: ReactNode;
+  rejectionToken?: unknown;
   unset?: number;
   warning?: boolean | undefined;
 }) {
@@ -45,7 +46,7 @@ export function SettingRow({ id, view, change, rejected, unset = 0, warning }: {
   const s = view.settings;
   if (row.shownWhen && !row.shownWhen(s, view)) return null;
   const value = rowValue(row, s);
-  const send = (next: unknown) => void change(rowEdit(row, next, s));
+  const send = (next: unknown) => void change(rowEdit(row, next));
   const label = t(row.label);
   const help = row.help && (typeof row.help === "function" ? row.help(t) : t(row.help));
   const shown = row.hint?.(s, view, t) ?? null;
@@ -85,6 +86,7 @@ export function SettingRow({ id, view, change, rejected, unset = 0, warning }: {
           help={help}
           hint={hint}
           rejected={rejected}
+          rejectionToken={rejectionToken}
           warning={warning}
           onChange={send}
         />

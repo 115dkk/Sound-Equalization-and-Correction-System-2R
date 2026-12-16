@@ -1438,6 +1438,15 @@ upstream = "new; docs/DEVIATIONS.md U14"
 note = "Skin sets (docs/adr/0010, docs/skins): the Instrument default plus Hardware Rack and Signal Matrix, chosen as data-skin and stored in AppSettings.skin (the listed service test pins the round trip and the old-file default). The screen gates live in apps/secs2r/ui, which this registry cannot reference: styles/contrast.test.ts measures every skin's contrast and hue discipline, tokens.test.ts keeps colours in the token and skin files, and gallery-shots.mjs and screen-tour.mjs shoot each skin. 2026-10-22's colour audit moved the default accent from teal 195 to blue 258 (docs/skins/default.md)."
 
 [[feature]]
+id = "ui.advanced_row_summary"
+kind = "ui"
+milestone = "M5"
+status = "partial"
+upstream = "new; ADR 0063"
+tests = []
+note = "Folded 고급 rows on Mode, Range and MIMO cards show comma-separated non-default active hidden options inline (`calibrate.{mode,range,mimo}.advanced.summary`) without +N truncation, hide the summary when expanded, exclude physical room facts and inapplicable options, and preserve Hide != Reset. Stays partial like ui.screens because UI Vitest tests are outside this Cargo registry: apps/secs2r/ui/src/screens/calibrate/CalibrateScreen.test.tsx ('advanced inline summaries, dynamic counts and Hide != Reset'), apps/secs2r/ui/src/screens/calibrate/useCalibrateScreen.test.tsx, and apps/secs2r/ui/src/styles/contrast.test.ts."
+
+[[feature]]
 id = "ui.tutorial_help"
 kind = "ui"
 milestone = "M5"
