@@ -956,9 +956,17 @@ id = "measure.level_check"
 kind = "measure"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-audio::level_known_signals_and_clipping", "secs-audio::level_check_uses_simulated_capture_and_calibration", "secs-audio::level_check_rejects_each_recording_issue"]
+tests = [
+    "secs-audio::level_known_signals_and_clipping",
+    "secs-audio::level_check_uses_simulated_capture_and_calibration",
+    "secs-audio::level_check_rejects_each_recording_issue",
+    "secs-audio::sub_noise_is_deterministic_band_limited_pink",
+    "secs-audio::sub_noise_accepts_every_pink_level",
+    "secs-audio::sub_noise_resists_a_50_hz_room_null",
+    "secs-service::native_level_check_uses_band_noise_only_for_subs",
+]
 upstream = "wizard/step3_level.py, wizard/mic_meter.py"
-note = "native pink/sine RMS, peak, clip and calibrated SPL"
+note = "native pink noise (30–80 Hz on subwoofers), RMS, peak, clip and calibrated SPL"
 
 [[feature]]
 id = "measure.mic_calibration"
@@ -2209,7 +2217,7 @@ id = "engine.low_limit"
 kind = "engine"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0022 and ADR 0064 (D47, D64), correction_engine.py RC and sub PEQ"
+upstream = "new; ADR 0022 and ADR 0064 (D47, D66), correction_engine.py RC and sub PEQ"
 tests = [
   "secs-engine::low_protect_rolloff_uses_weighted_power_and_filtered_passband",
   "secs-engine::low_protect_realized_guard_reduces_boosts_and_cuts_fixed_leakage",

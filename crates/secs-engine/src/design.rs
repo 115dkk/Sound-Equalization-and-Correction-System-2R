@@ -451,6 +451,8 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
 /// of `p`, `m`, `design_db` beside `phase`, `tau`, `excess`, `band`, the
 /// realized `spec`/`h`/`response`, the residual grids and, for a second phase
 /// candidate, the first `RcOutput`. About 350 bytes per bin, rounded up.
+/// D64 runs the reference first and drops its grids before preparing the
+/// actual channel. Only scalar strengths persist, so the grid peak is unchanged.
 const RC_SCRATCH_SPECTRA: u64 = 24;
 /// What `lf_align` and `mode_decay` (ADR 0025) keep beside that: the total
 /// phase vector, the cut response, β and `τ_T` in the preparation, and the
@@ -511,9 +513,9 @@ impl DesignBytes {
                 .saturating_add(config.mains.len() as u64)
         };
         let spectra = |n: u64| n.saturating_mul(measurement::SPECTRUM_BYTES);
+        let replay = crate::DesignReplay::bytes(set, config, setup);
         Self {
-            retained: spectra(ba.saturating_add(3 * mains))
-                .saturating_add(crate::DesignReplay::bytes(set, config, setup)),
+            retained: spectra(ba.saturating_add(3 * mains)).saturating_add(replay),
             channel: if mains == 0 {
                 0
             } else {
@@ -522,7 +524,14 @@ impl DesignBytes {
                 } else {
                     0
                 };
-                spectra(positions + 4 + RC_SCRATCH_SPECTRA + extra)
+                // The reference clones config and Setup. Replay metadata also
+                // counts measurement handles, so it bounds both copies.
+                let reference = if rc::needs_phase_reference(setup, config) {
+                    replay
+                } else {
+                    0
+                };
+                spectra(positions + 4 + RC_SCRATCH_SPECTRA + extra).saturating_add(reference)
             },
         }
     }
@@ -1341,6 +1350,7 @@ fn rc_stage(
             let result = rc::channel_progress(
                 &rc_input,
                 &mut *fitter,
+                &mut |request| (pass.fitters)(FitStage::Rc(role))(request),
                 pass.ctx,
                 &pass.work.phases,
                 progress,

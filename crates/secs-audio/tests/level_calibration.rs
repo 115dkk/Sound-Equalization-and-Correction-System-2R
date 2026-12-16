@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use secs_audio::level::{analyse_level, level_signal};
 use secs_audio::*;
+use secs_dsp::fft;
 
 #[test]
 fn calibration_files_and_rew_spl_reference() {
@@ -82,6 +83,92 @@ fn level_known_signals_and_clipping() {
         level_signal(LevelSignal::Pink, 48_000, -20.0, 1.0).unwrap()
     );
     assert!((analyse_level(&pink, 48_000, None, None).unwrap().input_dbfs + 20.0).abs() < 1e-10);
+}
+
+#[test]
+fn sub_noise_is_deterministic_band_limited_pink() {
+    let burst = || level_signal(LevelSignal::SubNoise, 48_000, -20.0, 2.5).unwrap();
+    let samples = burst();
+    assert_eq!(samples, burst());
+    let report = analyse_level(&samples, 48_000, None, None).unwrap();
+    assert!((report.input_dbfs + 20.0).abs() < 1e-10);
+
+    let spectrum = fft::rfft(&samples);
+    let total: f64 = spectrum.iter().map(|x| x.norm_sqr()).sum();
+    // At 2.5 s the 30 and 80 Hz edges are bins 75 and 200, inclusive.
+    let band: f64 = spectrum[75..=200].iter().map(|x| x.norm_sqr()).sum();
+    assert!(band / total >= 0.99);
+    let reference = spectrum[75].norm_sqr() * 75.0;
+    for (i, bin) in spectrum.iter().enumerate().take(201).skip(75) {
+        assert!((bin.norm_sqr() * i as f64 / reference - 1.0).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn sub_noise_accepts_every_pink_level() {
+    for rate in [44_100, 48_000, 96_000, 192_000] {
+        let crest = |signal| {
+            let samples = level_signal(signal, rate, -20.0, 2.5).unwrap();
+            let report = analyse_level(&samples, rate, None, None).unwrap();
+            let db = report.peak_dbfs - report.input_dbfs;
+            level_signal(signal, rate, -db - 1e-6, 2.5).unwrap();
+            assert!(level_signal(signal, rate, -db + 1e-6, 2.5).is_err());
+            db
+        };
+        // Gain scales the entire burst, so the highest non-clipping RMS is -crest.
+        let pink = crest(LevelSignal::Pink);
+        let sub = crest(LevelSignal::SubNoise);
+        eprintln!("{rate} Hz crest: pink {pink:.6} dB, sub {sub:.6} dB");
+        assert!(sub <= pink, "{rate} Hz: {sub} > {pink}");
+        level_signal(LevelSignal::SubNoise, rate, -pink, 2.5).unwrap();
+    }
+}
+
+#[test]
+fn sub_noise_resists_a_50_hz_room_null() {
+    // Remove only the 50 Hz bin on a 2 Hz grid, center the impulse and
+    // match the flat path's broadband (white noise) gain by Parseval's theorem.
+    let n = 24_000;
+    let mut response = vec![fft::Complex64::from(1.0); n / 2 + 1];
+    response[25] = fft::Complex64::default();
+    let mut notch = fft::irfft(&response, n);
+    notch.rotate_right(n / 2);
+    let gain = notch.iter().map(|x| x * x).sum::<f64>().sqrt();
+    for x in &mut notch {
+        *x /= gain;
+    }
+    let room = SimRoom::new(
+        48_000,
+        vec![vec![vec![1.0]], vec![notch]],
+        0,
+        f64::NEG_INFINITY,
+        1,
+    )
+    .unwrap();
+    let input = LevelInput {
+        endpoint: room.endpoint(),
+        channel: 1,
+        calibration: None,
+        spl_reference: None,
+    };
+    let measure = |signal, channel| {
+        let output = LevelOutput {
+            endpoint: room.endpoint(),
+            channel,
+            sample_rate: 48_000,
+            signal,
+            share: SharePreference::Auto,
+        };
+        level::level_check_cancellable(&room, &output, &input, -20.0, 2.5, &CancelToken::new())
+            .unwrap()
+            .input_dbfs
+    };
+    let difference = |signal| measure(signal, 1) - measure(signal, 2);
+    let sine = difference(LevelSignal::SubSine { frequency: 50.0 });
+    let noise = difference(LevelSignal::SubNoise).abs();
+    eprintln!("50 Hz room null: sine {sine:.6} dB, sub noise {noise:.6} dB");
+    assert!(sine > 10.0);
+    assert!(noise < 2.0);
 }
 
 #[test]

@@ -83,7 +83,7 @@
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
 | 채널 줄(`ordered_speakers` 순서): 재생/멈춤, 역할, 이름, 미터, 값; 저장된 값 미리 채움 | `connect.level`, `connect.level.row.<role>`, `connect.level.meter.<role>` | 없음 | P30 |
-| 재생(핑크 노이즈, 서브 50 Hz 사인), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 없음 | P30 |
+| 재생(핑크 노이즈, 서브는 자체·모의 측정에서 30~80 Hz 대역의 핑크 노이즈, REW 연동에서 50 Hz 사인파), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 서브 점검 신호 변경(#236) | P30, P249 |
 | 레벨 기록(`extra['levels']`, `extra['spl']`), 단계가 보이는 동안 모니터 | `connect.level.meter.<role>`, `connect.mic.state` | 없음 | P30 |
 | 마스터 출력 −40…0 dBFS, 0.5 단계, 기본 −20; "재생 중 · 코드" 알약 | `connect.level.master`, `connect.level.playing` | 없음 | P30 |
 | [전 채널 자동 순차 재생] | `connect.level.play_all`, `connect.level.stop` | 없음 | P30 |
@@ -172,7 +172,7 @@
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
 | 모드 카드 헤더 활성 배지와 '메인 딜레이 넣지 않기'(모드 `고급`, 모든 모드에서 사용 가능, 켜면 헤더 배지로 표시) | `calibrate.mode.active_badge`, `calibrate.mode.advanced`, `calibrate.mode.main_delay_off` | 없음 | ADR 0061, ADR 0063 |
-| 수동 저역 하한 20–200 Hz, 5 단위, 기본 꺼짐(본문; 직접 입력한 상한 이상이면 거부, 이유는 입력 옆) | `calibrate.range.lower` | D48, D64 | P31b, P148 (ADR 0024), P247 (ADR 0064) |
+| 수동 저역 하한 20–200 Hz, 5 단위, 기본 꺼짐(본문; 직접 입력한 상한 이상이면 거부, 이유는 입력 옆) | `calibrate.range.lower` | D48, D66 | P31b, P148 (ADR 0024), P247 (ADR 0064) |
 | RC 상한 방식(자동 / 직접 입력, 본문)과 범위 카드 헤더 활성 배지(접힌 고급의 비기본 활성 옵션 요약) | `calibrate.range.upper_mode`, `calibrate.range.active_badge` | 없음 | ADR 0063 |
 | RC 상한 세부 기준(엄격한·너그러운 슈뢰더, 측정 위치 일치도, 범위 `고급` 안 자동 상한 세부 설정; 직접 입력일 때는 비활성 + 안내) | `calibrate.range.advanced`, `calibrate.range.basis` | 없음 | P140 (ADR 0021), ADR 0063 |
 | RC 전이 구간 ×1·×2·×4(범위 `고급` 안 자동 상한 세부 설정; 직접 입력·측정 위치 일치도에서는 비활성), 기본 ×1 | `calibrate.range.transition` | 없음 | P140 (ADR 0021), ADR 0063 |

@@ -571,7 +571,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
   const busy = level.playing !== null || level.playingAll;
   const meter: MicMeterView = { input: micInput(t, view), monitor: level.monitor, reading: level.reading, error: level.error, path: view.path };
   return (
-    <Card title={t("connect.level.title")} help={t("connect.level.description")} description={t("connect.level.target")} data-ui="connect.level">
+    <Card title={t("connect.level.title")} help={t(view.path === "rew" ? "connect.level.description.rew" : "connect.level.description")} description={t("connect.level.target")} data-ui="connect.level">
       <div className="connect-level">
         <ol className="connect-level__rows" aria-label={t("connect.level.rows")}>
           {roles.map((role) => {
@@ -597,7 +597,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
                     <span className="connect-level__label">
                       <span className="connect-level__code">{roleCode(role)}</span>
                       <span className="connect-level__name">{roleName(t, role)}</span>
-                      {sub && <span className="connect-level__tone">{t("connect.level.sub_tone")}</span>}
+                      {sub && <span className="connect-level__tone">{t(view.path === "rew" ? "connect.level.sub_tone.rew" : "connect.level.sub_tone")}</span>}
                     </span>
                   }
                   value={live ? live.rms_dbfs : (stored ?? null)}
