@@ -1,16 +1,66 @@
 //! Compute policy injection and cache identity, independent of host hardware.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use secs_engine::AccelerationSelection;
-use secs_types::compute::{ComputeBackend, ComputePreference, ComputeReason, ComputeStatus};
+use secs_types::compute::{
+    ComputeBackend, ComputePreference, ComputeReason, ComputeReport, ComputeStatus,
+};
 use secs_types::ipc::{ErrorCode, IpcError};
 use serde::{Deserialize, Serialize};
 
 use crate::Service;
+
+fn device_failed(report: &ComputeReport) -> bool {
+    report.fallbacks > 0 && report.reason == Some(ComputeReason::DeviceFailure)
+}
+
+/// Shared with running jobs, never restored from the project's results.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GpuFailure(Arc<AtomicBool>);
+
+impl GpuFailure {
+    pub(crate) fn record_run(&self, report: &ComputeReport) {
+        if device_failed(report) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn apply(&self, selection: &mut AccelerationSelection) {
+        if !self.0.load(Ordering::Relaxed) {
+            return;
+        }
+        // The GPU stays unavailable under every preference, so the screen
+        // keeps the GPU choice off after the user moves to CPU.
+        selection.status.gpu_available = false;
+        if selection.status.preference != ComputePreference::Cpu {
+            selection.status.selected = ComputeBackend::Cpu;
+            selection.status.reason = ComputeReason::DeviceFailure;
+            selection.backend = None;
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ComputeIdentity {
     preference: ComputePreference,
     backend: ComputeBackend,
     device: Option<(u32, String)>,
+    #[serde(skip)]
+    device_failure: bool,
+}
+
+impl ComputeIdentity {
+    pub(crate) fn matches_run(&self, original: &Self, report: &ComputeReport) -> bool {
+        // Losing the GPU must not immediately invalidate the run that fell back.
+        // Keep the original selection in the cache for the next app launch.
+        self.preference == original.preference
+            && ((self.backend == original.backend && self.device == original.device)
+                || (self.device_failure
+                    && self.backend == ComputeBackend::Cpu
+                    && original.backend == ComputeBackend::Cuda
+                    && device_failed(report)))
+    }
 }
 
 // Caches written before acceleration always contain CPU calculations.
@@ -20,6 +70,7 @@ impl Default for ComputeIdentity {
             preference: ComputePreference::Cpu,
             backend: ComputeBackend::Cpu,
             device: None,
+            device_failure: false,
         }
     }
 }
@@ -29,6 +80,7 @@ impl From<&ComputeStatus> for ComputeIdentity {
         Self {
             preference: status.preference,
             backend: status.selected,
+            device_failure: status.reason == ComputeReason::DeviceFailure,
             device: (status.selected == ComputeBackend::Cuda)
                 .then(|| {
                     status
@@ -62,12 +114,22 @@ impl Service {
             .deps
             .compute_override
             .unwrap_or_else(|| self.app_settings.compute());
-        (self.deps.acceleration)(preference)
+        let mut selection = (self.deps.acceleration)(preference);
+        self.gpu_failure.apply(&mut selection);
+        selection
     }
 
-    pub(crate) fn require_acceleration(&self) -> Result<AccelerationSelection, IpcError> {
+    /// The selection for a MIMO run. Only FIR supports can use the GPU, so an
+    /// unavailable GPU refuses the run only when `fir` is set: IIR supports
+    /// are computed on the CPU whatever the preference says, and the screen
+    /// hides the device selector for them.
+    pub(crate) fn require_acceleration(
+        &self,
+        fir: bool,
+    ) -> Result<AccelerationSelection, IpcError> {
         let selection = self.acceleration();
-        if selection.status.preference == ComputePreference::Gpu
+        if fir
+            && selection.status.preference == ComputePreference::Gpu
             && (!selection.status.gpu_available || selection.backend.is_none())
         {
             return Err(IpcError::new(
@@ -89,6 +151,65 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_device_failure_with_fallback_disables_the_injected_backend() {
+        let mut service = Service::new(crate::Deps {
+            acceleration: Arc::new(|preference| AccelerationSelection {
+                status: ComputeStatus {
+                    preference,
+                    selected: ComputeBackend::Cuda,
+                    gpu_available: true,
+                    reason: ComputeReason::Recommended,
+                    ..Default::default()
+                },
+                backend: Some(Arc::new(secs_engine::CpuRidgeBackend)),
+            }),
+            ..Default::default()
+        });
+        for (fallbacks, reason) in [
+            (1, Some(ComputeReason::InsufficientMemory)),
+            (0, Some(ComputeReason::SmallProblem)),
+            (0, Some(ComputeReason::IirReference)),
+            (0, Some(ComputeReason::DeviceFailure)),
+            (0, None),
+        ] {
+            service.gpu_failure.record_run(&ComputeReport {
+                fallbacks,
+                reason,
+                ..Default::default()
+            });
+            assert!(service.acceleration().backend.is_some());
+        }
+        let report = ComputeReport {
+            fallbacks: 1,
+            reason: Some(ComputeReason::DeviceFailure),
+            ..Default::default()
+        };
+        let original = ComputeIdentity::from(&service.acceleration().status);
+        service.gpu_failure.record_run(&report);
+        let selection = service.require_acceleration(true).unwrap();
+        assert!(selection.backend.is_none());
+        assert_eq!(selection.status.selected, ComputeBackend::Cpu);
+        assert_eq!(selection.status.reason, ComputeReason::DeviceFailure);
+        assert!(!selection.status.gpu_available);
+        let current = ComputeIdentity::from(&selection.status);
+        assert!(current.matches_run(&original, &report));
+        assert!(!current.matches_run(&original, &ComputeReport::default()));
+
+        service.deps.compute_override = Some(ComputePreference::Gpu);
+        let error = service.require_acceleration(true).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ComputeUnavailable);
+        assert_eq!(error.params["reason"], "device_failure");
+        // IIR supports never use the GPU, so the same preference does not refuse them.
+        assert!(
+            service
+                .require_acceleration(false)
+                .unwrap()
+                .backend
+                .is_none()
+        );
+    }
 
     #[test]
     fn cache_identity_tracks_policy_and_device_but_not_availability_of_unused_devices() {

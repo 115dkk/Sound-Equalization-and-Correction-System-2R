@@ -19,17 +19,20 @@ export type CalibrateScreenProps = {
   actions: CalibrateActions;
   /**
    * Gallery and tests: start with the target menu open, the BA 고급 part open
-   * on this sub, 위치별 늦은 저음 open, the range card's 고급 open, or the
-   * result card's calculation notes open.
+   * on this sub, 위치별 늦은 저음 open, a settings card's 고급 open or folded,
+   * or the result card's calculation notes open.
    */
   initial?:
     | {
         targetMenu?: boolean | undefined;
         editSub?: string | undefined;
         latePositions?: boolean | undefined;
+        modeAdvanced?: boolean | undefined;
         rangeAdvanced?: boolean | undefined;
+        xoAdvanced?: boolean | undefined;
         /** Draw the BA card's 고급 open: the tutorial's infra quest points inside it. */
         baAdvanced?: boolean | undefined;
+        mimoAdvanced?: boolean | undefined;
         notesOpen?: boolean | undefined;
       }
     | undefined;
@@ -62,8 +65,11 @@ export function CalibrateScreen({ view, actions, initial, blocked }: CalibrateSc
         view={view}
         actions={actions}
         editSub={initial?.editSub}
+        modeAdvanced={initial?.modeAdvanced}
         rangeAdvanced={initial?.rangeAdvanced}
+        xoAdvanced={initial?.xoAdvanced}
         baAdvanced={initial?.baAdvanced}
+        mimoAdvanced={initial?.mimoAdvanced}
         sampleRateRequest={sampleRateRequest}
         onSampleRateSettings={openSampleRateSettings}
       />

@@ -280,32 +280,31 @@ fn late_energy_until(design: &Design, ctx: &Context) -> Result<Vec<RoleLateEnerg
     for &position in &design.spectra.positions {
         for channel in &design.chain.mains {
             ctx.cancel().check()?;
-            let energy =
-                if position == design.spectra.main_position && design.chain.input_hp_hz.is_none() {
-                    design
-                        .mains
-                        .iter()
-                        .find(|main| main.role == channel.role)
-                        .map(|main| {
-                            (
-                                crate::decay::late_db_20_150(&main.before),
-                                crate::decay::late_db_20_150(&main.after),
-                            )
-                        })
-                } else {
-                    view.spectra
-                        .get(position, &channel.role)
-                        .and_then(|before| {
-                            design
-                                .stage_in(&view, &channel.role, position)
-                                .map(|stages| {
-                                    (
-                                        crate::decay::late_db_20_150(before),
-                                        crate::decay::late_db_20_150(&stages.output),
-                                    )
-                                })
-                        })
-                };
+            let energy = if position == design.spectra.main_position {
+                design
+                    .mains
+                    .iter()
+                    .find(|main| main.role == channel.role)
+                    .map(|main| {
+                        (
+                            crate::decay::late_db_20_150(&main.before),
+                            crate::decay::late_db_20_150(&main.after),
+                        )
+                    })
+            } else {
+                view.spectra
+                    .get(position, &channel.role)
+                    .and_then(|before| {
+                        design
+                            .stage_in(&view, &channel.role, position)
+                            .map(|stages| {
+                                (
+                                    crate::decay::late_db_20_150(before),
+                                    crate::decay::late_db_20_150(&stages.output),
+                                )
+                            })
+                    })
+            };
             // Absent responses are completed requests too, but produce no row.
             if let Some(progress) = progress.as_ref() {
                 progress.advance(1);
@@ -337,26 +336,12 @@ pub(crate) fn check_taps(config: &EngineConfig) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// The input cut's frequency stays inside the settings limits even when a
-/// caller builds the config without the settings edit (ADR 0031): 0 would
-/// make every export response non-finite.
-pub(crate) fn check_input_hp(config: &EngineConfig) -> Result<(), EngineError> {
-    let (lo, hi) = secs_types::rules::CALIBRATION_LIMITS.input_hp;
-    match config.input_hp_hz {
-        Some(hz) if !(hz.is_finite() && (lo..=hi).contains(&hz)) => Err(EngineError::Input(
-            format!("input high-pass {hz} Hz outside {lo}..={hi} Hz"),
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// Checks settings before preparing any design arrays.
 pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
     use secs_types::rules::{
         CALIBRATION_LIMITS as limits, RC_LO_READ, SUB_LIMITS, TRANSITION_FACTORS,
     };
     check_taps(config)?;
-    check_input_hp(config)?;
     let range = |field: &str, value: f64, bounds: (f64, f64), unit: &str| {
         if value.is_finite() && (bounds.0..=bounds.1).contains(&value) {
             Ok(())
@@ -387,6 +372,9 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
         range("rc_range", hi, limits.rc_hi, "Hz")?;
     }
     range("rc_range", config.rc_range.0, RC_LO_READ, "Hz")?;
+    if let crate::input::LowGuard::Fixed(hz) = config.low_guard {
+        range("low_limit", hz, limits.low_limit, "Hz")?;
+    }
     if let Some(bands) = config.peq_bands
         && bands > limits.peq_bands.1 as usize
     {
@@ -486,7 +474,7 @@ impl DesignBytes {
     /// mains (none for a subs-only design):
     ///
     /// - retained: `used` cells replaced by BA's `alignment.h_subs` (each sub
-    ///   cell once per layout, plus one pass when `low_protect` may inject an
+    ///   cell once per layout, plus one pass when measured protection may inject an
     ///   automatic sub HPF) and the top PEQ (each main cell), BA's
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
@@ -514,8 +502,9 @@ impl DesignBytes {
         let ba = if config.subs.is_empty() {
             0
         } else {
-            let sub_passes =
-                (setup.layouts.len() as u64).saturating_add(u64::from(config.low_protect));
+            let sub_passes = (setup.layouts.len() as u64).saturating_add(u64::from(
+                config.low_guard == crate::input::LowGuard::Measured,
+            ));
             measurement::cells(set, Some(&config.subs))
                 .saturating_mul(sub_passes)
                 .saturating_add(measurement::cells(set, Some(&config.mains)))
@@ -1350,7 +1339,9 @@ fn rc_stage(
                 config,
                 tuning: pass.req.tuning,
                 positions: &level.positions,
-                bus_rolloff_hz: if config.low_protect && xo_hz.is_some_and(|hz| hz != 0.0) {
+                bus_rolloff_hz: if config.low_guard == crate::input::LowGuard::Measured
+                    && xo_hz.is_some_and(|hz| hz != 0.0)
+                {
                     ba.alignment.bus_rolloff_hz
                 } else {
                     None
@@ -1532,7 +1523,6 @@ fn sub_stage(
 
 fn score_stage(
     pass: &PassContext<'_, '_, '_>,
-    setup: &Setup,
     level: &LevelStage,
     mains: &[MainDesign],
     notes: &mut Vec<Note>,
@@ -1604,9 +1594,6 @@ fn score_stage(
             })
             .collect(),
     });
-    if let Some(hz) = setup.input_hp_hz {
-        notes.push(Note::InputHp { hz });
-    }
     pass.ctx.cancel().check()?;
     Ok(ScoreStage {
         scores,
@@ -1694,13 +1681,12 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     #[cfg(test)]
     timings.extend(rc.timings.iter().cloned());
     let sub = sub_stage(&stage, &setup, ba, &mut notes);
-    let score = score_stage(&stage, &setup, &level, &rc.mains, &mut notes)?;
+    let score = score_stage(&stage, &level, &rc.mains, &mut notes)?;
     #[cfg(test)]
     timings.push(("scores".into(), score.elapsed));
     let f = design_freqs();
     let mut design = Design {
         chain: SignalChain {
-            input_hp_hz: setup.input_hp_hz,
             sample_rate: SR,
             mains: rc.channels,
             subs: sub.channels,

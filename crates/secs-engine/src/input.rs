@@ -197,6 +197,27 @@ pub struct BundleLayout {
     pub rear_trim_ms: f64,
 }
 
+/// Source of the response guard's lower bound (ADRs 0022 and 0064).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LowGuard {
+    /// Keep the original unguarded design.
+    Off,
+    /// Find each roll-off and protect the subs with a high-pass.
+    Measured,
+    /// Stop correction below this frequency without cutting the signal.
+    Fixed(f64),
+}
+
+impl LowGuard {
+    pub(crate) fn frequency(self, measure: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        match self {
+            Self::Off => None,
+            Self::Measured => measure(),
+            Self::Fixed(hz) => Some(hz),
+        }
+    }
+}
+
 /// The resolved design settings: the engine constructor's surface.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
@@ -229,10 +250,8 @@ pub struct EngineConfig {
     pub rc_range: (f64, Option<f64>),
     /// Additional manually bounded correction bands (ADR 0024).
     pub rc_bands: Vec<(f64, f64)>,
-    /// Protect measured low-frequency rolloff (ADR 0022), off by default.
-    pub low_protect: bool,
-    /// Common input high-pass in Hz, applied only after design (ADR 0031).
-    pub input_hp_hz: Option<f64>,
+    /// Low-frequency response guard, off by default.
+    pub low_guard: LowGuard,
     /// Common LF arrival for the mains (ADR 0025), off by default.
     pub lf_align: bool,
     /// Pole-replacing cuts for long modes (ADR 0025), off by default.

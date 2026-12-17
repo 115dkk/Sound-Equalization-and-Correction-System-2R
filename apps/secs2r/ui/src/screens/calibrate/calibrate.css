@@ -172,6 +172,14 @@
   gap: var(--space-2) var(--space-1);
 }
 
+.calibrate-run__gpu-reason {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  margin: 0;
+}
+
 /* A switch's reason (MIMO below three positions, XO 추천 포함 turned off by
    a manual XO edit) is its own line under the switch, inside the switch's
    group, starting under its label (the kit's toggle hint indent). The help
@@ -839,6 +847,57 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   font-size: var(--text-title-s);
 }
 
+.calibrate-settings__card > .ui-card__header {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.calibrate-settings__card > .ui-card__header > .ui-card__actions {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Narrow range cards wrap multi-option segmented controls cleanly. */
+.calibrate-settings__card [data-ui="calibrate.range.low_limit"],
+.calibrate-settings__card [data-ui="calibrate.range.basis"] {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+/* Unified low-limit control (ADR 0064): compact vertical stack of the 3-way
+   selector and its contextual notice, hint, or manual frequency input. */
+.calibrate-range-low {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-range-low > .calibrate-hint {
+  margin: 0;
+}
+
+/* Logical subgroups inside a card's 고급 panel. */
+.calibrate-advanced-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--border-w) solid var(--border-subtle);
+  min-width: 0;
+}
+
+.calibrate-advanced-group:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.calibrate-advanced-group__title {
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+}
+
 .calibrate-fields {
   display: flex;
   flex-wrap: wrap;
@@ -890,32 +949,208 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   color: var(--text-muted);
 }
 
-/* The upper limit's controls for each basis share one place: the hidden ones
-   still take their room, so the card keeps the height of the tallest and
-   choosing a basis moves nothing below it (the RC lines stay put). */
-.calibrate-upper {
-  display: grid;
-}
-
-.calibrate-upper__panel {
-  grid-area: 1 / 1;
+/* The upper limit's controls for the active basis sit beside the RC upper-limit
+   readout when wide and stack over its summary strip when narrow. */
+.calibrate-range-upper {
+  container: calibrate-range / inline-size;
   min-width: 0;
 }
 
-.calibrate-upper__panel[inert] {
-  visibility: hidden;
-}
-
-/* 극저역 보호 (ADR 0022, ADR 0031) keeps the card body's rhythm inside its
-   group: its name, the 자동 and 수동 switches, then the cut's frequency. */
-.calibrate-low-end {
+.calibrate-range-upper__layout {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  min-width: 0;
 }
 
-.calibrate-low-end__name {
+.calibrate-upper {
+  min-width: 0;
+}
+
+.calibrate-upper__panel {
+  min-width: 0;
+}
+
+.calibrate-range-schroeder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-range-agreement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.calibrate-range-agreement .calibrate-hint {
+  margin: 0;
+  max-width: 46ch;
+}
+
+.calibrate-range-agreement__positions {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-ui);
   font-weight: var(--weight-semibold);
+}
+
+/* Dedicated RC upper-limit display: card on the right when wide, summary strip below when narrow. */
+.calibrate-rc-upper-slot {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.calibrate-rc-upper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2-5) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.calibrate-rc-upper--warning {
+  background: var(--warning-soft);
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.calibrate-rc-upper__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-rc-upper__strip-icon {
+  flex: none;
+  order: 0;
+  color: var(--warning);
+}
+
+.calibrate-rc-upper__label {
+  order: 1;
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+}
+
+.calibrate-rc-upper--warning .calibrate-rc-upper__label,
+.calibrate-rc-upper--warning .ui-help {
+  color: var(--text);
+}
+
+.calibrate-rc-upper__value-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  order: 2;
+}
+
+.calibrate-rc-upper__help {
+  display: inline-flex;
+  align-items: center;
+  order: 3;
+}
+
+.calibrate-rc-upper__value {
+  color: var(--text);
+  font-size: var(--text-title-s);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+
+.calibrate-rc-upper__default {
+  color: var(--warning);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.calibrate-rc-upper__stale {
+  color: var(--warning);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+}
+
+.calibrate-rc-upper__strip-warn {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+}
+
+.calibrate-rc-upper__wide-warn {
+  margin: 0;
+}
+
+@container calibrate-range (max-width: 679.98px) {
+  .calibrate-rc-upper__wide-warn {
+    display: none;
+  }
+}
+
+@container calibrate-range (min-width: 680px) {
+  .calibrate-range-upper__layout {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
+    justify-content: start;
+    align-items: start;
+    gap: var(--space-4);
+  }
+
+  .calibrate-rc-upper {
+    min-width: 176px;
+    padding: var(--space-3) var(--space-4);
+    border: var(--border-w) solid var(--border);
+    box-shadow: none;
+  }
+
+  .calibrate-rc-upper--warning {
+    border-color: var(--warning);
+  }
+
+  .calibrate-rc-upper__row {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    justify-content: start;
+    gap: var(--space-1) var(--space-1);
+  }
+
+  .calibrate-rc-upper__strip-icon,
+  .calibrate-rc-upper__strip-warn {
+    display: none;
+  }
+
+  .calibrate-rc-upper__label {
+    grid-column: 1;
+    grid-row: 1;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__help {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: start;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__value-line {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    order: 0;
+  }
+
+  .calibrate-rc-upper__value {
+    font-size: var(--text-title);
+  }
 }
 
 /* Extra correction bands (ADR 0024): a row per band, its name with 빼기
@@ -955,6 +1190,20 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   gap: var(--space-5);
 }
 
+/* FIR support switch and its subordinate compute device selector. */
+.calibrate-mimo-fir {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-mimo-compute {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-subtle);
+  min-width: 0;
+}
+
 /* Computation preference and the previous result use the card's existing surface. */
 .calibrate-compute {
   display: grid;
@@ -968,7 +1217,6 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 .calibrate-compute > .ui-error, .calibrate-compute__help { grid-column: 1 / -1; }
 .calibrate-compute .ui-details summary { min-height: var(--hit-min); align-content: center; }
 .calibrate-compute .ui-button { min-height: var(--hit-min); }
-.calibrate-compute-result { font-size: var(--text-ui); overflow-wrap: anywhere; }
 @container (max-width: 560px) {
   .calibrate-compute { grid-template-columns: minmax(0, 1fr); }
 }

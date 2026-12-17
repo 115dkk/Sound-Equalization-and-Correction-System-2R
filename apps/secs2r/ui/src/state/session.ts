@@ -14,7 +14,7 @@ import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
 import { effectsOf, isJobStarted, projectEdits, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
-import { calibrationMimo, startCalibration } from "./calibration";
+import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
 import type { AppSettings } from "../ipc/bindings/AppSettings";
 import type { ApplySettings } from "../ipc/bindings/ApplySettings";
@@ -56,6 +56,7 @@ type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure
 export function createSession(ipc: Ipc) {
   let pending = 0;
   let autoRefresh: ReturnType<typeof createAutoRefresh> | null = null;
+  let lastAutoRefreshGpuBlockKey: string | null = null;
   let savePromptOpen = false;
   let saveDialogs = 0;
   const canContinueRefresh = (revision: number) => {
@@ -190,11 +191,18 @@ export function createSession(ipc: Ipc) {
       return value;
     }, (error) => { report(error); appSettingsFailure = errors.getSnapshot()?.id ?? null; }),
   };
+  const autoRefreshGpuKey = () => {
+    const compute = stores.appSettings.getSnapshot()?.compute ?? null;
+    const status = stores.computeStatus.getSnapshot();
+    const mimoFir = stores.settings.getSnapshot()?.mimo_fir ?? null;
+    return `${compute}:${status?.gpu_available ?? "null"}:${status?.reason ?? "null"}:${mimoFir}`;
+  };
   /** The session's own part of a project replacement (ADR 0056); `replaceProject` empties the table's stores and host fields after it. */
   function resetProjectRuntime() {
     jobs.replaceProject();
     projectFailures.clear();
     invalidateProjectFollowUps();
+    lastAutoRefreshGpuBlockKey = null;
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
@@ -299,8 +307,9 @@ export function createSession(ipc: Ipc) {
         // A REW executable path taken clears the refusal shown at its field.
         if (request.method === "measure_configure" && (request as Extract<Request, { method: "measure_configure" }>).params.rew_executable !== undefined) host.set({ rewExecutableError: null });
         const effects = effectsOf({ request: request.method });
-        const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source,
+        const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source,
           replaceProject: () => { replaceProject(scope, "request"); epoch = jobs.epoch; },
+          onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
         await reload(effects.reload);
@@ -340,11 +349,31 @@ export function createSession(ipc: Ipc) {
     stale: () => stores.results.getSnapshot()?.calibration?.stale === true,
     blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen,
     jobs: () => jobs.getSnapshot().jobs,
-    start: () => run(() => startCalibration({ stores, call }, true)),
+    start: () => run(async () => {
+      const blocked = calibrationGpuBlocked(stores);
+      lastAutoRefreshGpuBlockKey = blocked ? autoRefreshGpuKey() : null;
+      try {
+        await startCalibration({ stores, call, report }, true);
+      } catch (error) {
+        if (error instanceof IpcFailure && error.error.code === "compute_unavailable") {
+          lastAutoRefreshGpuBlockKey = autoRefreshGpuKey();
+        }
+        throw error;
+      }
+    }),
     cancel: (job) => run(() => jobs.cancel(job)),
   });
+  const checkAfterComputeChange = () => {
+    if (lastAutoRefreshGpuBlockKey !== null && !calibrationGpuBlocked(stores) && autoRefreshGpuKey() !== lastAutoRefreshGpuBlockKey) {
+      lastAutoRefreshGpuBlockKey = null;
+      autoRefresh?.defer();
+      return;
+    }
+    autoRefresh?.check();
+  };
   jobs.subscribe(() => { queueMicrotask(() => autoRefresh?.check()); });
-  stores.appSettings.subscribe(() => autoRefresh?.check());
+  stores.appSettings.subscribe(checkAfterComputeChange);
+  stores.computeStatus.subscribe(checkAfterComputeChange);
   stores.results.subscribe(() => autoRefresh?.check());
   // One ordered writer per settings bundle (A-80, TD-68; see writers.ts). A
   // project bundle's edit counts as a pending project edit from the moment it
@@ -625,7 +654,7 @@ export function createSession(ipc: Ipc) {
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
     if (!job || job.epoch !== jobs.epoch || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
-    const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
+    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
     run(async () => {
       for (const rule of effects.rules) rule.beforeReload?.(ctx);
       await reload(effects.reload);
@@ -646,7 +675,9 @@ export function createSession(ipc: Ipc) {
     }
     if ((request?.epoch ?? job.epoch) !== jobs.epoch) return;
     const effects = effectsOf({ finished: job.kind, status: event.status });
-    const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {} };
+    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {},
+      onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
+    };
     // A failed/cancelled job may already have committed some measurements.
     run(async () => {
       for (const rule of effects.rules) rule.beforeReload?.(ctx);
@@ -741,7 +772,7 @@ export function createSession(ipc: Ipc) {
       startPromise = null;
     });
   }
-  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
+  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
     canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
     setSavePromptOpen: (open: boolean) => { savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,

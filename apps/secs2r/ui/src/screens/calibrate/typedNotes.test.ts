@@ -32,7 +32,7 @@ const notes = {
   mode_decay: { code: "mode_decay", role: "Rb", target_t60_s: 0.31, modes: [{ hz: 42.1, t60_s: 0.82, cut_db: -8.4 }, { hz: 63, t60_s: 0.55, cut_db: 4.9 }] },
   hf_phase: { code: "hf_phase", role: "Rb", rotation_deg: -114.6, limited: true },
   dip_limit: { code: "dip_limit", role: "Rb", dips: [{ hz: 94.43, depth_db: 7.54, fill_db: 4.77 }, { hz: 136.78, depth_db: 9.2, fill_db: 5.6 }] },
-  input_hp: { code: "input_hp", hz: 25 },
+  input_hp_removed: { code: "input_hp_removed" },
   latency: { code: "latency", latency_ms: 10.25, lift_ms: 8.25, main_extra_ms: 2 },
   phase_strength: { code: "phase_strength", values: [{ role: "L", value: 0.7 }, { role: "R", value: 0 }] },
   phase_band: { code: "phase_band", values: [{ role: "L", hz: 0.7 }, { role: "R", hz: null }] },

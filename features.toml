@@ -861,7 +861,7 @@ id = "compute.gpu_ideal_fir"
 kind = "compute"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-gpu::device_policy_rejects_integrated_legacy_and_small_devices", "secs-gpu::preference_preserves_cpu_and_selects_recommended_before_unusable_hardware", "secs-gpu::explicit_gpu_can_select_supported_hardware_below_auto_performance_floor", "secs-engine::middle_failure_restarts_all_nineteen_cpu_steps_and_retains_provenance", "secs-engine::cancellation_during_shift_never_falls_back", "secs-engine::auto_size_floor_and_explicit_gpu_have_distinct_actual_reports", "secs-engine::iir_acceleration_request_keeps_cpu_target_and_outputs_bit_identical", "secs2r-cli::compute_info_and_process_overrides_are_json_and_missing_gpu_is_typed"]
+tests = ["secs-gpu::device_policy_rejects_integrated_legacy_and_small_devices", "secs-gpu::preference_preserves_cpu_and_selects_recommended_before_unusable_hardware", "secs-gpu::explicit_gpu_can_select_supported_hardware_below_auto_performance_floor", "secs-engine::middle_failure_restarts_all_nineteen_cpu_steps_and_retains_provenance", "secs-engine::cancellation_during_shift_never_falls_back", "secs-engine::auto_size_floor_and_explicit_gpu_have_distinct_actual_reports", "secs-engine::iir_acceleration_request_keeps_cpu_target_and_outputs_bit_identical", "secs2r-cli::compute_info_and_process_overrides_are_json_and_missing_gpu_is_typed", "secs-service::only_device_failure_with_fallback_disables_the_injected_backend", "secs-service::gpu_reports_survive_cache_and_fallback_exports"]
 note = "ADR 0008 / P53: native CUDA f64 ideal-FIR shifted systems in FIR mode; replaces the earlier IIR-only wgpu plan. IIR retains its CPU target. CPU reference and whole-input fallback remain available."
 
 [[feature]]
@@ -869,7 +869,7 @@ id = "ipc.compute_status"
 kind = "ipc"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error"]
+tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes"]
 
 [[feature]]
 id = "ipc.open_gpu_help"
@@ -1436,6 +1436,15 @@ status = "partial"
 tests = ["secs-service::app_settings_are_versioned_bounded_and_capped"]
 upstream = "new; docs/DEVIATIONS.md U14"
 note = "Skin sets (docs/adr/0010, docs/skins): the Instrument default plus Hardware Rack and Signal Matrix, chosen as data-skin and stored in AppSettings.skin (the listed service test pins the round trip and the old-file default). The screen gates live in apps/secs2r/ui, which this registry cannot reference: styles/contrast.test.ts measures every skin's contrast and hue discipline, tokens.test.ts keeps colours in the token and skin files, and gallery-shots.mjs and screen-tour.mjs shoot each skin. 2026-10-22's colour audit moved the default accent from teal 195 to blue 258 (docs/skins/default.md)."
+
+[[feature]]
+id = "ui.advanced_row_summary"
+kind = "ui"
+milestone = "M5"
+status = "partial"
+upstream = "new; ADR 0063"
+tests = []
+note = "Folded 고급 rows on Mode, Range and MIMO cards show comma-separated non-default active hidden options inline (`calibrate.{mode,range,mimo}.advanced.summary`) without +N truncation, hide the summary when expanded, exclude body controls (such as low_limit, basis, mimo_fir), physical room facts, and inapplicable options, and preserve Hide != Reset. Stays partial like ui.screens because UI Vitest tests are outside this Cargo registry: apps/secs2r/ui/src/screens/calibrate/CalibrateScreen.test.tsx ('advanced inline summaries, dynamic counts and Hide != Reset'), apps/secs2r/ui/src/screens/calibrate/useCalibrateScreen.test.tsx, and apps/secs2r/ui/src/styles/contrast.test.ts."
 
 [[feature]]
 id = "ui.tutorial_help"
@@ -2213,11 +2222,11 @@ upstream = "ADR 0021; calibration_settings_edit RcHiTransition"
 tests = ["secs-service::rc_upper_edits_persist_and_reject_invalid_factors", "secs-service::rc_upper_edits_mark_calibration_stale"]
 
 [[feature]]
-id = "engine.low_protect"
+id = "engine.low_limit"
 kind = "engine"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0022 (D47), correction_engine.py RC and sub PEQ"
+upstream = "new; ADR 0022 and ADR 0064 (D47, D66), correction_engine.py RC and sub PEQ"
 tests = [
   "secs-engine::low_protect_rolloff_uses_weighted_power_and_filtered_passband",
   "secs-engine::low_protect_realized_guard_reduces_boosts_and_cuts_fixed_leakage",
@@ -2239,26 +2248,29 @@ tests = [
   "secs-engine::low_protect_symmetric_subs_match_lfe_and_scores_and_isolate_infra",
   "secs-engine::low_protect_shares_sub_hp_only_within_alignment_group",
   "secs-engine::low_protect_preserves_two_way_matching_with_infra_highpass",
-  "secs-types::low_protect_defaults_off_and_preserves_legacy_engine_key",
-  "secs-project::low_protect_round_trip_and_legacy_default",
+  "secs-engine::low_limit_maps_rc_edge_and_guard_together",
+  "secs-engine::fixed_guard_bounds_bundle_and_bus_without_highpass",
+  "secs-types::low_limit_preserves_legacy_keys_and_distinguishes_manual",
+  "secs-project::low_limit_round_trip_and_default_project_bytes",
+  "secs-project::low_limit_legacy_table_and_unknown_tag",
 ]
-note = "Default off. Weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
+note = "Off by default. Manual uses the fixed RC edge for bus and bundle fits and the +0.5 dB response check, without a high-pass. Auto: weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
 
 [[feature]]
-id = "calibration.edit_low_protect"
+id = "calibration.edit_low_limit"
 kind = "workflow"
 milestone = "M5"
 status = "implemented"
-upstream = "new; ADR 0022, calibration_settings_edit LowProtect"
-tests = ["secs-service::low_protect_edits_persist_and_mark_results_stale", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
+upstream = "new; ADR 0064, calibration_settings_edit LowLimit"
+tests = ["secs-service::low_limit_edits_persist_and_mark_results_stale", "secs-project::removed_input_hp_is_ignored_even_without_a_settings_edit", "secs-service::removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
 
 [[feature]]
-id = "cli.low_protect"
+id = "cli.low_limit"
 kind = "workflow"
 milestone = "M5"
 status = "implemented"
-upstream = "new; project set --low-protect on|off"
-tests = ["secs2r-cli::project_set_persists_low_protect_switch"]
+upstream = "new; project set --low-limit off|auto|Hz"
+tests = ["secs2r-cli::project_set_persists_low_limit"]
 
 [[feature]]
 id = "calibration.hf_phase"
@@ -2376,22 +2388,6 @@ tests = [
 ]
 
 [[feature]]
-id = "calibration.input_hp"
-kind = "workflow"
-milestone = "M5"
-status = "implemented"
-upstream = "new; ADR 0031, project input_hp_hz and project set --input-hp Hz|off"
-tests = [
-  "secs-service::rc_band_edits_reject_invalid_values_and_sort_valid_bands",
-  "secs-service::input_hp_edits_store_valid_values_and_accept_off",
-  "secs-service::input_hp_edits_validate_persist_and_mark_results_stale",
-  "secs-service::input_hp_result_curves_show_the_cut_without_changing_the_verdict",
-  "secs-project::input_hp_round_trip_clamps_and_legacy_default",
-  "secs2r-cli::project_set_persists_hf_phase_switch",
-]
-note = "ADR 0031 (D53): 10–50 Hz edit check, input_hp_hz stored only when on, result curves show the cut while the verdict stays, export summary and CLI flag."
-
-[[feature]]
 id = "calibration.edit_lf_align"
 kind = "workflow"
 milestone = "M5"
@@ -2478,15 +2474,6 @@ milestone = "M6"
 status = "implemented"
 upstream = "new"
 tests = ["secs2r-host::one_child_exit_schedules_the_first_backoff_and_counts_it", "secs2r-host::five_exits_within_five_minutes_give_up", "secs2r-host::port_busy_backs_off_and_gives_up_on_the_fifth", "secs2r-host::set_managed_accepts_takeover_and_logoff_while_work_is_pending", "secs2r-host::owner_console_disconnect_stops_the_child_and_marks_no_session", "secs2r-host::owner_console_connect_launches_and_repairs", "secs2r-host::other_users_console_connect_marks_other_user"]
-
-[[feature]]
-id = "engine.input_hp"
-kind = "engine"
-milestone = "M5"
-status = "implemented"
-upstream = "new"
-note = "ADR 0031: common BW48 input high-pass after RC/BA design, before input correction and the MIMO fork in every export; the MIMO scorecard divides it back out and the engine refuses a cut outside 10-50 Hz."
-tests = ["secs-engine::design_rejects_invalid_settings_before_allocation", "secs-engine::room_volume_predicate_ignores_zero_and_nonfinite", "secs-engine::input_hp_keeps_rc_ba_bits_and_filters_export_and_mimo_once", "secs-engine::input_hp_setting_reaches_engine_without_changing_other_fields", "secs-engine::input_hp_leaves_the_mimo_scorecard_as_without_it", "secs-engine::design_rejects_an_input_cut_outside_its_limits", "secs-graph::input_hp_plan_cuts_every_input_and_mimo_once", "secs-filters::input_hp_render_collector_prefixes_every_route", "secs-filters::input_hp_eqapo_precedes_raw_copies_and_cuts_every_input", "secs-filters::input_hp_playback_filters_raw_inputs_before_full_and_lowrate_support", "secs-camilla::input_hp_camilla_is_one_all_input_step_before_mimo_fork"]
 
 [[feature]]
 id = "calibration.settings_declaration"

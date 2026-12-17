@@ -156,7 +156,7 @@
 | 사양 줄(`cal.mode_spec`) | `calibrate.mode.spec` | 없음 | P31b |
 | 출력 레이트로 환산한 채널 FIR의 한도 초과와 FIR 없는 모드 안내 | `calibrate.mode.fir_over` | ADR 0017 | P116, P117 |
 | 채널 FIR과 FIR 서포트를 합친 예상 FIR 탭 사용량, DSP의 FIR 예산과의 비교 | `calibrate.mode.fir_total` | ADR 0017 | 스피커 갤러리 584453 |
-| [계산](첫 계산에서 XO 추천이 없으면 추천부터, 서비스가 정함) | `calibrate.compute` | 없음 | P31b |
+| [계산](첫 계산에서 XO 추천이 없으면 추천부터, 서비스가 정함; FIR MIMO를 함께 계산할 때 직접 고른 GPU를 쓸 수 없으면 비활성화하고 이유·해결 안내 표시) | `calibrate.compute`, `calibrate.compute.gpu_blocked` | 없음 | P31b, ADR 0063 |
 | [취소](결과를 버림)와 XO·MIMO 카드의 취소 | `jobs.cancel.calibrate`, `jobs.cancel.recommend_xo`, `jobs.cancel.mimo` | U8 | P31b |
 | 상태 줄: 계산 중, XO 추천 중, 실패, 취소, 대기, 측정 없음, 측정 바뀜, 설정 바뀜, 완료 | `calibrate.running`, `calibrate.verdict.failed`, `calibrate.verdict.stale`, `calibrate.stale`, `calibrate.verdict.plan`, `jobs.history` | U8 | P31b |
 | 타겟 메뉴의 프리셋 플랫, 하만, 시네마 | `calibrate.target.preset.flat`, `calibrate.target.preset.harman`, `calibrate.target.preset.cinema` | 없음 | P31b |
@@ -171,17 +171,20 @@
 
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
-| RC 하한 20–200 Hz, 5 단위, 기본 20(직접 입력한 상한 이상이면 거부, 이유는 입력 옆) | `calibrate.range.lower` | D48 | P31b, P148 (ADR 0024) |
-| RC 상한 기준(엄격한·너그러운 슈뢰더, 측정 위치 일치도, 직접 입력), 기본 엄격한 슈뢰더 | `calibrate.range.basis` | 없음 | P140 (ADR 0021) |
-| RC 전이 구간 ×1·×2·×4(슈뢰더 기준일 때), 기본 ×1 | `calibrate.range.transition` | 없음 | P140 (ADR 0021) |
-| RC 상한 100–20000 Hz, 50 단위(직접 입력일 때, 하한 이하이면 거부, 이유는 입력 옆) | `calibrate.range.upper` | D48 | P31b, P148 (ADR 0024) |
-| 보정 구간 추가(추가 구간이 없으면 이 단추만 보임, 4개를 채우면 숨김), 새 구간은 기본 구간과 다른 구간에 겹치지 않는 15000–20000 Hz부터 | `calibrate.range.extra.add` | D48 | P148 (ADR 0024) |
-| 추가 구간 1~4: 하한과 상한 20–20000 Hz(1 kHz 아래 5 단위, 그 위 50 단위), 빼기, 거부된 값은 그 입력 옆에 이유를 보이고 저장된 값은 그대로 | `calibrate.range.extra.<n>`, `calibrate.range.extra.<n>.lower`, `calibrate.range.extra.<n>.upper`, `calibrate.range.extra.<n>.remove` | D48 | P148 (ADR 0024) |
-| 룸 볼륨 0–100000 m³(0 = 없음) | `calibrate.range.volume` | 없음 | P31b |
-| 방 치수 가로 × 세로 × 높이 0–100 m, 0.1 단위(셋 다 넣으면 볼륨) | `calibrate.range.dims.w`, `calibrate.range.dims.d`, `calibrate.range.dims.h` | 없음 | P31b |
-| 부스트 상한 0–10 dB, 기본 10 | `calibrate.range.boost` | 없음 | P31b, P179 (ADR 0038) |
-| 극저역 보호의 자동 설정(롤오프 아래 부스트 막기), 기본 꺼짐 | `calibrate.range.low_protect`, 근거 줄은 계산 메모, 막지 못한 채널은 `calibrate.verdict.low_protect` 경고 | 없음 | P145 (ADR 0022) |
-| RC 상한이 정해진 방법(엔진 메모와 룸 볼륨) | `calibrate.range.notes` | 없음 | P31b |
+| 모드 카드 접힌 `고급` 줄의 바뀐 설정 요약과 '메인 딜레이 넣지 않기'(모드 `고급`, 모든 모드에서 사용 가능, 접혀 있을 때 요약 표시) | `calibrate.mode.advanced`, `calibrate.mode.advanced.summary`, `calibrate.mode.main_delay_off` | 없음 | ADR 0061, ADR 0063 |
+| 통합 저역 하한(꺼짐·자동 하한·수동, 보정 범위 본문 최상단; 꺼짐 안내, 자동 하한 안내, 수동 선택 시 20–200 Hz 5 단위 입력, 상한 이상이면 입력 옆 거부 이유) | `calibrate.range.low_limit`, `calibrate.range.low_limit.off_notice`, `calibrate.range.low_limit.auto_hint`, `calibrate.range.lower`, 근거 줄은 계산 메모, 막지 못한 채널은 `calibrate.verdict.low_protect` 경고 | D47, D48, D66 | P31b, P145 (ADR 0022), P148 (ADR 0024), ADR 0062, ADR 0063, P247 (ADR 0064) |
+| RC 상한 기준 4종(엄격한·너그러운 슈뢰더, 측정 위치 일치도, 직접 입력, 보정 범위 본문)과 접힌 `고급` 줄의 바뀐 설정 요약 | `calibrate.range.basis`, `calibrate.range.advanced`, `calibrate.range.advanced.summary` | 없음 | P140 (ADR 0021), ADR 0063 |
+| RC 전이 구간 ×1·×2·×4(범위 `고급`; 직접 입력·측정 위치 일치도에서는 비활성), 기본 ×1 | `calibrate.range.transition` | 없음 | P140 (ADR 0021), ADR 0063 |
+| RC 상한 100–20000 Hz, 50 단위(본문 `<UpperPanel>`, 직접 입력일 때, 하한 이하이면 거부, 이유는 입력 옆) | `calibrate.range.upper` | D48 | P31b, P148 (ADR 0024), ADR 0063 |
+| 룸 볼륨 0–100000 m³(0 = 없음, 본문 `<UpperPanel>` 유지 — 물리적 방 사실이므로 `고급`/요약 제외) | `calibrate.range.volume` | 없음 | P31b, ADR 0063 |
+| 방 치수 가로 × 세로 × 높이 0–100 m, 0.1 단위(셋 다 넣으면 볼륨, 본문 `<UpperPanel>` 유지 — `고급`/요약 제외) | `calibrate.range.dims.w`, `calibrate.range.dims.d`, `calibrate.range.dims.h` | 없음 | P31b, ADR 0063 |
+| RC 상한 표시(넓은 화면에서 입력 바로 옆 배치, 좁은 화면 하단 표시, 선택 기준 패널과 경고만 내용 높이로 표시; Rack 스킨은 어두운 LCD 창 + 경고 LED; 슈뢰더 기준에서 방 부피를 입력하지 않았을 때 경고 상태와 안내, 오래된 결과에서 기준·전이 배수 일치 시 마지막 계산 상한과 '다시 계산 필요' 표시 유지, 세부 근거는 도움말) | `calibrate.range.upper_display`, `calibrate.range.upper_display.stale`, `calibrate.range.agreement.positions` | 없음 | P31b, ADR 0063 |
+| 딥 보정 제한(본문 유지, 신규 프로젝트 기본 켜짐, `dip_limit`) | `calibrate.range.dip_limit` | D56 | ADR 0034, ADR 0062, ADR 0063 |
+| 보정 구간 추가(범위 `고급`; 추가 구간이 없으면 이 단추만 보임, 4개를 채우면 숨김), 새 구간은 15000–20000 Hz부터 | `calibrate.range.extra.add` | D48 | P148 (ADR 0024), ADR 0063 |
+| 추가 구간 1~4(범위 `고급`): 하한과 상한 20–20000 Hz(1 kHz 아래 5 단위, 그 위 50 단위), 빼기, 거부된 값은 그 입력 옆에 이유 표시 | `calibrate.range.extra.<n>`, `calibrate.range.extra.<n>.lower`, `calibrate.range.extra.<n>.upper`, `calibrate.range.extra.<n>.remove` | D48 | P148 (ADR 0024), ADR 0063 |
+| 부스트 상한 0–10 dB, 기본 10(범위 `고급`으로 이동) | `calibrate.range.boost` | 없음 | P31b, P179 (ADR 0038), ADR 0063 |
+| 도착 시간, 위상, 울림(범위 `고급`, 단독 `LfSection` 카드 폐지): 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기(Zero 모드 비활성화 항목은 요약 제외) | `calibrate.lf_align`, `calibrate.hf_phase`, `calibrate.mode_decay` | D49, D52 | ADR 0025, ADR 0030, ADR 0063 |
+| 해석적 미분 실험 설정(끔 / 일반 PEQ / MIMO IIR / 둘 다, 범위 `고급`) | `calibrate.analytic` | D43, D44 | ADR 0012, ADR 0063 |
 | XO 그룹 | `calibrate.xo.group` | 없음 | P31b |
 | XO 40–200 Hz, 5 단위, 기본 80 | `calibrate.xo.hz` | 없음 | P31b |
 | XO PEQ, 기본 켬 | `calibrate.xo.peq` | 없음 | P31b |
@@ -200,12 +203,14 @@
 | [서브만 계산] | `calibrate.ba.compute_subs` | 없음 | P31b |
 | [결과 값 가져오기] | `calibrate.ba.take_values` | 없음 | P31b |
 | 서브별 요약과 빨간 경고 | `calibrate.ba.subs`, `calibrate.ba.settings_warnings` | 없음 | P31b |
-| 서브가 2대 미만이면 BA 없음 | `calibrate.ba.none` | 없음 | P31b |
-| [MIMO 사용], 기본 끔, 위치 3곳 미만이면 끄고 이유 | `calibrate.mimo.on` | 없음 | P31b |
+| 서브 0대면 BA 없음(`calibrate.ba.none`), 1대면 단일 서브 안내(`calibrate.ba.single_notice`)와 고정 보호 필터·MIMO 지원 편집기 표시 | `calibrate.ba.none`, `calibrate.ba.single_notice`, `calibrate.ba.editor` | 없음 | P31b, ADR 0062 |
+| [MIMO 사용], 기본 끔, 위치 3곳 미만이면 끄고 이유; 접힌 `고급` 줄의 바뀐 설정 요약 및 실행 중 GPU 폴백(메모리 부족 포함) 시 앱 전체 경고 알림(장치 오류 `device_failure`일 때만 선호와 무관하게 앱을 다시 실행할 때까지 GPU 비활성화) | `calibrate.mimo.on`, `calibrate.mimo.advanced.summary`, `calibrate.compute.fallback_toast` | 없음 | P31b, ADR 0063 |
 | 서포트 주파수 상한 50–150 Hz, 5 단위, 기본 150 | `calibrate.mimo.fsiso` | 없음 | P31b |
-| 하한 자동(기본) 또는 15–150 Hz(기본 20) | `calibrate.mimo.low_auto`, `calibrate.mimo.low` | 없음 | P31b |
-| 입력당 최대 서포트 0–12(0 = 제한 없음) | `calibrate.mimo.max` | 없음 | P31b |
-| FIR 서포트(끄면 IIR: PEQ 9 + AP 3, 켜면 8,000탭 FIR) | `calibrate.mimo.fir` | 없음 | P31b |
+| MIMO 위치별 엄격 가드(MIMO `고급`으로 이동, 기본 가드의 광대역 +3.0 dB 소프트 가드 대신 협대역 +1.0 dB 적용) | `calibrate.mimo.advanced`, `calibrate.mimo.seat_guard` | D58 | ADR 0036, ADR 0063 |
+| 자동 하한(기본) 또는 15–150 Hz(기본 20, MIMO `고급`) | `calibrate.mimo.low_auto`, `calibrate.mimo.low` | 없음 | P31b |
+| 입력당 최대 서포트 0–12(0 = 제한 없음, 신규 프로젝트 기본 4, MIMO `고급`) | `calibrate.mimo.max` | D63 | P31b, ADR 0062 |
+| FIR 서포트(MIMO 본문 `calibrate.mimo.on` 바로 아래; 끄면 IIR: PEQ 9 + AP 3이며 계산 장치 선택 숨김 및 GPU 미차단, 켜면 8,000탭 FIR이며 바로 아래 들여 쓴 계산 장치 선택 표시) | `calibrate.mimo.fir`, `calibrate.compute` | 없음 | P31b, ADR 0063 |
+| MIMO 초기 보호 구간 5–60 ms, 기본 60(MIMO `고급`) | `calibrate.mimo.early` | 없음 | ADR 0037 |
 | [MIMO 계산](보정 결과 필요), 취소 | `calibrate.mimo.compute`, `calibrate.mimo.reason`, `jobs.cancel.mimo` | U8 | P31b |
 | MIMO 상태: 계산 중, 먼저 보정 계산, 계산 전, 설정 바뀜, 완료 "FIR\|IIR 서포트 N · 입력당 ≤ cap · FIR 예산" | `calibrate.mimo.state`, `calibrate.running` | U2 | P31b |
 | 그 밖의 입력: 타겟 곡선, DSP 프로필(MIMO FIR 예산), 새 프로젝트의 기본 위상 | `calibrate.target.menu`, `calibrate.mimo.state`, `calibrate.mode.mixed` | U2 | P31b |

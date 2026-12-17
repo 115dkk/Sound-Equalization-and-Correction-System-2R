@@ -123,8 +123,8 @@ describe("calculation notes", () => {
     ];
     for (const locale of ["ko", "en"] as const) {
       const hint = locale === "ko"
-        ? "저음 도착 맞추기를 켜면 메인끼리의 저역 위상이 가까워집니다."
-        : "Turning on 'Align bass arrival' reduces low-frequency phase differences between the main speakers.";
+        ? "RC 주파수 범위의 고급에서 '저음 도착 맞추기'를 켜면 메인끼리의 저역 위상이 가까워집니다."
+        : "Turning on 'Align bass arrival' under RC frequency range → Advanced reduces low-frequency phase differences between the main speakers.";
       const aligned = lines(locale, notes, true);
       expect(aligned).toHaveLength(3);
       expect(aligned).not.toContain(hint);
@@ -145,7 +145,7 @@ describe("calculation notes", () => {
   });
 
   it("has a sentence for every calibration notice code in both locales", () => {
-    const codes = ["measurement_resampled", "rc_limit", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "rc_bands", "lf_align", "mode_decay", "mode_decay_none", "hf_phase", "hf_phase_none", "dip_limit", "pair_phase", "input_hp", "polarity_reversed", "polarity_split", "sub_narrow_band", "sub_high_gain", "lift_capped", "latency", "phase_strength", "phase_band", "long_mode_boost", "gd_cuts", "two_way", "sub_filters", "sub_filter_peq", "ba_cost", "ba_bus_pass", "bus_gain_anchored", "layout_fallback", "layout", "ba_manual", "low_protect", "calibration_curve_invalid", "calibration_roles_unmeasured", "mimo_iir_seed_fallback"];
+    const codes = ["measurement_resampled", "rc_limit", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "rc_bands", "lf_align", "mode_decay", "mode_decay_none", "hf_phase", "hf_phase_none", "dip_limit", "pair_phase", "input_hp_removed", "polarity_reversed", "polarity_split", "sub_narrow_band", "sub_high_gain", "lift_capped", "latency", "phase_strength", "phase_band", "long_mode_boost", "gd_cuts", "two_way", "sub_filters", "sub_filter_peq", "ba_cost", "ba_bus_pass", "bus_gain_anchored", "layout_fallback", "layout", "ba_manual", "low_protect", "calibration_curve_invalid", "calibration_roles_unmeasured", "mimo_iir_seed_fallback"];
     for (const locale of ["ko", "en"] as const) {
       const { t, number } = words(locale);
       for (const code of codes) expect(noticeText(t, number, n(code, {})), `${locale}: ${code}`).not.toBeNull();
@@ -399,9 +399,9 @@ describe("extra correction bands (ADR 0024)", () => {
       return rangeRejectionText(t, number, rejection, rejectionPlace(rejection, settings));
     };
     const refusal = (edit: RangeRejection["edit"], params: Record<string, string>): RangeRejection => ({ edit, error: ipcError("invalid_request", "", { field: edit.kind, ...params }) });
-    expect(text("ko", refusal({ kind: "rc_lo", hz: 15 }, { reason: "rc_lo_range", min: "20", max: "200" }))).toBe("20–200 Hz 사이의 값을 넣으십시오.");
-    expect(text("en", refusal({ kind: "rc_lo", hz: 15 }, { reason: "rc_lo_range", min: "20", max: "200" }))).toBe("Enter a value in 20–200 Hz.");
-    expect(text("ko", refusal({ kind: "rc_lo", hz: 160 }, { reason: "rc_lo_above_hi", hi_hz: "150" }))).toBe("상한 150 Hz보다 낮은 값을 넣으십시오.");
+    expect(text("ko", refusal({ kind: "low_limit", value: { kind: "manual", hz: 15 } }, { reason: "low_limit_range", min: "20", max: "200" }))).toBe("20–200 Hz 사이의 값을 넣으십시오.");
+    expect(text("en", refusal({ kind: "low_limit", value: { kind: "manual", hz: 15 } }, { reason: "low_limit_range", min: "20", max: "200" }))).toBe("Enter a value in 20–200 Hz.");
+    expect(text("ko", refusal({ kind: "low_limit", value: { kind: "manual", hz: 160 } }, { reason: "low_limit_above_hi", hi_hz: "150" }))).toBe("상한 150 Hz보다 낮은 값을 넣으십시오.");
     expect(text("ko", refusal({ kind: "rc_hi", hz: 120 }, { reason: "rc_hi_below_lo", lo_hz: "150" }))).toBe("하한 150 Hz보다 높은 값을 넣으십시오.");
     expect(text("en", refusal({ kind: "rc_hi", hz: 120 }, { reason: "rc_hi_below_lo", lo_hz: "150" }))).toBe("Enter a value above the lower limit, 150 Hz.");
     expect(text("ko", refusal({ kind: "rc_hi", hz: 30000 }, { reason: "rc_hi_range", min: "100", max: "20000" }))).toBe("100–20000 Hz 사이의 값을 넣으십시오.");

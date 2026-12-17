@@ -24,6 +24,8 @@ export function checkNumber(text: string, min: number, max: number): NumberCheck
 
 /** One arrow-key step from `value`, kept inside [min, max] and rounded to `digits`. */
 export function stepNumber(value: number, delta: number, min: number, max: number, digits: number): number {
+  if (delta < 0 && value <= min) return value;
+  if (delta > 0 && value >= max) return value;
   const next = Math.min(max, Math.max(min, value + delta));
   const factor = 10 ** digits;
   return Math.round(next * factor) / factor;
@@ -57,6 +59,14 @@ type NumberFieldProps = {
    * as the field's error, beside the stored value, until a new draft is typed.
    */
   rejected?: ReactNode;
+  /**
+   * Identity token for each rejection event (e.g. the rejection object): when
+   * it changes, an unedited draft snaps back to the stored `value` even if the
+   * refusal message text is unchanged.
+   */
+  rejectionToken?: unknown;
+  /** Highlights the input box with the warning accent when not invalid (e.g. missing room volume). */
+  warning?: boolean | undefined;
 };
 
 export function NumberField({
@@ -76,6 +86,8 @@ export function NumberField({
   size = 7,
   onDraftValidity,
   rejected,
+  rejectionToken,
+  warning,
 }: NumberFieldProps) {
   const t = useT();
   const number = useNumber();
@@ -83,10 +95,10 @@ export function NumberField({
   const [draft, setDraft] = useState(() => shown(value));
   const [touched, setTouched] = useState(false);
 
-  // Follow outside changes while the user is not mid-edit.
+  // Follow outside changes while the user is not mid-edit, and snap back on service refusals.
   useEffect(() => {
     if (!touched) setDraft(shown(value));
-  }, [value, digits, touched]);
+  }, [value, digits, touched, rejected, rejectionToken]);
 
   const check = checkNumber(draft, min, max);
   // Before the next key reaches the form, so Enter sees the draft just typed.
@@ -100,6 +112,10 @@ export function NumberField({
   const inlineHint = hint ?? (showRange ? range : undefined);
 
   const commit = () => {
+    if (!touched) {
+      setDraft(shown(value));
+      return;
+    }
     if (check.ok) {
       const factor = 10 ** digits;
       const rounded = Math.round(check.value * factor) / factor;
@@ -115,9 +131,14 @@ export function NumberField({
       const base = check.ok ? check.value : value;
       const delta = (event.key === "ArrowUp" ? step : -step) * (event.shiftKey ? 10 : 1);
       const next = stepNumber(base, delta, min, max, digits);
-      setTouched(false);
-      setDraft(shown(next));
-      if (next !== value) onChange(next);
+      if (next !== value) {
+        setTouched(false);
+        setDraft(shown(next));
+        onChange(next);
+      } else if (touched) {
+        setTouched(false);
+        setDraft(shown(value));
+      }
     } else if (event.key === "Enter") {
       commit();
     } else if (event.key === "Escape" && touched) {
@@ -129,7 +150,7 @@ export function NumberField({
 
   return (
     <Field id={id} label={label} hint={inlineHint} help={help} error={error}>
-      <div className={["ui-number", error && "ui-number--invalid", disabled && "ui-number--disabled"].filter(Boolean).join(" ")}>
+      <div className={["ui-number", error && "ui-number--invalid", !error && warning && "ui-number--warning", disabled && "ui-number--disabled"].filter(Boolean).join(" ")}>
         <input
           id={id}
           data-ui={id}

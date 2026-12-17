@@ -48,3 +48,10 @@
 ## 결과
 
 계산과 내보낸 파일은 바뀌지 않으므로 편차 항목은 없습니다. 이 ADR은 '고급'의 기준을 정하므로, 다음 감사는 이 기준에 맞는 설정을 '고급'에서 꺼내자고 다시 제안하지 않습니다. 새 설정을 추가할 때는 위 세 기준에 드는지 보고 자리를 정합니다.
+
+## 개정 (2026-12-17, ADR 0063)
+
+- [ADR 0063](0063-calibrate-settings-layout.md)에 따라 보정 화면의 '고급' 배치 규칙을 개정합니다.
+- `v0.63.0`([ADR 0062](0062-safe-defaults-and-advanced-isolation.md))에서 `dip_limit = true`가 신규 프로젝트 기본값이 됨에 따라 `부스트 상한`(`calibrate.range.boost`, `boost_max_db`)은 다시 자원·헤드룸 예산 기준에 맞춰 보정 범위 카드의 '고급'으로 내립니다.
+- 배경에서 언급한 "ADR 0025, 0030의 ART 계열 설정을 '고급'에 두지 않는다"는 전제를 대체해, 상황적·실험적 보정 옵션(`transition`, 추가 보정 구간, `lf_align`/`hf_phase`/`mode_decay`, `mimo_seat_guard`)을 '고급'으로 격리하고 접힌 `고급` 줄 인라인 요약(`calibrate.{mode,range,mimo}.advanced.summary`)으로 가시성을 보완합니다. RC 상한 4종 기준(`calibrate.range.basis`)과 [ADR 0064](0064-one-low-limit.md) 통합 저역 하한(`calibrate.range.low_limit`)은 보정 범위 카드 본문에 둡니다.
+- `measure.options.{sweep,repeats}`, `calibrate.ba.{edit,editor,main_delay}`, 엔진·저장·CLI 동작은 변경하지 않습니다.

@@ -9,10 +9,12 @@ import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/
 import { createMockService } from "../../ipc/mock";
 import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
 import { SessionProvider } from "../../state/react";
+import { calibrationGpuBlocked, sessionGpuBlocked } from "../../state/calibration";
 import { createSession } from "../../state/session";
 import { installFakeCanvas } from "../../test/canvas";
 import { renderWith } from "../../test/render";
 import { CalibrateScreen } from "./CalibrateScreen";
+import * as fx from "./fixtures";
 import { useCalibrateScreen } from "./useCalibrateScreen";
 import { xoGroups } from "./text";
 
@@ -60,8 +62,8 @@ describe("useCalibrateScreen", () => {
       ? "채널 사이 위상(L·Ls): 89~141 Hz에서 위상차 174°, 함께 울리면 −24 dB"
       : "Phase between channels (L·Ls): 89–141 Hz: 174° phase difference, −24 dB when playing together";
     const hint = locale === "ko"
-      ? "저음 도착 맞추기를 켜면 메인끼리의 저역 위상이 가까워집니다."
-      : "Turning on 'Align bass arrival' reduces low-frequency phase differences between the main speakers.";
+      ? "RC 주파수 범위의 고급에서 '저음 도착 맞추기'를 켜면 메인끼리의 저역 위상이 가까워집니다."
+      : "Turning on 'Align bass arrival' under RC frequency range → Advanced reduces low-frequency phase differences between the main speakers.";
     const notes = () => [...document.querySelectorAll('[data-ui="calibrate.verdict.notes"] li')].map((li) => li.textContent);
     expect(notes()).toContain(pair);
     expect(notes().at(-1)).toBe(hint);
@@ -208,6 +210,7 @@ describe("useCalibrateScreen", () => {
       return view ? <CalibrateScreen view={view} actions={actions} /> : null;
     }
     const rendered = renderWith(<Live />, { session });
+    fireEvent.click(document.querySelector('[data-ui="calibrate.range.advanced"]')!);
     const input = (id: string) => document.querySelector<HTMLInputElement>(`[data-ui="${id}"]`)!;
     const commit = (id: string, value: string) => { fireEvent.change(input(id), { target: { value } }); fireEvent.keyDown(input(id), { key: "Enter" }); };
     try {
@@ -536,10 +539,11 @@ describe("useCalibrateScreen", () => {
       return view ? <CalibrateScreen view={view} actions={actions} /> : null;
     }
     renderWith(<Live />, { session, locale });
+    await perform(() => fireEvent.click(document.querySelector('[data-ui="calibrate.mimo.advanced"]')!));
     const toggle = () => document.querySelector<HTMLElement>('[data-ui="calibrate.mimo.seat_guard"]')!;
     expect(toggle().textContent).toBe(locale === "ko" ? "위치별 가드" : "Per-position guard");
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(toggle().closest('[data-ui="calibrate.mimo.advanced"]')).toBeNull();
+    expect(toggle().closest(".ui-advanced")).not.toBeNull();
     const calibration = session.stores.results.getSnapshot()?.calibration;
     expect(calibration?.stale).toBe(false);
     expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(false);
@@ -575,8 +579,8 @@ describe("useCalibrateScreen", () => {
     expect(toggle().textContent).toBe(locale === "ko" ? "딥 보정 제한" : "Limit dip correction");
     expect(toggle().getAttribute("aria-checked")).toBe(String(NEW_PROJECT_DIP_LIMIT));
     expect(toggle().closest(".ui-advanced")).toBeNull();
-    // The boost limit sits beside it in the body too (ADR 0038).
-    expect(document.querySelector('[data-ui="calibrate.range.boost"]')!.closest(".ui-advanced")).toBeNull();
+    // The boost limit sits under Range 고급 while 딥 보정 제한 stays in the body.
+    expect(document.querySelector('[data-ui="calibrate.range.boost"]')).toBeNull();
     mock.calls.length = 0;
     for (const on of [!NEW_PROJECT_DIP_LIMIT, NEW_PROJECT_DIP_LIMIT]) {
       await perform(() => fireEvent.click(toggle()));
@@ -588,7 +592,7 @@ describe("useCalibrateScreen", () => {
     expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
   });
 
-  it("turns 극저역 보호 on from the range card's switch, runs with it, and shows a stored unheld sub bus as a warning (ADR 0022)", async () => {
+  it("switches unified low limit between manual and automatic lower limit in the range body, runs with it, and shows a stored unheld sub bus as a warning (ADR 0022, ADR 0064)", async () => {
     installFakeCanvas();
     await recordedRoom();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: false } } });
@@ -598,13 +602,15 @@ describe("useCalibrateScreen", () => {
     }
     renderWith(<Live />, { session });
     const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
-    const range = at("calibrate.settings.range")!;
-    fireEvent.click(range.querySelector<HTMLElement>(".ui-advanced__toggle")!);
-    const toggle = at("calibrate.range.low_protect")!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await perform(() => fireEvent.click(toggle));
-    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_protect", on: true } } });
-    expect(at("calibrate.range.low_protect")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.low_limit.off")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.lower")).toBeNull();
+    await perform(() => fireEvent.click(at("calibrate.range.low_limit.manual")!));
+    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "manual", hz: 25 } } } });
+    expect((at("calibrate.range.lower") as HTMLInputElement).value).toBe("25");
+    await perform(() => fireEvent.click(at("calibrate.range.low_limit.auto")!));
+    expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "auto" } } } });
+    expect(at("calibrate.range.low_limit.auto")!.getAttribute("aria-checked")).toBe("true");
+    expect(at("calibrate.range.lower")).toBeNull();
     await perform(() => fireEvent.click(at("calibrate.compute")!));
     await perform(mock.drain);
     // The recorded calculation with it on notes no channel of the sample room.
@@ -637,14 +643,14 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.rangeRejection).toBeNull();
     expect(result.current.view?.settings.rc_bands).toEqual([{ lo_hz: 2000, hi_hz: 4000 }, { lo_hz: 15000, hi_hz: 20000 }]);
     // The primary lower edge below 20 Hz: its reason with the limits.
-    await perform(() => a.changeSetting({ kind: "rc_lo", hz: 15 }));
-    expect(result.current.view?.rangeRejection?.error.params).toEqual({ field: "rc_lo", reason: "rc_lo_range", min: "20", max: "200" });
-    expect(result.current.view?.settings.rc_lo).toBe(20);
+    await perform(() => a.changeSetting({ kind: "low_limit", value: { kind: "manual", hz: 15 } }));
+    expect(result.current.view?.rangeRejection?.error.params).toEqual({ field: "low_limit", reason: "low_limit_range", min: "20", max: "200" });
+    expect(result.current.view?.settings.low_limit).toEqual({ kind: "off" });
     expect(session.errors.getSnapshot()).toBeNull();
     // Another edit's refusal is still a global notice and leaves the card's refusal alone.
     await perform(() => a.changeSetting({ kind: "rc_hi_transition", factor: 3 }));
     expect(session.errors.getSnapshot()).not.toBeNull();
-    expect(result.current.view?.rangeRejection?.error.params.reason).toBe("rc_lo_range");
+    expect(result.current.view?.rangeRejection?.error.params.reason).toBe("low_limit_range");
     // Choosing another basis replaces it.
     await perform(() => a.changeSetting({ kind: "rc_hi_basis", basis: "lenient" }));
     expect(result.current.view?.rangeRejection).toBeNull();
@@ -721,5 +727,187 @@ describe("useCalibrateScreen", () => {
     await perform(a.saveTarget); await perform(a.loadTarget);
     expect(mock.calls).toContainEqual({ method: "target_save", params: { path: "/target.json" } });
     expect(mock.calls).toContainEqual({ method: "target_load", params: { path: "/target.json" } });
+  });
+
+  it("tracks GPU fallback via computeStatus (non-latching insufficient_memory vs latching device_failure across projects) and deduplicates fallback toast events", async () => {
+    const gpuMock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+    const gpuSession = createSession(gpuMock);
+    const gpuWrapper = ({ children }: { children: ReactNode }) => <SessionProvider value={gpuSession}>{children}</SessionProvider>;
+    const performGpu = async (work: () => unknown) => {
+      await act(async () => { await work(); await gpuSession.settled(); });
+    };
+    try {
+      await gpuSession.start();
+      const { result } = renderHook(useCalibrateScreen, { wrapper: gpuWrapper });
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+
+      // 1) Loading historical saved project results with fallbacks: 1 NEVER latches computeStatus or triggers a toast.
+      const baseResults = gpuSession.stores.results.getSnapshot()!;
+      await act(async () => {
+        gpuSession.stores.results.set({
+          ...baseResults,
+          mimo: { ...fx.gpuFallbackView.results.mimo! },
+        });
+      });
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+
+      // 2) Live IIR MIMO job (fallbacks: 0) and live FIR MIMO jobs with fallbacks > 0 under
+      //    non-fallback reasons (small_problem, iir_reference) never latch computeStatus or gpuFallbackEventId.
+      await performGpu(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
+      await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
+      await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
+      await performGpu(gpuMock.drain);
+
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(gpuSession.stores.results.getSnapshot()?.mimo?.compute).toMatchObject({ fallbacks: 0, reason: "iir_reference" });
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+
+      await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+      for (const reason of ["small_problem", "iir_reference"] as const) {
+        gpuMock.failNextGpuFallback(reason);
+        await performGpu(result.current.actions.computeMimo);
+        await performGpu(gpuMock.drain);
+        const report = gpuSession.stores.results.getSnapshot()?.mimo?.compute;
+        expect(report?.fallbacks).toBeGreaterThan(0);
+        expect(report?.reason).toBe(reason);
+        expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+        expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      }
+
+      // 3) Live FIR MIMO fallback with insufficient_memory raises gpuFallbackEventId without latching GPU off.
+      gpuMock.failNextGpuFallback("insufficient_memory");
+      gpuMock.calls.length = 0;
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(gpuMock.calls.some((call) => call.method === "compute_status")).toBe(true);
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      const firstEventId = gpuSession.host.getSnapshot().gpuFallbackEventId;
+      expect(typeof firstEventId).toBe("number");
+
+      // 4) Live FIR MIMO fallback with device_failure bumps gpuFallbackEventId and reloads compute_status to device_failure.
+      gpuMock.failNextGpuFallback("device_failure");
+      gpuMock.calls.length = 0;
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(gpuMock.calls.some((call) => call.method === "compute_status")).toBe(true);
+      const latchedStatus = { ...gpuComputeStatus, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
+      expect(result.current.view?.compute.status).toEqual(latchedStatus);
+      const secondEventId = gpuSession.host.getSnapshot().gpuFallbackEventId;
+      expect(typeof secondEventId).toBe("number");
+      expect(secondEventId!).toBeGreaterThan(firstEventId!);
+
+      // 5) Saving project, editing settings, or running a subsequent CPU MIMO (fallbacks: 0) does not re-bump gpuFallbackEventId.
+      await performGpu(() => gpuSession.call({ method: "project_save", params: { path: "/saved.secs" } }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
+      await performGpu(() => result.current.actions.changeSetting({ kind: "boost_max", db: 8 }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
+      await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }));
+      await performGpu(gpuMock.drain);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
+
+      // 6) Opening another project resets gpuFallbackEventId to null while keeping backend computeStatus latched for the session.
+      await performGpu(() => gpuSession.call({ method: "project_open", params: { path: "/other.secs" } }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      expect(result.current.view?.compute.status).toEqual(latchedStatus);
+    } finally {
+      await gpuSession.monitor(false);
+      gpuSession.dispose();
+      await gpuSession.settled();
+      gpuMock.dispose();
+    }
+  });
+
+  it("reports compute_unavailable for blocked explicit GPU on FIR MIMO, runs IIR on CPU without blocking, does not preemptively block null status, and allows non-MIMO calibration", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
+    await perform(() => result.current.actions.changeCompute("gpu"));
+    expect(result.current.view?.compute.preference).toBe("gpu");
+    expect(result.current.view?.compute.status?.gpu_available).toBe(false);
+
+    // While IIR (mimo_fir: false), explicit GPU is never blocked by client or service; both calibrate and computeMimo complete on CPU.
+    expect(result.current.view?.settings.mimo_fir).toBe(false);
+    expect(sessionGpuBlocked(session.stores)).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    await perform(mock.drain);
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.results.mimo).toMatchObject({
+      kind: "iir",
+      stale: false,
+      compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+    });
+
+    mock.calls.length = 0;
+    await perform(result.current.actions.computeMimo);
+    expect(mock.calls).toContainEqual({ method: "mimo", params: { settings: null } });
+    await perform(mock.drain);
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.results.mimo).toMatchObject({
+      kind: "iir",
+      stale: false,
+      compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+    });
+
+    // Enabling FIR restores client-side GPU blocking for the saved "gpu" preference.
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+    expect(result.current.view?.compute.preference).toBe("gpu");
+    expect(sessionGpuBlocked(session.stores)).toBe(true);
+    expect(calibrationGpuBlocked(session.stores)).toBe(true);
+
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+    session.errors.set(null);
+    await perform(result.current.actions.computeMimo);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+    expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
+
+    // Backend computeStatus with reason: device_failure blocks explicit GPU FIR MIMO runs and reports device_failure.
+    await act(async () => {
+      session.stores.computeStatus.set({ ...gpuComputeStatus, preference: "gpu", selected: "cpu", reason: "device_failure", gpu_available: false });
+      session.errors.set(null);
+    });
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
+    session.errors.set(null);
+    await perform(result.current.actions.computeMimo);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
+    expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
+
+    // Turning FIR off while device_failure is latched clears client-side GPU blocking.
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: false }));
+    expect(sessionGpuBlocked(session.stores)).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+    expect(sessionGpuBlocked(session.stores)).toBe(true);
+
+    // Unknown status (null) is NOT preemptively blocked on the client side.
+    await act(async () => {
+      session.stores.computeStatus.set(null);
+      session.errors.set(null);
+    });
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    await perform(mock.drain);
+
+    // Turning MIMO off allows non-MIMO calibration to run even with explicit GPU preference and device_failure status.
+    await act(async () => {
+      session.stores.computeStatus.set({ ...gpuComputeStatus, preference: "gpu", selected: "cpu", reason: "device_failure", gpu_available: false });
+      session.errors.set(null);
+    });
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: false }));
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
+    await perform(mock.drain);
   });
 });

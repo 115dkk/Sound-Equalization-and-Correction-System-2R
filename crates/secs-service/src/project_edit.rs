@@ -860,7 +860,9 @@ mod calibration_settings_tests {
         ));
 
         let settings = CalibrationSettings {
-            rc_lo: secs_types::rules::CALIBRATION_LIMITS.rc_lo.0 - 1.0,
+            low_limit: secs_types::calibration::LowLimit::Manual {
+                hz: secs_types::rules::CALIBRATION_LIMITS.low_limit.0 - 1.0,
+            },
             ..Default::default()
         };
         let Envelope::Err(error) = call(
@@ -870,7 +872,10 @@ mod calibration_settings_tests {
             panic!("out-of-range settings must be refused")
         };
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert_eq!(error.params.get("field").map(String::as_str), Some("rc_lo"));
+        assert_eq!(
+            error.params.get("field").map(String::as_str),
+            Some("low_limit")
+        );
 
         let Envelope::Ok(response) = call(&service, Request::ProjectInfo) else {
             panic!("project info must succeed")
@@ -885,7 +890,7 @@ mod calibration_settings_tests {
         let Response::CalibrationSettingsGet(stored) = *response else {
             panic!("settings response expected")
         };
-        assert_eq!(stored.rc_lo, CalibrationSettings::default().rc_lo);
+        assert_eq!(stored.low_limit, CalibrationSettings::default().low_limit);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

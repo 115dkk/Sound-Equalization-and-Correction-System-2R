@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWith } from "../test/render";
 import { NumberField, checkNumber, stepNumber } from "./NumberField";
@@ -72,5 +73,61 @@ describe("number field", () => {
     expect(onChange).toHaveBeenLastCalledWith(145);
     expect(input.getAttribute("aria-valuemin")).toBe("10");
     expect(input.getAttribute("aria-valuemax")).toBe("200");
+  });
+
+  it("does not emit onChange on untouched blur or Enter even when value rounds differently", () => {
+    const onChange = vi.fn();
+    renderWith(<NumberField id="rc_lo" label="RC 하한" value={19.6} onChange={onChange} min={20} max={200} step={5} unit="Hz" />);
+    const input = screen.getByRole("spinbutton", { name: "RC 하한" }) as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("never raises a below-min legacy value on ArrowDown and never lowers an above-max value on ArrowUp", () => {
+    expect(stepNumber(15, -5, 20, 200, 0)).toBe(15);
+    expect(stepNumber(19, -5, 20, 200, 0)).toBe(19);
+    expect(stepNumber(10, -5, 20, 200, 0)).toBe(10);
+    expect(stepNumber(250, 5, 20, 200, 0)).toBe(250);
+    expect(stepNumber(15, 5, 20, 200, 0)).toBe(20);
+
+    const onChange = vi.fn();
+    renderWith(<NumberField id="rc_lo" label="RC 하한" value={15} onChange={onChange} min={20} max={200} step={5} unit="Hz" />);
+    const input = screen.getByRole("spinbutton", { name: "RC 하한" }) as HTMLInputElement;
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input.value).toBe("15");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(onChange).toHaveBeenCalledWith(20);
+  });
+
+  it("snaps an arrow-stepped draft back to the stored value on rejection and does not resend on blur", () => {
+    const onChange = vi.fn();
+    let setProps!: (next: { rejected?: string; rejectionToken?: unknown }) => void;
+    function Harness() {
+      const [extra, setExtra] = useState<{ rejected?: string; rejectionToken?: unknown }>({});
+      setProps = setExtra;
+      return <NumberField id="rc_lo" label="RC 하한" value={95} onChange={onChange} min={20} max={200} step={5} unit="Hz" {...extra} />;
+    }
+    renderWith(<Harness />);
+    const input = screen.getByRole("spinbutton", { name: "RC 하한" }) as HTMLInputElement;
+    // First ArrowUp -> 100, rejected by service with a new rejection token.
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(100);
+    act(() => setProps({ rejected: "상한 100 Hz보다 낮은 값을 넣으십시오.", rejectionToken: { id: 1 } }));
+    expect(input.value).toBe("95");
+    // Second identical ArrowUp -> 100, rejected again with the same message text but new token.
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    act(() => setProps({ rejected: "상한 100 Hz보다 낮은 값을 넣으십시오.", rejectionToken: { id: 2 } }));
+    expect(input.value).toBe("95");
+    // Blurring must not resend the rejected value.
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    // Clearing rejection after upper limit is raised keeps the stored value 95.
+    act(() => setProps({ rejectionToken: null }));
+    expect(input.value).toBe("95");
   });
 });

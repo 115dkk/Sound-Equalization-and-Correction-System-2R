@@ -10,9 +10,10 @@ const projectValues = {
   xoRecTurnedOffByEdit: true, xoRecommendation: { groups: [] }, runs: { camilla: { status: "running" } }, mdatScope: "current",
   designName: "living room", applyRuns: { eqapo: { status: "running" } },
   failure: { job: "calibrate", error: { code: "internal", params: {}, retryable: false, detail: "" } },
-  rangeRejection: { edit: { kind: "rc_lo", hz: 15 }, error: { code: "invalid_request", params: {}, retryable: false, detail: "" } },
+  rangeRejection: { edit: { kind: "low_limit", value: { kind: "manual", hz: 15 } }, error: { code: "invalid_request", params: {}, retryable: false, detail: "" } },
   micCalBusy: "set", micCalError: { code: "internal", params: {}, retryable: false, detail: "" },
   rewExecutableError: { code: "measurement_input", params: { field: "rew_executable" }, retryable: false, detail: "" },
+  gpuFallbackEventId: 7,
 } as const;
 const appValues = { current: "export", tab: "gd", camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000] } as const;
 

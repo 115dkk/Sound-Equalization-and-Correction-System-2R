@@ -71,22 +71,41 @@ export function Section({
 export function Advanced({
   children,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
   id,
+  panelId: explicitPanelId,
   count,
   label,
+  summary,
 }: {
   children: ReactNode;
   defaultOpen?: boolean;
+  /** Controlled open state; when omitted, `Advanced` manages its own state from `defaultOpen`. */
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   /** Stable id for the toggle, so the tutorial can point at it. */
   id?: string;
+  /** Optional id for the expandable panel, shared with an external toggle. */
+  panelId?: string | undefined;
   /** How many options are inside, shown while folded. */
   count?: number;
   /** Name the local settings; other sections keep the default 고급 label. */
   label?: ReactNode;
+  /** Non-default options folded inside, shown inline on the folded row while closed. */
+  summary?: readonly string[] | undefined;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(defaultOpen);
-  const panelId = useId();
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const toggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
+  const generatedPanelId = useId();
+  const panelId = explicitPanelId ?? generatedPanelId;
+  const hasSummary = !open && !!summary && summary.length > 0;
   return (
     <div className={["ui-advanced", open && "ui-advanced--open"].filter(Boolean).join(" ")}>
       <button
@@ -96,11 +115,22 @@ export function Advanced({
         className="ui-advanced__toggle"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
       >
-        <Icon name="chevronRight" size={16} className="ui-advanced__chevron" />
-        <span>{label ?? t("ui.advanced")}</span>
-        {count !== undefined && !open && <span className="ui-advanced__count tabular">{t("ui.advanced.count", { count })}</span>}
+        <span className="ui-advanced__head">
+          <Icon name="chevronRight" size={16} className="ui-advanced__chevron" />
+          <span>{label ?? t("ui.advanced")}</span>
+          {count !== undefined && !open && <span className="ui-advanced__count tabular">{t("ui.advanced.count", { count })}</span>}
+        </span>
+        {hasSummary && (
+          <span className="ui-advanced__summary" data-ui={id ? `${id}.summary` : undefined}>
+            <span className="ui-advanced__status">
+              <span className="ui-advanced__dot" aria-hidden="true" />
+              <span className="ui-advanced__changed tabular">{t("ui.advanced.changed", { count: summary.length })}</span>
+            </span>
+            <span className="ui-advanced__items">{summary.join(", ")}</span>
+          </span>
+        )}
       </button>
       {open && (
         <div id={panelId} className="ui-advanced__panel">

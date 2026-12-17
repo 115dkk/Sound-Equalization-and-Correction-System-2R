@@ -40,3 +40,9 @@ MIMO 설계는 측정한 모든 위치(3곳 이상)를 씁니다. 설계에 쓰�
 
 - 켜면 어느 자리도 MIMO 때문에 나빠지지 않습니다. 대신 서포트가 더 자주 줄거나 꺼지므로 늦은 에너지의 평균 개선은 작아질 수 있습니다.
 - 기본값은 업스트림의 합산 판정 그대로입니다. 어느 쪽이 들리는 결과에서 나은지는 ART 게이트 자료와 사용자 제보로 봅니다.
+
+## 개정 (2026-12-17, ADR 0063)
+
+- [ADR 0063](0063-calibrate-settings-layout.md)에 따라 `mimo_seat_guard`를 MIMO 카드 본문에 두기로 한 화면 배치 결정을 개정합니다.
+- `v0.63.0`([ADR 0062](0062-safe-defaults-and-advanced-isolation.md))에서 기본 가드에 이미 광대역 `+3.0 dB` 좌석 소프트 가드가 포함됨에 따라, 협대역 `+1.0 dB` 위치별 엄격 가드는 서포트를 크게 줄이는 후퇴(fallback) 옵션으로 `MIMO 고급`(`calibrate.mimo.advanced`) 안으로 옮깁니다.
+- 켜져 있으면 MIMO 카드의 접힌 `고급` 줄 인라인 요약(`calibrate.mimo.advanced.summary`)으로 표시하며, 계산·메모·`.secs` 저장·CLI 동작은 그대로입니다.

@@ -680,6 +680,7 @@ pub(crate) struct RevisedAppSettings {
 pub struct Service {
     deps: Deps,
     session: Arc<Mutex<Session>>,
+    gpu_failure: compute::GpuFailure,
     app_settings: app_settings::AppSettingsStore,
     settings_notice: Option<Notice>,
     side_mdat_queue: Arc<Mutex<session::SideMdatQueue>>,
@@ -704,6 +705,7 @@ impl Service {
         let service = Self {
             deps,
             session: Arc::new(Mutex::new(Session::default())),
+            gpu_failure: compute::GpuFailure::default(),
             app_settings,
             settings_notice,
             side_mdat_queue: Arc::new(Mutex::new(session::SideMdatQueue::default())),

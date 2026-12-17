@@ -907,9 +907,14 @@
   border-top-color: var(--border);
 }
 
-[data-skin="matrix"] .ui-advanced__panel {
+[data-skin="matrix"] .ui-advanced__panel,
+[data-skin="matrix"] .calibrate-mimo-compute {
   border-left-width: 1px;
   border-left-color: var(--border-control);
+}
+
+[data-skin="matrix"] .ui-advanced__dot {
+  border-radius: 0;
 }
 
 /* ── Status: a square lamp and a monochrome noun, no cell around them ───── */
@@ -1004,6 +1009,11 @@
 [data-skin="matrix"] .ui-cell-select.ui-cell-select--invalid,
 [data-skin="matrix"] .ui-cell-select.ui-cell-select--invalid:hover {
   box-shadow: inset 3px 0 0 var(--danger), inset 0 0 0 1px var(--danger);
+}
+
+[data-skin="matrix"] .ui-number--warning,
+[data-skin="matrix"] .ui-number--warning:hover {
+  box-shadow: inset 3px 0 0 var(--warning), inset 0 0 0 1px var(--warning);
 }
 
 [data-skin="matrix"] .ui-number--disabled,
@@ -1101,7 +1111,7 @@
   box-shadow: none;
 }
 
-[data-skin="matrix"] .ui-segmented__option:hover:not([aria-checked="true"]):not(:disabled) {
+[data-skin="matrix"] .ui-segmented__option:hover:not([aria-checked="true"]):not(:disabled):not(.ui-segmented__option--disabled) {
   background: var(--skin-prelight);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
@@ -1121,7 +1131,8 @@
   border-radius: 0;
 }
 
-[data-skin="matrix"] .ui-segmented__option:disabled {
+[data-skin="matrix"] .ui-segmented__option:disabled,
+[data-skin="matrix"] .ui-segmented__option.ui-segmented__option--disabled {
   text-decoration: line-through;
 }
 

@@ -336,7 +336,15 @@ impl ResultBook {
 
     /// What `results`, the curves, the export and the CLI read.
     pub(crate) fn summary(&self, project: &Project, compute: &ComputeIdentity) -> ResultsSummary {
-        let calibration = self.calibration(project).map(RunView::summary);
+        let mut calibration = self.calibration(project).map(RunView::summary);
+        // Adapter notes belong to the opened file, not the cached design. This
+        // also covers an already cached result and drops the note on reopen.
+        if let Some(summary) = &mut calibration {
+            let adapter_notes = project
+                .had_input_hp()
+                .then_some(secs_types::notes::Note::InputHpRemoved);
+            summary.notes.extend(adapter_notes);
+        }
         let verdict = self.mimo(project, compute);
         let mimo = verdict.result.map(|view| {
             let mut summary = match view {
@@ -454,7 +462,7 @@ impl ResultBook {
                         .as_ref()
                         .is_none_or(|run| run.run_key != mimo.calibration_key)
                     || settings.mimo_key() != mimo.settings_key
-                    || &mimo.compute_key != compute
+                    || !compute.matches_run(&mimo.compute_key, &mimo.summary.compute)
             }
             MimoView::Cached(cache) => {
                 calibration.is_none_or(RunView::stale)
@@ -462,7 +470,9 @@ impl ResultBook {
                     || cache.run_key.is_none()
                     || cache.mimo_calibration_key.as_deref() != cache.run_key.as_deref()
                     || cache.engine_key != settings.engine_key()
-                    || &cache.mimo_compute_key != compute
+                    || cache.mimo.as_ref().is_none_or(|mimo| {
+                        !compute.matches_run(&cache.mimo_compute_key, &mimo.compute)
+                    })
             }
         });
         let supports = result.map_or(0, |result| match result {

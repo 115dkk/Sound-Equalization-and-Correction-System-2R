@@ -42,13 +42,12 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 mimo_supports,
                 mimo_early,
                 mimo_seat_guard,
-                low_protect,
+                low_limit,
                 lf_align,
                 mode_decay,
                 hf_phase,
                 dip_limit,
                 main_delay_off,
-                input_hp,
                 peq_derivatives,
                 mimo_iir_derivatives,
                 rc_bands,
@@ -73,10 +72,7 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                         "mimo-seat-guard",
                         mimo_seat_guard.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
                     ),
-                    (
-                        "low-protect",
-                        low_protect.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
-                    ),
+                    ("low-limit", low_limit.map(ScalarValue::LowLimit)),
                     (
                         "lf-align",
                         lf_align.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
@@ -97,10 +93,6 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                         "main-delay-off",
                         main_delay_off.map(|value| ScalarValue::Bool(matches!(value, Switch::On))),
                     ),
-                    (
-                        "input-hp",
-                        input_hp.map(|InputHpArg(hz)| ScalarValue::OptionalNumber(hz)),
-                    ),
                 ];
                 let scalar_edit = |(flag, kind): &(&str, &str)| {
                     values
@@ -117,7 +109,7 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 // Derivative edits retain their position between the MIMO and input flags.
                 let before_derivatives = crate::SCALAR_FLAGS
                     .iter()
-                    .position(|(flag, _)| *flag == "low-protect")
+                    .position(|(flag, _)| *flag == "low-limit")
                     .expect("input flag boundary");
                 let mut edits = crate::SCALAR_FLAGS[..before_derivatives]
                     .iter()

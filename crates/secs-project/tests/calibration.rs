@@ -2,7 +2,7 @@
 
 use secs_oracle::Fixture;
 use secs_project::{Project, calibration_from_project, dumps, loads, store_calibration};
-use secs_types::calibration::SampleRatePolicy;
+use secs_types::calibration::{LowLimit, SampleRatePolicy};
 use serde_json::Value;
 
 #[test]
@@ -27,13 +27,20 @@ fn calibration_parse_store_and_saved_bytes_match_oracle() {
         assert_eq!(object.remove("rc_hi_basis"), Some("strict".into()));
         assert_eq!(object.remove("rc_hi_transition"), Some(1.into()));
         assert_eq!(object.remove("rc_bands"), Some(Value::Array(vec![])));
-        assert_eq!(object.remove("low_protect"), Some(false.into()));
+        // Compare the tagged setting in upstream vocabulary, including the
+        // 10 Hz floor in project_scalars. Neither oracle mode enables Auto.
+        let limit = object.remove("low_limit").unwrap();
+        let edge = match limit["kind"].as_str() {
+            Some("off") => Value::from(20.0),
+            Some("manual") => limit["hz"].clone(),
+            _ => panic!("unexpected oracle low limit: {limit}"),
+        };
+        object.insert("rc_lo".into(), edge);
         assert_eq!(object.remove("lf_align"), Some(false.into()));
         assert_eq!(object.remove("mode_decay"), Some(false.into()));
         assert_eq!(object.remove("hf_phase"), Some(false.into()));
         assert_eq!(object.remove("dip_limit"), Some(false.into()));
         assert_eq!(object.remove("main_delay_off"), Some(false.into()));
-        assert_eq!(object.remove("input_hp_hz"), Some(Value::Null));
         assert_eq!(
             object.remove("peq_analytic_derivatives"),
             Some(false.into())
@@ -64,21 +71,81 @@ fn calibration_parse_store_and_saved_bytes_match_oracle() {
 }
 
 #[test]
-fn low_protect_round_trip_and_legacy_default() {
+fn low_limit_round_trip_and_default_project_bytes() {
     let mut project = Project::from_preset("2.1").unwrap();
     let mut settings = calibration_from_project(&project);
-    assert!(!settings.low_protect);
+    assert_eq!(settings.low_limit, LowLimit::Off);
     store_calibration(&mut project, &settings);
     let baseline = project.save_text();
-    assert!(!baseline.contains("low_protect"));
-    settings.low_protect = true;
-    store_calibration(&mut project, &settings);
-    let mut reopened = Project::from_json(loads(&project.save_text()).unwrap()).unwrap();
-    let mut parsed = calibration_from_project(&reopened);
-    assert!(parsed.low_protect);
-    parsed.low_protect = false;
-    store_calibration(&mut reopened, &parsed);
-    assert_eq!(reopened.save_text(), baseline);
+    for (limit, tag, hz) in [
+        (LowLimit::Off, None, 20.0),
+        (LowLimit::Auto, Some("auto"), 20.0),
+        (LowLimit::Manual { hz: 20.0 }, Some("manual"), 20.0),
+        (LowLimit::Manual { hz: 15.0 }, None, 15.0),
+        (LowLimit::Manual { hz: 38.5 }, None, 38.5),
+        (LowLimit::Manual { hz: 40.0 }, None, 40.0),
+    ] {
+        settings.low_limit = limit;
+        store_calibration(&mut project, &settings);
+        let saved = project.save_text();
+        let json: Value = serde_json::from_str(&saved).unwrap();
+        let raw = &json["calibration"];
+        assert_eq!(raw.get("low_limit"), tag.map(Value::from).as_ref());
+        assert_eq!(raw["rc_lo"], hz);
+        assert!(raw.get("low_protect").is_none());
+        let mut loaded = Project::load_text(&saved).unwrap();
+        assert_eq!(calibration_from_project(&loaded), settings);
+        assert_eq!(loaded.save_text(), saved);
+        settings.low_limit = LowLimit::Off;
+        store_calibration(&mut loaded, &settings);
+        assert_eq!(loaded.save_text(), baseline);
+    }
+}
+
+#[test]
+fn low_limit_legacy_table_and_unknown_tag() {
+    for (protect, edge, expected) in [
+        (false, -1, LowLimit::Manual { hz: 10.0 }),
+        (false, 15, LowLimit::Manual { hz: 15.0 }),
+        (true, 15, LowLimit::Auto),
+        (false, 20, LowLimit::Off),
+        (false, 40, LowLimit::Manual { hz: 40.0 }),
+        (true, 20, LowLimit::Auto),
+        (true, 40, LowLimit::Auto),
+    ] {
+        for tag in [None, Some("future")] {
+            let mut raw = serde_json::json!({"rc_lo":edge});
+            if protect {
+                raw["low_protect"] = true.into();
+            }
+            if let Some(t) = tag {
+                raw["low_limit"] = t.into();
+            }
+            let project =
+                Project::load_text(&serde_json::json!({"calibration":raw}).to_string()).unwrap();
+            assert_eq!(calibration_from_project(&project).low_limit, expected);
+            let saved = project.save_text();
+            assert!(!saved.contains("low_protect"));
+            assert_eq!(
+                calibration_from_project(&Project::load_text(&saved).unwrap()).low_limit,
+                expected
+            );
+            let json: Value = serde_json::from_str(&saved).unwrap();
+            assert_eq!(json["calibration"]["rc_lo"], expected.rc_start_hz());
+            assert_eq!(
+                json["calibration"].get("low_limit"),
+                protect.then_some(&Value::from("auto"))
+            );
+        }
+    }
+    let explicit = Project::load_text(
+        r#"{"calibration":{"low_limit":"manual","rc_lo":30,"low_protect":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        calibration_from_project(&explicit).low_limit,
+        LowLimit::Manual { hz: 30.0 }
+    );
 }
 
 #[test]
@@ -221,40 +288,6 @@ fn fresh_and_legacy_support_limits_round_trip() {
     assert_eq!(json["calibration"]["dip_limit"], true);
     let reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
     assert_eq!(calibration_from_project(&reopened), fresh);
-}
-
-#[test]
-fn input_hp_round_trip_clamps_and_legacy_default() {
-    let mut project = Project::from_preset("2.1").unwrap();
-    let mut settings = calibration_from_project(&project);
-    assert_eq!(settings.input_hp_hz, None);
-    store_calibration(&mut project, &settings);
-    let baseline = project.save_text();
-    assert!(!baseline.contains("input_hp_hz"));
-
-    settings.input_hp_hz = Some(27.0);
-    store_calibration(&mut project, &settings);
-    let saved = project.save_text();
-    let saved_json: Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved_json["calibration"]["input_hp_hz"], 27.0);
-    let mut reopened = Project::from_json(loads(&saved).unwrap()).unwrap();
-    let mut parsed = calibration_from_project(&reopened);
-    assert_eq!(parsed.input_hp_hz, Some(27.0));
-
-    parsed.input_hp_hz = None;
-    store_calibration(&mut reopened, &parsed);
-    assert_eq!(reopened.save_text(), baseline);
-
-    for (raw, expected) in [
-        (r#"9.9"#, Some(10.0)),
-        (r#"50.1"#, Some(50.0)),
-        (r#""NaN""#, None),
-        ("null", None),
-    ] {
-        let json = format!(r#"{{"extra":{{"calibration":{{"input_hp_hz":{raw}}}}}}}"#);
-        let project = Project::from_json(loads(&json).unwrap()).unwrap();
-        assert_eq!(calibration_from_project(&project).input_hp_hz, expected);
-    }
 }
 
 #[test]
@@ -490,7 +523,7 @@ fn rc_bands_round_trip_filter_sort_trim_and_clear() {
     let raw = r#"{"extra":{"calibration":{"rc_lo":15,"rc_bands":[[5000,6000],[10,100],[4000,4500],[3000,3500],[2000,2500],[1000,1500],[9000,8000],[15000,"NaN"],[20,30,40]]}}}"#;
     let project = Project::from_json(loads(raw).unwrap()).unwrap();
     let parsed = calibration_from_project(&project);
-    assert_eq!(parsed.rc_lo, 15.0);
+    assert_eq!(parsed.low_limit.rc_start_hz(), 15.0);
     assert_eq!(
         parsed.rc_bands,
         [
@@ -557,4 +590,28 @@ fn xo_recommendation_metadata_round_trips_and_defaults_are_compatible() {
     )
     .unwrap();
     assert!(!calibration_from_project(&manual).xo_rec_include);
+}
+
+#[test]
+fn removed_input_hp_is_ignored_even_without_a_settings_edit() {
+    for value in ["null", "27", "{}"] {
+        let mut project = Project::load_text(&format!(
+            r#"{{"calibration":{{"input_hp_hz":{value},"future":1}}}}"#
+        ))
+        .unwrap();
+        assert!(project.had_input_hp());
+        let settings = calibration_from_project(&project);
+        assert_eq!(
+            settings,
+            calibration_from_project(
+                &Project::load_text(r#"{"calibration":{"future":1}}"#).unwrap()
+            )
+        );
+        assert!(!project.save_text().contains("input_hp_hz"));
+        store_calibration(&mut project, &settings);
+        let saved = project.save_text();
+        assert!(!saved.contains("input_hp_hz"));
+        assert!(saved.contains("future"));
+        assert!(!Project::load_text(&saved).unwrap().had_input_hp());
+    }
 }

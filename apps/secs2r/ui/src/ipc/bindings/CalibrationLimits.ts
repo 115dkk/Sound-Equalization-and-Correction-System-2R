@@ -6,10 +6,9 @@
  */
 export type CalibrationLimits = { 
 /**
- * RC low edge (Hz) an edit accepts. SECS 2R rejects below 20 Hz (ADR
- * 0024); a project file is read with `RC_LO_READ` instead.
+ * Manual low limit in Hz (ADR 0064).
  */
-rc_lo: [number, number], 
+low_limit: [number, number], 
 /**
  * RC high edge (Hz) when it is not automatic.
  */
@@ -38,10 +37,6 @@ dim_valid: [number, number],
  * Maximum boost (dB).
  */
 boost: [number, number], 
-/**
- * Common input high-pass (Hz) when it is on (ADR 0031).
- */
-input_hp: [number, number], 
 /**
  * Latency budget of the ultra mode (ms).
  */

@@ -6,7 +6,8 @@ import type { CalibrateActions, CalibrateJob, CalibrateView } from "./types";
 import { groupOf, xoGroups } from "./text";
 import { DESIGN_RATE, countedRate } from "../system/outputRate";
 import { mimoIncluded, xoDiffering } from "./settingsView";
-import { startCalibration } from "../../state/calibration";
+import { IpcFailure } from "../../ipc/client";
+import { computeUnavailableError, sessionGpuBlocked, startCalibration } from "../../state/calibration";
 
 const withoutStage = ({ stage: _stage, ...params }: Record<string, string>): Record<string, string> => params;
 
@@ -67,7 +68,13 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
           if (!(await session.editSetting({ kind: "xo", group, hz: settings.xo_rec[group]! }))) return;
         }
       },
-      computeMimo: () => session.run(() => session.call({ method: "mimo", params: { settings: null } })),
+      computeMimo: () => session.run(() => {
+        if (sessionGpuBlocked(session.stores)) {
+          session.report(new IpcFailure(computeUnavailableError(session.stores)));
+          return Promise.resolve();
+        }
+        return session.call({ method: "mimo", params: { settings: null } });
+      }),
       selectTab: (tab) => {
         session.host.set({ tab, previewHz: null, ...(tab === "xo" ? { xoGroup: selectedGroup(session.host.getSnapshot().channel) } : {}) });
         refresh();

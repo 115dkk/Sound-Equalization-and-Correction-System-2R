@@ -2,12 +2,18 @@ import type { JobKind } from "../ipc/bindings/JobKind";
 import type { JobStatus } from "../ipc/bindings/JobStatus";
 import type { Request } from "../ipc/bindings/Request";
 import type { JobStarted } from "../ipc/bindings/JobStarted";
-import type { ResponseOf } from "../ipc/client";
+import { IpcFailure, type ResponseOf } from "../ipc/client";
 import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
 import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
+import type { ResultsSummary } from "../ipc/bindings/ResultsSummary";
+import { isGpuFallbackReport } from "../screens/calibrate/ComputeControl";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
+import { computeUnavailableError, sessionGpuBlocked } from "./calibration";
+
+let gpuFallbackSequence = 0;
+const resultsBeforeJob = new WeakMap<LedgerJob, ResultsSummary | null>();
 
 export type Trigger =
   | { request: Request["method"] }
@@ -44,7 +50,7 @@ const reloads = {
   subWarnings: { mutations: [...settings, ...config, "undo"], finished: ["calibrate"] },
   rew: { mutations: ["rew_launch"], finished: [] },
   folder: { mutations: ["export_folder_set", "project_save"], finished: [] },
-  computeStatus: { mutations: ["app_settings_set"], finished: [] },
+  computeStatus: { mutations: ["app_settings_set"], finished: ["calibrate", "mimo"] },
   appSettings: { mutations: ["app_settings_set", "apply_settings_set", "project_open", "project_save", "project_new"], finished: [] },
 } as const satisfies Record<string, { mutations: readonly Request["method"][]; finished: readonly JobKind[] }>;
 
@@ -60,12 +66,13 @@ export const requestSource = <M extends Request["method"]>(request: Extract<Requ
 /** A job's start reply: what every job-starting method answers. */
 export const isJobStarted = (value: unknown): value is JobStarted =>
   typeof value === "object" && value !== null && "job" in value && "kind" in value;
-export type EffectContext = Pick<Session, "host" | "stores" | "jobs" | "call" | "configure" | "run" | "canContinueRefresh"> & {
+export type EffectContext = Pick<Session, "host" | "stores" | "jobs" | "call" | "report" | "configure" | "run" | "canContinueRefresh"> & {
   source:
     | RequestSource
     | { job: LedgerJob; event: FinishedJob; request: JobRequestContext | null }
     | { job: LedgerJob; event: Extract<JobEvent, { event: "log" }>; request: JobRequestContext | null };
   replaceProject: () => void;
+  onAutoRefreshGpuBlocked?: () => void;
 };
 export type Rule = {
   name: string;
@@ -168,10 +175,38 @@ export const RULES: readonly Rule[] = [
     },
   },
   {
+    name: "compute.gpu_fallback",
+    when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && ["calibrate", "mimo"].includes(trigger.finished),
+    beforeReload: ({ source, stores }) => {
+      if (!("event" in source) || source.event.event !== "finished") return;
+      resultsBeforeJob.set(source.job, stores.results.getSnapshot());
+    },
+    apply: async ({ source, stores, jobs, host }) => {
+      if (!("event" in source) || source.event.event !== "finished") return;
+      const before = resultsBeforeJob.get(source.job);
+      resultsBeforeJob.delete(source.job);
+      const ranMimo =
+        source.job.kind === "mimo" ||
+        (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !source.request.params.subs_only && source.request.params.mimo === true);
+      if (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !ranMimo) return;
+      let results = stores.results.getSnapshot();
+      if (results === before) {
+        await stores.results.load();
+        if (source.job.epoch !== jobs.epoch) return;
+        results = stores.results.getSnapshot();
+        if (results === before) return;
+      }
+      const mimo = results?.mimo;
+      if (mimo && (ranMimo || !mimo.stale) && isGpuFallbackReport(mimo.compute)) {
+        host.set({ gpuFallbackEventId: ++gpuFallbackSequence });
+      }
+    },
+  },
+  {
     name: "xo.recalibrate", when: (trigger) => "finished" in trigger && trigger.finished === "recommend_xo" && ["succeeded", "failed"].includes(trigger.status),
     // Recommended settings must be reloaded before starting the full calibration.
     // The same MIMO choice 보정 계산 sends (P142): on, with three or more positions.
-    apply: async ({ call, stores, source, canContinueRefresh }) => {
+    apply: async ({ call, stores, report, source, canContinueRefresh, onAutoRefreshGpuBlocked }) => {
       if (!("event" in source) || source.event.event !== "finished") return;
       const request = source.request;
       // Full correction can use the current XO when scoring fails. The dedicated
@@ -180,7 +215,19 @@ export const RULES: readonly Rule[] = [
       if (request?.autoRefreshRevision !== undefined && !canContinueRefresh(request.autoRefreshRevision)) return;
       const settings = stores.settings.getSnapshot();
       const mimo = request?.mimo ?? (!!settings && mimoIncluded(settings, stores.project.getSnapshot()?.positions.length ?? 0));
-      await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+      if (mimo && sessionGpuBlocked(stores)) {
+        if (request?.autoRefreshRevision !== undefined) onAutoRefreshGpuBlocked?.();
+        report(new IpcFailure(computeUnavailableError(stores)));
+        return;
+      }
+      try {
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+      } catch (error) {
+        if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
+          onAutoRefreshGpuBlocked?.();
+        }
+        throw error;
+      }
     },
   },
   ...(Object.keys(reloads) as ResourceKey[]).map((key): Rule => {

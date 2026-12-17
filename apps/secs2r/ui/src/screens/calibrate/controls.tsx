@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { useNumber, useT } from "../../i18n/react";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import { NumberField, Segmented, Toggle } from "../../ui";
-import { rowEdit, settingRow, type SettingRowId } from "./settingRows";
+import { rowEdit, rowValue, settingRow, type SettingRowId } from "./settingRows";
 import type { CalibrateActions, CalibrateView } from "./types";
 
 /**
@@ -31,19 +31,21 @@ export function Stat({ id, label, detail, children, lead }: { id: string; label:
  * passes the refusal of an edge (`rejected`) and, for a number that is unset,
  * the value to show instead (`unset`, 0 when not given).
  */
-export function SettingRow({ id, view, change, rejected, unset = 0 }: {
+export function SettingRow({ id, view, change, rejected, rejectionToken, unset = 0, warning }: {
   id: SettingRowId;
   view: CalibrateView;
   change: CalibrateActions["changeSetting"];
   rejected?: ReactNode;
+  rejectionToken?: unknown;
   unset?: number;
+  warning?: boolean | undefined;
 }) {
   const t = useT();
   const number = useNumber();
   const row = settingRow(id);
   const s = view.settings;
   if (row.shownWhen && !row.shownWhen(s, view)) return null;
-  const value = s[row.field];
+  const value = rowValue(row, s);
   const send = (next: unknown) => void change(rowEdit(row, next));
   const label = t(row.label);
   const help = row.help && (typeof row.help === "function" ? row.help(t) : t(row.help));
@@ -84,6 +86,8 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
           help={help}
           hint={hint}
           rejected={rejected}
+          rejectionToken={rejectionToken}
+          warning={warning}
           onChange={send}
         />
       );
@@ -97,7 +101,11 @@ export function SettingRow({ id, view, change, rejected, unset = 0 }: {
           help={help}
           hint={hint}
           value={String(value)}
-          options={row.choices.map((choice) => ({ value: String(choice.value), label: typeof choice.label === "function" ? choice.label(number) : t(choice.label) }))}
+          options={row.choices.map((choice) => ({
+            value: String(choice.value),
+            label: typeof choice.label === "function" ? choice.label(number) : t(choice.label),
+            disabled,
+          }))}
           onChange={(next) => send(row.choices.find((choice) => String(choice.value) === next)?.value ?? next)}
         />
       );

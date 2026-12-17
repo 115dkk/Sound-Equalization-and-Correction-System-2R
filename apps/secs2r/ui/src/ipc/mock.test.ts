@@ -468,6 +468,286 @@ describe("mock service", () => {
     } finally { mock.dispose(); }
   });
 
+  it("latches GPU device_failure across runs, projects, and preferences like secs-service while ignoring non-device_failure fallbacks and historical results", async () => {
+    const historicalFallback = resultFixture({
+      ...resultsSummary,
+      mimo: {
+        ...resultsSummary.mimo!,
+        kind: "fir",
+        compute: {
+          requested: "auto", backend: "cpu", device: gpuComputeStatus.device?.name ?? null,
+          stage: "ideal_fir_sweep", accelerated_systems: 0, cpu_systems: 11, fallbacks: 1, reason: "device_failure",
+        },
+      },
+    });
+    const mock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus, results: historicalFallback });
+    try {
+      // Historical results from options or setResults never latch GPU failure.
+      expect(await mock.request({ method: "compute_status" })).toEqual(gpuComputeStatus);
+      mock.setResults(historicalFallback);
+      expect(await mock.request({ method: "compute_status" })).toEqual(gpuComputeStatus);
+
+      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
+      mock.drain();
+
+      // IIR reference (mimo_fir: false) does not consume or latch GPU failure.
+      mock.failNextGpuFallback("device_failure");
+      await mock.request({ method: "mimo", params: { settings: null } });
+      mock.drain();
+      expect((await mock.request({ method: "results" })).mimo?.compute).toMatchObject({ backend: "cpu", fallbacks: 0, reason: "iir_reference" });
+      expect(await mock.request({ method: "compute_status" })).toEqual(gpuComputeStatus);
+
+      // insufficient_memory fallback on FIR GPU does not latch GPU failure.
+      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      mock.failNextGpuFallback("insufficient_memory");
+      await mock.request({ method: "mimo", params: { settings: null } });
+      mock.drain();
+      const memFallback = (await mock.request({ method: "results" })).mimo!;
+      expect(memFallback.stale).toBe(false);
+      expect(memFallback.compute).toMatchObject({ backend: "cpu", fallbacks: 1, reason: "insufficient_memory" });
+      expect(await mock.request({ method: "compute_status" })).toEqual(gpuComputeStatus);
+
+      // Live device_failure fallback during calibrate(mimo: true) latches GPU off while keeping the finished result current.
+      await mock.request({ method: "project_save", params: { path: "/projects/gpu-latch-a.secs" } });
+      mock.failNextGpuFallback("device_failure");
+      await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+      mock.drain();
+      const failed = (await mock.request({ method: "results" })).mimo!;
+      expect(failed.stale).toBe(false);
+      expect(failed.compute.fallbacks).toBeGreaterThan(0);
+      expect(failed.compute.reason).toBe("device_failure");
+
+      const disabled = {
+        ...gpuComputeStatus,
+        selected: "cpu" as const,
+        reason: "device_failure" as const,
+        gpu_available: false,
+      };
+      expect(await mock.request({ method: "compute_status" })).toEqual(disabled);
+
+      // Next MIMO run executes directly on CPU with zero fallbacks and stays current.
+      await mock.request({ method: "mimo", params: { settings: null } });
+      mock.drain();
+      const next = (await mock.request({ method: "results" })).mimo!;
+      expect(next.stale).toBe(false);
+      expect(next.compute.backend).toBe("cpu");
+      expect(next.compute.fallbacks).toBe(0);
+
+      // Opening another project clears project results while keeping GPU latched off.
+      await mock.request({ method: "project_new", params: { path: "/projects/gpu-latch-b.secs", preset: "2.0", sub_count: 1, sample: false, tutorial: false } });
+      expect((await mock.request({ method: "results" })).mimo).toBeNull();
+      expect(await mock.request({ method: "compute_status" })).toEqual(disabled);
+
+      // Switching preference to CPU reports user_cpu while keeping GPU unavailable; switching to GPU reports device_failure and rejects GPU MIMO/calibrate(mimo: true).
+      const baseSettings = await mock.request({ method: "app_settings_get" });
+      await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "cpu" } } });
+      expect(await mock.request({ method: "compute_status" })).toEqual({
+        ...gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu", gpu_available: false,
+      });
+
+      await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "gpu" } } });
+      expect(await mock.request({ method: "compute_status" })).toEqual({ ...disabled, preference: "gpu" });
+      // With FIR (mimo_fir: true, new project default), both mimo and calibrate(mimo: true) reject with compute_unavailable (device_failure).
+      expect((await mock.request({ method: "calibration_settings_get" })).mimo_fir).toBe(true);
+      await expect(mock.request({ method: "mimo", params: { settings: null } }))
+        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "device_failure" } } });
+      await expect(mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
+        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "device_failure" } } });
+
+      // Switching to IIR (mimo_fir: false) passes the GPU check and hits MIMO preconditions (engine_input) on an empty project.
+      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: false } } });
+      await expect(mock.request({ method: "mimo", params: { settings: null } }))
+        .rejects.toMatchObject({ error: { code: "engine_input" } });
+      await expect(mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
+        .rejects.toMatchObject({ error: { code: "engine_input" } });
+
+      // Once 3 positions and mimo_on are present, IIR calibrate(mimo: true) succeeds on CPU even while GPU is latched off.
+      await mock.request({ method: "sample_load", params: { positions: 3 } });
+      mock.drain();
+      await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      const latchEvents: JobEvent[] = [];
+      const offLatch = mock.events.subscribe((event) => latchEvents.push(event));
+      const iirCalStarted = await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+      mock.drain();
+      offLatch();
+      expect(latchEvents).toContainEqual({
+        event: "finished", job: iirCalStarted.job, status: "succeeded", result: { kind: "calibration" }, error: null,
+      });
+      expect((await mock.request({ method: "results" })).mimo).toMatchObject({
+        kind: "iir",
+        stale: false,
+        compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+      });
+
+      // Switching back to auto and reopening the first project keeps GPU latched off.
+      await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "auto" } } });
+      await mock.request({ method: "project_open", params: { path: "/projects/gpu-latch-a.secs" } });
+      expect(await mock.request({ method: "compute_status" })).toEqual(disabled);
+    } finally { mock.dispose(); }
+  });
+
+  it("snapshots compute selection at job start, tracks MIMO staleness with ComputeIdentity + mimoKey, and checks GPU before mutating settings", async () => {
+    // M2: Changing compute preference mid-run preserves the start-time GPU selection and armed fallback.
+    const midRunMock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+    try {
+      await midRunMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      await midRunMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      midRunMock.failNextGpuFallback("device_failure");
+      await midRunMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+      const app = await midRunMock.request({ method: "app_settings_get" });
+      await midRunMock.request({ method: "app_settings_set", params: { settings: { ...app, compute: "cpu" } } });
+      midRunMock.drain();
+      const finished = await midRunMock.request({ method: "results" });
+      expect(finished.mimo?.compute).toMatchObject({
+        requested: "auto", backend: "cpu", device: gpuComputeStatus.device?.name ?? null, fallbacks: 1, reason: "device_failure",
+      });
+      // Stale under current "cpu" preference, current again when switched back to "auto" (M3 scenario 1).
+      expect(finished.mimo?.stale).toBe(true);
+      expect(finished.mimo_export).toBe("stale");
+      await midRunMock.request({ method: "app_settings_set", params: { settings: { ...app, compute: "auto" } } });
+      const restored = await midRunMock.request({ method: "results" });
+      expect(restored.mimo?.stale).toBe(false);
+      expect(restored.mimo_export).toBe("included");
+      expect(await midRunMock.request({ method: "compute_status" })).toEqual({
+        ...gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false,
+      });
+    } finally { midRunMock.dispose(); }
+
+    // M3 scenario 1 (auto -> cpu -> auto stays fresh after device_failure),
+    // M3 scenario 2 (normal CUDA result saved before device_failure becomes stale on reopen),
+    // M3 scenario 3 (mid-run mimo_fir change marks completed FIR MIMO stale).
+    const staleMock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+    try {
+      await staleMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      await staleMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      await staleMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+      staleMock.drain();
+      expect((await staleMock.request({ method: "results" })).mimo).toMatchObject({
+        stale: false, compute: { backend: "cuda", fallbacks: 0 },
+      });
+      await staleMock.request({ method: "project_save", params: { path: "/projects/cuda-clean.secs" } });
+
+      // Mid-run mimo_fir flip marks the completed FIR run stale against current settings.
+      await staleMock.request({ method: "mimo", params: { settings: null } });
+      await staleMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: false } } });
+      staleMock.drain();
+      const midEdit = await staleMock.request({ method: "results" });
+      expect(midEdit.mimo?.kind).toBe("fir");
+      expect(midEdit.mimo?.stale).toBe(true);
+      expect(midEdit.mimo_export).toBe("stale");
+
+      // Latch device_failure on a live FIR fallback, verify auto -> cpu -> auto stays current, then reopen cuda-clean.secs.
+      await staleMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      staleMock.failNextGpuFallback("device_failure");
+      await staleMock.request({ method: "mimo", params: { settings: null } });
+      staleMock.drain();
+      const app = await staleMock.request({ method: "app_settings_get" });
+      await staleMock.request({ method: "app_settings_set", params: { settings: { ...app, compute: "cpu" } } });
+      expect((await staleMock.request({ method: "results" })).mimo?.stale).toBe(true);
+      await staleMock.request({ method: "app_settings_set", params: { settings: { ...app, compute: "auto" } } });
+      expect((await staleMock.request({ method: "results" })).mimo?.stale).toBe(false);
+      expect((await staleMock.request({ method: "results" })).mimo_export).toBe("included");
+
+      await staleMock.request({ method: "project_open", params: { path: "/projects/cuda-clean.secs" } });
+      const reopened = await staleMock.request({ method: "results" });
+      expect(reopened.mimo?.stale).toBe(true);
+      expect(reopened.mimo_export).toBe("stale");
+    } finally { staleMock.dispose(); }
+
+    // M4: CPU-only host allows saving compute: "gpu" preference and refuses FIR supports only (matching Rust explicit_gpu_without_a_gpu_refuses_fir_supports_only).
+    const cpuMock = createMockService({ tickMs: 0 });
+    try {
+      const app = await cpuMock.request({ method: "app_settings_get" });
+      const saved = await cpuMock.request({ method: "app_settings_set", params: { settings: { ...app, compute: "gpu" } } });
+      expect(saved.compute).toBe("gpu");
+      expect(await cpuMock.request({ method: "compute_status" })).toMatchObject({ preference: "gpu", gpu_available: false, reason: "no_device" });
+
+      const before = await cpuMock.request({ method: "calibration_settings_get" });
+      expect(before.mimo_fir).toBe(false);
+      // (a) FIR (mimo_fir: true) rejects both calibrate(mimo: true) before mutating settings and mimo with compute_unavailable (no_device).
+      await expect(cpuMock.request({
+        method: "calibrate",
+        params: { settings: { ...before, mimo_fir: true }, subs_only: false, mimo: true },
+      })).rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+      expect(await cpuMock.request({ method: "calibration_settings_get" })).toEqual(before);
+      await expect(cpuMock.request({ method: "mimo", params: { settings: { ...before, mimo_fir: true } } }))
+        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+
+      // (b) IIR (mimo_fir: false) passes the GPU check: mimo reaches engine_input, and calibrate(mimo: true) + follow-up mimo succeed on CPU.
+      const iirPreconditionErr = await cpuMock.request({ method: "mimo", params: { settings: { ...before, mimo_on: true, mimo_fir: false } } })
+        .catch((error: unknown) => error);
+      expect(iirPreconditionErr).toBeInstanceOf(IpcFailure);
+      expect((iirPreconditionErr as IpcFailure).error.code).toBe("engine_input");
+
+      await cpuMock.request({
+        method: "calibrate",
+        params: { settings: { ...before, mimo_on: true, mimo_fir: false }, subs_only: false, mimo: true },
+      });
+      cpuMock.drain();
+      expect((await cpuMock.request({ method: "results" })).mimo).toMatchObject({
+        kind: "iir",
+        stale: false,
+        compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+      });
+
+      const mimoEvents: JobEvent[] = [];
+      const offMimo = cpuMock.events.subscribe((event) => mimoEvents.push(event));
+      const mimoStarted = await cpuMock.request({ method: "mimo", params: { settings: null } });
+      cpuMock.drain();
+      offMimo();
+      expect(mimoEvents).toContainEqual({
+        event: "finished", job: mimoStarted.job, status: "succeeded", result: { kind: "mimo" }, error: null,
+      });
+      expect((await cpuMock.request({ method: "results" })).mimo).toMatchObject({
+        kind: "iir",
+        stale: false,
+        compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+      });
+
+      // Round-trip IIR -> FIR -> IIR restores MIMO freshness when settings return to the matching mimoKey.
+      await cpuMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      expect(await cpuMock.request({ method: "results" })).toMatchObject({
+        mimo: { kind: "iir", stale: true },
+        mimo_export: "stale",
+      });
+      await cpuMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: false } } });
+      expect(await cpuMock.request({ method: "results" })).toMatchObject({
+        mimo: { kind: "iir", stale: false },
+        mimo_export: "included",
+      });
+
+      // Rejected calibrate (job_busy) must not mutate stored project settings or bypass subsequent FIR GPU refusal.
+      await cpuMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+      const firSettings = await cpuMock.request({ method: "calibration_settings_get" });
+      expect(firSettings.mimo_fir).toBe(true);
+      await cpuMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
+      await expect(cpuMock.request({
+        method: "calibrate",
+        params: { settings: { ...firSettings, mimo_fir: false }, subs_only: false, mimo: true },
+      })).rejects.toMatchObject({ error: { code: "job_busy" } });
+      expect((await cpuMock.request({ method: "calibration_settings_get" })).mimo_fir).toBe(true);
+      cpuMock.drain();
+      await expect(cpuMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
+        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+      await expect(cpuMock.request({ method: "mimo", params: { settings: null } }))
+        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+
+      // (c) With no project open, settings: null returns compute_unavailable ahead of project_not_open, while explicit IIR reaches project_not_open.
+      const closedMock = createMockService({ tickMs: 0, project: null, appSettings: { compute: "gpu" } });
+      try {
+        await expect(closedMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
+          .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+        await expect(closedMock.request({ method: "mimo", params: { settings: null } }))
+          .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
+        await expect(closedMock.request({ method: "calibrate", params: { settings: { ...before, mimo_fir: false }, subs_only: false, mimo: true } }))
+          .rejects.toMatchObject({ error: { code: "project_not_open" } });
+        await expect(closedMock.request({ method: "mimo", params: { settings: { ...before, mimo_fir: false } } }))
+          .rejects.toMatchObject({ error: { code: "project_not_open" } });
+      } finally { closedMock.dispose(); }
+    } finally { cpuMock.dispose(); }
+  });
+
   it("includes both roles for each conflicting output like config validation", async () => {
     const mock = createMockService({ tickMs: 0 });
     for (const index of [1, 2]) await mock.request({ method: "config_set_speaker", params: { index, role: null, size: null, band_index: 0, out: 1, pol: null } });
@@ -694,10 +974,10 @@ describe("mock 극저역 보호 (ADR 0022)", () => {
   it("applies the edit, marks the result stale and leaves no notes while off", async () => {
     const mock = createMockService({ tickMs: 0, results: resultsSummary });
     try {
-      expect((await mock.request({ method: "calibration_settings_get" })).low_protect).toBe(false);
+      expect((await mock.request({ method: "calibration_settings_get" })).low_limit).toEqual({ kind: "off" });
       expect(await calibrate(mock)).toEqual([]);
-      const settings = await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "low_protect", on: true } } });
-      expect(settings.low_protect).toBe(true);
+      const settings = await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "low_limit", value: { kind: "auto" } } } });
+      expect(settings.low_limit).toEqual({ kind: "auto" });
       expect((await mock.request({ method: "results" })).calibration).toMatchObject({ stale: true, stale_reason: "settings" });
     } finally { mock.dispose(); }
   });

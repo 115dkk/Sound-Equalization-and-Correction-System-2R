@@ -33,14 +33,19 @@ pub struct RcInput<'a> {
     pub bus_rolloff_hz: Option<f64>,
 }
 
+// Only a measured roll-off changes the main PEQ fitter's seed interval.
+// A fixed lower limit already enters the RC target through rc_lo (ADR 0064).
+fn fit_rolloff(input: &RcInput<'_>, rolloff: Option<f64>) -> Option<f64> {
+    rolloff.filter(|_| input.config.low_guard == crate::input::LowGuard::Measured)
+}
+
 fn protection_rolloff(input: &RcInput<'_>, channel_rolloff: Option<f64>) -> Option<f64> {
-    if !input.config.low_protect {
-        return None;
-    }
-    channel_rolloff
-        .into_iter()
-        .chain(input.bus_rolloff_hz)
-        .reduce(f64::max)
+    input.config.low_guard.frequency(|| {
+        channel_rolloff
+            .into_iter()
+            .chain(input.bus_rolloff_hz)
+            .reduce(f64::max)
+    })
 }
 #[derive(Debug, Clone)]
 pub struct LfAlignOutcome {
@@ -931,7 +936,7 @@ fn prepare_correction(
     });
     let mut notes = Vec::new();
     let mut nb = no_boost_mask(input);
-    let channel_rolloff = (c.low_protect || s.lf_align)
+    let channel_rolloff = (c.low_guard == crate::input::LowGuard::Measured || s.lf_align)
         .then(|| crate::low_protect::rolloff(input.comb, input.main_position, None))
         .flatten();
     let rolloff = protection_rolloff(input, channel_rolloff);
@@ -950,7 +955,8 @@ fn prepare_correction(
             if nb[i] {
                 value = value.min(0.0);
             }
-            if let Some(hz) = rolloff
+            if c.low_guard == crate::input::LowGuard::Measured
+                && let Some(hz) = rolloff
                 && f[i] >= hz
                 && f[i] < 2.0 * hz
             {
@@ -1034,7 +1040,7 @@ fn prepare_correction(
             &g,
             &low,
             s.peq_bands / 2,
-            rolloff.map_or(15.0_f64.max(s.rc_lo / 1.4), |hz| {
+            fit_rolloff(input, rolloff).map_or(15.0_f64.max(s.rc_lo / 1.4), |hz| {
                 hz.max(15.0).max(s.rc_lo / 1.4)
             }),
             400.0,
@@ -1094,7 +1100,7 @@ fn prepare_correction(
             &g,
             &cg,
             s.peq_bands,
-            rolloff.map_or(20.0, |hz| hz.max(20.0)),
+            fit_rolloff(input, rolloff).map_or(20.0, |hz| hz.max(20.0)),
             500.0,
             Some(s.rc_hi),
             fitter,
@@ -1280,13 +1286,13 @@ fn phase_ladder<'a>(
         lift: s.lift_ms / 1000.0,
         taps: c.taps,
         beta: prepared.lf.as_ref().map(|lf| lf.beta.as_slice()),
-        protect_dc: c.low_protect,
+        protect_dc: c.low_guard != crate::input::LowGuard::Off,
     };
     let (mut h, mut response, rms0, max0, mut hf_phase) = realizer.realize(0.0, m);
     trace.ladder.push((0.0, rms0, max0));
     let mut strength = 0.0;
     if s.lift_ms <= 0.0 {
-        (h, response) = truncate(m, c.taps, c.low_protect);
+        (h, response) = truncate(m, c.taps, c.low_guard != crate::input::LowGuard::Off);
     } else {
         for fraction in [0.9, 0.7, 0.5, 0.3] {
             ctx.cancel().check()?;
@@ -1312,7 +1318,7 @@ fn phase_ladder<'a>(
 }
 
 pub(crate) fn needs_phase_reference(setup: &Setup, config: &EngineConfig) -> bool {
-    setup.lift_ms > 0.0 && (setup.rc_lo != 20.0 || config.low_protect)
+    setup.lift_ms > 0.0 && (setup.rc_lo != 20.0 || config.low_guard != crate::input::LowGuard::Off)
 }
 
 /// D64: compare like phase resolutions. Only the ladder strengths survive
@@ -1330,7 +1336,7 @@ fn reference_strengths(
     setup.rc_lo = 20.0;
     let mut config = input.config.clone();
     config.rc_range.0 = setup.rc_lo;
-    config.low_protect = false;
+    config.low_guard = crate::input::LowGuard::Off;
     let reference = RcInput {
         setup: &setup,
         config: &config,
@@ -1406,7 +1412,7 @@ fn finish_correction(
             g,
             &cg,
             s.peq_bands,
-            prepared.rolloff.map_or(20.0, |hz| hz.max(20.0)),
+            fit_rolloff(input, prepared.rolloff).map_or(20.0, |hz| hz.max(20.0)),
             500.0,
             Some(s.rc_hi),
             fitter,
@@ -1483,7 +1489,7 @@ fn finish_correction(
                 let (h, f, _, _, _) = realizer.realize(strength, &m2);
                 (h, f)
             } else {
-                truncate(&m2, c.taps, c.low_protect)
+                truncate(&m2, c.taps, c.low_guard != crate::input::LowGuard::Off)
             };
             if design_error(&f2) >= design_error(&response) {
                 break;

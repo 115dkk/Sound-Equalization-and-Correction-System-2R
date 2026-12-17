@@ -409,7 +409,7 @@ fn project_edit_surface_round_trips_dsp_layout_target_and_calibration() {
     let settings = CalibrationSettings {
         mode: Mode::Ultra,
         ultra_ms: 180.0,
-        rc_lo: 25.0,
+        low_limit: secs_types::calibration::LowLimit::Manual { hz: 25.0 },
         ..CalibrationSettings::default()
     };
     let Response::CalibrationSettingsSet(stored) = call(
@@ -733,7 +733,7 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
                     settings: CalibrationSettings {
                         mode: Mode::Ultra,
                         ultra_ms: 180.0,
-                        rc_lo: 25.0,
+                        low_limit: secs_types::calibration::LowLimit::Manual { hz: 25.0 },
                         mimo_on: true,
                         ..CalibrationSettings::default()
                     },
@@ -868,6 +868,7 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
                 );
             }
             Response::CalibrationSettingsSet(result) => {
+                let rc_lo = result.low_limit.rc_start_hz();
                 let mut actual = serde_json::to_value(result).unwrap();
                 assert_eq!(actual["sample_rate_policy"], "reject", "{}", fixture.id);
                 let object = actual.as_object_mut().unwrap();
@@ -875,13 +876,16 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
                 assert_eq!(object.remove("rc_hi_basis"), Some("strict".into()));
                 assert_eq!(object.remove("rc_hi_transition"), Some(1.into()));
                 assert_eq!(object.remove("rc_bands"), Some(serde_json::json!([])));
-                assert_eq!(object.remove("low_protect"), Some(false.into()));
+                assert_eq!(
+                    object.remove("low_limit"),
+                    Some(serde_json::json!({"kind":"manual", "hz":25.0}))
+                );
+                object.insert("rc_lo".into(), rc_lo.into());
                 assert_eq!(object.remove("lf_align"), Some(false.into()));
                 assert_eq!(object.remove("mode_decay"), Some(false.into()));
                 assert_eq!(object.remove("hf_phase"), Some(false.into()));
                 assert_eq!(object.remove("dip_limit"), Some(false.into()));
                 assert_eq!(object.remove("main_delay_off"), Some(false.into()));
-                assert_eq!(object.remove("input_hp_hz"), Some(serde_json::Value::Null));
                 assert_eq!(
                     object.remove("peq_analytic_derivatives"),
                     Some(false.into())

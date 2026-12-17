@@ -188,9 +188,9 @@ pub(crate) enum ProjectAction {
         /// Compute MIMO support paths after calibrating.
         #[arg(long, value_enum)]
         mimo: Option<Switch>,
-        /// Low-end protection, automatic: prevent boosts below measured rolloff and protect sub outputs.
-        #[arg(long, value_enum)]
-        low_protect: Option<Switch>,
+        /// Low limit: off, automatic roll-off protection, or a manual frequency in Hz.
+        #[arg(long, value_name = "off|auto|Hz", value_parser = parse_low_limit)]
+        low_limit: Option<secs_types::calibration::LowLimit>,
         /// Align bass arrival across main channels.
         #[arg(long, value_enum)]
         lf_align: Option<Switch>,
@@ -206,9 +206,6 @@ pub(crate) enum ProjectAction {
         /// Leave the mains without alignment delay between them.
         #[arg(long, value_enum)]
         main_delay_off: Option<Switch>,
-        /// Low-end protection, manual: one high-pass on every input (ADR 0031), in Hz, or off.
-        #[arg(long, value_name = "Hz|off")]
-        input_hp: Option<InputHpArg>,
         /// MIMO supports as FIR or as IIR (PEQ and all-pass) filters.
         #[arg(long, value_enum)]
         mimo_supports: Option<SupportKind>,
@@ -230,20 +227,15 @@ pub(crate) enum ProjectAction {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct InputHpArg(pub(crate) Option<f64>);
-
-impl std::str::FromStr for InputHpArg {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "off" {
-            return Ok(Self(None));
-        }
-        value
+fn parse_low_limit(value: &str) -> Result<secs_types::calibration::LowLimit, String> {
+    use secs_types::calibration::LowLimit;
+    match value {
+        "off" => Ok(LowLimit::Off),
+        "auto" => Ok(LowLimit::Auto),
+        _ => value
             .parse::<f64>()
-            .map(|hz| Self(Some(hz)))
-            .map_err(|_| "input high-pass must be a frequency in Hz or off".into())
+            .map(|hz| LowLimit::Manual { hz })
+            .map_err(|_| "low limit must be off, auto or a frequency in Hz".into()),
     }
 }
 

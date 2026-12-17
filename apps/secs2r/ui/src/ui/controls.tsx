@@ -241,11 +241,16 @@ export function Segmented<V extends string>({
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const enabled = options.filter((option) => !option.disabled);
   const move = (delta: number) => {
-    const index = enabled.findIndex((option) => option.value === value);
-    const next = enabled[(index + delta + enabled.length) % enabled.length];
-    if (next) {
-      onChange(next.value);
-      refs.current[options.indexOf(next)]?.focus();
+    if (enabled.length === 0) return;
+    const currentIndex = options.findIndex((option) => option.value === value);
+    if (currentIndex < 0) return;
+    for (let step = 1; step <= options.length; step++) {
+      const next = options[(currentIndex + delta * step + options.length) % options.length];
+      if (next && !next.disabled) {
+        onChange(next.value);
+        refs.current[options.indexOf(next)]?.focus();
+        return;
+      }
     }
   };
   return (
@@ -273,6 +278,7 @@ export function Segmented<V extends string>({
       >
         {options.map((option, index) => {
           const selected = option.value === value;
+          const softDisabled = selected && !!option.disabled && enabled.length > 0;
           return (
             <button
               key={option.value}
@@ -282,12 +288,19 @@ export function Segmented<V extends string>({
               type="button"
               role="radio"
               aria-checked={selected}
+              aria-disabled={softDisabled || undefined}
               data-ui={`${id}.${option.value}`}
               tabIndex={selected ? 0 : -1}
               data-autofocus={(autofocus && selected) || undefined}
-              disabled={option.disabled}
-              className={["ui-segmented__option", option.media !== undefined && "ui-segmented__option--media"].filter(Boolean).join(" ")}
-              onClick={() => onChange(option.value)}
+              disabled={option.disabled && !softDisabled}
+              className={[
+                "ui-segmented__option",
+                option.media !== undefined && "ui-segmented__option--media",
+                softDisabled && "ui-segmented__option--disabled",
+              ].filter(Boolean).join(" ")}
+              onClick={() => {
+                if (!option.disabled) onChange(option.value);
+              }}
             >
               {option.media}
               {option.label}

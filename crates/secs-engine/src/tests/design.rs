@@ -121,7 +121,7 @@ fn note_value(note: &crate::notes::Note) -> Value {
             "role": role,
             "dips": dips.iter().map(|dip| (dip.hz, dip.depth_db, dip.fill_db)).collect::<Vec<_>>()
         }}),
-        Note::InputHp { hz } => json!({"InputHp": {"hz": hz}}),
+        Note::InputHpRemoved => json!("InputHpRemoved"),
         Note::Latency {
             latency_ms,
             lift_ms,
@@ -514,13 +514,13 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
     use secs_compute::{CancelToken, MemoryBudget, NoProgress};
     let case = cases::load(&crate::tests::Oracle, "room");
     let mut off_cfg = case.config.clone();
-    off_cfg.low_protect = false;
+    off_cfg.low_guard = crate::input::LowGuard::Off;
     let off_setup = crate::setup::Setup::new(&off_cfg);
     assert!(off_setup.layouts.is_empty());
     assert!(!off_cfg.subs.is_empty());
 
     let mut on_cfg = off_cfg.clone();
-    on_cfg.low_protect = true;
+    on_cfg.low_guard = crate::input::LowGuard::Measured;
     let on_setup = crate::setup::Setup::new(&on_cfg);
 
     let off = design::DesignBytes::new(&case.measurements, &off_cfg, &off_setup, false);
@@ -546,7 +546,7 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
         + off.channel;
     assert!(needed_on > needed_off);
 
-    // Budget that only fits low_protect=false must refuse low_protect=true before allocating.
+    // Budget that only fits unguarded designs must refuse measured protection before allocating.
     let tight = budget(needed_off);
     let built = crate::measurement::SPECTRA_BUILT.with(std::cell::Cell::get);
     let result = design::design(
@@ -570,7 +570,7 @@ fn design_reserves_automatic_sub_protection_spectra_without_layouts() {
     );
     assert_eq!(tight.budget().available(), needed_off);
 
-    // Exact budget for low_protect=true succeeds and returns every reserved byte.
+    // Exact budget for measured protection succeeds and returns every reserved byte.
     let exact = budget(needed_on);
     let ok = design::design(
         &DesignRequest {
@@ -721,39 +721,6 @@ fn design_rejects_taps_beyond_the_design_fft() {
     for taps in [0, 1, 2048, n_fft] {
         c.config.taps = taps;
         assert!(design::check_taps(&c.config).is_ok(), "{taps} taps");
-    }
-}
-
-#[test]
-fn design_rejects_an_input_cut_outside_its_limits() {
-    // ADR 0031: a config built without the settings edit (a calculation
-    // override, the public engine) keeps the cut inside 10–50 Hz too; 0 Hz
-    // used to make every export response non-finite.
-    let mut c = cases::load(&crate::tests::Oracle, "room");
-    for hz in [0.0, -25.0, 9.9, 50.1, f64::NAN, f64::INFINITY] {
-        c.config.input_hp_hz = Some(hz);
-        let context = Context::serial();
-        let result = design::design(
-            &DesignRequest {
-                measurements: &c.measurements,
-                config: &c.config,
-                tuning: &c.tuning,
-                subs_only: false,
-                adapter_notes: &[],
-            },
-            &context,
-            &*design::production_fitters(&context),
-        );
-        assert!(
-            matches!(&result, Err(crate::EngineError::Input(message))
-                if message.starts_with("input high-pass ")),
-            "{hz}: {:?}",
-            result.err()
-        );
-    }
-    for hz in [None, Some(10.0), Some(27.0), Some(50.0)] {
-        c.config.input_hp_hz = hz;
-        assert!(design::check_input_hp(&c.config).is_ok(), "{hz:?}");
     }
 }
 
@@ -966,7 +933,7 @@ fn design_matches_recorded_stages() {
                 crate::notes::Note::ModeDecay { .. } => "ModeDecay",
                 crate::notes::Note::HfPhase { .. } => "HfPhase",
                 crate::notes::Note::DipLimit { .. } => "DipLimit",
-                crate::notes::Note::InputHp { .. } => "InputHp",
+                crate::notes::Note::InputHpRemoved => "InputHpRemoved",
                 crate::notes::Note::Latency { .. } => "Latency",
                 crate::notes::Note::PhaseStrength { .. } => "PhaseStrength",
                 crate::notes::Note::PhaseBand { .. } => "PhaseBand",

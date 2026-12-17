@@ -38,7 +38,6 @@ describe("settingRows", () => {
     }
   });
 
-  // The screen tests drive the input cut (null is off) and the transition factor; this is the switch whose on state is null.
   it("sends null from MIMO 하한 자동 and 20 Hz when it is turned off", () => {
     const change = vi.fn(async () => true);
     for (const [mimo_low, sent] of [[30, null], [null, 20]] as const) {
@@ -95,9 +94,9 @@ describe("settingRows", () => {
     const rows = (control: string) => SETTING_ROWS.filter((row) => row.control === control).length;
     const table = { toggle: rows("toggle"), number: rows("number"), segmented: rows("segmented"), select: rows("select") };
     const byHand = { toggle: count(/<Toggle\b/g), number: count(/<NumberField\b/g), segmented: count(/<Segmented\b/g), select: count(/<Select\b/g) };
-    expect(table).toEqual({ toggle: 11, number: 12, segmented: 3, select: 0 });
-    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), and the toggle of ADR 0061.
+    expect(table).toEqual({ toggle: 9, number: 10, segmented: 3, select: 0 });
+    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), plus ADR 0061's toggle, less ADR 0064's removed input cut and low_protect toggle, plus ADR 0064's unified low-limit Segmented.
     expect({ toggle: table.toggle + byHand.toggle, number: table.number + byHand.number, segmented: table.segmented + byHand.segmented, select: table.select + byHand.select })
-      .toEqual({ toggle: 14, number: 27, segmented: 8, select: 6 });
+      .toEqual({ toggle: 12, number: 26, segmented: 9, select: 6 });
   });
 });

@@ -40,6 +40,19 @@ pub(crate) struct Prepared {
 }
 
 impl Service {
+    /// Whether a MIMO run with these settings (the open project's when the
+    /// request carries none) designs FIR supports. With no project open the
+    /// answer is `true`, so the acceleration check keeps its place ahead of
+    /// the missing-project error.
+    pub(crate) fn runs_fir_supports(&self, settings: Option<&CalibrationSettings>) -> bool {
+        match settings {
+            Some(settings) => settings.mimo_fir,
+            None => lock(&self.session).require().map_or(true, |open| {
+                calibration_from_project(open.project()).mimo_fir
+            }),
+        }
+    }
+
     pub(crate) fn start_calibration(
         &self,
         params: CalibrateParams,
@@ -47,13 +60,16 @@ impl Service {
     ) -> Result<JobStarted, IpcError> {
         let run_mimo = params.mimo && !params.subs_only;
         let background = params.background;
-        let selection = run_mimo.then(|| self.require_acceleration()).transpose()?;
+        let selection = run_mimo
+            .then(|| self.require_acceleration(self.runs_fir_supports(params.settings.as_ref())))
+            .transpose()?;
         let snapshot = self.snapshot(params.settings)?;
         if run_mimo {
             check_mimo_preconditions(&snapshot.project.project, &snapshot.settings)?;
         }
         let subs_only = params.subs_only;
         let session = self.session.clone();
+        let gpu_failure = self.gpu_failure.clone();
         self.start_job(JobKind::Calibrate, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
@@ -131,6 +147,7 @@ impl Service {
             if let Some(selection) = selection {
                 compute_and_commit_mimo(
                     &session,
+                    &gpu_failure,
                     ticket,
                     &job,
                     MimoRun {
@@ -228,7 +245,8 @@ impl Service {
         params: MimoParams,
         events: Arc<dyn EventSink>,
     ) -> Result<JobStarted, IpcError> {
-        let selection = self.require_acceleration()?;
+        let selection =
+            self.require_acceleration(self.runs_fir_supports(params.settings.as_ref()))?;
         let session_guard = lock(&self.session);
         let open = session_guard.require().map_err(IpcError::from)?;
         let ticket = session_guard.ticket()?;
@@ -255,10 +273,12 @@ impl Service {
         let design = calibration.shared_design();
         drop(session_guard);
         let session = self.session.clone();
+        let gpu_failure = self.gpu_failure.clone();
         self.start_job(JobKind::Mimo, events, move |job| {
             job.log(settings_notice(&settings, false));
             compute_and_commit_mimo(
                 &session,
+                &gpu_failure,
                 ticket,
                 &job,
                 MimoRun {
@@ -330,6 +350,7 @@ struct MimoRun {
 
 fn compute_and_commit_mimo(
     session: &Arc<std::sync::Mutex<session::Session>>,
+    gpu_failure: &crate::compute::GpuFailure,
     ticket: ProjectTicket,
     job: &JobContext,
     run: MimoRun,
@@ -353,6 +374,7 @@ fn compute_and_commit_mimo(
         &selection,
     )
     .map_err(|error| engine_error(error).with_param("stage", "mimo"))?;
+    gpu_failure.record_run(&run.compute);
     session::commit_results(
         session,
         ticket,
@@ -740,13 +762,13 @@ mod tests {
     fn calibrate_params_settings_are_checked_like_edits() {
         let (service, root) = snapshot_service();
         let settings = CalibrationSettings {
-            rc_lo: 5.0,
+            low_limit: secs_types::calibration::LowLimit::Manual { hz: 5.0 },
             ..Default::default()
         };
         let error = service.snapshot(Some(settings)).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
-        assert_eq!(error.params["field"], "rc_lo");
-        assert_eq!(error.params["reason"], "rc_lo_range");
+        assert_eq!(error.params["field"], "low_limit");
+        assert_eq!(error.params["reason"], "low_limit_range");
         for m3 in [-1.0, f64::NAN, f64::INFINITY, 0.0] {
             let settings = CalibrationSettings {
                 room_volume_m3: Some(m3),
@@ -768,12 +790,20 @@ mod tests {
                 store_calibration(
                     project,
                     &CalibrationSettings {
-                        rc_lo: 10.0,
+                        low_limit: secs_types::calibration::LowLimit::Manual { hz: 10.0 },
                         ..Default::default()
                     },
                 );
             });
-        assert_eq!(service.snapshot(None).unwrap().settings.rc_lo, 10.0);
+        assert_eq!(
+            service
+                .snapshot(None)
+                .unwrap()
+                .settings
+                .low_limit
+                .rc_start_hz(),
+            10.0
+        );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
