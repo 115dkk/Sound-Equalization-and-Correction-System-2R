@@ -502,11 +502,14 @@ jobs:
           those exact terms rather than drifting into component, service,
           API, or boundary.
           Identify specific consolidation and deepening opportunities.
+          TECH_DEBT_AUDIT.md in the repository root, when present, is
+          the previous tech debt audit, which the skill may read. Leave
+          it unchanged: it is Part 2's baseline.
           Instead of the skill's HTML report, write the full deliverable as
-          Markdown to ARCHITECTURE_AUDIT.md in the repository root: every
-          candidate with files, problem, solution, benefits, and
-          recommendation strength, plus the closing top recommendation. Do
-          not write to the OS temp directory and do not open a browser.
+          Markdown to ARCHITECTURE_AUDIT.md in the repository root, with
+          every section and candidate field the skill specifies for its CI
+          report; Part 2 reads it. Do not write to the OS temp directory
+          and do not open a browser.
           Stop there. The skill's step 3 is a grilling loop that asks the
           user which candidate to pursue, and this session has no user, so
           do not ask and do not let that step's side effects happen: leave
@@ -520,6 +523,8 @@ jobs:
           skill's baseline. Write the new deliverable over it as the skill
           specifies, with severity, effort estimates, and its 'looks bad but
           is fine' section.
+          ARCHITECTURE_AUDIT.md from Part 1 is the architecture review
+          the skill reads.
           " > "$report" 2>&1
           claude_exit=$?
           set -e
