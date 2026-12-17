@@ -39,6 +39,7 @@ describe("compute preference and fallback", () => {
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(true);
     expect(screen.getByText(translate(locale, "compute.selected.unavailable"))).toBeTruthy();
     expect(screen.getByText(translate(locale, "compute.selected.unavailable.next"))).toBeTruthy();
+    expect(document.getElementById("calibrate.compute.unavailable_reason")?.className).toContain("calibrate-compute__state");
     expect(screen.queryByText(translate(locale, "compute.selected.cpu"))).toBeNull();
     expect(screen.queryByText(translate(locale, "compute.reason.runtime_unavailable"))).toBeNull();
     expect(screen.getByText(translate(locale, "compute.install.title"))).toBeTruthy();
@@ -102,6 +103,7 @@ describe("compute preference and fallback", () => {
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(true);
     expect(screen.getByText(translate(locale, "compute.selected.unavailable"))).toBeTruthy();
     expect(screen.getByText(translate(locale, "compute.selected.unavailable.next"))).toBeTruthy();
+    expect(document.getElementById("calibrate.compute.unavailable_reason")?.className).toContain("calibrate-compute__state");
   });
   it("never disables GPU on small_problem or iir_reference reports", () => {
     expect(isGpuFallbackReport(null)).toBe(false);
@@ -135,7 +137,7 @@ describe("compute preference and fallback", () => {
   it("never locks GPU from historical saved MIMO fallback results alone", () => {
     const historicalFallbackView = {
       ...fx.gpuView,
-      compute: { ...fx.gpuView.compute, deviceFailed: false, fallbackEventId: null },
+      compute: { ...fx.gpuView.compute, deviceFailed: false },
       results: fx.gpuFallbackView.results,
     };
     expect(gpuDeviceFailed(historicalFallbackView)).toBe(false);
@@ -143,5 +145,48 @@ describe("compute preference and fallback", () => {
     renderWith(<ComputeControl view={historicalFallbackView} actions={noActions} />);
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
     expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
+  });
+
+  it("does not block explicit GPU when compute status is null and no device failure occurred", () => {
+    const unknownStatusGpu = {
+      ...fx.computeLoadingView,
+      compute: { ...fx.computeLoadingView.compute, preference: "gpu" as const, status: null, loading: false, deviceFailed: false },
+    };
+    expect(requestedGpuBlocked(unknownStatusGpu)).toBe(false);
+    renderWith(<ComputeControl view={unknownStatusGpu} actions={noActions} />);
+    expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
+    expect(document.getElementById("calibrate.compute.unavailable_reason")).toBeNull();
+  });
+
+  it("renders unavailable GPU reason text even when status is null after device failure or when probe error is present", () => {
+    // (a) preference: "gpu", deviceFailed: true, status: null
+    renderWith(
+      <ComputeControl
+        view={{
+          ...fx.gpuFallbackView,
+          compute: { ...fx.gpuFallbackView.compute, preference: "gpu", status: null, loading: false, error: null, deviceFailed: true },
+        }}
+        actions={noActions}
+      />,
+    );
+    const reasonNull = document.getElementById("calibrate.compute.unavailable_reason");
+    expect(reasonNull?.textContent).toContain(translate("ko", "compute.selected.unavailable"));
+    expect(reasonNull?.textContent).toContain(translate("ko", "compute.selected.unavailable.next"));
+    cleanup();
+
+    // (b) preference: "gpu", status.gpu_available: false, error !== null
+    renderWith(
+      <ComputeControl
+        view={{
+          ...fx.requestedGpuUnavailableView,
+          compute: { ...fx.requestedGpuUnavailableView.compute, error: fx.computeErrorView.compute.error },
+        }}
+        actions={noActions}
+      />,
+    );
+    const reasonErr = document.getElementById("calibrate.compute.unavailable_reason");
+    expect(reasonErr?.textContent).toContain(translate("ko", "compute.selected.unavailable"));
+    expect(reasonErr?.textContent).toContain(translate("ko", "compute.selected.unavailable.next"));
+    expect(screen.getByRole("alert").textContent).toContain("계산 장치를 확인하지 못했습니다.");
   });
 });

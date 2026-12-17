@@ -13,6 +13,7 @@ import { makeClient } from "./client";
 import { isMonitorJob } from "../state/jobRetention";
 import { createEventBus, type JobEventBus } from "./events";
 import * as fx from "./fixtures";
+import type { AppSettings } from "./bindings/AppSettings";
 import type { ApplyStatus } from "./bindings/ApplyStatus";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
 import type { HostManaged } from "./bindings/HostManaged";
@@ -110,6 +111,7 @@ export type MockService = {
   dispose: () => void;
 };
 type MockOptions = {
+  appSettings?: Partial<AppSettings>;
   computeStatus?: import("./bindings/ComputeStatus").ComputeStatus; tickMs?: number; project?: ProjectInfo | null; results?: ResultsSummary;
   /** `apply_status` until `setApplyStatus`; CamillaDSP unreachable and no Equalizer APO by default. */
   applyStatus?: ApplyStatus;
@@ -286,10 +288,10 @@ export function createMockService(options: MockOptions = {}): MockService {
   let layout = clone(fx.layout);
   let settings = clone(fx.calibrationSettings);
   let target = clone(fx.target);
-  let appSettings = clone(fx.appSettings);
+  let appSettings: AppSettings = { ...clone(fx.appSettings), ...(options.appSettings ? clone(options.appSettings) : {}) };
   let applyStatus = clone(options.applyStatus ?? fx.applyStatus);
   let updateStatus: UpdateStatus = clone(options.updateStatus ?? updateStates.upToDate);
-  appSettings.updates = updateStatus.policy;
+  if (options.updateStatus || !options.appSettings?.updates) appSettings.updates = updateStatus.policy;
   const availableCompute = clone(options.computeStatus ?? fx.computeStatus);
   const computeStatus = () => ({ ...availableCompute, preference: appSettings.compute,
     ...(appSettings.compute === "cpu" ? { selected: "cpu" as const, reason: "user_cpu" as const } :
@@ -911,6 +913,9 @@ export function createMockService(options: MockOptions = {}): MockService {
         const revision = inputRevision;
         const positions = needProject().positions.length;
         const withMimo = !!req.params.mimo && !req.params.subs_only;
+        if (withMimo && appSettings.compute === "gpu" && !availableCompute.gpu_available) {
+          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: availableCompute.reason }));
+        }
         // The service's recorded summary of a calibration on these settings (ADR 0052); only whether
         // the inputs changed while it ran is this session's.
         const commit = () => {
@@ -949,6 +954,9 @@ export function createMockService(options: MockOptions = {}): MockService {
         }) };
       case "mimo": {
         needProject();
+        if (appSettings.compute === "gpu" && !availableCompute.gpu_available) {
+          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: availableCompute.reason }));
+        }
         // start_mimo compares raw engine keys; only calibration snapshots normalize bands.
         const captured = clone(req.params.settings ?? settings);
         const refusal = recordedState(RECORDED_MIMO_REFUSALS, {

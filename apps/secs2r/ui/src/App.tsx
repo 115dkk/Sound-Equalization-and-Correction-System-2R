@@ -19,7 +19,7 @@ import { createSession } from "./state/session";
 import { SessionProvider, useHost, useResource, useSession } from "./state/react";
 import { useWindowClose } from "./state/closing";
 import { useAppSettingsLoad } from "./state/useAppSettingsLoad";
-import { Button, EmptyState, ErrorNotice } from "./ui";
+import { Button, EmptyState, ErrorNotice, useToast } from "./ui";
 import { SystemScreen, systemHeader } from "./screens/system/SystemScreen";
 import { ConnectScreen, connectHeader, micInput } from "./screens/connect/ConnectScreen";
 import { MeasureScreen, measureHeader } from "./screens/measure/MeasureScreen";
@@ -54,8 +54,19 @@ function FloatingMicMeter({ connect, onClose }: { connect: ConnectState | null; 
 function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   const session = useSession();
   const t = useT();
+  const toast = useToast();
   const prefs = usePrefs();
   const host = useHost();
+  const shownFallback = useRef<number | null>(null);
+  const fallbackToastId = useRef<number | null>(null);
+  useEffect(() => {
+    const eventId = host.gpuFallbackEventId;
+    if (eventId === null || shownFallback.current === eventId || session.host.getSnapshot().gpuFallbackEventId !== eventId) return;
+    shownFallback.current = eventId;
+    session.host.set({ gpuFallbackEventId: null });
+    if (fallbackToastId.current !== null) toast.dismiss(fallbackToastId.current);
+    fallbackToastId.current = toast.show({ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast") });
+  }, [host.gpuFallbackEventId, session, toast, t]);
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);

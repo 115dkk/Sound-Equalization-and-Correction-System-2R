@@ -9,7 +9,8 @@ import { Portal } from "./layer";
 
 type ToastTone = "neutral" | "success" | "warning" | "danger";
 
-type ToastInput = {
+export type ToastInput = {
+  id?: string | undefined;
   message: ReactNode;
   tone?: ToastTone;
   action?: { label: string; onAction: () => void; id?: string };
@@ -17,7 +18,7 @@ type ToastInput = {
   duration?: number;
 };
 
-type ToastItem = ToastInput & { id: number };
+type ToastItem = ToastInput & { key: number };
 
 type ToastApi = { show: (toast: ToastInput) => number; dismiss: (id: number) => void };
 
@@ -31,14 +32,14 @@ export function useToast(): ToastApi {
 
 const TONE_ICON: Record<ToastTone, IconName> = { neutral: "info", success: "check", warning: "warning", danger: "error" };
 
-export function ToastProvider({ children, initial = [] }: { children: ReactNode; initial?: ToastInput[] }) {
-  const [items, setItems] = useState<ToastItem[]>(() => initial.map((toast, index) => ({ ...toast, id: index + 1 })));
+export function ToastProvider({ children, initial = [] }: { children: ReactNode; initial?: ToastInput[] | undefined }) {
+  const [items, setItems] = useState<ToastItem[]>(() => initial.map((toast, index) => ({ ...toast, key: index + 1 })));
   const next = useRef(initial.length + 1);
-  const dismiss = useCallback((id: number) => setItems((list) => list.filter((item) => item.id !== id)), []);
+  const dismiss = useCallback((id: number) => setItems((list) => list.filter((item) => item.key !== id)), []);
   const show = useCallback((toast: ToastInput) => {
-    const id = next.current++;
-    setItems((list) => [...list.slice(-2), { ...toast, id }]);
-    return id;
+    const key = next.current++;
+    setItems((list) => [...list.slice(-2), { ...toast, key }]);
+    return key;
   }, []);
   const api = useMemo(() => ({ show, dismiss }), [show, dismiss]);
   return (
@@ -57,7 +58,7 @@ function ToastRegion({ items, dismiss }: { items: ToastItem[]; dismiss: (id: num
     <section className="ui-toasts" aria-label={t("ui.toast.region")}>
       <ol className="ui-toasts__list" aria-live="polite" aria-relevant="additions">
         {items.map((item) => (
-          <ToastView key={item.id} item={item} onClose={() => dismiss(item.id)} />
+          <ToastView key={item.key} item={item} onClose={() => dismiss(item.key)} />
         ))}
       </ol>
     </section>
@@ -79,6 +80,7 @@ export function ToastView({ item, onClose }: { item: ToastInput; onClose: () => 
   return (
     <li
       className={`ui-toast ui-toast--${tone}`}
+      data-ui={item.id}
       onPointerEnter={() => setPaused(true)}
       onPointerLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}

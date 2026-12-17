@@ -14,7 +14,7 @@ import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { Translate } from "../../i18n/react";
 import { renderWith } from "../../test/render";
 import { settingEdit } from "../../state/settingsEdits";
-import type { PlotScale } from "../../ui";
+import type { PlotScale, ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader } from "./CalibrateScreen";
 import { LOADING_DELAY_MS } from "./ResultGraph";
 import * as fx from "./fixtures";
@@ -1440,7 +1440,7 @@ describe("RC upper limit basis and display", () => {
     expect(must("calibrate.range.volume_warning").textContent).toContain("방 부피나 방 크기를 입력하십시오.");
     fireEvent.click(must("calibrate.range.upper_display.help"));
     expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toBe(
-      "방 부피가 없어 500 Hz를 씁니다. 방 부피를 넣으면 슈뢰더 주파수로 정합니다.",
+      "방 부피를 입력하지 않아 500 Hz를 씁니다. 방 부피를 넣으면 슈뢰더 주파수로 정합니다.",
     );
     cleanupAll();
 
@@ -1479,6 +1479,10 @@ describe("RC upper limit basis and display", () => {
     expect(must("calibrate.range.upper_display.value").textContent).toBe("500 Hz");
     expect(ui("calibrate.range.upper_display.default")).toBeNull();
     expect(ui("calibrate.range.volume_warning")).toBeNull();
+    fireEvent.click(must("calibrate.range.upper_display.help"));
+    expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toBe(
+      "직접 입력한 보정 상한입니다.",
+    );
     cleanupAll();
 
     // 5) English locale copy for warning box and tooltip.
@@ -1487,11 +1491,12 @@ describe("RC upper limit basis and display", () => {
     expect(must("calibrate.range.volume_warning").textContent).toContain("Enter the room volume or room dimensions.");
     fireEvent.click(must("calibrate.range.upper_display.help"));
     expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toBe(
-      "Uses 500 Hz without a room volume. Enter a room volume to calculate the Schroeder frequency.",
+      "Uses 500 Hz because no room volume was entered. Enter a room volume to calculate the Schroeder frequency.",
     );
     cleanupAll();
 
-    // 6) Stale result or mismatched transition factor shows "—" (not stale 154 Hz) and omits stale rc_auto_cap from tooltip.
+    // 6) Stale result keeps the last calculated upper limit with '다시 계산 필요' / 'Recalculate' + tooltip note and hands off that Hz to manual,
+    //    while mismatched transition factor or basis still hides as "—".
     const withStaleCap: CalibrateView = {
       ...fx.rangeViews.strictWithVolume,
       lines: {
@@ -1500,24 +1505,86 @@ describe("RC upper limit basis and display", () => {
         rc: [{ code: "rc_auto_cap", params: { hz: "500" } }],
       },
     };
-    setup(withStaleCap);
-    expect(must("calibrate.range.upper_display.value").textContent).toBe("—");
+    const staleActions = setup(withStaleCap);
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("154 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("다시 계산 필요");
     fireEvent.click(must("calibrate.range.upper_display.help"));
-    expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toBe(
-      "방 부피와 중역 잔향으로 구한 슈뢰더 주파수입니다.",
+    const staleHelp = document.getElementById("calibrate.range.upper_display.help-content")?.textContent ?? "";
+    expect(staleHelp).toContain("방 부피와 중역 잔향으로 구한 슈뢰더 주파수입니다.");
+    expect(staleHelp).toContain("마지막으로 계산한 상한입니다. 설정이 바뀌었으므로 다시 계산해야 현재 설정에 맞는 값이 반영됩니다.");
+    // Switching to manual from stale strictWithVolume starts from 154 Hz, NOT 500 Hz.
+    fireEvent.click(must("calibrate.range.basis.manual"));
+    expect(staleActions.changeSetting).toHaveBeenLastCalledWith({ kind: "rc_hi", hz: 154 });
+    cleanupAll();
+
+    // English stale label & tooltip.
+    setup(withStaleCap, { locale: "en" });
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("154 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("Recalculate");
+    fireEvent.click(must("calibrate.range.upper_display.help"));
+    expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toContain(
+      "Last calculated upper limit. Settings changed; recalculate to update it for the current settings.",
     );
     cleanupAll();
+
+    // Calibration stale flag keeps last calculated Hz for strict, lenient, and agreement.
     setup({
       ...fx.rangeViews.strictWithVolume,
       results: { ...fx.rangeViews.strictWithVolume.results, calibration: { ...fx.rangeViews.strictWithVolume.results.calibration!, stale: true } },
     });
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("154 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("다시 계산 필요");
+    cleanupAll();
+
+    setup({
+      ...fx.rangeViews.strictWithVolume,
+      settings: { ...fx.rangeViews.strictWithVolume.settings, rc_hi_basis: "lenient" },
+      lines: {
+        ...fx.rangeViews.strictWithVolume.lines,
+        stale: true,
+        rc_limit: {
+          kind: "note",
+          note: { code: "rc_limit", hz: 200, auto: true, schroeder_hz: null, basis: "lenient", factor: 1, band_hz: 200, band_t60_s: 0.5, positions: null },
+        },
+      },
+    });
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("200 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("다시 계산 필요");
+    cleanupAll();
+
+    setup({
+      ...fx.rangeViews.agreement,
+      lines: { ...fx.rangeViews.agreement.lines, stale: true },
+    });
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("2,000 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("다시 계산 필요");
+    cleanupAll();
+
+    // Mismatched transition factor or basis still hides as "—" with no stale tag.
+    setup({
+      ...fx.rangeViews.strictWithVolume,
+      lines: { ...fx.rangeViews.strictWithVolume.lines, stale: true },
+      settings: { ...fx.rangeViews.strictWithVolume.settings, rc_hi_transition: 2 },
+    });
     expect(must("calibrate.range.upper_display.value").textContent).toBe("—");
+    expect(ui("calibrate.range.upper_display.stale")).toBeNull();
+    cleanupAll();
+
+    // Legacy auto ceiling only matches strict ×1, not lenient or ×2.
+    setup({
+      ...fx.rangeViews.strictWithVolume,
+      lines: { ...fx.rangeViews.strictWithVolume.lines, stale: true, rc_limit: { kind: "legacy", hz: 180, auto: true, schroeder_hz: 180 } },
+    });
+    expect(must("calibrate.range.upper_display.value").textContent).toBe("180 Hz");
+    expect(must("calibrate.range.upper_display.stale").textContent).toBe("다시 계산 필요");
     cleanupAll();
     setup({
       ...fx.rangeViews.strictWithVolume,
       settings: { ...fx.rangeViews.strictWithVolume.settings, rc_hi_transition: 2 },
+      lines: { ...fx.rangeViews.strictWithVolume.lines, stale: true, rc_limit: { kind: "legacy", hz: 180, auto: true, schroeder_hz: 180 } },
     });
     expect(must("calibrate.range.upper_display.value").textContent).toBe("—");
+    expect(ui("calibrate.range.upper_display.stale")).toBeNull();
     cleanupAll();
 
     // 7) Lenient with schroeder_hz: null and band_hz: 200 displays 200 Hz (not "—").
@@ -1558,6 +1625,34 @@ describe("RC upper limit basis and display", () => {
     );
     cleanupAll();
 
+    // 8b) Room volume just entered after a no-volume calculation (lines.rc has rc_no_room_volume, stale):
+    //     tooltip explains previous calculation lacked room volume + stale note, NEVER falsely blames RT60.
+    const enteredVolumeAfterNoVolume: CalibrateView = {
+      ...fx.rangeViews.strictWithVolume,
+      lines: {
+        ...fx.rangeViews.strictWithVolume.lines,
+        stale: true,
+        rc: [{ code: "rc_no_room_volume", params: {} }],
+        rc_limit: {
+          kind: "note",
+          note: { code: "rc_limit", hz: 500, auto: true, schroeder_hz: null, basis: "strict", factor: 1, band_hz: null, band_t60_s: null, positions: null },
+        },
+      },
+    };
+    for (const locale of ["ko", "en"] as const) {
+      setup(enteredVolumeAfterNoVolume, { locale });
+      expect(must("calibrate.range.upper_display").className).not.toContain("calibrate-rc-upper--warning");
+      expect(must("calibrate.range.upper_display.value").textContent).toBe("500 Hz");
+      expect(must("calibrate.range.upper_display.default").textContent).toBe(translate(locale, "calibrate.range.upper_display.default"));
+      expect(must("calibrate.range.upper_display.stale").textContent).toBe(translate(locale, "calibrate.range.upper_display.stale"));
+      fireEvent.click(must("calibrate.range.upper_display.help"));
+      const help = document.getElementById("calibrate.range.upper_display.help-content")?.textContent ?? "";
+      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.no_volume_prev"));
+      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.stale"));
+      expect(help).not.toContain(translate(locale, "calibrate.range.upper_display.help.fallback_default"));
+      cleanupAll();
+    }
+
     // 9) Reopened cached project (lines.rc_limit: null, results.calibration.notes has rc_limit, !stale) displays cached Hz.
     setup({
       ...fx.rangeViews.strictWithVolume,
@@ -1586,6 +1681,7 @@ describe("RC upper limit basis and display", () => {
 const ROW_IDS = SETTING_ROWS.flatMap((row) => [row.id, ...(row.control === "segmented" ? row.choices.map((choice) => `${row.id}.${choice.value}`) : [])]);
 const REACH_IDS = [
   "calibrate.compute",
+  "calibrate.compute.gpu_blocked",
   "calibrate.compute.fallback_toast",
   "calibrate.running",
   "calibrate.stale",
@@ -1642,6 +1738,7 @@ const REACH_IDS = [
   "calibrate.range.dims.h",
   "calibrate.range.agreement.positions",
   "calibrate.range.upper_display",
+  "calibrate.range.upper_display.stale",
   "calibrate.range.extra.add",
   ...["", ".lower", ".upper", ".remove"].map((part) => `calibrate.range.extra.1${part}`),
   "calibrate.analytic",
@@ -1696,8 +1793,8 @@ const REACH_IDS = [
 ] as const;
 
 /** The ids drawn by one render (both folded 고급 summaries and expanded 고급 + target menu). */
-function idsOf(node: ReactNode): Set<string> {
-  const { unmount } = render(<PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>{node}</PrefsScope>);
+function idsOf(node: ReactNode, initialToasts?: ToastInput[]): Set<string> {
+  const { unmount } = render(<PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }} initialToasts={initialToasts}>{node}</PrefsScope>);
   const ids = new Set([...document.querySelectorAll("[data-ui]")].map((n) => n.getAttribute("data-ui") ?? ""));
   openAdvanced();
   const menu = ui("calibrate.target.menu");
@@ -1717,7 +1814,9 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.range.low_limit.auto").textContent).toBe("자동 하한");
     expect(must("calibrate.range.low_limit.manual").textContent).toBe("수동");
     expect(checked("calibrate.range.low_limit.off")).toBe(true);
-    expect(must("calibrate.range.low_limit.off_notice").textContent).toContain("부스트를 제한하지 않습니다");
+    expect(must("calibrate.range.low_limit.off_notice").textContent).toBe("저역 부스트를 제한하지 않고 20 Hz부터 보정합니다.");
+    fireEvent.click(must("calibrate.range.low_limit.help"));
+    expect(document.getElementById("calibrate.range.low_limit.help-content")?.textContent).toContain("저역 부스트를 제한하지 않고 20 Hz부터 보정합니다. 기본값입니다.");
     expect(ui("calibrate.range.low_limit.auto_hint")).toBeNull();
     expect(ui("calibrate.range.lower")).toBeNull();
     expect(ui("calibrate.range.low_limit.help")).not.toBeNull();
@@ -1751,7 +1850,9 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.range.low_limit.off").textContent).toBe("Off");
     expect(must("calibrate.range.low_limit.auto").textContent).toBe("Automatic lower limit");
     expect(must("calibrate.range.low_limit.manual").textContent).toBe("Manual");
-    expect(must("calibrate.range.low_limit.off_notice").textContent).toContain("20 Hz");
+    expect(must("calibrate.range.low_limit.off_notice").textContent).toBe("Corrects from 20 Hz without limiting low-frequency boost.");
+    fireEvent.click(must("calibrate.range.low_limit.help"));
+    expect(document.getElementById("calibrate.range.low_limit.help-content")?.textContent).toContain("Corrects from 20 Hz without limiting low-frequency boost. This is the default.");
     cleanupAll();
 
     setup(fx.lowProtectViews.on, { locale: "en" });
@@ -2257,9 +2358,11 @@ describe("reach table", () => {
     add(idsOf(screenOf(fx.baTwoSubsView)));
     add(idsOf(screenOf(fx.rangeActiveBadgeView)));
     add(idsOf(screenOf(fx.mimoActiveBadgeView)));
-    // Folded Mode 고급 inline summary and top-of-screen GPU fallback toast.
+    // Folded Mode 고급 inline summary, blocked explicit GPU verdict reason, stale RC upper limit, and app-wide GPU fallback toast.
     add(idsOf(<CalibrateScreen view={fx.mainDelayOffViews.on} actions={mockActions()} initial={{ modeAdvanced: false }} />));
-    add(idsOf(screenOf(fx.gpuFallbackView)));
+    add(idsOf(screenOf(fx.requestedGpuUnavailableView)));
+    add(idsOf(screenOf({ ...fx.rangeViews.strictWithVolume, lines: { ...fx.rangeViews.strictWithVolume.lines, stale: true } })));
+    add(idsOf(screenOf(fx.gpuFallbackView), [{ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast"), duration: 0 }]));
     // The header's pills, and the job tray's cancels and history (U8).
     for (const view of [fx.splView, fx.staleView, fx.runningMimoView]) add(idsOf(<>{calibrateHeader(view, t).status}</>));
     const jobs = (["calibrate", "recommend_xo", "mimo"] as const).map((kind, i) => ({ type: "event" as const, at: T0 + i, event: { event: "started" as const, job: i + 1, kind } }));
@@ -2481,85 +2584,96 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     expect(must("calibrate.mimo.advanced.summary").querySelector(".ui-advanced__items")?.textContent).toBe("하한 30 Hz, 초기 구간 25 ms");
   });
 
-  it("shows top-of-screen GPU fallback toast only from live fallbackEventId with fresh timer on new event, disables both MIMO and MIMO-included calibrate for blocked GPU, and ignores historical/small_problem/iir_reference", () => {
-    // 1) Auto-dismiss after 5000 ms, and a second live fallback event remounts with a fresh 5000 ms timer.
-    vi.useFakeTimers();
-    try {
-      const actions = mockActions();
-      const wrapKo = (view: CalibrateView) => (
-        <PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>
-          <CalibrateScreen view={view} actions={actions} />
-        </PrefsScope>
-      );
-      const { rerender } = render(wrapKo(fx.gpuFallbackView));
-      const toast = must("calibrate.compute.fallback_toast");
-      expect(toast.textContent).toContain("GPU 사용 시 문제가 발생했습니다. CPU를 대신 사용합니다.");
-      expect(toast.querySelector(".ui-toast--warning")).not.toBeNull();
-      act(() => { vi.advanceTimersByTime(4000); });
-      expect(ui("calibrate.compute.fallback_toast")).not.toBeNull();
-      // Second live fallback arrives before the first timer expires: key remount resets timer to full 5000 ms.
-      rerender(wrapKo({ ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, fallbackEventId: 2 } }));
-      act(() => { vi.advanceTimersByTime(4000); });
-      expect(ui("calibrate.compute.fallback_toast")).not.toBeNull();
-      act(() => { vi.advanceTimersByTime(1000); });
-      expect(ui("calibrate.compute.fallback_toast")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-    cleanupAll();
-
-    // 2) Manual dismiss stays closed across reloads with the same fallbackEventId, and English copy works.
+  it("explains blocked explicit GPU on both compute buttons, allows null status, keeps GPU unlocked for historical results, and never renders a local fallback toast on remount", () => {
+    // 1) CalibrateScreen does not own a local fallback toast, even across unmount + remount.
     const actions = mockActions();
     const wrap = (view: CalibrateView) => (
-      <PrefsScope initial={{ locale: "en", theme: "light", accent: "default" }}>
+      <PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>
         <CalibrateScreen view={view} actions={actions} />
       </PrefsScope>
     );
-    const { rerender } = render(wrap(fx.gpuFallbackView));
-    expect(must("calibrate.compute.fallback_toast").textContent).toContain("A GPU problem occurred. Using CPU instead.");
-    fireEvent.click(must("calibrate.compute.fallback_toast").querySelector<HTMLButtonElement>(".ui-toast__close")!);
+    const first = render(wrap(fx.gpuFallbackView));
     expect(ui("calibrate.compute.fallback_toast")).toBeNull();
-    // Re-rendering with a brand-new ComputeReport object but the same fallbackEventId keeps it dismissed.
-    rerender(wrap({
-      ...fx.gpuFallbackView,
-      results: {
-        ...fx.gpuFallbackView.results,
-        mimo: { ...fx.gpuFallbackView.results.mimo!, compute: { ...fx.gpuFallbackView.results.mimo!.compute } },
-      },
-    }));
+    first.unmount();
+    const second = render(wrap(fx.gpuFallbackView));
     expect(ui("calibrate.compute.fallback_toast")).toBeNull();
-    // A new fallbackEventId shows the toast again.
-    rerender(wrap({ ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, fallbackEventId: 2 } }));
-    expect(ui("calibrate.compute.fallback_toast")).not.toBeNull();
+    second.unmount();
     cleanupAll();
 
-    // 3) Historical saved project with fallbacks: 1 but deviceFailed: false & fallbackEventId: null -> NO toast, GPU NOT disabled.
+    // 2) Historical saved project with fallbacks: 1 but deviceFailed: false -> GPU NOT disabled.
     setup({
       ...fx.gpuView,
-      compute: { ...fx.gpuView.compute, deviceFailed: false, fallbackEventId: null },
+      compute: { ...fx.gpuView.compute, deviceFailed: false },
       results: fx.gpuFallbackView.results,
     });
     expect(ui("calibrate.compute.fallback_toast")).toBeNull();
     expect((must("calibrate.compute.preference").querySelector('option[value="gpu"]') as HTMLOptionElement).disabled).toBe(false);
     cleanupAll();
 
-    // 4) Explicit GPU preference with failed/unavailable GPU disables BOTH MIMO만 계산 AND MIMO-included 보정 계산, while non-MIMO 보정 계산 stays enabled.
+    // 3) Explicit GPU preference with failed/unavailable GPU disables BOTH MIMO만 계산 AND MIMO-included 보정 계산 with accessible reasons,
+    //    while non-MIMO 보정 계산 stays enabled and status === null does not preemptively block.
+    for (const locale of ["ko", "en"] as const) {
+      setup(fx.requestedGpuUnavailableView, { locale });
+      const computeBtn = must("calibrate.compute") as HTMLButtonElement;
+      const mimoBtn = must("calibrate.mimo.compute") as HTMLButtonElement;
+      expect(computeBtn.disabled).toBe(true);
+      expect(computeBtn.getAttribute("aria-describedby")).toBe("calibrate.compute.gpu_blocked");
+      const gpuBlocked = must("calibrate.compute.gpu_blocked");
+      expect(gpuBlocked.id).toBe("calibrate.compute.gpu_blocked");
+      expect(gpuBlocked.textContent).toContain(translate(locale, "error.compute_unavailable"));
+      expect(gpuBlocked.textContent).toContain(translate(locale, "error.compute_unavailable.next"));
+      expect(mimoBtn.disabled).toBe(true);
+      expect(mimoBtn.getAttribute("aria-describedby")).toBe("calibrate.compute.unavailable_reason");
+      expect(document.getElementById("calibrate.compute.unavailable_reason")).not.toBeNull();
+      cleanupAll();
+    }
+
     setup({ ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" } });
     expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(must("calibrate.mimo.compute").getAttribute("aria-describedby")).toBe("calibrate.compute.unavailable_reason");
     expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(must("calibrate.compute").getAttribute("aria-describedby")).toBe("calibrate.compute.gpu_blocked");
+    expect(ui("calibrate.compute.gpu_blocked")).not.toBeNull();
     cleanupAll();
-    setup(fx.requestedGpuUnavailableView);
-    expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
-    expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(true);
-    cleanupAll();
+
+    // Even when status is null after device failure OR a probe error is present with gpu_available: false,
+    // calibrate.mimo.compute's aria-describedby target stays non-empty with the unavailable reason + recovery text.
+    for (const view of [
+      { ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" as const, status: null, loading: false, error: null, deviceFailed: true } },
+      { ...fx.requestedGpuUnavailableView, compute: { ...fx.requestedGpuUnavailableView.compute, error: fx.computeErrorView.compute.error } },
+    ]) {
+      setup(view);
+      const mimoBtn = must("calibrate.mimo.compute") as HTMLButtonElement;
+      expect(mimoBtn.disabled).toBe(true);
+      const describedId = mimoBtn.getAttribute("aria-describedby");
+      expect(describedId).toBe("calibrate.compute.unavailable_reason");
+      const reasonEl = document.getElementById(describedId!);
+      expect(reasonEl?.textContent).toContain(translate("ko", "compute.selected.unavailable"));
+      expect(reasonEl?.textContent).toContain(translate("ko", "compute.selected.unavailable.next"));
+      cleanupAll();
+    }
+
     setup({
       ...fx.requestedGpuUnavailableView,
       settings: { ...fx.requestedGpuUnavailableView.settings, mimo_on: false },
     });
     expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(ui("calibrate.compute.gpu_blocked")).toBeNull();
     cleanupAll();
 
-    // 5) small_problem and iir_reference NEVER show fallback toast.
+    // status === null (not yet loaded or probe failed without deviceFailed) does NOT block calibrate or MIMO compute.
+    setup({
+      ...fx.requestedGpuUnavailableView,
+      compute: { ...fx.requestedGpuUnavailableView.compute, status: null, loading: false, deviceFailed: false },
+    });
+    expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(must("calibrate.compute").getAttribute("aria-describedby")).toBeNull();
+    expect(ui("calibrate.compute.gpu_blocked")).toBeNull();
+    expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(must("calibrate.mimo.compute").getAttribute("aria-describedby")).toBeNull();
+    cleanupAll();
+
+    // 4) small_problem and iir_reference never render any fallback toast.
     setup(fx.gpuIirReferenceView);
     expect(ui("calibrate.compute.fallback_toast")).toBeNull();
     cleanupAll();
