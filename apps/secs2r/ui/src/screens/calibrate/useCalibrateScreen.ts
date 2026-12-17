@@ -69,8 +69,8 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
         }
       },
       computeMimo: () => session.run(() => {
-        if (sessionGpuBlocked(session.stores, session.host)) {
-          session.report(new IpcFailure(computeUnavailableError(session.stores, session.host)));
+        if (sessionGpuBlocked(session.stores)) {
+          session.report(new IpcFailure(computeUnavailableError(session.stores)));
           return Promise.resolve();
         }
         return session.call({ method: "mimo", params: { settings: null } });
@@ -131,8 +131,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
   const measuredRoles = new Set(records?.records.find((record) => record.position === 1)?.roles);
   return { view: results && lines && settings && modeSpec && target && config && project ? {
     compute: { preference: appSettings?.compute ?? "auto", status: computeStatus, loading: host.computeLoading || !appSettings, saving: host.computeSaving, error: host.computeError,
-      locked: jobs.some((job) => !isMonitorJob(job.kind)),
-      deviceFailed: host.computeDeviceFailed || computeStatus?.reason === "device_failure" },
+      locked: jobs.some((job) => !isMonitorJob(job.kind)) },
     results, lines, curves: curves?.curves ?? null, settings, modeSpec, target, config, positions: project.positions,
     measuredRoles: config.speakers.map((speaker) => speaker.role).filter((role) => measuredRoles.has(role)),
     firBudget: dsp?.fields.fir_budget ?? 0, firTaps: dsp?.fields.fir_taps ?? 0, outputRate: dsp ? countedRate(dsp.fields.output_rate) : DESIGN_RATE,

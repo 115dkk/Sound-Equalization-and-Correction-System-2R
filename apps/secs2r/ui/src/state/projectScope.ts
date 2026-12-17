@@ -31,7 +31,7 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
 
 /** Host fields the window owns: a replacement keeps them. */
 export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
-  computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null; computeDeviceFailed: boolean;
+  computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null;
   current: StepId;
   tab: CalibrateView["tab"];
   targetEdit: CalibrateView["targetEdit"]; xoEdit: CalibrateView["xoEdit"];

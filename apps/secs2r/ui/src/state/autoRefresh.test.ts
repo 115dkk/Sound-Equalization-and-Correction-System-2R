@@ -367,4 +367,49 @@ describe("full correction routing", () => {
     mock.drain(); await session.settled();
     expect(session.stores.results.getSnapshot()?.calibration?.stale).toBe(false);
   });
+
+  it.each(["service_refusal", "client_block"] as const)(
+    "resumes autoRefresh when compute switches to CPU after an XO-chained GPU %s",
+    async (mode) => {
+      session.dispose(); await session.settled(); mock.dispose();
+      mock = createMockService({ tickMs: 0, results: resultsSummary, appSettings: { auto_refresh: true, compute: "gpu" } });
+      session = createSession(mock);
+      await session.start(); await session.settled();
+      await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: true } } });
+      await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      const unavailableStatus = session.stores.computeStatus.getSnapshot()!;
+      // Unknown computeStatus lets autoRefresh start recommend_xo before GPU availability is known.
+      session.stores.computeStatus.set(null);
+      mock.calls.length = 0;
+      session.errors.set(null);
+
+      await edit(8);
+      await advance(1500);
+      expect(starts()).toEqual([{ method: "recommend_xo", params: { background: true } }]);
+
+      if (mode === "client_block") session.stores.computeStatus.set(unavailableStatus);
+      mock.drain(); await session.settled();
+      expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+      expect(starts()).toEqual(mode === "service_refusal"
+        ? [
+          { method: "recommend_xo", params: { background: true } },
+          { method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } },
+        ]
+        : [{ method: "recommend_xo", params: { background: true } }]);
+
+      // Switching compute to CPU resumes autoRefresh automatically without any calibration setting edit.
+      mock.calls.length = 0;
+      session.errors.set(null);
+      await session.writers.app.edit({ compute: "cpu" });
+      await advance(1500);
+      expect(starts()).toEqual([{ method: "recommend_xo", params: { background: true } }]);
+      mock.drain(); await session.settled();
+      expect(starts()).toEqual([
+        { method: "recommend_xo", params: { background: true } },
+        { method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } },
+      ]);
+      mock.drain(); await session.settled();
+      expect(session.stores.results.getSnapshot()?.calibration?.stale).toBe(false);
+    },
+  );
 });

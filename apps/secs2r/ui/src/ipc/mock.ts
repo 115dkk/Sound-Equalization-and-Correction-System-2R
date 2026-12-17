@@ -15,6 +15,11 @@ import { createEventBus, type JobEventBus } from "./events";
 import * as fx from "./fixtures";
 import type { AppSettings } from "./bindings/AppSettings";
 import type { ApplyStatus } from "./bindings/ApplyStatus";
+import type { ComputeBackend } from "./bindings/ComputeBackend";
+import type { ComputePreference } from "./bindings/ComputePreference";
+import type { ComputeReason } from "./bindings/ComputeReason";
+import type { ComputeReport } from "./bindings/ComputeReport";
+import type { ComputeStatus } from "./bindings/ComputeStatus";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
 import type { HostManaged } from "./bindings/HostManaged";
 import type { HostStatus } from "./bindings/HostStatus";
@@ -90,6 +95,8 @@ export type MockService = {
   failAlways: (method: Method, code: ErrorCode, detail?: string) => void;
   clearFailures: () => void;
   failJobs: (kind: JobKind, code: ErrorCode, detail?: string, params?: Record<string, string>) => void;
+  /** Causes the next FIR GPU MIMO run to fall back to CPU with this reason (defaults to `"device_failure"`). */
+  failNextGpuFallback: (reason?: ComputeReason) => void;
   /**
    * The level monitor fails on its next tick while a burst plays, once: the
    * native monitor opens its output only to play (#120). A monitor started
@@ -292,10 +299,41 @@ export function createMockService(options: MockOptions = {}): MockService {
   let applyStatus = clone(options.applyStatus ?? fx.applyStatus);
   let updateStatus: UpdateStatus = clone(options.updateStatus ?? updateStates.upToDate);
   if (options.updateStatus || !options.appSettings?.updates) appSettings.updates = updateStatus.policy;
+  type ComputeIdentity = { preference: ComputePreference; backend: ComputeBackend; device: string | null };
+  type MimoRunMeta = { mimoKey: string; identity: ComputeIdentity; calibrationGeneration: number; baseStale: boolean };
+  const identityOfStatus = (status: ComputeStatus): ComputeIdentity => ({
+    preference: status.preference,
+    backend: status.selected,
+    device: status.selected === "cuda" ? (status.device?.name ?? null) : null,
+  });
+  const matchesRun = (currentStatus: ComputeStatus, originalIdentity: ComputeIdentity, report: ComputeReport): boolean =>
+    currentStatus.preference === originalIdentity.preference && (
+      (currentStatus.selected === originalIdentity.backend
+        && (currentStatus.selected === "cuda" ? (currentStatus.device?.name ?? null) : null) === originalIdentity.device)
+      || (currentStatus.reason === "device_failure"
+        && currentStatus.selected === "cpu"
+        && originalIdentity.backend === "cuda"
+        && report.fallbacks > 0
+        && report.reason === "device_failure")
+    );
   const availableCompute = clone(options.computeStatus ?? fx.computeStatus);
-  const computeStatus = () => ({ ...availableCompute, preference: appSettings.compute,
-    ...(appSettings.compute === "cpu" ? { selected: "cpu" as const, reason: "user_cpu" as const } :
-      appSettings.compute === "gpu" && availableCompute.gpu_available ? { selected: "cuda" as const, reason: "user_gpu" as const } : {}) });
+  let gpuFailed = false;
+  let nextGpuFallbackReason: ComputeReason | null = null;
+  const computeStatus = (): ComputeStatus => {
+    const base = {
+      ...availableCompute,
+      preference: appSettings.compute,
+      ...(appSettings.compute === "cpu"
+        ? { selected: "cpu" as const, reason: "user_cpu" as const }
+        : appSettings.compute === "gpu" && availableCompute.gpu_available
+          ? { selected: "cuda" as const, reason: "user_gpu" as const }
+          : {}),
+    };
+    if (gpuFailed && appSettings.compute !== "cpu") {
+      return { ...base, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
+    }
+    return base;
+  };
   let measureConfig = clone(fx.measureConfig);
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
   const rew = clone(fx.rewInfo);
@@ -324,6 +362,21 @@ export function createMockService(options: MockOptions = {}): MockService {
   let calibratedKey: string | null = results.calibration && !results.calibration.cached ? correctionKey(settings) : null;
   /** The record key of the stored correction's settings, which its lines are looked up by. */
   let resultKey = recordedEngineKey(settings);
+  let calibrationGeneration = 0;
+  const mimoRunFromResults = (r: ResultsSummary, s: CalibrationSettings): MimoRunMeta | null =>
+    r.mimo
+      ? {
+        mimoKey: mimoKey(s),
+        identity: {
+          preference: r.mimo.compute.requested,
+          backend: r.mimo.compute.backend,
+          device: r.mimo.compute.backend === "cuda" ? r.mimo.compute.device : null,
+        },
+        calibrationGeneration,
+        baseStale: r.mimo.stale,
+      }
+      : null;
+  let mimoRun: MimoRunMeta | null = mimoRunFromResults(results, settings);
   let nextJob = 1;
   let nextUndo = 1;
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -360,6 +413,24 @@ export function createMockService(options: MockOptions = {}): MockService {
     if (results.mimo) results = { ...results, mimo: { ...results.mimo, stale: true }, mimo_export: "stale" };
     refreshExportState();
   };
+  /** Recompute MIMO staleness and export decision against current calibration, MIMO settings, and compute identity. */
+  const syncMimoStale = () => {
+    if (!results.mimo) return;
+    const calStale = results.calibration?.stale === true;
+    const calMismatch = mimoRun !== null && mimoRun.calibrationGeneration !== calibrationGeneration;
+    const keyMatches = mimoRun === null ? true : mimoRun.mimoKey === mimoKey(settings);
+    const computeMatches = mimoRun === null ? true : matchesRun(computeStatus(), mimoRun.identity, results.mimo.compute);
+    const stale = (mimoRun?.baseStale ?? results.mimo.stale) || calStale || calMismatch || !keyMatches || !computeMatches;
+    const mimo_export = !settings.mimo_on
+      ? "off"
+      : stale
+        ? "stale"
+        : results.mimo.support_count === 0
+          ? "no_supports"
+          : "included";
+    results = { ...results, mimo: { ...results.mimo, stale }, mimo_export };
+    refreshExportState();
+  };
   const dirty = (reason = "settings", recommendationChanged = true) => {
     inputRevision++;
     if (recommendationChanged && Object.keys(settings.xo_rec).length > 0) results = { ...results, xo_rec_stale: true };
@@ -373,13 +444,13 @@ export function createMockService(options: MockOptions = {}): MockService {
     for (const record of records) record.done = measureConfig.roles.length > 0 && measureConfig.roles.every((role) => record.roles.includes(role));
   };
   syncMeasure();
-  const state = () => clone({ project: needProject(), results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey });
+  const state = () => clone({ project: needProject(), results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey, calibrationGeneration, mimoRun });
   type State = ReturnType<typeof state>;
   const undos = new Map<string, State>();
   const savedProjects = new Map<string, State>();
   const savedTargets = new Map<string, typeof target>();
   const restore = (s: State) => {
-    ({ project, results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey } = clone(s));
+    ({ project, results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey, calibrationGeneration, mimoRun } = clone(s));
   };
   const remember = () => {
     const token = `undo-${nextUndo++}`;
@@ -428,7 +499,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     results = clone(fx.noResults); exportFolder = { folder: "C:/Users/demo/Documents/SECS_export", stored: false };
     records = info.positions.map((position) => ({ position, roles: config.speakers.map((s) => s.role), sources: Object.fromEntries(config.speakers.map((s) => [s.role, "measured"])), done: true }));
     micCalFile = null; micCalAttached.clear();
-    undos.clear(); subsOnly = false; calibratedKey = null; resultKey = recordedEngineKey(settings); syncMeasure();
+    undos.clear(); subsOnly = false; calibratedKey = null; resultKey = recordedEngineKey(settings); calibrationGeneration = 0; mimoRun = null; syncMeasure();
   };
   const dialog = (method: DialogMethod, fallback: string): string | null => {
     const queue = dialogs.get(method);
@@ -668,16 +739,24 @@ export function createMockService(options: MockOptions = {}): MockService {
   const warnings = (): Notice[] => Object.entries(settings.subs_manual).flatMap(([role, sub]) => sub.hp_hz > 0 && sub.lp_hz > 0 && sub.lp_hz < 2 * sub.hp_hz
     ? [{ code: "sub_narrow_band", params: { role, hp_hz: String(sub.hp_hz), lp_hz: String(sub.lp_hz) } }] : []);
   /** A MIMO result on the current correction, from these settings (a `mimo` run, or the MIMO part of `calibrate`). */
-  const commitMimo = (s: CalibrationSettings) => {
+  const commitMimo = (s: CalibrationSettings, selectedAtStart: ComputeStatus) => {
     const inputs = config.speakers.filter((speaker) => !speaker.role.startsWith("SW")).length;
     const supports = config.speakers.filter((speaker) => speaker.role.startsWith("SW")).length;
     const supportCount = inputs * supports;
-    const selected = computeStatus();
-    const gpu = s.mimo_fir && selected.selected === "cuda";
-    const compute: import("./bindings/ComputeReport").ComputeReport = {
-      requested: appSettings.compute, backend: gpu ? "cuda" : "cpu", device: gpu ? selected.device?.name ?? null : null,
-      stage: gpu ? "ideal_fir_sweep" : null, accelerated_systems: gpu ? 11 : 0, cpu_systems: gpu ? 0 : 11, fallbacks: 0, reason: s.mimo_fir ? selected.reason : "iir_reference",
-    };
+    const gpu = s.mimo_fir && selectedAtStart.selected === "cuda";
+    const fallbackReason = gpu && nextGpuFallbackReason !== null ? nextGpuFallbackReason : null;
+    if (fallbackReason !== null) nextGpuFallbackReason = null;
+    const compute: ComputeReport = fallbackReason !== null
+      ? {
+        requested: selectedAtStart.preference, backend: "cpu", device: selectedAtStart.device?.name ?? null,
+        stage: "ideal_fir_sweep", accelerated_systems: 0, cpu_systems: 11, fallbacks: 1, reason: fallbackReason,
+      }
+      : {
+        requested: selectedAtStart.preference, backend: gpu ? "cuda" : "cpu", device: gpu ? selectedAtStart.device?.name ?? null : null,
+        stage: gpu ? "ideal_fir_sweep" : null, accelerated_systems: gpu ? 11 : 0, cpu_systems: gpu ? 0 : 11, fallbacks: 0, reason: s.mimo_fir ? selectedAtStart.reason : "iir_reference",
+      };
+    if (compute.fallbacks > 0 && compute.reason === "device_failure") gpuFailed = true;
+    mimoRun = { mimoKey: mimoKey(s), identity: identityOfStatus(selectedAtStart), calibrationGeneration, baseStale: false };
     results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
       fir_taps_by_rate: s.mimo_fir ? recordedFirTaps(3, supportCount) : [],
       support_count: supportCount, fir_taps_total: s.mimo_fir ? 3 * supportCount : 0, input_count: supports > 0 ? inputs : 0,
@@ -687,7 +766,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       late_energy: results.calibration?.late_energy.map(({ role, position, after_db }) => ({ role, position,
         after_mimo_db: supports > 0 ? fx.lateAt(role, position)[2] : after_db })) ?? [] },
       mimo_export: supportCount > 0 ? "included" : "no_supports" };
-    refreshExportState();
+    syncMimoStale();
   };
   // Mock-only design values: compact wire summaries carry roles, not DSP filters.
   const resultSubs = () => results.calibration?.sub_roles.map((role, i) => ({
@@ -761,6 +840,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (saved) {
           restore(saved);
           if (results.calibration) results.calibration.cached = true;
+          syncMimoStale();
           refreshExportState();
           calibratedKey = null;
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
@@ -907,15 +987,16 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       case "calibrate": {
         needProject();
+        const withMimo = !!req.params.mimo && !req.params.subs_only;
+        const selectedAtStart = computeStatus();
+        if (withMimo && appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
+          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
+        }
         if (req.params.settings) settings = clone(req.params.settings);
         const captured = clone(settings);
         captured.rc_bands = validRcBands(captured.rc_bands);
         const revision = inputRevision;
         const positions = needProject().positions.length;
-        const withMimo = !!req.params.mimo && !req.params.subs_only;
-        if (withMimo && appSettings.compute === "gpu" && !availableCompute.gpu_available) {
-          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: availableCompute.reason }));
-        }
         // The service's recorded summary of a calibration on these settings (ADR 0052); only whether
         // the inputs changed while it ran is this session's.
         const commit = () => {
@@ -924,6 +1005,7 @@ export function createMockService(options: MockOptions = {}): MockService {
           const summary = recordedResult.calibration!;
           if (revision !== inputRevision) { summary.stale = true; summary.stale_reason = results.calibration?.stale_reason ?? "settings"; }
           if (!req.params.subs_only) {
+            calibrationGeneration++;
             results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
             mimoBehind();
             calibratedKey = correctionKey(captured);
@@ -938,7 +1020,7 @@ export function createMockService(options: MockOptions = {}): MockService {
           const failure = jobFailures.get("mimo");
           return failure ? { ...failure, params: { ...failure.params, stage: "mimo" } } : undefined;
         };
-        return { method: req.method, data: start("calibrate", () => { commitMimo(captured); return { kind: "calibration" }; }, error, { stages: plan("mimo").stages, phase: { commit, next } }) };
+        return { method: req.method, data: start("calibrate", () => { commitMimo(captured, selectedAtStart); return { kind: "calibration" }; }, error, { stages: plan("mimo").stages, phase: { commit, next } }) };
       }
       case "recommend_xo":
         needProject();
@@ -954,8 +1036,9 @@ export function createMockService(options: MockOptions = {}): MockService {
         }) };
       case "mimo": {
         needProject();
-        if (appSettings.compute === "gpu" && !availableCompute.gpu_available) {
-          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: availableCompute.reason }));
+        const selectedAtStart = computeStatus();
+        if (appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
+          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
         }
         // start_mimo compares raw engine keys; only calibration snapshots normalize bands.
         const captured = clone(req.params.settings ?? settings);
@@ -966,7 +1049,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         });
         if (refusal) throw new MockError(refusal);
         return { method: req.method, data: start("mimo", () => {
-          commitMimo(captured);
+          commitMimo(captured, selectedAtStart);
           return { kind: "mimo" };
         }) };
       }
@@ -1144,14 +1227,14 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       case "app_settings_get": return { method: req.method, data: appSettings };
       case "app_settings_set": {
-        if (req.params.settings.compute === "gpu" && !availableCompute.gpu_available) throw new MockError(ipcError("compute_unavailable"));
-        if (req.params.settings.compute !== appSettings.compute) mimoBehind();
+        const computeChanged = req.params.settings.compute !== appSettings.compute;
         if (req.params.settings.updates !== appSettings.updates) {
           const policy = req.params.settings.updates;
           updateStatus = { ...updateStatus, policy, phase: nextPhase("app_settings_set", policy, updateStatus.phase) };
         }
         appSettings = clone(req.params.settings);
         appSettings.recent_projects = appSettings.recent_projects.slice(0, RECENT_PROJECTS_MAX);
+        if (computeChanged) syncMimoStale();
         return { method: req.method, data: appSettings };
       }
       // 적용 (ADR 0018, crates/secs-service/src/apply.rs): the order of the service's checks.
@@ -1261,6 +1344,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     failNext: (method, code, detail = "", params = {}) => failures.set(method, { error: ipcError(code, detail, params), once: true }),
     failAlways: (method, code, detail = "") => failures.set(method, { error: ipcError(code, detail), once: false }),
     clearFailures: () => failures.clear(), failJobs: (kind, code, detail = "", params = {}) => jobFailures.set(kind, ipcError(code, detail, params)),
+    failNextGpuFallback: (reason = "device_failure") => { nextGpuFallbackReason = reason; },
     failLevelPlay: (code, detail = "", params = {}) => { playFailure = ipcError(code, detail, params); },
     queueDialog: (method, path) => { const queue = dialogs.get(method) ?? []; queue.push(path); dialogs.set(method, queue); },
     tick, busy,
@@ -1271,6 +1355,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       results = clone(next);
       calibratedKey = results.calibration && !results.calibration.cached ? correctionKey(settings) : null;
       resultKey = recordedEngineKey(settings);
+      mimoRun = mimoRunFromResults(results, settings);
     },
     dispose: () => { if (timer) clearInterval(timer); timer = null; jobs.clear(); playing = null; },
   };

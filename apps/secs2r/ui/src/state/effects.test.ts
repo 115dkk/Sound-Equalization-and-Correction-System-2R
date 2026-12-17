@@ -332,7 +332,6 @@ const finishedCases = [
     await session.call({ method: "mimo", params: { settings: null } });
     mock.drain(); await session.settled();
     expect(mock.calls.some((call) => call.method === "compute_status")).toBe(true);
-    expect(session.host.getSnapshot().computeDeviceFailed).toBe(true);
     expect(session.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
     vi.restoreAllMocks();
   } },
@@ -499,17 +498,15 @@ it("records a live GPU fallback even when a mid-run MIMO edit marks the committe
       }
       return response;
     });
-    // subs_only calibration does not run MIMO and must not latch an existing stale fallback.
+    // subs_only calibration does not run MIMO and must not raise a toast event for an existing stale fallback.
     await session.call({ method: "calibrate", params: { settings: null, subs_only: true, mimo: false } });
     mock.drain(); await session.settled();
     expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(true);
     expect(session.stores.results.getSnapshot()?.mimo?.compute.fallbacks).toBe(1);
-    expect(session.host.getSnapshot().computeDeviceFailed).toBe(false);
     expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
-    // A live MIMO run whose result is already stale (e.g. fsiso edited mid-run) MUST latch and raise a toast event.
+    // A live MIMO run whose result is already stale (e.g. fsiso edited mid-run) MUST raise a toast event.
     await session.call({ method: "mimo", params: { settings: null } });
     mock.drain(); await session.settled();
-    expect(session.host.getSnapshot().computeDeviceFailed).toBe(true);
     expect(session.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
     vi.restoreAllMocks();
   } finally { vi.restoreAllMocks(); session.dispose(); await session.settled(); mock.dispose(); }
@@ -536,7 +533,6 @@ it("does not latch a pre-existing GPU fallback when post-job results reload fail
     });
     await session1.call({ method: "mimo", params: { settings: null } });
     mock1.drain(); await session1.settled();
-    expect(session1.host.getSnapshot().computeDeviceFailed).toBe(false);
     expect(session1.host.getSnapshot().gpuFallbackEventId).toBeNull();
   } finally { vi.restoreAllMocks(); session1.dispose(); await session1.settled(); mock1.dispose(); }
 
@@ -580,7 +576,32 @@ it("does not latch a pre-existing GPU fallback when post-job results reload fail
     releaseConcurrent();
     await session2.settled();
     expect(resultsCalls).toBeGreaterThanOrEqual(3);
-    expect(session2.host.getSnapshot().computeDeviceFailed).toBe(true);
     expect(session2.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
   } finally { releaseConcurrent?.(); vi.restoreAllMocks(); session2.dispose(); await session2.settled(); mock2.dispose(); }
+});
+
+it("reloads computeStatus to device_failure and raises gpuFallbackEventId on a real mock GPU fallback", async () => {
+  const { gpuComputeStatus } = await import("../ipc/fixtures");
+  const mock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.configure({ method: "mock" }); await session.settled();
+    expect(session.stores.computeStatus.getSnapshot()).toEqual(gpuComputeStatus);
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    mock.failNextGpuFallback("device_failure");
+    await session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    mock.drain(); await session.settled();
+    expect(session.stores.computeStatus.getSnapshot()).toEqual({
+      ...gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false,
+    });
+    const firstEventId = session.host.getSnapshot().gpuFallbackEventId;
+    expect(firstEventId).toBeGreaterThan(0);
+
+    // Subsequent CPU MIMO run after latch has fallbacks === 0 and must not re-raise gpuFallbackEventId.
+    session.host.set({ gpuFallbackEventId: null });
+    await session.call({ method: "mimo", params: { settings: null } });
+    mock.drain(); await session.settled();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });

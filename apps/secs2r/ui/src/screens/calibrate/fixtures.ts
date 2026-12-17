@@ -871,7 +871,7 @@ export const computeLoadingView: CalibrateView = { ...mimoView, compute: { ...ba
 export const computeErrorView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, error: ipcError("internal", "device probe failed") } };
 export const gpuFallbackView: CalibrateView = {
   ...gpuView,
-  compute: { ...gpuView.compute, deviceFailed: true },
+  compute: { ...gpuView.compute, status: { ...fx.gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false } },
   results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
     ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
   } } }),

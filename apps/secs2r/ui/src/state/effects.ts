@@ -72,6 +72,7 @@ export type EffectContext = Pick<Session, "host" | "stores" | "jobs" | "call" | 
     | { job: LedgerJob; event: FinishedJob; request: JobRequestContext | null }
     | { job: LedgerJob; event: Extract<JobEvent, { event: "log" }>; request: JobRequestContext | null };
   replaceProject: () => void;
+  onAutoRefreshGpuBlocked?: () => void;
 };
 export type Rule = {
   name: string;
@@ -197,7 +198,7 @@ export const RULES: readonly Rule[] = [
       }
       const mimo = results?.mimo;
       if (mimo && (ranMimo || !mimo.stale) && isGpuFallbackReport(mimo.compute)) {
-        host.set({ computeDeviceFailed: true, gpuFallbackEventId: ++gpuFallbackSequence });
+        host.set({ gpuFallbackEventId: ++gpuFallbackSequence });
       }
     },
   },
@@ -205,7 +206,7 @@ export const RULES: readonly Rule[] = [
     name: "xo.recalibrate", when: (trigger) => "finished" in trigger && trigger.finished === "recommend_xo" && ["succeeded", "failed"].includes(trigger.status),
     // Recommended settings must be reloaded before starting the full calibration.
     // The same MIMO choice 보정 계산 sends (P142): on, with three or more positions.
-    apply: async ({ call, stores, host, report, source, canContinueRefresh }) => {
+    apply: async ({ call, stores, report, source, canContinueRefresh, onAutoRefreshGpuBlocked }) => {
       if (!("event" in source) || source.event.event !== "finished") return;
       const request = source.request;
       // Full correction can use the current XO when scoring fails. The dedicated
@@ -214,11 +215,19 @@ export const RULES: readonly Rule[] = [
       if (request?.autoRefreshRevision !== undefined && !canContinueRefresh(request.autoRefreshRevision)) return;
       const settings = stores.settings.getSnapshot();
       const mimo = request?.mimo ?? (!!settings && mimoIncluded(settings, stores.project.getSnapshot()?.positions.length ?? 0));
-      if (mimo && sessionGpuBlocked(stores, host)) {
-        report(new IpcFailure(computeUnavailableError(stores, host)));
+      if (mimo && sessionGpuBlocked(stores)) {
+        if (request?.autoRefreshRevision !== undefined) onAutoRefreshGpuBlocked?.();
+        report(new IpcFailure(computeUnavailableError(stores)));
         return;
       }
-      await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+      try {
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+      } catch (error) {
+        if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
+          onAutoRefreshGpuBlocked?.();
+        }
+        throw error;
+      }
     },
   },
   ...(Object.keys(reloads) as ResourceKey[]).map((key): Rule => {

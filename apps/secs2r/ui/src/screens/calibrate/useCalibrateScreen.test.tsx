@@ -728,87 +728,83 @@ describe("useCalibrateScreen", () => {
     expect(mock.calls).toContainEqual({ method: "target_load", params: { path: "/target.json" } });
   });
 
-  it("ignores historical saved MIMO fallback results, latches only on live MIMO completion, deduplicates on edits/saves, and resets toast event on project switch", async () => {
-    const { result } = renderHook(useCalibrateScreen, { wrapper });
-    expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
+  it("tracks GPU fallback via computeStatus (non-latching insufficient_memory vs latching device_failure across projects) and deduplicates fallback toast events", async () => {
+    const gpuMock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+    const gpuSession = createSession(gpuMock);
+    const gpuWrapper = ({ children }: { children: ReactNode }) => <SessionProvider value={gpuSession}>{children}</SessionProvider>;
+    const performGpu = async (work: () => unknown) => {
+      await act(async () => { await work(); await gpuSession.settled(); });
+    };
+    try {
+      await gpuSession.start();
+      const { result } = renderHook(useCalibrateScreen, { wrapper: gpuWrapper });
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-    // 1) Loading historical saved project results with fallbacks: 1 NEVER latches deviceFailed or triggers a toast.
-    const baseResults = session.stores.results.getSnapshot()!;
-    await act(async () => {
-      session.stores.results.set({
-        ...baseResults,
-        mimo: { ...fx.gpuFallbackView.results.mimo! },
+      // 1) Loading historical saved project results with fallbacks: 1 NEVER latches computeStatus or triggers a toast.
+      const baseResults = gpuSession.stores.results.getSnapshot()!;
+      await act(async () => {
+        gpuSession.stores.results.set({
+          ...baseResults,
+          mimo: { ...fx.gpuFallbackView.results.mimo! },
+        });
       });
-    });
-    expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-    // 2) Live MIMO job completing with small_problem or iir_reference never latches deviceFailed or gpuFallbackEventId.
-    await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
-    await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
-    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
-    await perform(mock.drain);
+      // 2) Live MIMO job completing with iir_reference never latches computeStatus or gpuFallbackEventId.
+      await performGpu(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
+      await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
+      await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
+      await performGpu(gpuMock.drain);
 
-    let injectedReason: "small_problem" | "iir_reference" | "device_failure" = "small_problem";
-    let injectedFallbacks = 0;
-    const original = mock.request;
-    vi.spyOn(mock, "request").mockImplementation(async (request) => {
-      const response = await original(request);
-      if (request.method === "results") {
-        const summary = response as import("../../ipc/bindings/ResultsSummary").ResultsSummary;
-        if (summary.mimo) {
-          return {
-            ...summary,
-            mimo: {
-              ...summary.mimo,
-              compute: { ...summary.mimo.compute, backend: "cpu", reason: injectedReason, fallbacks: injectedFallbacks },
-            },
-          } as never;
-        }
-      }
-      return response;
-    });
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-    await perform(result.current.actions.computeMimo);
-    await perform(mock.drain);
-    expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      // 3) Live FIR MIMO fallback with insufficient_memory raises gpuFallbackEventId without latching GPU off.
+      await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+      gpuMock.failNextGpuFallback("insufficient_memory");
+      gpuMock.calls.length = 0;
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(gpuMock.calls.some((call) => call.method === "compute_status")).toBe(true);
+      expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+      const firstEventId = gpuSession.host.getSnapshot().gpuFallbackEventId;
+      expect(typeof firstEventId).toBe("number");
 
-    injectedReason = "iir_reference";
-    await perform(result.current.actions.computeMimo);
-    await perform(mock.drain);
-    expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      // 4) Live FIR MIMO fallback with device_failure bumps gpuFallbackEventId and reloads compute_status to device_failure.
+      gpuMock.failNextGpuFallback("device_failure");
+      gpuMock.calls.length = 0;
+      await performGpu(result.current.actions.computeMimo);
+      await performGpu(gpuMock.drain);
+      expect(gpuMock.calls.some((call) => call.method === "compute_status")).toBe(true);
+      const latchedStatus = { ...gpuComputeStatus, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
+      expect(result.current.view?.compute.status).toEqual(latchedStatus);
+      const secondEventId = gpuSession.host.getSnapshot().gpuFallbackEventId;
+      expect(typeof secondEventId).toBe("number");
+      expect(secondEventId!).toBeGreaterThan(firstEventId!);
 
-    // 3) Live MIMO job completing with fallbacks: 1 latches computeDeviceFailed, sets gpuFallbackEventId, and reloads compute_status.
-    injectedReason = "device_failure";
-    injectedFallbacks = 1;
-    mock.calls.length = 0;
-    await perform(result.current.actions.computeMimo);
-    await perform(mock.drain);
-    expect(mock.calls.some((call) => call.method === "compute_status")).toBe(true);
-    expect(result.current.view?.compute.deviceFailed).toBe(true);
-    const firstEventId = session.host.getSnapshot().gpuFallbackEventId;
-    expect(typeof firstEventId).toBe("number");
+      // 5) Saving project, editing settings, or running a subsequent CPU MIMO (fallbacks: 0) does not re-bump gpuFallbackEventId.
+      await performGpu(() => gpuSession.call({ method: "project_save", params: { path: "/saved.secs" } }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
+      await performGpu(() => result.current.actions.changeSetting({ kind: "boost_max", db: 8 }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
+      await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }));
+      await performGpu(gpuMock.drain);
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBe(secondEventId);
 
-    // 4) Saving project or editing settings reloads results without changing gpuFallbackEventId (zero duplicate toast).
-    await perform(() => session.call({ method: "project_save", params: { path: "/saved.secs" } }));
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBe(firstEventId);
-    await perform(() => result.current.actions.changeSetting({ kind: "boost_max", db: 8 }));
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBe(firstEventId);
-
-    // 5) A second live fallback completion bumps gpuFallbackEventId to a strictly higher value.
-    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }));
-    await perform(mock.drain);
-    const secondEventId = session.host.getSnapshot().gpuFallbackEventId;
-    expect(typeof secondEventId).toBe("number");
-    expect(secondEventId!).toBeGreaterThan(firstEventId!);
-
-    // 6) Opening another project resets gpuFallbackEventId to null while keeping computeDeviceFailed latched for the session.
-    await perform(() => session.call({ method: "project_open", params: { path: "/other.secs" } }));
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
-    expect(result.current.view?.compute.deviceFailed).toBe(true);
+      // 6) Opening another project resets gpuFallbackEventId to null while keeping backend computeStatus latched for the session.
+      await performGpu(() => gpuSession.call({ method: "project_open", params: { path: "/other.secs" } }));
+      expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      expect(result.current.view?.compute.status).toEqual(latchedStatus);
+    } finally {
+      await gpuSession.monitor(false);
+      gpuSession.dispose();
+      await gpuSession.settled();
+      gpuMock.dispose();
+    }
   });
 
   it("reports compute_unavailable for blocked explicit GPU on startCalibration and computeMimo, does not preemptively block null status, and allows non-MIMO calibration", async () => {
@@ -829,10 +825,9 @@ describe("useCalibrateScreen", () => {
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
 
-    // Even if GPU is available in status, a latched session computeDeviceFailed blocks explicit GPU MIMO runs and reports device_failure.
+    // Backend computeStatus with reason: device_failure blocks explicit GPU MIMO runs and reports device_failure.
     await act(async () => {
-      session.stores.computeStatus.set(gpuComputeStatus);
-      session.host.set({ computeDeviceFailed: true });
+      session.stores.computeStatus.set({ ...gpuComputeStatus, preference: "gpu", selected: "cpu", reason: "device_failure", gpu_available: false });
       session.errors.set(null);
     });
     mock.calls.length = 0;
@@ -843,9 +838,8 @@ describe("useCalibrateScreen", () => {
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
 
-    // Unknown status (null) without computeDeviceFailed is NOT preemptively blocked on the client side.
+    // Unknown status (null) is NOT preemptively blocked on the client side.
     await act(async () => {
-      session.host.set({ computeDeviceFailed: false });
       session.stores.computeStatus.set(null);
       session.errors.set(null);
     });
@@ -854,9 +848,9 @@ describe("useCalibrateScreen", () => {
     expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
     await perform(mock.drain);
 
-    // Turning MIMO off allows non-MIMO calibration to run even with explicit GPU preference and unavailable GPU.
+    // Turning MIMO off allows non-MIMO calibration to run even with explicit GPU preference and device_failure status.
     await act(async () => {
-      session.host.set({ computeDeviceFailed: true });
+      session.stores.computeStatus.set({ ...gpuComputeStatus, preference: "gpu", selected: "cpu", reason: "device_failure", gpu_available: false });
       session.errors.set(null);
     });
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: false }));

@@ -2600,10 +2600,9 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     second.unmount();
     cleanupAll();
 
-    // 2) Historical saved project with fallbacks: 1 but deviceFailed: false -> GPU NOT disabled.
+    // 2) Historical saved project with fallbacks: 1 while computeStatus still reports available GPU -> GPU NOT disabled.
     setup({
       ...fx.gpuView,
-      compute: { ...fx.gpuView.compute, deviceFailed: false },
       results: fx.gpuFallbackView.results,
     });
     expect(ui("calibrate.compute.fallback_toast")).toBeNull();
@@ -2636,10 +2635,10 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     expect(ui("calibrate.compute.gpu_blocked")).not.toBeNull();
     cleanupAll();
 
-    // Even when status is null after device failure OR a probe error is present with gpu_available: false,
+    // Even when a probe error is present alongside device_failure or gpu_available: false,
     // calibrate.mimo.compute's aria-describedby target stays non-empty with the unavailable reason + recovery text.
     for (const view of [
-      { ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" as const, status: null, loading: false, error: null, deviceFailed: true } },
+      { ...fx.gpuFallbackView, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" as const, status: { ...fx.gpuFallbackView.compute.status!, preference: "gpu" as const }, error: fx.computeErrorView.compute.error } },
       { ...fx.requestedGpuUnavailableView, compute: { ...fx.requestedGpuUnavailableView.compute, error: fx.computeErrorView.compute.error } },
     ]) {
       setup(view);
@@ -2661,10 +2660,10 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     expect(ui("calibrate.compute.gpu_blocked")).toBeNull();
     cleanupAll();
 
-    // status === null (not yet loaded or probe failed without deviceFailed) does NOT block calibrate or MIMO compute.
+    // status === null (not yet loaded or probe failed) does NOT block calibrate or MIMO compute.
     setup({
       ...fx.requestedGpuUnavailableView,
-      compute: { ...fx.requestedGpuUnavailableView.compute, status: null, loading: false, deviceFailed: false },
+      compute: { ...fx.requestedGpuUnavailableView.compute, status: null, loading: false },
     });
     expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
     expect(must("calibrate.compute").getAttribute("aria-describedby")).toBeNull();

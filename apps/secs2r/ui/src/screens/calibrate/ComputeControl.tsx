@@ -14,15 +14,15 @@ const REASONS: Record<ComputeReason, MessageKey> = {
   small_problem: "compute.reason.small_problem", iir_reference: "compute.reason.iir_reference",
 };
 
-/** Whether a MIMO compute report recorded a runtime GPU failure/fallback (not a small CPU job or IIR reference). */
+/** Whether a MIMO compute report recorded a runtime GPU fallback (not a small CPU job, IIR reference, or already-CPU run). */
 export function isGpuFallbackReport(report: ComputeReport | null | undefined): boolean {
   if (!report || report.reason === "small_problem" || report.reason === "iir_reference") return false;
-  return report.reason === "device_failure" || report.fallbacks > 0;
+  return report.fallbacks > 0;
 }
 
-/** Whether the GPU has failed in this session or in the current device status (never historical results). */
+/** Whether the GPU has failed in the current device status (never historical results). */
 export function gpuDeviceFailed(view: Pick<CalibrateView, "compute">): boolean {
-  return view.compute.deviceFailed === true || view.compute.status?.reason === "device_failure";
+  return view.compute.status?.reason === "device_failure";
 }
 
 /** Whether an explicit GPU preference is blocked because GPU is unavailable or has failed. */

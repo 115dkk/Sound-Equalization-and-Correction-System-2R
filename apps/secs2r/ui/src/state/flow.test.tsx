@@ -240,34 +240,17 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
     historicalMock.dispose();
   }
 
-  // 2) Live fallback triggered from Export step (recalibrate) shows immediately in app-wide ToastRegion,
-  //    stays dismissed across step switches / CalibrateScreen remounts, and resets timer on a second fallback.
+  // 2) Live device_failure fallback triggered from Export step (recalibrate) shows immediately in app-wide ToastRegion,
+  //    updates computeStatus so Calibrate disables GPU, stays dismissed across step switches / remounts, and never re-shows on subsequent CPU runs.
   const mock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: false } } });
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+  await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
   await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
   mock.drain();
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mode", mode: "linear" } } });
   await mock.request({ method: "project_save", params: { path: "/projects/stale-fallback.secs" } });
   await mock.request({ method: "project_open", params: { path: "/projects/stale-fallback.secs" } });
-  const original = mock.request;
-  let injectFallback = false;
-  vi.spyOn(mock, "request").mockImplementation(async (request) => {
-    const response = await original(request);
-    if (injectFallback && request.method === "results") {
-      const summary = response as ResultsSummary;
-      if (summary.mimo) {
-        return {
-          ...summary,
-          mimo: {
-            ...summary.mimo,
-            compute: { ...summary.mimo.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 },
-          },
-        } as never;
-      }
-    }
-    return response;
-  });
 
   const rendered = render(<App ipc={mock} />);
   try {
@@ -277,8 +260,8 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
     fireEvent.click(ui("export.tab.rew"));
     await waitFor(() => expect(document.querySelector('[data-ui="export.kind.before_after_mdat.recalibrate"]')).not.toBeNull());
 
-    // Trigger recalibrate from Export while staying on Export.
-    injectFallback = true;
+    // Trigger recalibrate from Export while staying on Export with a real mock device_failure fallback.
+    mock.failNextGpuFallback("device_failure");
     mock.calls.length = 0;
     fireEvent.click(ui("export.kind.before_after_mdat.recalibrate"));
     await waitFor(() => expect(mock.calls.some((call) => call.method === "calibrate")).toBe(true));
@@ -288,27 +271,53 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
     await waitFor(() => expect(document.querySelector('.ui-toasts [data-ui="calibrate.compute.fallback_toast"]')).not.toBeNull());
     expect(ui("calibrate.compute.fallback_toast").textContent).toContain("GPU 사용 시 문제가 발생했습니다. CPU를 대신 사용합니다.");
 
-    // Dismiss the toast, then switch to Calibrate and back and to Calibrate again (remounting CalibrateScreen): never re-shows.
+    // Dismiss the toast, then switch to Calibrate and verify computeStatus updated and toast never re-shows on remount.
     fireEvent.click(ui("calibrate.compute.fallback_toast").querySelector<HTMLButtonElement>(".ui-toast__close")!);
     expect(document.querySelector('[data-ui="calibrate.compute.fallback_toast"]')).toBeNull();
     fireEvent.click(ui("frame.rail.calibrate"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.verdict"]')).not.toBeNull());
     expect(document.querySelector('[data-ui="calibrate.compute.fallback_toast"]')).toBeNull();
+    expect((ui("calibrate.compute.preference").querySelector('option[value="gpu"]') as HTMLOptionElement).disabled).toBe(true);
+    expect(document.querySelector(".calibrate-compute")?.textContent).toContain("GPU를 사용할 수 없어 CPU로 계산합니다. GPU를 사용하려면 드라이버를 확인한 뒤 앱을 다시 실행하십시오.");
     fireEvent.click(ui("frame.rail.export"));
     await waitFor(() => expect(document.querySelector('[data-ui="export.tabs"]')).not.toBeNull());
     fireEvent.click(ui("frame.rail.calibrate"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.verdict"]')).not.toBeNull());
     expect(document.querySelector('[data-ui="calibrate.compute.fallback_toast"]')).toBeNull();
 
-    // Now test timer auto-dismiss and replacement on a second live fallback while the first toast is still open.
+    // A subsequent MIMO run now executes directly on CPU (fallbacks: 0) and must not re-open the fallback toast.
+    mock.calls.length = 0;
+    fireEvent.click(ui("calibrate.mimo.compute"));
+    await waitFor(() => expect(mock.calls.some((call) => call.method === "mimo")).toBe(true));
+    await act(async () => { mock.drain(); });
+    await waitFor(() => expect(mock.calls.some((call) => call.method === "results")).toBe(true));
+    expect(document.querySelector('[data-ui="calibrate.compute.fallback_toast"]')).toBeNull();
+  } finally {
+    rendered.unmount();
+    mock.dispose();
+  }
+
+  // 3) Timer auto-dismiss and replacement on a second live fallback while the first toast is still open
+  //    (insufficient_memory keeps GPU available so a follow-up device_failure fallback can fire and replace the timer).
+  const timerMock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
+  await timerMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: false } } });
+  await timerMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+  await timerMock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+  const timerApp = render(<App ipc={timerMock} />);
+  try {
+    await waitFor(() => expect(document.querySelector('[data-ui="frame.rail.calibrate"]')).not.toBeNull());
+    fireEvent.click(ui("frame.rail.calibrate"));
+    await waitFor(() => expect(document.querySelector(".calibrate-compute")).not.toBeNull());
+
     vi.useFakeTimers();
     try {
+      timerMock.failNextGpuFallback("insufficient_memory");
       await act(async () => {
         fireEvent.click(ui("calibrate.compute"));
         await Promise.resolve();
       });
       await act(async () => {
-        mock.drain();
+        timerMock.drain();
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(document.querySelectorAll('[data-ui="calibrate.compute.fallback_toast"]')).toHaveLength(1);
@@ -317,15 +326,17 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
       await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
       expect(document.querySelectorAll('[data-ui="calibrate.compute.fallback_toast"]')).toHaveLength(1);
 
+      timerMock.failNextGpuFallback("device_failure");
       await act(async () => {
         fireEvent.click(ui("calibrate.mimo.compute"));
         await Promise.resolve();
       });
       await act(async () => {
-        mock.drain();
+        timerMock.drain();
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(document.querySelectorAll('[data-ui="calibrate.compute.fallback_toast"]')).toHaveLength(1);
+      expect((ui("calibrate.compute.preference").querySelector('option[value="gpu"]') as HTMLOptionElement).disabled).toBe(true);
 
       // After 4 more seconds (8s total since first), the replaced toast is still visible; at +1s (5s since second) it auto-dismisses.
       await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
@@ -336,9 +347,8 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
       vi.useRealTimers();
     }
   } finally {
-    rendered.unmount();
-    vi.restoreAllMocks();
-    mock.dispose();
+    timerApp.unmount();
+    timerMock.dispose();
   }
 }, 20_000);
 

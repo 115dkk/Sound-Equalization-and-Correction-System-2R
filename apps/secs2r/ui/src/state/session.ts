@@ -119,7 +119,7 @@ export function createSession(ipc: Ipc) {
     };
   }
   const host = createPatchStore<HostState>({
-    computeLoading: true, computeSaving: false, computeError: null, computeDeviceFailed: false,
+    computeLoading: true, computeSaving: false, computeError: null,
     ...projectHostDefaults(),
     current: "system", graphHidden: false, plotRange: { x: null, y: null },
     tab: "spl", targetEdit: "idle", xoEdit: "idle",
@@ -303,6 +303,7 @@ export function createSession(ipc: Ipc) {
         const effects = effectsOf({ request: request.method });
         const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source,
           replaceProject: () => { replaceProject(scope, "request"); epoch = jobs.epoch; },
+          onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlocked = true; },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
         await reload(effects.reload);
@@ -343,10 +344,10 @@ export function createSession(ipc: Ipc) {
     blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen,
     jobs: () => jobs.getSnapshot().jobs,
     start: () => run(async () => {
-      const blocked = calibrationGpuBlocked(stores, host);
+      const blocked = calibrationGpuBlocked(stores);
       lastAutoRefreshGpuBlocked = blocked;
       try {
-        await startCalibration({ stores, host, call, report }, true);
+        await startCalibration({ stores, call, report }, true);
       } catch (error) {
         if (error instanceof IpcFailure && error.error.code === "compute_unavailable") lastAutoRefreshGpuBlocked = true;
         throw error;
@@ -355,7 +356,7 @@ export function createSession(ipc: Ipc) {
     cancel: (job) => run(() => jobs.cancel(job)),
   });
   const checkAfterComputeChange = () => {
-    if (lastAutoRefreshGpuBlocked && !calibrationGpuBlocked(stores, host)) {
+    if (lastAutoRefreshGpuBlocked && !calibrationGpuBlocked(stores)) {
       lastAutoRefreshGpuBlocked = false;
       autoRefresh?.defer();
       return;
@@ -364,12 +365,7 @@ export function createSession(ipc: Ipc) {
   };
   jobs.subscribe(() => { queueMicrotask(() => autoRefresh?.check()); });
   stores.appSettings.subscribe(checkAfterComputeChange);
-  stores.computeStatus.subscribe(() => {
-    if (!host.getSnapshot().computeDeviceFailed && stores.computeStatus.getSnapshot()?.reason === "device_failure") {
-      host.set({ computeDeviceFailed: true });
-    }
-    checkAfterComputeChange();
-  });
+  stores.computeStatus.subscribe(checkAfterComputeChange);
   stores.results.subscribe(() => autoRefresh?.check());
   // One ordered writer per settings bundle (A-80, TD-68; see writers.ts). A
   // project bundle's edit counts as a pending project edit from the moment it
@@ -671,7 +667,9 @@ export function createSession(ipc: Ipc) {
     }
     if ((request?.epoch ?? job.epoch) !== jobs.epoch) return;
     const effects = effectsOf({ finished: job.kind, status: event.status });
-    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {} };
+    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {},
+      onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlocked = true; },
+    };
     // A failed/cancelled job may already have committed some measurements.
     run(async () => {
       for (const rule of effects.rules) rule.beforeReload?.(ctx);

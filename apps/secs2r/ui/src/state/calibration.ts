@@ -11,21 +11,21 @@ export function calibrationMimo(stores: Session["stores"]): boolean {
 }
 
 /** Whether an explicit GPU preference is blocked because GPU is unavailable or failed in this session. */
-export function sessionGpuBlocked(stores: Session["stores"], host?: Session["host"]): boolean {
+export function sessionGpuBlocked(stores: Session["stores"]): boolean {
   if (stores.appSettings.getSnapshot()?.compute !== "gpu") return false;
   const status = stores.computeStatus.getSnapshot();
-  return status?.gpu_available === false || status?.reason === "device_failure" || host?.getSnapshot().computeDeviceFailed === true;
+  return status?.gpu_available === false || status?.reason === "device_failure";
 }
 
 /** Whether a full calibration would run MIMO on a blocked explicit GPU preference. */
-export function calibrationGpuBlocked(stores: Session["stores"], host?: Session["host"]): boolean {
-  return calibrationMimo(stores) && sessionGpuBlocked(stores, host);
+export function calibrationGpuBlocked(stores: Session["stores"]): boolean {
+  return calibrationMimo(stores) && sessionGpuBlocked(stores);
 }
 
 /** Typed error surfaced when an explicit GPU preference cannot run MIMO. */
-export function computeUnavailableError(stores: Session["stores"], host?: Session["host"]): IpcError {
+export function computeUnavailableError(stores: Session["stores"]): IpcError {
   const status = stores.computeStatus.getSnapshot();
-  const reason = host?.getSnapshot().computeDeviceFailed ? "device_failure" : (status?.reason ?? "no_device");
+  const reason = status?.reason ?? "no_device";
   return {
     code: "compute_unavailable",
     params: { reason },
@@ -36,11 +36,11 @@ export function computeUnavailableError(stores: Session["stores"], host?: Sessio
 
 /** Manual and automatic full correction use the same routing and MIMO choice. */
 export function startCalibration(
-  { stores, host, call, report }: Pick<Session, "stores" | "call"> & { host?: Session["host"]; report?: Session["report"] },
+  { stores, call, report }: Pick<Session, "stores" | "call"> & { report?: Session["report"] },
   background = false,
 ) {
-  if (calibrationGpuBlocked(stores, host)) {
-    report?.(new IpcFailure(computeUnavailableError(stores, host)));
+  if (calibrationGpuBlocked(stores)) {
+    report?.(new IpcFailure(computeUnavailableError(stores)));
     return Promise.resolve(null);
   }
   const settings = stores.settings.getSnapshot();
