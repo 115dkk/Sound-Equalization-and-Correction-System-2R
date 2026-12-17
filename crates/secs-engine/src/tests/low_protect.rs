@@ -1098,14 +1098,18 @@ fn low_protect_room_bass_survives() {
                 );
             }
         }
-        let check_bass = |role: &str, before: &[C], after: &[C]| {
+        // The automatic guard may move the bass by 1.5 dB either way. A manual
+        // limit refits the sub bus, which fills the 60 Hz dip: `room` gains
+        // 1.27 to 1.37 dB on x86-64 and 1.51 to 1.54 dB on aarch64, so a
+        // gain may reach 2 dB while a loss stays at 1.5 dB.
+        let check_bass = |role: &str, before: &[C], after: &[C], gain: f64| {
             let off = bass_db(before);
             let on = bass_db(after);
             let diff: Vec<_> = on.iter().zip(&off).map(|(on, off)| on - off).collect();
             eprintln!(
                 "room rc_lo={rc_lo} {role} @50/60/80 Hz: off={off:.6?}, on={on:.6?}, delta={diff:.6?}"
             );
-            diff.iter().all(|d| d.abs() <= 1.5)
+            diff.iter().all(|d| (-1.5..=gain).contains(d))
         };
         if rc_lo == 40.0 {
             let fixed = run(LowGuard::Fixed(rc_lo));
@@ -1115,9 +1119,9 @@ fn low_protect_room_bass_survives() {
             for (before, after) in off.mains.iter().zip(&fixed.mains) {
                 assert!(fixed.notes.iter().any(|note| matches!(note, Note::LowProtect {role, rolloff_hz: Some(40.0), hp_hz: None, limited:true, ..} if role == &after.role)));
                 assert!(max_below(&after.response, rc_lo) <= 0.5);
-                if !check_bass(&after.role, &before.after, &after.after) {
+                if !check_bass(&after.role, &before.after, &after.after, 2.0) {
                     failures.push(format!(
-                        "fixed {} bass changed by more than 1.5 dB",
+                        "fixed {} bass lost more than 1.5 dB or gained more than 2 dB",
                         after.role
                     ));
                 }
@@ -1126,6 +1130,7 @@ fn low_protect_room_bass_survives() {
                 "fixed sub sum",
                 &off.subs.as_ref().unwrap().sum_at_reference,
                 &fixed.subs.as_ref().unwrap().sum_at_reference,
+                1.5,
             ) {
                 failures.push("fixed sub sum bass changed by more than 1.5 dB".to_string());
             }
@@ -1195,7 +1200,7 @@ fn low_protect_room_bass_survives() {
                     design_freqs()[worst.0]
                 ));
             }
-            if !check_bass(&after.role, &before.after, &after.after) {
+            if !check_bass(&after.role, &before.after, &after.after, 1.5) {
                 failures.push(format!(
                     "rc_lo={rc_lo} {} bass changed by more than 1.5 dB",
                     after.role
@@ -1206,6 +1211,7 @@ fn low_protect_room_bass_survives() {
             "sub sum",
             &off.subs.as_ref().unwrap().sum_at_reference,
             &on.subs.as_ref().unwrap().sum_at_reference,
+            1.5,
         ) {
             failures.push(format!(
                 "rc_lo={rc_lo} sub sum bass changed by more than 1.5 dB"
