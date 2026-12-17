@@ -27,10 +27,15 @@ impl GpuFailure {
     }
 
     fn apply(&self, selection: &mut AccelerationSelection) {
-        if selection.status.preference != ComputePreference::Cpu && self.0.load(Ordering::Relaxed) {
+        if !self.0.load(Ordering::Relaxed) {
+            return;
+        }
+        // The GPU stays unavailable under every preference, so the screen
+        // keeps the GPU choice off after the user moves to CPU.
+        selection.status.gpu_available = false;
+        if selection.status.preference != ComputePreference::Cpu {
             selection.status.selected = ComputeBackend::Cpu;
             selection.status.reason = ComputeReason::DeviceFailure;
-            selection.status.gpu_available = false;
             selection.backend = None;
         }
     }

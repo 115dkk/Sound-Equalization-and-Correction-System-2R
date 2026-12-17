@@ -224,7 +224,10 @@ fn calibration_gpu_failure_survives_project_and_preference_changes() {
         );
     };
     set_preference(ComputePreference::Cpu);
-    assert_eq!(status(&service), fake_gpu(ComputePreference::Cpu).status);
+    let mut cpu = fake_gpu(ComputePreference::Cpu).status;
+    assert_eq!(cpu.reason, ComputeReason::UserCpu);
+    cpu.gpu_available = false;
+    assert_eq!(status(&service), cpu);
     set_preference(ComputePreference::Gpu);
     assert_eq!(status(&service).reason, ComputeReason::DeviceFailure);
     let Envelope::Err(error) =

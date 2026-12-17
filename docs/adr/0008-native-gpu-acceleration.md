@@ -74,4 +74,4 @@ UI는 설치된 make-interfaces-feel-better 규칙과 기존 CSS·ko/en 카탈�
 
 ## 보완(2026-12-17)
 
-MIMO 계산 중 GPU에 장치 오류(`DeviceFailure`)가 발생해 CPU로 전환하면 프로젝트를 바꿔도 앱을 다시 실행할 때까지 GPU를 사용하지 않습니다. 자동 선택에서는 CPU로 계산하고, GPU를 직접 지정하면 `ComputeUnavailable` 오류와 함께 `device_failure` 사유를 반환합니다. 메모리 부족이나 작은 계산 규모, IIR 모드 때문에 CPU를 사용했거나 저장된 결과에서 과거의 장치 오류를 확인했을 때는 GPU 사용을 제한하지 않습니다.
+MIMO 계산 중 GPU에 장치 오류(`DeviceFailure`)가 발생해 CPU로 전환하면 프로젝트를 바꿔도 앱을 다시 실행할 때까지 GPU를 사용하지 않습니다. CPU를 직접 고른 상태에서도 GPU는 사용할 수 없는 것으로 알립니다. 자동 선택에서는 CPU로 계산하고, GPU를 직접 지정하면 `ComputeUnavailable` 오류와 함께 `device_failure` 사유를 반환합니다. 메모리 부족이나 작은 계산 규모, IIR 모드 때문에 CPU를 사용했거나 저장된 결과에서 과거의 장치 오류를 확인했을 때는 GPU 사용을 제한하지 않습니다.
