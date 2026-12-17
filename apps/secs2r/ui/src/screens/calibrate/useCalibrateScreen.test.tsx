@@ -731,7 +731,7 @@ describe("useCalibrateScreen", () => {
   it("ignores historical saved MIMO fallback results, latches only on live MIMO completion, deduplicates on edits/saves, and resets toast event on project switch", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(result.current.view?.compute.fallbackEventId).toBeNull();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
     // 1) Loading historical saved project results with fallbacks: 1 NEVER latches deviceFailed or triggers a toast.
     const baseResults = session.stores.results.getSnapshot()!;
@@ -742,9 +742,9 @@ describe("useCalibrateScreen", () => {
       });
     });
     expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(result.current.view?.compute.fallbackEventId).toBeNull();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-    // 2) Live MIMO job completing with small_problem or iir_reference never latches deviceFailed or fallbackEventId.
+    // 2) Live MIMO job completing with small_problem or iir_reference never latches deviceFailed or gpuFallbackEventId.
     await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
     await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
@@ -773,15 +773,15 @@ describe("useCalibrateScreen", () => {
     await perform(result.current.actions.computeMimo);
     await perform(mock.drain);
     expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(result.current.view?.compute.fallbackEventId).toBeNull();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
     injectedReason = "iir_reference";
     await perform(result.current.actions.computeMimo);
     await perform(mock.drain);
     expect(result.current.view?.compute.deviceFailed).toBe(false);
-    expect(result.current.view?.compute.fallbackEventId).toBeNull();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-    // 3) Live MIMO job completing with fallbacks: 1 latches computeDeviceFailed, sets fallbackEventId, and reloads compute_status.
+    // 3) Live MIMO job completing with fallbacks: 1 latches computeDeviceFailed, sets gpuFallbackEventId, and reloads compute_status.
     injectedReason = "device_failure";
     injectedFallbacks = 1;
     mock.calls.length = 0;
@@ -789,29 +789,29 @@ describe("useCalibrateScreen", () => {
     await perform(mock.drain);
     expect(mock.calls.some((call) => call.method === "compute_status")).toBe(true);
     expect(result.current.view?.compute.deviceFailed).toBe(true);
-    const firstEventId = result.current.view?.compute.fallbackEventId;
+    const firstEventId = session.host.getSnapshot().gpuFallbackEventId;
     expect(typeof firstEventId).toBe("number");
 
-    // 4) Saving project or editing settings reloads results without changing fallbackEventId (zero duplicate toast).
+    // 4) Saving project or editing settings reloads results without changing gpuFallbackEventId (zero duplicate toast).
     await perform(() => session.call({ method: "project_save", params: { path: "/saved.secs" } }));
-    expect(result.current.view?.compute.fallbackEventId).toBe(firstEventId);
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBe(firstEventId);
     await perform(() => result.current.actions.changeSetting({ kind: "boost_max", db: 8 }));
-    expect(result.current.view?.compute.fallbackEventId).toBe(firstEventId);
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBe(firstEventId);
 
-    // 5) A second live fallback completion bumps fallbackEventId to a strictly higher value.
+    // 5) A second live fallback completion bumps gpuFallbackEventId to a strictly higher value.
     await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }));
     await perform(mock.drain);
-    const secondEventId = result.current.view?.compute.fallbackEventId;
+    const secondEventId = session.host.getSnapshot().gpuFallbackEventId;
     expect(typeof secondEventId).toBe("number");
     expect(secondEventId!).toBeGreaterThan(firstEventId!);
 
-    // 6) Opening another project resets fallbackEventId to null while keeping computeDeviceFailed latched for the session.
+    // 6) Opening another project resets gpuFallbackEventId to null while keeping computeDeviceFailed latched for the session.
     await perform(() => session.call({ method: "project_open", params: { path: "/other.secs" } }));
-    expect(result.current.view?.compute.fallbackEventId).toBeNull();
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
     expect(result.current.view?.compute.deviceFailed).toBe(true);
   });
 
-  it("blocks startCalibration and computeMimo when explicit GPU preference is unavailable or failed, while allowing non-MIMO calibration", async () => {
+  it("reports compute_unavailable for blocked explicit GPU on startCalibration and computeMimo, does not preemptively block null status, and allows non-MIMO calibration", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
@@ -823,20 +823,42 @@ describe("useCalibrateScreen", () => {
 
     mock.calls.length = 0;
     await perform(result.current.actions.calibrate);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+    session.errors.set(null);
     await perform(result.current.actions.computeMimo);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
 
-    // Even if GPU is available in status, a latched session computeDeviceFailed also blocks explicit GPU MIMO runs.
+    // Even if GPU is available in status, a latched session computeDeviceFailed blocks explicit GPU MIMO runs and reports device_failure.
     await act(async () => {
       session.stores.computeStatus.set(gpuComputeStatus);
       session.host.set({ computeDeviceFailed: true });
+      session.errors.set(null);
     });
     mock.calls.length = 0;
     await perform(result.current.actions.calibrate);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
+    session.errors.set(null);
     await perform(result.current.actions.computeMimo);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
 
-    // Turning MIMO off allows non-MIMO calibration to run even with explicit GPU preference.
+    // Unknown status (null) without computeDeviceFailed is NOT preemptively blocked on the client side.
+    await act(async () => {
+      session.host.set({ computeDeviceFailed: false });
+      session.stores.computeStatus.set(null);
+      session.errors.set(null);
+    });
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    await perform(mock.drain);
+
+    // Turning MIMO off allows non-MIMO calibration to run even with explicit GPU preference and unavailable GPU.
+    await act(async () => {
+      session.host.set({ computeDeviceFailed: true });
+      session.errors.set(null);
+    });
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: false }));
     mock.calls.length = 0;
     await perform(result.current.actions.calibrate);

@@ -103,7 +103,8 @@ html[data-gallery-page] body {
    stage instead of covering the specimens scrolled past them. */
 .gal-specimen:is(
     [data-gallery-id="app.live"],
-    [data-gallery-id^="tutorial.live."]
+    [data-gallery-id^="tutorial.live."],
+    [data-gallery-id="screen.calibrate.gpu-fallback"]
   )
   > .gal-specimen__stage {
   contain: layout paint;
@@ -112,7 +113,8 @@ html[data-gallery-page] body {
 
 .gal-specimen:is(
     [data-gallery-id="app.live"],
-    [data-gallery-id^="tutorial.live."]
+    [data-gallery-id^="tutorial.live."],
+    [data-gallery-id="screen.calibrate.gpu-fallback"]
   )
   > .gal-specimen__stage
   > .prefs-scope {

@@ -27,7 +27,7 @@ export function gpuDeviceFailed(view: Pick<CalibrateView, "compute">): boolean {
 
 /** Whether an explicit GPU preference is blocked because GPU is unavailable or has failed. */
 export function requestedGpuBlocked(view: Pick<CalibrateView, "compute">): boolean {
-  return view.compute.preference === "gpu" && (!view.compute.status?.gpu_available || gpuDeviceFailed(view));
+  return view.compute.preference === "gpu" && (view.compute.status?.gpu_available === false || gpuDeviceFailed(view));
 }
 
 /** Availability describes the next run; runtime GPU failures disable GPU until the app restarts. */
@@ -35,7 +35,7 @@ export function ComputeControl({ view, actions }: { view: CalibrateView; actions
   const t = useT();
   const { preference, status, loading, saving, error, locked } = view.compute;
   const gpuFailed = gpuDeviceFailed(view);
-  const gpuDisabled = !status?.gpu_available || gpuFailed;
+  const gpuDisabled = status?.gpu_available === false || gpuFailed;
   const requestedGpuUnavailable = requestedGpuBlocked(view);
   const iirReference = !view.settings.mimo_fir;
   const busy = locked || view.running !== null || view.measuring;
@@ -46,11 +46,14 @@ export function ComputeControl({ view, actions }: { view: CalibrateView; actions
         options={[{ value: "auto", label: t("compute.auto") }, { value: "cpu", label: "CPU" },
           { value: "gpu", label: "GPU", disabled: gpuDisabled }]}
         disabled={disabled} onChange={actions.changeCompute} help={t("compute.hint")} />
-      <div className="calibrate-compute__state" role="status" aria-live="polite">
-        {loading ? <p>{t("compute.loading")}</p> : saving ? <p>{t("compute.saving")}</p> : !error && status ? <>
-          <p className="calibrate-compute__device">{requestedGpuUnavailable ? t("compute.selected.unavailable") : !gpuFailed && !iirReference && status.selected === "cuda"
+      <div className="calibrate-compute__state" id={requestedGpuUnavailable ? "calibrate.compute.unavailable_reason" : undefined} role="status" aria-live="polite">
+        {loading ? <p>{t("compute.loading")}</p> : saving ? <p>{t("compute.saving")}</p> : requestedGpuUnavailable ? <>
+          <p className="calibrate-compute__device">{t("compute.selected.unavailable")}</p>
+          <p className="calibrate-hint">{t("compute.selected.unavailable.next")}</p>
+        </> : !error && status ? <>
+          <p className="calibrate-compute__device">{!gpuFailed && !iirReference && status.selected === "cuda"
             ? t("compute.selected.gpu", { device: status.device?.name ?? "GPU" }) : t("compute.selected.cpu")}</p>
-          <p className="calibrate-hint">{t(requestedGpuUnavailable ? "compute.selected.unavailable.next" : gpuFailed ? "compute.reason.device_failure" : iirReference ? "compute.reason.iir_reference" : REASONS[status.reason])}</p>
+          <p className="calibrate-hint">{t(gpuFailed ? "compute.reason.device_failure" : iirReference ? "compute.reason.iir_reference" : REASONS[status.reason])}</p>
         </> : null}
         {busy && <p className="calibrate-hint">{t("compute.locked")}</p>}
       </div>

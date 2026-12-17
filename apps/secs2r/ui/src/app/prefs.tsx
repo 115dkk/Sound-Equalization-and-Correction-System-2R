@@ -8,7 +8,7 @@ import type { AppIcon } from "../ipc/bindings/AppIcon";
 import type { AppSkin } from "../ipc/bindings/AppSkin";
 import { I18nProvider } from "../i18n/react";
 import { LayerRoot } from "../ui/layer";
-import { ToastProvider } from "../ui/Toast";
+import { ToastProvider, type ToastInput } from "../ui/Toast";
 
 export type ThemeChoice = "system" | "light" | "dark";
 type AccentChoice = "default" | "tutorial";
@@ -38,12 +38,14 @@ export function usePrefs(): PrefsValue {
  */
 export function PrefsScope({
   initial,
+  initialToasts,
   onChange,
   root = false,
   className,
   children,
 }: {
   initial: Prefs;
+  initialToasts?: ToastInput[] | undefined;
   onChange?: (patch: Partial<Prefs>) => void | Promise<boolean>;
   root?: boolean;
   className?: string;
@@ -78,7 +80,7 @@ export function PrefsScope({
   const body = (
     <I18nProvider locale={prefs.locale}>
       <LayerRoot>
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider initial={initialToasts}>{children}</ToastProvider>
       </LayerRoot>
     </I18nProvider>
   );

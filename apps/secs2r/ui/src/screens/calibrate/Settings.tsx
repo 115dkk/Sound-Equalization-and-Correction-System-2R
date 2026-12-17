@@ -388,20 +388,23 @@ type ResolvedRcUpper = {
   hz: number | null;
   isDefault: boolean;
   missingVolume: boolean;
+  previousNoVolume: boolean;
+  stale: boolean;
   validCeiling: CalibrateView["lines"]["rc_limit"];
 };
 
 /**
  * Resolves the RC upper limit for display, tooltip details, and manual handoff
- * against the active settings and current (non-stale) result ceiling.
+ * against the active settings and the latest matching result ceiling (keeping
+ * the last calculated limit marked stale when settings changed).
  */
 function resolveRcUpper(view: CalibrateView): ResolvedRcUpper {
   const s = view.settings;
   const choice = upperChoice(s);
   const missingVolume = usesSchroeder(choice) && (s.room_volume_m3 ?? 0) <= 0;
-  const stale = view.lines.stale || view.results.calibration?.stale === true;
+  const hadNoVolumeNotice = view.lines.rc.some((n) => n.code === "rc_no_room_volume");
+  const isStale = view.lines.stale || view.results.calibration?.stale === true;
   const candidate = (): CalibrateView["lines"]["rc_limit"] => {
-    if (stale) return null;
     if (view.lines.rc_limit) return view.lines.rc_limit;
     const cached = view.results.calibration?.notes.find((n) => n.code === "rc_limit");
     return cached ? { kind: "note", note: cached } : null;
@@ -410,26 +413,27 @@ function resolveRcUpper(view: CalibrateView): ResolvedRcUpper {
   if (choice === "manual") {
     const ceiling = candidate();
     const validCeiling =
+      !isStale &&
       ceiling &&
       ((ceiling.kind === "note" && ceiling.note.code === "rc_limit" && !ceiling.note.auto) ||
         (ceiling.kind === "legacy" && !ceiling.auto))
         ? ceiling
         : null;
-    return { hz: Math.round(s.rc_hi!), isDefault: false, missingVolume: false, validCeiling };
+    return { hz: Math.round(s.rc_hi!), isDefault: false, missingVolume: false, previousNoVolume: false, stale: false, validCeiling };
   }
 
   if (missingVolume) {
-    return { hz: 500, isDefault: true, missingVolume: true, validCeiling: null };
+    return { hz: 500, isDefault: true, missingVolume: true, previousNoVolume: false, stale: false, validCeiling: null };
   }
 
   const ceiling = candidate();
-  if (!ceiling) return { hz: null, isDefault: false, missingVolume: false, validCeiling: null };
+  if (!ceiling) return { hz: null, isDefault: false, missingVolume: false, previousNoVolume: false, stale: false, validCeiling: null };
 
   if (choice === "agreement") {
     if (ceiling.kind === "note" && ceiling.note.code === "rc_limit" && ceiling.note.auto && ceiling.note.basis === "agreement") {
-      return { hz: Math.round(ceiling.note.hz), isDefault: false, missingVolume: false, validCeiling: ceiling };
+      return { hz: Math.round(ceiling.note.hz), isDefault: false, missingVolume: false, previousNoVolume: false, stale: isStale, validCeiling: ceiling };
     }
-    return { hz: null, isDefault: false, missingVolume: false, validCeiling: null };
+    return { hz: null, isDefault: false, missingVolume: false, previousNoVolume: false, stale: false, validCeiling: null };
   }
 
   if (
@@ -440,12 +444,27 @@ function resolveRcUpper(view: CalibrateView): ResolvedRcUpper {
     ceiling.note.factor === s.rc_hi_transition
   ) {
     const hasEvidence = ceiling.note.schroeder_hz !== null || (choice === "lenient" && ceiling.note.band_hz !== null);
-    return { hz: Math.round(ceiling.note.hz), isDefault: !hasEvidence, missingVolume: false, validCeiling: ceiling };
+    return {
+      hz: Math.round(ceiling.note.hz),
+      isDefault: !hasEvidence,
+      missingVolume: false,
+      previousNoVolume: !hasEvidence && hadNoVolumeNotice,
+      stale: isStale,
+      validCeiling: ceiling,
+    };
   }
-  if (ceiling.kind === "legacy" && ceiling.auto) {
-    return { hz: Math.round(ceiling.hz), isDefault: ceiling.schroeder_hz === null, missingVolume: false, validCeiling: ceiling };
+  if (ceiling.kind === "legacy" && ceiling.auto && choice === "strict" && s.rc_hi_transition === 1) {
+    const isDefault = ceiling.schroeder_hz === null;
+    return {
+      hz: Math.round(ceiling.hz),
+      isDefault,
+      missingVolume: false,
+      previousNoVolume: isDefault && hadNoVolumeNotice,
+      stale: isStale,
+      validCeiling: ceiling,
+    };
   }
-  return { hz: null, isDefault: false, missingVolume: false, validCeiling: null };
+  return { hz: null, isDefault: false, missingVolume: false, previousNoVolume: false, stale: false, validCeiling: null };
 }
 
 function rcUpperTooltip(
@@ -456,17 +475,21 @@ function rcUpperTooltip(
   rcNotices: CalibrateView["lines"]["rc"],
 ): ReactNode {
   if (resolved.missingVolume) return t("calibrate.range.upper_display.help.no_volume");
-  if (resolved.isDefault) return t("calibrate.range.upper_display.help.fallback_default");
   const primary = t(
-    choice === "strict"
-      ? "calibrate.range.upper_display.help.strict"
-      : choice === "lenient"
-        ? "calibrate.range.upper_display.help.lenient"
-        : choice === "agreement"
-          ? "calibrate.range.upper_display.help.agreement"
-          : "calibrate.range.upper_display.help.manual",
+    resolved.isDefault
+      ? resolved.previousNoVolume
+        ? "calibrate.range.upper_display.help.no_volume_prev"
+        : "calibrate.range.upper_display.help.fallback_default"
+      : choice === "strict"
+        ? "calibrate.range.upper_display.help.strict"
+        : choice === "lenient"
+          ? "calibrate.range.upper_display.help.lenient"
+          : choice === "agreement"
+            ? "calibrate.range.upper_display.help.agreement"
+            : "calibrate.range.upper_display.help.manual",
   );
   const details: string[] = [];
+  if (resolved.stale) details.push(t("calibrate.range.upper_display.help.stale"));
   if (resolved.validCeiling !== null) {
     if (resolved.validCeiling.kind === "note" && resolved.validCeiling.note.code === "rc_limit") {
       const note = resolved.validCeiling.note;
@@ -513,7 +536,7 @@ function RcUpperDisplay({
 }) {
   const t = useT();
   const number = useNumber();
-  const { hz, isDefault, missingVolume } = resolved;
+  const { hz, isDefault, missingVolume, stale } = resolved;
   const valueText = hz !== null ? `${number(hz)} Hz` : "—";
   const tooltip = rcUpperTooltip(t, number, choice, resolved, rcNotices);
   return (
@@ -537,6 +560,11 @@ function RcUpperDisplay({
             {isDefault && (
               <span className="calibrate-rc-upper__default" data-ui="calibrate.range.upper_display.default">
                 {t("calibrate.range.upper_display.default")}
+              </span>
+            )}
+            {stale && hz !== null && !missingVolume && (
+              <span className="calibrate-rc-upper__stale" data-ui="calibrate.range.upper_display.stale">
+                {t("calibrate.range.upper_display.stale")}
               </span>
             )}
           </span>
@@ -1416,7 +1444,14 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
           </div>
           <div className="calibrate-actions">
             {/* MIMO alone, on the current correction: the service refuses it on a stale one (다시 보정하기 computes both). */}
-            <Button id="calibrate.mimo.compute" data-ui="calibrate.mimo.compute" busy={view.running === "mimo"} disabled={busy || !result || result.stale || view.compute.saving || gpuBlocked} onClick={actions.computeMimo}>
+            <Button
+              id="calibrate.mimo.compute"
+              data-ui="calibrate.mimo.compute"
+              busy={view.running === "mimo"}
+              disabled={busy || !result || result.stale || view.compute.saving || gpuBlocked}
+              aria-describedby={gpuBlocked ? "calibrate.compute.unavailable_reason" : undefined}
+              onClick={actions.computeMimo}
+            >
               {t("calibrate.mimo.compute")}
             </Button>
             <JobFailure view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} job="mimo" id="calibrate.mimo" />

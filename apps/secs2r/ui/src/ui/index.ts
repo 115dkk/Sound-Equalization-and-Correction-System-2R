@@ -11,7 +11,7 @@ export { NumberField } from "./NumberField";
 export { Select, Stepper, Toggle, Segmented, type Option } from "./controls";
 export { DataTable, type Column, type RowGroup } from "./Table";
 export { LevelMeter, ProgressBar } from "./meters";
-export { ToastView } from "./Toast";
+export { ToastView, useToast, type ToastInput } from "./Toast";
 export { Dialog, ConfirmDialog, useConfirmAndUndo } from "./Dialog";
 export { Tooltip } from "./Tooltip";
 export { HelpTip } from "./HelpTip";

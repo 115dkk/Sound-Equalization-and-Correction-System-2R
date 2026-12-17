@@ -56,6 +56,7 @@ type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure
 export function createSession(ipc: Ipc) {
   let pending = 0;
   let autoRefresh: ReturnType<typeof createAutoRefresh> | null = null;
+  let lastAutoRefreshGpuBlocked = false;
   let savePromptOpen = false;
   let saveDialogs = 0;
   const canContinueRefresh = (revision: number) => {
@@ -195,6 +196,7 @@ export function createSession(ipc: Ipc) {
     jobs.replaceProject();
     projectFailures.clear();
     invalidateProjectFollowUps();
+    lastAutoRefreshGpuBlocked = false;
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
@@ -299,7 +301,7 @@ export function createSession(ipc: Ipc) {
         // A REW executable path taken clears the refusal shown at its field.
         if (request.method === "measure_configure" && (request as Extract<Request, { method: "measure_configure" }>).params.rew_executable !== undefined) host.set({ rewExecutableError: null });
         const effects = effectsOf({ request: request.method });
-        const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source,
+        const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source,
           replaceProject: () => { replaceProject(scope, "request"); epoch = jobs.epoch; },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
@@ -338,18 +340,35 @@ export function createSession(ipc: Ipc) {
   autoRefresh = createAutoRefresh({
     enabled: () => stores.appSettings.getSnapshot()?.auto_refresh === true,
     stale: () => stores.results.getSnapshot()?.calibration?.stale === true,
-    blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen || calibrationGpuBlocked(stores, host),
+    blocked: () => pending > 0 || pendingProjectEdits > 0 || savePromptOpen,
     jobs: () => jobs.getSnapshot().jobs,
-    start: () => run(() => startCalibration({ stores, host, call }, true)),
+    start: () => run(async () => {
+      const blocked = calibrationGpuBlocked(stores, host);
+      lastAutoRefreshGpuBlocked = blocked;
+      try {
+        await startCalibration({ stores, host, call, report }, true);
+      } catch (error) {
+        if (error instanceof IpcFailure && error.error.code === "compute_unavailable") lastAutoRefreshGpuBlocked = true;
+        throw error;
+      }
+    }),
     cancel: (job) => run(() => jobs.cancel(job)),
   });
+  const checkAfterComputeChange = () => {
+    if (lastAutoRefreshGpuBlocked && !calibrationGpuBlocked(stores, host)) {
+      lastAutoRefreshGpuBlocked = false;
+      autoRefresh?.defer();
+      return;
+    }
+    autoRefresh?.check();
+  };
   jobs.subscribe(() => { queueMicrotask(() => autoRefresh?.check()); });
-  stores.appSettings.subscribe(() => autoRefresh?.check());
+  stores.appSettings.subscribe(checkAfterComputeChange);
   stores.computeStatus.subscribe(() => {
     if (!host.getSnapshot().computeDeviceFailed && stores.computeStatus.getSnapshot()?.reason === "device_failure") {
       host.set({ computeDeviceFailed: true });
     }
-    autoRefresh?.check();
+    checkAfterComputeChange();
   });
   stores.results.subscribe(() => autoRefresh?.check());
   // One ordered writer per settings bundle (A-80, TD-68; see writers.ts). A
@@ -631,7 +650,7 @@ export function createSession(ipc: Ipc) {
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
     if (!job || job.epoch !== jobs.epoch || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
-    const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
+    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
     run(async () => {
       for (const rule of effects.rules) rule.beforeReload?.(ctx);
       await reload(effects.reload);
@@ -652,7 +671,7 @@ export function createSession(ipc: Ipc) {
     }
     if ((request?.epoch ?? job.epoch) !== jobs.epoch) return;
     const effects = effectsOf({ finished: job.kind, status: event.status });
-    const ctx: EffectContext = { host, stores, jobs, call, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {} };
+    const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {} };
     // A failed/cancelled job may already have committed some measurements.
     run(async () => {
       for (const rule of effects.rules) rule.beforeReload?.(ctx);
@@ -747,7 +766,7 @@ export function createSession(ipc: Ipc) {
       startPromise = null;
     });
   }
-  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
+  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
     canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
     setSavePromptOpen: (open: boolean) => { savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,

@@ -5,8 +5,8 @@
 // wires the actions.
 import { useState, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
-import { useT, type Translate } from "../../i18n/react";
-import { StatusPill, ToastView } from "../../ui";
+import type { Translate } from "../../i18n/react";
+import { StatusPill } from "../../ui";
 import { ResultGraph } from "./ResultGraph";
 import { Scorecard, Verdict } from "./Results";
 import { Settings } from "./Settings";
@@ -34,8 +34,6 @@ export type CalibrateScreenProps = {
         baAdvanced?: boolean | undefined;
         mimoAdvanced?: boolean | undefined;
         notesOpen?: boolean | undefined;
-        /** Gallery and tests: override GPU fallback toast auto-dismiss duration in ms (0 keeps it open). */
-        gpuFallbackToastDuration?: number | undefined;
       }
     | undefined;
   /** The step is blocked (the header says why); the screen's own rule when omitted. */
@@ -43,30 +41,11 @@ export type CalibrateScreenProps = {
 };
 
 export function CalibrateScreen({ view, actions, initial, blocked }: CalibrateScreenProps) {
-  const t = useT();
   const computed = view.results.calibration !== null;
   const [sampleRateRequest, setSampleRateRequest] = useState(0);
   const openSampleRateSettings = () => setSampleRateRequest((request) => request + 1);
-  const fallbackEventId = view.compute.fallbackEventId ?? null;
-  const [dismissedEventId, setDismissedEventId] = useState<number | null>(null);
-  const showFallbackToast = fallbackEventId !== null && fallbackEventId !== dismissedEventId;
   return (
     <div className="calibrate" data-ui="calibrate">
-      {showFallbackToast && (
-        <div className="calibrate-top-toast">
-          <ol className="ui-toasts__list calibrate-top-toast__list" aria-live="polite" data-ui="calibrate.compute.fallback_toast">
-            <ToastView
-              key={fallbackEventId}
-              item={{
-                tone: "warning",
-                message: t("compute.fallback.toast"),
-                ...(initial?.gpuFallbackToastDuration !== undefined ? { duration: initial.gpuFallbackToastDuration } : {}),
-              }}
-              onClose={() => setDismissedEventId(fallbackEventId)}
-            />
-          </ol>
-        </div>
-      )}
       <Verdict
         view={view}
         actions={actions}

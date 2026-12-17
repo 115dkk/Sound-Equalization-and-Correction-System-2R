@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
 import { useNumber, useT } from "../../i18n/react";
-import { Button, Card, DataTable, ErrorNotice, Spinner, StatusPill, Toggle, type Column } from "../../ui";
+import { Button, Card, DataTable, ErrorNotice, Icon, Spinner, StatusPill, Toggle, type Column } from "../../ui";
 import { roleCode } from "../../ui/maps/geometry";
 import { Stat } from "./controls";
 import { requestedGpuBlocked } from "./ComputeControl";
@@ -142,9 +142,11 @@ function RunControls({ view, actions, blocked, again, current = false }: { view:
     );
   }
   // Another of this screen's jobs runs: the header pill names it, as the step's blocked reason names a block.
-  const gpuBlocked = mimoIncluded(view.settings, count) && (view.compute.saving || requestedGpuBlocked(view));
-  const off = blocked || view.running !== null || count === 0 || gpuBlocked;
-  const reason = blocked ? "frame.header.calibrate.blocked" : view.running !== null ? "frame.header.calibrate.status" : undefined;
+  const gpuUnavailable = mimoIncluded(view.settings, count) && requestedGpuBlocked(view);
+  const off = blocked || view.running !== null || count === 0 || (mimoIncluded(view.settings, count) && view.compute.saving) || gpuUnavailable;
+  const gpuReasonId = "calibrate.compute.gpu_blocked";
+  const showGpuReason = !blocked && view.running === null && count > 0 && gpuUnavailable;
+  const reason = blocked ? "frame.header.calibrate.blocked" : view.running !== null ? "frame.header.calibrate.status" : showGpuReason ? gpuReasonId : undefined;
   // The run's switches and the button they change wrap as one.
   const compute = (
     <div className="calibrate-run__compute">
@@ -153,6 +155,12 @@ function RunControls({ view, actions, blocked, again, current = false }: { view:
       <Button variant={again ? "secondary" : "primary"} id="calibrate.compute" data-ui="calibrate.compute" disabled={off} aria-describedby={reason} onClick={actions.calibrate}>
         {t(again ? "calibrate.verdict.recompute" : "frame.step.calibrate.primary")}
       </Button>
+      {showGpuReason && (
+        <p id={gpuReasonId} className="calibrate-hint calibrate-hint--warning calibrate-run__gpu-reason" data-ui="calibrate.compute.gpu_blocked">
+          <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
+          <span>{t("error.compute_unavailable")} {t("error.compute_unavailable.next")}</span>
+        </p>
+      )}
     </div>
   );
   return again ? (

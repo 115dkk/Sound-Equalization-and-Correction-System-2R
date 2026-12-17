@@ -8,7 +8,7 @@ import { PrefsScope, usePrefs } from "../../app/prefs";
 import { FrameBox, T0, replay } from "../../gallery/frameSpecimens";
 import type { SpecimenDef } from "../../gallery/Specimen";
 import { useNumber, useT } from "../../i18n/react";
-import { Card } from "../../ui";
+import { Card, type ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader, type CalibrateScreenProps } from "./CalibrateScreen";
 import * as fx from "./fixtures";
 import { noticeText } from "./text";
@@ -136,14 +136,24 @@ function CalibrateFrame({
   );
 }
 
-/** A themed scope with changed prefs (tutorial accent) around a frame. */
-function Scoped({ tutorial, children }: { tutorial?: boolean; children: ReactNode }) {
+/** A themed scope with changed prefs (tutorial accent or initial toasts) around a frame. */
+function Scoped({ tutorial, initialToasts, children }: { tutorial?: boolean; initialToasts?: ToastInput[]; children: ReactNode }) {
   const outer = usePrefs();
   const prefs = { locale: outer.locale, theme: outer.theme, accent: tutorial ? ("tutorial" as const) : outer.accent, ...(outer.skin ? { skin: outer.skin } : {}) };
   return (
-    <PrefsScope key={`${outer.locale}-${outer.theme}-${outer.skin ?? "default"}`} initial={prefs} className="gal-fill">
+    <PrefsScope key={`${outer.locale}-${outer.theme}-${outer.skin ?? "default"}`} initial={prefs} initialToasts={initialToasts} className="gal-fill">
       {children}
     </PrefsScope>
+  );
+}
+
+/** Live app-wide GPU fallback warning toast rendered through the shared ToastProvider. */
+function GpuFallbackSpecimen() {
+  const t = useT();
+  return (
+    <Scoped initialToasts={[{ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast"), duration: 0 }]}>
+      <CalibrateFrame view={fx.gpuFallbackView} scrollTo="calibrate.settings.mimo" />
+    </Scoped>
   );
 }
 
@@ -352,13 +362,12 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("gpu-iir", "saved GPU preference with IIR calculated on CPU", () => <CalibrateFrame view={fx.gpuIirReferenceView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-cpu", "manual CPU preference and previous GPU result", () => <CalibrateFrame view={fx.cpuSelectedView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-request-unavailable", "saved GPU choice unavailable: select Automatic or CPU to recover", () => <CalibrateFrame view={fx.requestedGpuUnavailableView} scrollTo="calibrate.settings.mimo" />),
+  frame("gpu-request-unavailable-run", "saved GPU choice unavailable: disabled calibrate button with warning reason in verdict", () => <CalibrateFrame view={fx.requestedGpuUnavailableView} />),
   frame("gpu-unavailable", "missing runtime: normal CPU path and setup help", () => <CalibrateFrame view={fx.runtimeMissingView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-running", "compute device locked during a job", () => <CalibrateFrame view={fx.runningMimoView} jobs={runningJobs("mimo", "engine.mimo_iir", 11)} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-loading", "compute devices loading", () => <CalibrateFrame view={fx.computeLoadingView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-error", "compute status failed with retry", () => <CalibrateFrame view={fx.computeErrorView} scrollTo="calibrate.settings.mimo" />),
-  frame("gpu-fallback", "GPU failure recovered on CPU: top warning toast and disabled GPU selector", () => (
-    <CalibrateFrame view={fx.gpuFallbackView} initial={{ gpuFallbackToastDuration: 0 }} scrollTo="calibrate.settings.mimo" />
-  )),
+  frame("gpu-fallback", "GPU failure recovered on CPU: app-wide warning toast and disabled GPU selector", () => <GpuFallbackSpecimen />),
   { id: "screen.calibrate.gpu.min", title: "보정 · GPU at the smallest window", width: 1024, height: 700,
     render: () => <CalibrateFrame view={fx.gpuView} scrollTo="calibrate.settings.mimo" /> },
   frame("mimo-budget-96k", "MIMO FIR supports counted at the miniDSP's 96 kHz: past its FIR budget, the rate named in the line", () => (
