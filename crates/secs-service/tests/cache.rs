@@ -881,7 +881,22 @@ fn gpu_reports_survive_cache_and_fallback_exports() {
             panic!()
         };
         assert_eq!(cached.mimo.unwrap(), summary);
-        for current in [&service, &reopened] {
+        assert!(!summary.stale);
+        for (current, disabled) in [(&service, fallback), (&reopened, false)] {
+            let Response::ComputeStatus(status) =
+                call_ok(current, Request::ComputeStatus, Arc::new(NoEvents))
+            else {
+                panic!()
+            };
+            if disabled {
+                assert_eq!(status.selected, ComputeBackend::Cpu);
+                assert_eq!(status.reason, ComputeReason::DeviceFailure);
+                assert!(!status.gpu_available);
+            } else {
+                // Restoring a cached failure must never disable a new service's GPU.
+                assert_eq!(status.selected, ComputeBackend::Cuda);
+                assert!(status.gpu_available);
+            }
             let folder = root.join("export");
             let export = export_and_wait(
                 current,
@@ -960,6 +975,10 @@ fn gpu_reports_survive_cache_and_fallback_exports() {
             }
         }
     }
+    open(&service, &path);
+    let restored = read_results(&service).mimo.unwrap();
+    assert_eq!(restored.compute.reason, Some(ComputeReason::DeviceFailure));
+    assert!(!restored.stale);
     fs::remove_dir_all(root).unwrap();
 }
 

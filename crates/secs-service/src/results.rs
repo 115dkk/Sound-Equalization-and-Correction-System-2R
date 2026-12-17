@@ -462,7 +462,7 @@ impl ResultBook {
                         .as_ref()
                         .is_none_or(|run| run.run_key != mimo.calibration_key)
                     || settings.mimo_key() != mimo.settings_key
-                    || &mimo.compute_key != compute
+                    || !compute.matches_run(&mimo.compute_key, &mimo.summary.compute)
             }
             MimoView::Cached(cache) => {
                 calibration.is_none_or(RunView::stale)
@@ -470,7 +470,9 @@ impl ResultBook {
                     || cache.run_key.is_none()
                     || cache.mimo_calibration_key.as_deref() != cache.run_key.as_deref()
                     || cache.engine_key != settings.engine_key()
-                    || &cache.mimo_compute_key != compute
+                    || cache.mimo.as_ref().is_none_or(|mimo| {
+                        !compute.matches_run(&cache.mimo_compute_key, &mimo.compute)
+                    })
             }
         });
         let supports = result.map_or(0, |result| match result {

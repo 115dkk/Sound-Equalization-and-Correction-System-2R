@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod support;
+
 use secs_engine::{AccelerationSelection, CpuRidgeBackend, RidgeBackend};
 use secs_service::{Deps, NoEvents, Service};
 use secs_types::{compute::*, ipc::*};
@@ -141,6 +143,101 @@ fn unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error() {
             );
         }
     }
+}
+
+#[test]
+fn calibration_gpu_failure_survives_project_and_preference_changes() {
+    let root = support::temp_root("gpu-failure");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = support::write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = true;
+    settings.mimo_max_supports = 1;
+    let service = Service::new(Deps {
+        acceleration: Arc::new(|preference| {
+            let mut selection = fake_gpu(preference);
+            if selection.backend.is_some() {
+                selection.backend = Some(Arc::new(support::FakeRidge {
+                    fail: true,
+                    cpu: CpuRidgeBackend,
+                }));
+            }
+            selection
+        }),
+        ..Default::default()
+    });
+    support::open(&service, &path);
+    let events = Arc::new(support::Events::default());
+    let Response::Calibrate(started) = support::call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            mimo: true,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    support::finished_result(events.wait(started.job, std::time::Duration::from_secs(120)));
+    let result = support::read_results(&service).mimo.unwrap();
+    assert!(result.compute.fallbacks > 0);
+    assert_eq!(result.compute.reason, Some(ComputeReason::DeviceFailure));
+    assert!(!result.stale);
+    let disabled = ComputeStatus {
+        selected: ComputeBackend::Cpu,
+        reason: ComputeReason::DeviceFailure,
+        gpu_available: false,
+        ..fake_gpu(ComputePreference::Auto).status
+    };
+    assert_eq!(status(&service), disabled);
+
+    let Response::Mimo(next) = support::call_ok(
+        &service,
+        Request::Mimo(MimoParams::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    support::finished_result(events.wait(next.job, std::time::Duration::from_secs(120)));
+    let next = support::read_results(&service).mimo.unwrap();
+    assert!(!next.stale);
+    assert_eq!(next.compute.backend, ComputeBackend::Cpu);
+    assert_eq!(next.compute.fallbacks, 0);
+
+    let other = root.join("other.secs");
+    support::MeasurementStore::new(&other, support::Project::default())
+        .save()
+        .unwrap();
+    support::open(&service, &other);
+    assert!(support::read_results(&service).mimo.is_none());
+    assert_eq!(status(&service), disabled);
+    let set_preference = |compute| {
+        call(
+            &service,
+            Request::AppSettingsSet(AppSettingsParams {
+                settings: AppSettings {
+                    compute,
+                    ..Default::default()
+                },
+            }),
+        );
+    };
+    set_preference(ComputePreference::Cpu);
+    assert_eq!(status(&service), fake_gpu(ComputePreference::Cpu).status);
+    set_preference(ComputePreference::Gpu);
+    assert_eq!(status(&service).reason, ComputeReason::DeviceFailure);
+    let Envelope::Err(error) =
+        service.call(Request::Mimo(MimoParams::default()), Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert_eq!(error.code, ErrorCode::ComputeUnavailable);
+    assert_eq!(error.params["reason"], "device_failure");
+    set_preference(ComputePreference::Auto);
+    support::open(&service, &path);
+    assert_eq!(status(&service), disabled);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

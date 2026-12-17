@@ -54,6 +54,7 @@ impl Service {
         }
         let subs_only = params.subs_only;
         let session = self.session.clone();
+        let gpu_failure = self.gpu_failure.clone();
         self.start_job(JobKind::Calibrate, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
@@ -131,6 +132,7 @@ impl Service {
             if let Some(selection) = selection {
                 compute_and_commit_mimo(
                     &session,
+                    &gpu_failure,
                     ticket,
                     &job,
                     MimoRun {
@@ -255,10 +257,12 @@ impl Service {
         let design = calibration.shared_design();
         drop(session_guard);
         let session = self.session.clone();
+        let gpu_failure = self.gpu_failure.clone();
         self.start_job(JobKind::Mimo, events, move |job| {
             job.log(settings_notice(&settings, false));
             compute_and_commit_mimo(
                 &session,
+                &gpu_failure,
                 ticket,
                 &job,
                 MimoRun {
@@ -330,6 +334,7 @@ struct MimoRun {
 
 fn compute_and_commit_mimo(
     session: &Arc<std::sync::Mutex<session::Session>>,
+    gpu_failure: &crate::compute::GpuFailure,
     ticket: ProjectTicket,
     job: &JobContext,
     run: MimoRun,
@@ -353,6 +358,7 @@ fn compute_and_commit_mimo(
         &selection,
     )
     .map_err(|error| engine_error(error).with_param("stage", "mimo"))?;
+    gpu_failure.record_run(&run.compute);
     session::commit_results(
         session,
         ticket,

@@ -861,7 +861,7 @@ id = "compute.gpu_ideal_fir"
 kind = "compute"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-gpu::device_policy_rejects_integrated_legacy_and_small_devices", "secs-gpu::preference_preserves_cpu_and_selects_recommended_before_unusable_hardware", "secs-gpu::explicit_gpu_can_select_supported_hardware_below_auto_performance_floor", "secs-engine::middle_failure_restarts_all_nineteen_cpu_steps_and_retains_provenance", "secs-engine::cancellation_during_shift_never_falls_back", "secs-engine::auto_size_floor_and_explicit_gpu_have_distinct_actual_reports", "secs-engine::iir_acceleration_request_keeps_cpu_target_and_outputs_bit_identical", "secs2r-cli::compute_info_and_process_overrides_are_json_and_missing_gpu_is_typed"]
+tests = ["secs-gpu::device_policy_rejects_integrated_legacy_and_small_devices", "secs-gpu::preference_preserves_cpu_and_selects_recommended_before_unusable_hardware", "secs-gpu::explicit_gpu_can_select_supported_hardware_below_auto_performance_floor", "secs-engine::middle_failure_restarts_all_nineteen_cpu_steps_and_retains_provenance", "secs-engine::cancellation_during_shift_never_falls_back", "secs-engine::auto_size_floor_and_explicit_gpu_have_distinct_actual_reports", "secs-engine::iir_acceleration_request_keeps_cpu_target_and_outputs_bit_identical", "secs2r-cli::compute_info_and_process_overrides_are_json_and_missing_gpu_is_typed", "secs-service::only_device_failure_with_fallback_disables_the_injected_backend", "secs-service::gpu_reports_survive_cache_and_fallback_exports"]
 note = "ADR 0008 / P53: native CUDA f64 ideal-FIR shifted systems in FIR mode; replaces the earlier IIR-only wgpu plan. IIR retains its CPU target. CPU reference and whole-input fallback remain available."
 
 [[feature]]
@@ -869,7 +869,7 @@ id = "ipc.compute_status"
 kind = "ipc"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error"]
+tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes"]
 
 [[feature]]
 id = "ipc.open_gpu_help"
