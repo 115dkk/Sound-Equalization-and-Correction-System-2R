@@ -821,24 +821,39 @@ describe("useCalibrateScreen", () => {
     }
   });
 
-  it("reports compute_unavailable for blocked explicit GPU on FIR MIMO, never client-blocks IIR, does not preemptively block null status, and allows non-MIMO calibration", async () => {
+  it("reports compute_unavailable for blocked explicit GPU on FIR MIMO, runs IIR on CPU without blocking, does not preemptively block null status, and allows non-MIMO calibration", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
-    await act(async () => {
-      session.stores.appSettings.set({ ...session.stores.appSettings.getSnapshot()!, compute: "gpu" });
-    });
+    await perform(() => result.current.actions.changeCompute("gpu"));
     expect(result.current.view?.compute.preference).toBe("gpu");
     expect(result.current.view?.compute.status?.gpu_available).toBe(false);
 
-    // While IIR (mimo_fir: false), explicit GPU is never client-blocked.
+    // While IIR (mimo_fir: false), explicit GPU is never blocked by client or service; both calibrate and computeMimo complete on CPU.
     expect(result.current.view?.settings.mimo_fir).toBe(false);
     expect(sessionGpuBlocked(session.stores)).toBe(false);
     expect(calibrationGpuBlocked(session.stores)).toBe(false);
     mock.calls.length = 0;
     await perform(result.current.actions.calibrate);
     expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-    session.errors.set(null);
+    await perform(mock.drain);
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.results.mimo).toMatchObject({
+      kind: "iir",
+      stale: false,
+      compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+    });
+
+    mock.calls.length = 0;
+    await perform(result.current.actions.computeMimo);
+    expect(mock.calls).toContainEqual({ method: "mimo", params: { settings: null } });
+    await perform(mock.drain);
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.results.mimo).toMatchObject({
+      kind: "iir",
+      stale: false,
+      compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+    });
 
     // Enabling FIR restores client-side GPU blocking for the saved "gpu" preference.
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));

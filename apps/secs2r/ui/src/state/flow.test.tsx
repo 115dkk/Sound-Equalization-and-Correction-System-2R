@@ -391,7 +391,7 @@ it("surfaces compute_unavailable error notice when recalibrating from Export wit
     expect(notice.textContent).toContain("MIMO 설정에서 계산 장치를 자동 또는 CPU로 변경한 뒤 다시 계산하십시오.");
     expect(mock.calls.some((call) => call.method === "recommend_xo" || call.method === "calibrate")).toBe(false);
 
-    // Turning FIR off in Calibrate hides ComputeControl and unblocks the buttons; turning FIR back on restores saved "gpu" and re-blocks.
+    // Turning FIR off in Calibrate hides ComputeControl, unblocks the buttons, and lets IIR calibrate complete on CPU; turning FIR back on restores saved "gpu" and re-blocks.
     fireEvent.click(ui("frame.rail.calibrate"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.mimo.fir"]')).not.toBeNull());
     expect((ui("calibrate.compute.preference") as HTMLSelectElement).value).toBe("gpu");
@@ -403,6 +403,23 @@ it("surfaces compute_unavailable error notice when recalibrating from Export wit
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.compute.preference"]')).toBeNull());
     expect((ui("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
     expect(document.querySelector('[data-ui="calibrate.compute.gpu_blocked"]')).toBeNull();
+
+    mock.calls.length = 0;
+    fireEvent.click(ui("calibrate.compute"));
+    await waitFor(() => expect(mock.calls.some((call) => call.method === "recommend_xo" || call.method === "calibrate")).toBe(true));
+    if (mock.calls.some((call) => call.method === "recommend_xo")) {
+      await act(async () => { mock.drain(); });
+      await waitFor(() => expect(mock.calls.some((call) => call.method === "calibrate")).toBe(true));
+    }
+    await act(async () => { mock.drain(); });
+    await waitFor(() => expect(mock.busy()).toBe(false));
+    await waitFor(() => expect((ui("calibrate.compute") as HTMLButtonElement).disabled).toBe(false));
+    expect(document.querySelector('[data-ui="app.error"]')).toBeNull();
+    expect((await mock.request({ method: "results" })).mimo).toMatchObject({
+      kind: "iir",
+      stale: false,
+      compute: { requested: "gpu", backend: "cpu", reason: "iir_reference" },
+    });
 
     fireEvent.click(ui("calibrate.mimo.fir"));
     await waitFor(() => expect(document.querySelector('[data-ui="calibrate.compute.preference"]')).not.toBeNull());

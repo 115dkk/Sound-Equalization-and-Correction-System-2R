@@ -422,7 +422,7 @@ describe("full correction routing", () => {
     },
   );
 
-  it("does not retry an IIR service compute_unavailable refusal on unrelated app setting or identical compute_status updates, and resumes when compute changes to CPU", async () => {
+  it("runs IIR autoRefresh on CPU when compute is gpu and no GPU is available", async () => {
     session.dispose(); await session.settled(); mock.dispose();
     mock = createMockService({ tickMs: 0, results: resultsSummary, appSettings: { auto_refresh: true, compute: "gpu" } });
     session = createSession(mock);
@@ -437,6 +437,31 @@ describe("full correction routing", () => {
     await edit(9);
     await advance(1500);
     expect(starts()).toEqual([{ method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } }]);
+    mock.drain(); await session.settled();
+
+    expect(session.errors.getSnapshot()).toBeNull();
+    const results = session.stores.results.getSnapshot();
+    expect(results?.calibration?.stale).toBe(false);
+    expect(results?.mimo?.kind).toBe("iir");
+    expect(results?.mimo?.compute).toMatchObject({ requested: "gpu", backend: "cpu", reason: "iir_reference" });
+  });
+
+  it("does not retry a FIR service compute_unavailable refusal on unrelated app setting or identical compute_status updates, and resumes when compute changes to CPU", async () => {
+    session.dispose(); await session.settled(); mock.dispose();
+    mock = createMockService({ tickMs: 0, results: resultsSummary, appSettings: { auto_refresh: true, compute: "gpu" } });
+    session = createSession(mock);
+    await session.start(); await session.settled();
+    await withoutXo();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    session.stores.computeStatus.set(null);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    mock.calls.length = 0;
+    session.errors.set(null);
+
+    await edit(9);
+    await advance(1500);
+    expect(starts()).toEqual([{ method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } }]);
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
 
     // 1. Changing an unrelated app setting (theme) while compute remains "gpu" must not re-trigger calibrate.
@@ -444,7 +469,10 @@ describe("full correction routing", () => {
     await advance(5000);
     expect(starts()).toHaveLength(1);
 
-    // 2. Re-reading and applying an identical compute_status must not re-trigger calibrate.
+    // 2. Re-applying null computeStatus or loading the unavailable compute_status must not re-trigger calibrate.
+    session.stores.computeStatus.set(null);
+    await advance(5000);
+    expect(starts()).toHaveLength(1);
     await session.stores.computeStatus.load();
     await advance(5000);
     expect(starts()).toHaveLength(1);

@@ -335,6 +335,17 @@ export function createMockService(options: MockOptions = {}): MockService {
     }
     return { ...base, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
   };
+  /** Matches `Service::runs_fir_supports`: with no project open, return `true` so `compute_unavailable` stays ahead of `project_not_open`. */
+  const runsFirSupports = (override: CalibrationSettings | null | undefined): boolean =>
+    override ? override.mimo_fir : project ? settings.mimo_fir : true;
+  /** Matches `Service::require_acceleration`: only FIR supports can use the GPU, so IIR runs are never refused when GPU is unavailable. */
+  const requireAcceleration = (fir: boolean): ComputeStatus => {
+    const selectedAtStart = computeStatus();
+    if (fir && appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
+      throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
+    }
+    return selectedAtStart;
+  };
   let measureConfig = clone(fx.measureConfig);
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
   const rew = clone(fx.rewInfo);
@@ -729,7 +740,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     if (correctionKey(settings) !== before.correction) dirty("settings", edit.kind !== "xo");
     else {
       project = { ...needProject(), dirty: true };
-      if (mimoKey(settings) !== before.mimo) mimoBehind();
+      if (mimoKey(settings) !== before.mimo) syncMimoStale();
     }
     if (edit.kind === "mimo_on") {
       results = { ...results, mimo_export: !edit.on ? "off" : !results.mimo ? "none" : results.mimo.stale ? "stale" : results.mimo.support_count === 0 ? "no_supports" : "included" };
@@ -987,17 +998,20 @@ export function createMockService(options: MockOptions = {}): MockService {
         }) };
       }
       case "calibrate": {
-        needProject();
         const withMimo = !!req.params.mimo && !req.params.subs_only;
-        const selectedAtStart = computeStatus();
-        if (withMimo && appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
-          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
-        }
-        if (req.params.settings) settings = clone(req.params.settings);
-        const captured = clone(settings);
+        const selectedAtStart = withMimo ? requireAcceleration(runsFirSupports(req.params.settings)) : computeStatus();
+        needProject();
+        const projectSettingsAtStart = clone(settings);
+        const captured = clone(req.params.settings ?? settings);
         captured.rc_bands = validRcBands(captured.rc_bands);
         const revision = inputRevision;
         const positions = needProject().positions.length;
+        if (withMimo) {
+          const refusal = recordedState(RECORDED_MIMO_REFUSALS, {
+            enabled: captured.mimo_on, positions, live: true, stale: false, matches: true,
+          });
+          if (refusal) throw new MockError(refusal);
+        }
         // The service's recorded summary of a calibration on these settings (ADR 0052); only whether
         // the inputs changed while it ran is this session's.
         const commit = () => {
@@ -1012,6 +1026,7 @@ export function createMockService(options: MockOptions = {}): MockService {
             calibratedKey = correctionKey(captured);
             resultKey = key;
           }
+          if (req.params.settings && same(settings, projectSettingsAtStart)) settings = clone(captured);
           subsOnly = req.params.subs_only;
         };
         const error = recordedState(RECORDED_CALIBRATION_REFUSALS, { rc_hi: captured.rc_hi, rc_hi_basis: captured.rc_hi_basis, positions });
@@ -1036,11 +1051,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           return result;
         }) };
       case "mimo": {
+        const selectedAtStart = requireAcceleration(runsFirSupports(req.params.settings));
         needProject();
-        const selectedAtStart = computeStatus();
-        if (appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
-          throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
-        }
         // start_mimo compares raw engine keys; only calibration snapshots normalize bands.
         const captured = clone(req.params.settings ?? settings);
         const refusal = recordedState(RECORDED_MIMO_REFUSALS, {
