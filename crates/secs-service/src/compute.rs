@@ -119,9 +119,17 @@ impl Service {
         selection
     }
 
-    pub(crate) fn require_acceleration(&self) -> Result<AccelerationSelection, IpcError> {
+    /// The selection for a MIMO run. Only FIR supports can use the GPU, so an
+    /// unavailable GPU refuses the run only when `fir` is set: IIR supports
+    /// are computed on the CPU whatever the preference says, and the screen
+    /// hides the device selector for them.
+    pub(crate) fn require_acceleration(
+        &self,
+        fir: bool,
+    ) -> Result<AccelerationSelection, IpcError> {
         let selection = self.acceleration();
-        if selection.status.preference == ComputePreference::Gpu
+        if fir
+            && selection.status.preference == ComputePreference::Gpu
             && (!selection.status.gpu_available || selection.backend.is_none())
         {
             return Err(IpcError::new(
@@ -180,7 +188,7 @@ mod tests {
         };
         let original = ComputeIdentity::from(&service.acceleration().status);
         service.gpu_failure.record_run(&report);
-        let selection = service.require_acceleration().unwrap();
+        let selection = service.require_acceleration(true).unwrap();
         assert!(selection.backend.is_none());
         assert_eq!(selection.status.selected, ComputeBackend::Cpu);
         assert_eq!(selection.status.reason, ComputeReason::DeviceFailure);
@@ -190,9 +198,17 @@ mod tests {
         assert!(!current.matches_run(&original, &ComputeReport::default()));
 
         service.deps.compute_override = Some(ComputePreference::Gpu);
-        let error = service.require_acceleration().unwrap_err();
+        let error = service.require_acceleration(true).unwrap_err();
         assert_eq!(error.code, ErrorCode::ComputeUnavailable);
         assert_eq!(error.params["reason"], "device_failure");
+        // IIR supports never use the GPU, so the same preference does not refuse them.
+        assert!(
+            service
+                .require_acceleration(false)
+                .unwrap()
+                .backend
+                .is_none()
+        );
     }
 
     #[test]

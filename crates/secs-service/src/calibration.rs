@@ -40,6 +40,19 @@ pub(crate) struct Prepared {
 }
 
 impl Service {
+    /// Whether a MIMO run with these settings (the open project's when the
+    /// request carries none) designs FIR supports. With no project open the
+    /// answer is `true`, so the acceleration check keeps its place ahead of
+    /// the missing-project error.
+    pub(crate) fn runs_fir_supports(&self, settings: Option<&CalibrationSettings>) -> bool {
+        match settings {
+            Some(settings) => settings.mimo_fir,
+            None => lock(&self.session).require().map_or(true, |open| {
+                calibration_from_project(open.project()).mimo_fir
+            }),
+        }
+    }
+
     pub(crate) fn start_calibration(
         &self,
         params: CalibrateParams,
@@ -47,7 +60,9 @@ impl Service {
     ) -> Result<JobStarted, IpcError> {
         let run_mimo = params.mimo && !params.subs_only;
         let background = params.background;
-        let selection = run_mimo.then(|| self.require_acceleration()).transpose()?;
+        let selection = run_mimo
+            .then(|| self.require_acceleration(self.runs_fir_supports(params.settings.as_ref())))
+            .transpose()?;
         let snapshot = self.snapshot(params.settings)?;
         if run_mimo {
             check_mimo_preconditions(&snapshot.project.project, &snapshot.settings)?;
@@ -230,7 +245,8 @@ impl Service {
         params: MimoParams,
         events: Arc<dyn EventSink>,
     ) -> Result<JobStarted, IpcError> {
-        let selection = self.require_acceleration()?;
+        let selection =
+            self.require_acceleration(self.runs_fir_supports(params.settings.as_ref()))?;
         let session_guard = lock(&self.session);
         let open = session_guard.require().map_err(IpcError::from)?;
         let ticket = session_guard.ticket()?;

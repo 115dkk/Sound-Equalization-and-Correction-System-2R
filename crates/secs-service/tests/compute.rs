@@ -146,6 +146,44 @@ fn unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error() {
 }
 
 #[test]
+fn explicit_gpu_without_a_gpu_refuses_fir_supports_only() {
+    let root = support::temp_root("gpu-iir");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = support::write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    let service = Service::new(Deps {
+        acceleration: Arc::new(|preference| AccelerationSelection {
+            status: ComputeStatus {
+                preference,
+                reason: ComputeReason::NoDevice,
+                ..Default::default()
+            },
+            backend: None,
+        }),
+        compute_override: Some(ComputePreference::Gpu),
+        ..Deps::default()
+    });
+    support::open(&service, &path);
+    let code = |fir| {
+        let mut settings = settings.clone();
+        settings.mimo_fir = fir;
+        let request = Request::Mimo(MimoParams {
+            settings: Some(settings),
+        });
+        let Envelope::Err(error) = service.call(request, Arc::new(NoEvents)) else {
+            panic!()
+        };
+        error.code
+    };
+    assert_eq!(code(true), ErrorCode::ComputeUnavailable);
+    // IIR supports run on the CPU, so the request gets past the device check
+    // and stops at the next precondition: no calibration has run yet.
+    assert_eq!(code(false), ErrorCode::EngineInput);
+    drop(service);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn calibration_gpu_failure_survives_project_and_preference_changes() {
     let root = support::temp_root("gpu-failure");
     fs::create_dir_all(&root).unwrap();
