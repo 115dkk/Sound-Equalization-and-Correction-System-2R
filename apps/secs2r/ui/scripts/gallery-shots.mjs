@@ -104,7 +104,13 @@ try {
     for (const id of ids) {
       const specimen = page.locator(`[data-gallery-id="${id}"]`);
       await specimen.scrollIntoViewIfNeeded();
+      // A specimen of the keyboard-focus look marks its control with
+      // data-gallery-focus; it holds the focus for its own shot only.
+      const focus = specimen.locator("[data-gallery-focus] input, [data-gallery-focus] button");
+      const focused = (await focus.count()) > 0;
+      if (focused) await focus.first().focus();
       await specimen.screenshot({ path: join(out, `${id}.${label}.png`), animations: "disabled" });
+      if (focused) await focus.first().blur();
       shots += 1;
     }
     await context.close();

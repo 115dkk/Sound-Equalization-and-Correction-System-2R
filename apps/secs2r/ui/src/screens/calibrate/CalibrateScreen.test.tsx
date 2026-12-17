@@ -1453,12 +1453,14 @@ describe("RC upper limit basis and display", () => {
   });
 
   it("renders dedicated RC upper-limit display with warning state only for Schroeder without room volume, and never shows basis name in the box", () => {
-    // 1) Schroeder without room volume -> warning box, 500 Hz, 기본값 tag, warning border on volume, missing-volume prompt.
+    // 1) Schroeder without room volume -> warning box, 500 Hz, no 기본값 tag (the warning says what is wrong), warning border on volume, missing-volume prompt.
     setup(fx.rangeViews.strict);
     const warnBox = must("calibrate.range.upper_display");
     expect(warnBox.className).toContain("calibrate-rc-upper--warning");
     expect(must("calibrate.range.upper_display.value").textContent).toBe("500 Hz");
-    expect(must("calibrate.range.upper_display.default").textContent).toBe("기본값");
+    expect(ui("calibrate.range.upper_display.default")).toBeNull();
+    expect(warnBox.textContent).not.toContain("기본값");
+    expect(warnBox.textContent).toContain("방 부피나 방 크기를 입력하십시오.");
     expect(warnBox.textContent).not.toContain("엄격한 슈뢰더");
     expect(warnBox.textContent).not.toContain("자동");
     expect(must("calibrate.range.volume").closest(".ui-number")?.className).toContain("ui-number--warning");
@@ -1512,7 +1514,8 @@ describe("RC upper limit basis and display", () => {
 
     // 5) English locale copy for warning box and tooltip.
     setup(fx.rangeViews.strict, { locale: "en" });
-    expect(must("calibrate.range.upper_display.default").textContent).toBe("Default");
+    expect(ui("calibrate.range.upper_display.default")).toBeNull();
+    expect(must("calibrate.range.upper_display").textContent).not.toContain("Default");
     expect(must("calibrate.range.volume_warning").textContent).toContain("Enter the room volume or room dimensions.");
     fireEvent.click(must("calibrate.range.upper_display.help"));
     expect(document.getElementById("calibrate.range.upper_display.help-content")?.textContent).toBe(
@@ -1628,7 +1631,7 @@ describe("RC upper limit basis and display", () => {
     expect(ui("calibrate.range.upper_display.default")).toBeNull();
     cleanupAll();
 
-    // 8) Schroeder with room volume + schroeder_hz: null & band_hz: null (RT60 failed) displays 500 Hz + 기본값 WITHOUT missing-volume warning.
+    // 8) Schroeder with room volume + schroeder_hz: null & band_hz: null (RT60 failed) displays 500 Hz WITHOUT missing-volume warning; the help says why.
     setup({
       ...fx.rangeViews.strictWithVolume,
       lines: {
@@ -1641,7 +1644,9 @@ describe("RC upper limit basis and display", () => {
     });
     expect(must("calibrate.range.upper_display").className).not.toContain("calibrate-rc-upper--warning");
     expect(must("calibrate.range.upper_display.value").textContent).toBe("500 Hz");
-    expect(must("calibrate.range.upper_display.default").textContent).toBe("기본값");
+    expect(ui("calibrate.range.upper_display.default")).toBeNull();
+    // The fallback is abnormal, so it is said on the display itself, not only in the tooltip.
+    expect(must("calibrate.range.upper_display.fallback").textContent).toBe("잔향 시간 없음");
     expect(ui("calibrate.range.volume_warning")).toBeNull();
     expect(must("calibrate.range.volume").closest(".ui-number")?.className).not.toContain("ui-number--warning");
     fireEvent.click(must("calibrate.range.upper_display.help"));
@@ -1668,7 +1673,7 @@ describe("RC upper limit basis and display", () => {
       setup(enteredVolumeAfterNoVolume, { locale });
       expect(must("calibrate.range.upper_display").className).not.toContain("calibrate-rc-upper--warning");
       expect(must("calibrate.range.upper_display.value").textContent).toBe("500 Hz");
-      expect(must("calibrate.range.upper_display.default").textContent).toBe(translate(locale, "calibrate.range.upper_display.default"));
+      expect(ui("calibrate.range.upper_display.default")).toBeNull();
       expect(must("calibrate.range.upper_display.stale").textContent).toBe(translate(locale, "calibrate.range.upper_display.stale"));
       fireEvent.click(must("calibrate.range.upper_display.help"));
       const help = document.getElementById("calibrate.range.upper_display.help-content")?.textContent ?? "";

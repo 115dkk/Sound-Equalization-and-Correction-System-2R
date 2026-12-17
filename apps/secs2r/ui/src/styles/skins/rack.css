@@ -76,10 +76,12 @@
   --skin-cap-bottom: oklch(0.93 0.02 85);
   --skin-hole: oklch(0.36 0.02 80);
   --skin-film: oklch(0.42 0.02 80 / 0.12);
-  --skin-screw-hi: oklch(0.985 0.008 86);
-  --skin-screw-lo: oklch(0.74 0.022 84);
-  --skin-screw-rim: oklch(0.5 0.03 82);
-  --skin-screw-slot: oklch(0.36 0.025 80);
+  --skin-screw-hi: oklch(0.995 0.006 95);
+  --skin-screw-lo: oklch(0.795 0.018 84);
+  --skin-screw-edge: oklch(0.6 0.022 84);
+  --skin-screw-rim: oklch(0.49 0.025 82);
+  --skin-screw-slot: oklch(0.3 0.02 80 / 0.86);
+  --skin-screw-glint: oklch(1 0 0 / 0.67);
 
   /* The backlit lens of the primary cap and of latched caps: dark in both finishes. */
   --skin-lens-hi: oklch(0.34 0.012 75);
@@ -234,10 +236,12 @@
   --skin-cap-bottom: oklch(0.265 0.011 75);
   --skin-hole: oklch(0.08 0.004 75);
   --skin-film: oklch(0.08 0.004 75 / 0.42);
-  --skin-screw-hi: oklch(0.58 0.012 80);
-  --skin-screw-lo: oklch(0.32 0.01 75);
-  --skin-screw-rim: oklch(0.14 0.005 75);
-  --skin-screw-slot: oklch(0.12 0.005 75);
+  --skin-screw-hi: oklch(0.7 0.012 80);
+  --skin-screw-lo: oklch(0.44 0.01 78);
+  --skin-screw-edge: oklch(0.27 0.008 75);
+  --skin-screw-rim: oklch(0.1 0.004 75);
+  --skin-screw-slot: oklch(0.1 0.004 75 / 0.9);
+  --skin-screw-glint: oklch(1 0 0 / 0.22);
 
   --skin-lens-hi: oklch(0.25 0.009 75);
   --skin-lens-top: oklch(0.21 0.008 75);
@@ -381,10 +385,12 @@
     --skin-cap-bottom: oklch(0.265 0.011 75);
     --skin-hole: oklch(0.08 0.004 75);
     --skin-film: oklch(0.08 0.004 75 / 0.42);
-    --skin-screw-hi: oklch(0.58 0.012 80);
-    --skin-screw-lo: oklch(0.32 0.01 75);
-    --skin-screw-rim: oklch(0.14 0.005 75);
-    --skin-screw-slot: oklch(0.12 0.005 75);
+    --skin-screw-hi: oklch(0.7 0.012 80);
+    --skin-screw-lo: oklch(0.44 0.01 78);
+    --skin-screw-edge: oklch(0.27 0.008 75);
+    --skin-screw-rim: oklch(0.1 0.004 75);
+    --skin-screw-slot: oklch(0.1 0.004 75 / 0.9);
+    --skin-screw-glint: oklch(1 0 0 / 0.22);
 
     --skin-lens-hi: oklch(0.25 0.009 75);
     --skin-lens-top: oklch(0.21 0.008 75);
@@ -525,6 +531,50 @@
   opacity: 1;
 }
 
+/* The slotted screw (EqualizerAPO-XT's paintScrew): a 4 px head lit from
+   the top left (the gradient's centre sits 0.35 of the radius up and left,
+   its reach 2.1 radii), a 1 px rim, and a slot shorter than the head with a
+   lit line along its lower wall. Every part that carries screws paints them
+   from this one rule: the part sets each screw's edges, the distances of its
+   centre from them and its slot angle (--skin-screw-N-h, -x, -v, -y, -a),
+   then uses var(--skin-screw-N) as a background under var(--skin-screw-N-mask).
+   A slot's angle is written between 90deg and 225deg so its lit line falls
+   on the lower or right wall, and within 25deg of square so the slot stays
+   inside the head (a gradient band runs the length of its box). */
+[data-skin="rack"] .ui-card::before,
+[data-skin="rack"] .ui-dialog::before,
+[data-skin="rack"] .app-rail::after,
+[data-skin="rack"] .export-item::after,
+[data-skin="rack"] .calibrate-rc-upper::before {
+  --skin-screw-head: radial-gradient(circle 8.4px at calc(50% - 1.4px) calc(50% - 1.4px), var(--skin-screw-hi), var(--skin-screw-lo) 55%, var(--skin-screw-edge));
+  --skin-screw-ring: radial-gradient(circle 5px at 50% 50%, transparent 3.4px, var(--skin-screw-rim) 3.7px 4.3px, transparent 4.6px);
+  --skin-screw-cut: radial-gradient(circle 5px at 50% 50%, currentColor 4.2px, transparent 4.7px);
+  --skin-screw-1-at: var(--skin-screw-1-h) calc(var(--skin-screw-1-x) - 5px) var(--skin-screw-1-v) calc(var(--skin-screw-1-y) - 5px);
+  --skin-screw-2-at: var(--skin-screw-2-h) calc(var(--skin-screw-2-x) - 5px) var(--skin-screw-2-v) calc(var(--skin-screw-2-y) - 5px);
+  --skin-screw-3-at: var(--skin-screw-3-h) calc(var(--skin-screw-3-x) - 5px) var(--skin-screw-3-v) calc(var(--skin-screw-3-y) - 5px);
+  --skin-screw-4-at: var(--skin-screw-4-h) calc(var(--skin-screw-4-x) - 5px) var(--skin-screw-4-v) calc(var(--skin-screw-4-y) - 5px);
+  --skin-screw-1:
+    linear-gradient(var(--skin-screw-1-a), transparent calc(50% - 1.1px), var(--skin-screw-slot) calc(50% - 0.4px) calc(50% + 0.4px), var(--skin-screw-glint) calc(50% + 0.9px) calc(50% + 1.1px), transparent calc(50% + 1.7px)) var(--skin-screw-1-h) calc(var(--skin-screw-1-x) - 2.8px) var(--skin-screw-1-v) calc(var(--skin-screw-1-y) - 2.8px) / 5.6px 5.6px no-repeat,
+    var(--skin-screw-ring) var(--skin-screw-1-at) / 10px 10px no-repeat,
+    var(--skin-screw-head) var(--skin-screw-1-at) / 10px 10px no-repeat;
+  --skin-screw-2:
+    linear-gradient(var(--skin-screw-2-a), transparent calc(50% - 1.1px), var(--skin-screw-slot) calc(50% - 0.4px) calc(50% + 0.4px), var(--skin-screw-glint) calc(50% + 0.9px) calc(50% + 1.1px), transparent calc(50% + 1.7px)) var(--skin-screw-2-h) calc(var(--skin-screw-2-x) - 2.8px) var(--skin-screw-2-v) calc(var(--skin-screw-2-y) - 2.8px) / 5.6px 5.6px no-repeat,
+    var(--skin-screw-ring) var(--skin-screw-2-at) / 10px 10px no-repeat,
+    var(--skin-screw-head) var(--skin-screw-2-at) / 10px 10px no-repeat;
+  --skin-screw-3:
+    linear-gradient(var(--skin-screw-3-a), transparent calc(50% - 1.1px), var(--skin-screw-slot) calc(50% - 0.4px) calc(50% + 0.4px), var(--skin-screw-glint) calc(50% + 0.9px) calc(50% + 1.1px), transparent calc(50% + 1.7px)) var(--skin-screw-3-h) calc(var(--skin-screw-3-x) - 2.8px) var(--skin-screw-3-v) calc(var(--skin-screw-3-y) - 2.8px) / 5.6px 5.6px no-repeat,
+    var(--skin-screw-ring) var(--skin-screw-3-at) / 10px 10px no-repeat,
+    var(--skin-screw-head) var(--skin-screw-3-at) / 10px 10px no-repeat;
+  --skin-screw-4:
+    linear-gradient(var(--skin-screw-4-a), transparent calc(50% - 1.1px), var(--skin-screw-slot) calc(50% - 0.4px) calc(50% + 0.4px), var(--skin-screw-glint) calc(50% + 0.9px) calc(50% + 1.1px), transparent calc(50% + 1.7px)) var(--skin-screw-4-h) calc(var(--skin-screw-4-x) - 2.8px) var(--skin-screw-4-v) calc(var(--skin-screw-4-y) - 2.8px) / 5.6px 5.6px no-repeat,
+    var(--skin-screw-ring) var(--skin-screw-4-at) / 10px 10px no-repeat,
+    var(--skin-screw-head) var(--skin-screw-4-at) / 10px 10px no-repeat;
+  --skin-screw-1-mask: var(--skin-screw-cut) var(--skin-screw-1-at) / 10px 10px no-repeat;
+  --skin-screw-2-mask: var(--skin-screw-cut) var(--skin-screw-2-at) / 10px 10px no-repeat;
+  --skin-screw-3-mask: var(--skin-screw-cut) var(--skin-screw-3-at) / 10px 10px no-repeat;
+  --skin-screw-4-mask: var(--skin-screw-cut) var(--skin-screw-4-at) / 10px 10px no-repeat;
+}
+
 /* ── App frame: the mounting rail ──────────────────────────────────────── */
 [data-skin="rack"] .app-rail {
   position: relative;
@@ -542,10 +592,6 @@
 }
 
 [data-skin="rack"] .app-rail::before {
-  --skin-screw: 9px;
-  --skin-ear-screw-x: 2.5px;
-  --skin-ear-screw-top: 10px;
-  --skin-ear-screw-bottom: calc(100% - 10px - var(--skin-screw));
   content: "";
   position: absolute;
   z-index: 1;
@@ -554,13 +600,32 @@
   left: 0;
   width: var(--skin-ear);
   background:
-    linear-gradient(48deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-ear-screw-x) var(--skin-ear-screw-top) / var(--skin-screw) var(--skin-screw) no-repeat,
-    linear-gradient(-23deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-ear-screw-x) var(--skin-ear-screw-bottom) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle 4.5px at 50% 50%, var(--skin-screw-hi) 0, var(--skin-screw-lo) 48%, var(--skin-screw-rim) 86%, transparent 100%) var(--skin-ear-screw-x) var(--skin-ear-screw-top) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle 4.5px at 50% 50%, var(--skin-screw-hi) 0, var(--skin-screw-lo) 48%, var(--skin-screw-rim) 86%, transparent 100%) var(--skin-ear-screw-x) var(--skin-ear-screw-bottom) / var(--skin-screw) var(--skin-screw) no-repeat,
     var(--skin-brush-v),
     color-mix(in oklch, var(--rail-bg) 86%, var(--skin-screw-rim));
   box-shadow: inset -1px 0 0 var(--skin-seam), inset -2px 0 0 var(--skin-bevel-hi), inset 1px 0 0 var(--skin-bevel-hi);
+  pointer-events: none;
+}
+
+[data-skin="rack"] .app-rail::after {
+  --skin-screw-1-h: left;
+  --skin-screw-1-x: 7px;
+  --skin-screw-1-v: top;
+  --skin-screw-1-y: 15px;
+  --skin-screw-1-a: 172deg;
+  --skin-screw-2-h: left;
+  --skin-screw-2-x: 7px;
+  --skin-screw-2-v: bottom;
+  --skin-screw-2-y: 15px;
+  --skin-screw-2-a: 108deg;
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--skin-ear);
+  background: var(--skin-screw-1), var(--skin-screw-2);
+  mask: var(--skin-screw-1-mask), var(--skin-screw-2-mask);
   pointer-events: none;
 }
 
@@ -934,27 +999,32 @@
 
 [data-skin="rack"] .ui-card::before,
 [data-skin="rack"] .ui-dialog::before {
-  --skin-screw: 9px;
-  --skin-screw-at: 6px;
-  --skin-far: calc(100% - var(--skin-screw-at));
+  --skin-screw-1-h: left;
+  --skin-screw-1-x: 11px;
+  --skin-screw-1-v: top;
+  --skin-screw-1-y: 11px;
+  --skin-screw-1-a: 163deg;
+  --skin-screw-2-h: right;
+  --skin-screw-2-x: 11px;
+  --skin-screw-2-v: top;
+  --skin-screw-2-y: 11px;
+  --skin-screw-2-a: 101deg;
+  --skin-screw-3-h: left;
+  --skin-screw-3-x: 11px;
+  --skin-screw-3-v: bottom;
+  --skin-screw-3-y: 11px;
+  --skin-screw-3-a: 192deg;
+  --skin-screw-4-h: right;
+  --skin-screw-4-x: 11px;
+  --skin-screw-4-v: bottom;
+  --skin-screw-4-y: 11px;
+  --skin-screw-4-a: 113deg;
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background:
-    linear-gradient(28deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-screw-at) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    linear-gradient(-64deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-far) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    linear-gradient(112deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-screw-at) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat,
-    linear-gradient(-9deg, transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) var(--skin-far) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) var(--skin-screw-at) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) var(--skin-far) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) var(--skin-screw-at) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) var(--skin-far) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat;
-  mask:
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) var(--skin-screw-at) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) var(--skin-far) var(--skin-screw-at) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) var(--skin-screw-at) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) var(--skin-far) var(--skin-far) / var(--skin-screw) var(--skin-screw) no-repeat;
+  background: var(--skin-screw-1), var(--skin-screw-2), var(--skin-screw-3), var(--skin-screw-4);
+  mask: var(--skin-screw-1-mask), var(--skin-screw-2-mask), var(--skin-screw-3-mask), var(--skin-screw-4-mask);
 }
 
 /* Dense cards keep the bevel and drop the screws. */
@@ -1025,7 +1095,11 @@
   text-shadow: none;
 }
 
-[data-skin="rack"] .ui-advanced__panel {
+/* A subordinate module (the 고급 hatch's contents, the compute device under
+   the FIR switch) sits in a sunken bed milled into the plate below what it
+   belongs to: the plate's shape, not a painted line, says it is part of it. */
+[data-skin="rack"] .ui-advanced__panel,
+[data-skin="rack"] .calibrate-mimo-compute {
   padding: var(--space-3);
   border-left: 0;
   border-radius: var(--radius-sm);
@@ -1081,18 +1155,27 @@
   color: var(--info);
 }
 
-/* ── Fields: LCD wells inside a bezel ──────────────────────────────────── */
-[data-skin="rack"] .ui-number {
-  padding: 3px var(--space-2) 3px 3px;
-  background: var(--skin-cap-down);
-  box-shadow: var(--skin-bed);
+/* ── Fields: LCD wells cut into the plate ─────────────────────────────── */
+/* A number field is the LCD window alone, cut into the faceplate; its unit is
+   engraved on the plate beside the window. There is no box around the two:
+   pointer, focus, error, warning and power-down all show on the window. */
+[data-skin="rack"] .ui-number,
+[data-skin="rack"] .ui-number:hover,
+[data-skin="rack"] .ui-number--invalid,
+[data-skin="rack"] .ui-number--invalid:hover,
+[data-skin="rack"] .ui-number--warning,
+[data-skin="rack"] .ui-number--warning:hover,
+[data-skin="rack"] .ui-number--disabled {
+  gap: var(--space-2);
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-[data-skin="rack"] .ui-number:hover {
-  box-shadow: 0 0 0 1px var(--skin-bronze), var(--skin-bed);
+[data-skin="rack"] .ui-number:focus-within {
+  outline: none;
 }
 
-[data-skin="rack"] .ui-number:focus-within,
 [data-skin="rack"] .ui-select:focus-within,
 [data-skin="rack"] .ui-cell-select:focus-within {
   outline: var(--focus-w) solid var(--focus-color);
@@ -1102,42 +1185,60 @@
 [data-skin="rack"] .ui-number__input,
 [data-skin="rack"] .ui-stepper__value {
   align-self: stretch;
-  padding: 0 var(--space-1-5);
-  border-radius: 2px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
   background: var(--skin-well);
-  box-shadow: inset 0 2px 3px var(--skin-well-shade);
+  box-shadow: var(--skin-well-bezel);
   color: var(--skin-segment);
   font-family: var(--font-mono);
   font-weight: var(--weight-bold);
   text-shadow: 0 0 5px var(--skin-segment-glow);
 }
 
+[data-skin="rack"] .ui-number:hover .ui-number__input:not(:disabled) {
+  box-shadow: inset 0 2px 3px var(--skin-well-shade), 0 0 0 1px var(--skin-bronze), 0 1px 0 var(--skin-bevel-hi);
+}
+
+/* The amber service edge sits on the window, not around the window and its unit. */
+[data-skin="rack"] .ui-number__input:focus-visible,
+[data-skin="rack"] .ui-number__input:focus {
+  outline: var(--focus-w) solid var(--focus-color);
+  outline-offset: 0;
+}
+
+[data-skin="rack"] .ui-number--invalid .ui-number__input,
+[data-skin="rack"] .ui-number--invalid:hover .ui-number__input:not(:disabled) {
+  box-shadow: inset 0 2px 3px var(--skin-well-shade), 0 0 0 1.5px var(--danger), 0 1px 0 var(--skin-bevel-hi);
+}
+
+[data-skin="rack"] .ui-number--warning .ui-number__input,
+[data-skin="rack"] .ui-number--warning:hover .ui-number__input:not(:disabled) {
+  box-shadow: inset 0 2px 3px var(--skin-well-shade), 0 0 0 1.5px var(--warning), 0 1px 0 var(--skin-bevel-hi);
+}
+
 [data-skin="rack"] .ui-number__unit {
+  background: transparent;
+  color: var(--text-muted);
   font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
   text-shadow: var(--skin-engrave);
 }
 
-[data-skin="rack"] .ui-number--invalid,
-[data-skin="rack"] .ui-number--invalid:hover,
 [data-skin="rack"] .ui-select.ui-select--invalid,
 [data-skin="rack"] .ui-cell-select.ui-cell-select--invalid,
 [data-skin="rack"] .ui-cell-select.ui-cell-select--invalid:hover {
   box-shadow: 0 0 0 1.5px var(--danger), var(--skin-bed);
 }
 
-[data-skin="rack"] .ui-number--warning,
-[data-skin="rack"] .ui-number--warning:hover {
-  box-shadow: 0 0 0 1.5px var(--warning), var(--skin-bed);
-}
-
-[data-skin="rack"] .ui-number--disabled {
-  background: var(--skin-film-layer), var(--skin-cap-down);
-  color: var(--text-faint);
-}
-
+/* Powered down: the window goes dark under the film, the engraving stays. */
 [data-skin="rack"] .ui-number--disabled .ui-number__input {
+  background: var(--skin-film-layer), var(--skin-well);
   color: var(--skin-legend-off);
   text-shadow: none;
+}
+
+[data-skin="rack"] .ui-number--disabled .ui-number__unit {
+  color: var(--text-faint);
 }
 
 /* Selects: an engraved caption over a milled groove, a small printed triangle. */
@@ -1232,33 +1333,62 @@
   box-shadow: var(--shadow-thumb);
 }
 
-/* Segmented: a bank of caps; the chosen one latches down and lights. */
+/* Segmented: a bank of caps butted edge to edge in one frame. The frame is
+   the bank's only border; between two caps there is one seam. The chosen cap
+   latches down and lights; the caps never ring themselves, so no border
+   doubles up. */
 [data-skin="rack"] .ui-segmented {
+  gap: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
   background: var(--surface-sunken);
-  box-shadow: var(--skin-bed);
+  box-shadow: 0 0 0 1px var(--skin-seam), 0 1px 0 1px var(--skin-bevel-hi);
 }
 
 [data-skin="rack"] .ui-segmented__option {
+  border-radius: 0;
   background: var(--skin-cap);
-  box-shadow: var(--shadow-thumb);
+  box-shadow: inset 0 1px 0 var(--skin-bevel-hi), inset 0 -1px 0 var(--skin-bevel-lo);
   font-weight: var(--weight-semibold);
   letter-spacing: 0.04em;
 }
 
-[data-skin="rack"] .ui-segmented__option:hover:not([aria-checked="true"]):not(:disabled):not(.ui-segmented__option--disabled) {
-  background: var(--skin-cap-lit);
-  box-shadow: 0 0 0 1px var(--skin-bronze), inset 0 1px 0 var(--skin-bevel-hi), inset 0 -1px 0 var(--skin-bevel-lo);
+[data-skin="rack"] .ui-segmented__option:first-child {
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
 }
 
-[data-skin="rack"] .ui-segmented__option[aria-checked="true"] {
+[data-skin="rack"] .ui-segmented__option:last-child {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+[data-skin="rack"] .ui-segmented__option:only-child {
+  border-radius: var(--radius-sm);
+}
+
+[data-skin="rack"] .ui-segmented__option + .ui-segmented__option {
+  box-shadow: inset 1px 0 0 var(--skin-seam), inset 0 1px 0 var(--skin-bevel-hi), inset 0 -1px 0 var(--skin-bevel-lo);
+}
+
+[data-skin="rack"] .ui-segmented__option:hover:not([aria-checked="true"]):not(:disabled):not(.ui-segmented__option--disabled) {
+  background: var(--skin-cap-lit);
+  box-shadow: inset 0 0 0 1px var(--skin-bronze), inset 0 2px 0 var(--skin-bevel-hi), inset 0 -1px 0 var(--skin-bevel-lo);
+}
+
+[data-skin="rack"] .ui-segmented__option[aria-checked="true"],
+[data-skin="rack"] .ui-segmented__option + .ui-segmented__option[aria-checked="true"] {
   background: var(--skin-lens-down);
-  box-shadow: var(--skin-sunk);
+  box-shadow: inset 0 0 0 1px var(--skin-seam), inset 0 2px 3px var(--skin-well-shade);
   color: var(--skin-legend);
   text-shadow: 0 0 6px var(--skin-legend-glow);
 }
 
 [data-skin="rack"] .ui-segmented__option[aria-checked="true"] > * {
   translate: 0 1px;
+}
+
+/* The service edge is drawn over the neighbouring caps, not under them. */
+[data-skin="rack"] .ui-segmented__option:focus-visible {
+  z-index: 1;
 }
 
 [data-skin="rack"] .ui-segmented__option:disabled,
@@ -1801,32 +1931,57 @@
   color: var(--skin-segment-muted);
 }
 
-/* RC upper-limit readout on the rack faceplate: an engraved caption over a
-   dark LCD well for the digits only (no outer box, unit engraved on the
-   panel beside the well), with a yellow bezel LED for warnings and a
-   machined groove on narrow cards instead of a tinted banner. */
+/* The RC upper-limit readout is a small display module screwed onto the
+   card: its own brushed plate with a screw at each end, an engraved caption,
+   the LCD window for the figure, 'Hz' engraved beside the window and a bezel
+   LED. The LED is green while the limit is sound and yellow while it is not
+   (no room volume, so the fallback is in use; or the limit needs
+   recalculating), with the existing words beside or under it. On a wide
+   card the module stands beside the inputs; on a narrow one the same parts
+   sit on a long plate under them. */
 [data-skin="rack"] .calibrate-rc-upper,
 [data-skin="rack"] .calibrate-rc-upper--warning {
-  padding: var(--space-2) 0 0;
+  position: relative;
+  padding: var(--space-2-5) calc(20px + var(--space-2));
   border: 0;
-  border-top: 1px solid var(--skin-groove);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: inset 0 1px 0 var(--skin-bevel-hi);
+  border-radius: var(--radius-sm);
+  background: var(--skin-brush-h), var(--surface-raised);
+  box-shadow: var(--shadow-card);
+}
+
+[data-skin="rack"] .calibrate-rc-upper::before {
+  --skin-screw-1-h: left;
+  --skin-screw-1-x: 10px;
+  --skin-screw-1-v: top;
+  --skin-screw-1-y: 5px;
+  --skin-screw-1-a: 171deg;
+  --skin-screw-2-h: right;
+  --skin-screw-2-x: 10px;
+  --skin-screw-2-v: top;
+  --skin-screw-2-y: 5px;
+  --skin-screw-2-a: 104deg;
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 10px;
+  margin-top: -5px;
+  pointer-events: none;
+  background: var(--skin-screw-1), var(--skin-screw-2);
+  mask: var(--skin-screw-1-mask), var(--skin-screw-2-mask);
 }
 
 @container calibrate-range (min-width: 680px) {
   [data-skin="rack"] .calibrate-rc-upper,
   [data-skin="rack"] .calibrate-rc-upper--warning {
     min-width: 0;
-    padding: 0;
+    padding: var(--space-3) calc(20px + var(--space-2));
     border: 0;
-    background: transparent;
-    box-shadow: none;
   }
 
   [data-skin="rack"] .calibrate-rc-upper__row {
-    row-gap: var(--space-1-5);
+    row-gap: var(--space-2);
   }
 
   [data-skin="rack"] .calibrate-rc-upper__number {
@@ -1848,8 +2003,8 @@
 
 [data-skin="rack"] .calibrate-rc-upper__value {
   display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-1-5);
+  align-items: center;
+  gap: var(--space-2);
 }
 
 [data-skin="rack"] .calibrate-rc-upper__number {
@@ -1872,47 +2027,48 @@
   text-shadow: var(--skin-engrave);
 }
 
-[data-skin="rack"] .calibrate-rc-upper__default,
-[data-skin="rack"] .calibrate-rc-upper__stale {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  color: var(--warning);
-  text-shadow: var(--skin-engrave);
-}
-
-[data-skin="rack"] .calibrate-rc-upper__default::before,
-[data-skin="rack"] .calibrate-rc-upper__stale::before {
+/* The module's LED, after the unit: green and lit while the limit is sound. */
+[data-skin="rack"] .calibrate-rc-upper__value::after {
   content: "";
   flex: none;
-  width: 8px;
-  height: 8px;
-  margin-left: 3px;
-  --skin-lamp: var(--skin-lamp-yellow);
+  width: 10px;
+  height: 10px;
+  margin-left: var(--space-1);
+  --skin-lamp: var(--skin-lamp-green);
   border-radius: 50%;
   background:
     radial-gradient(circle at 34% 30%, var(--skin-led-spec) 0 14%, transparent 34%),
     radial-gradient(circle at 50% 45%, var(--skin-lamp) 0 42%, color-mix(in oklch, var(--skin-lamp) 55%, var(--skin-led-bezel)) 100%);
-  box-shadow: 0 0 0 1.5px var(--skin-led-bezel), 0 0 0 2.5px var(--skin-bevel-hi), 0 0 6px 1px color-mix(in oklch, var(--skin-lamp-yellow) 50%, transparent);
-  opacity: 1;
+  box-shadow: 0 0 0 1.5px var(--skin-led-bezel), 0 0 0 2.5px var(--skin-bevel-hi), 0 0 6px 1px color-mix(in oklch, var(--skin-lamp) 50%, transparent);
 }
 
-[data-skin="rack"] .calibrate-rc-upper__default + .calibrate-rc-upper__stale::before {
-  display: none;
+/* Yellow while the limit is not sound: the fallback for a missing room
+   volume, or a limit that needs recalculating. */
+[data-skin="rack"] .calibrate-rc-upper--warning .calibrate-rc-upper__value::after,
+[data-skin="rack"] .calibrate-rc-upper:has(.calibrate-rc-upper__stale) .calibrate-rc-upper__value::after {
+  --skin-lamp: var(--skin-lamp-yellow);
+}
+
+/* Nothing to show yet: the LED is off. */
+[data-skin="rack"] .calibrate-rc-upper__value:not(:has(.calibrate-rc-upper__unit))::after {
+  --skin-lamp: var(--skin-lamp-off);
+  box-shadow: 0 0 0 1.5px var(--skin-led-bezel), 0 0 0 2.5px var(--skin-bevel-hi);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__stale,
+[data-skin="rack"] .calibrate-rc-upper__strip-warn {
+  color: var(--warning);
+  text-shadow: var(--skin-engrave);
 }
 
 [data-skin="rack"] .calibrate-rc-upper__strip-icon {
   display: none;
 }
 
-[data-skin="rack"] .calibrate-rc-upper__strip-warn {
-  color: var(--warning);
-  text-shadow: var(--skin-engrave);
-}
-
+/* The compute device's bed starts under the FIR switch's legend, as the
+   switch's own hint does, so it hangs from that switch. */
 [data-skin="rack"] .calibrate-mimo-compute {
-  border-left: 2px solid var(--skin-groove);
-  box-shadow: inset 1px 0 0 var(--skin-bevel-hi);
+  margin-left: calc(36px + var(--space-3));
 }
 
 /* The destinations are the unit's output selector: a bank of machined caps
@@ -1994,8 +2150,15 @@
    skins) the faceplate carries a strip of punched vent slots held by two
    slotted screws, as the bare stretch of a real panel would. */
 [data-skin="rack"] .export-item::after {
-  --skin-screw: 9px;
-  --skin-vent: calc(100% - 2 * var(--skin-screw) - 2 * var(--space-3));
+  --skin-vent: calc(100% - 2 * 10px - 2 * var(--space-3));
+  --skin-screw-1-h: left;
+  --skin-screw-1-x: 5px;
+  --skin-screw-1-v: top;
+  --skin-screw-1-y: calc(var(--control-h) / 2);
+  --skin-screw-2-h: right;
+  --skin-screw-2-x: 5px;
+  --skin-screw-2-v: top;
+  --skin-screw-2-y: calc(var(--control-h) / 2);
   content: "";
   grid-column: 3;
   grid-row: 1;
@@ -2003,48 +2166,46 @@
   height: var(--control-h);
   pointer-events: none;
   background:
-    linear-gradient(var(--skin-screw-a, -38deg), transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) 0 50% / var(--skin-screw) var(--skin-screw) no-repeat,
-    linear-gradient(var(--skin-screw-b, 71deg), transparent calc(50% - 0.8px), var(--skin-screw-slot) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) 100% 50% / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) 0 50% / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle at 36% 32%, var(--skin-screw-hi), var(--skin-screw-lo) 62%, var(--skin-screw-rim) 92%) 100% 50% / var(--skin-screw) var(--skin-screw) no-repeat,
+    var(--skin-screw-1),
+    var(--skin-screw-2),
     repeating-linear-gradient(90deg, var(--skin-hole) 0 3px, transparent 3px 8px) 50% 50% / var(--skin-vent) 14px no-repeat,
     repeating-linear-gradient(90deg, var(--skin-bevel-hi) 0 3px, transparent 3px 8px) calc(50% + 1px) calc(50% + 1px) / var(--skin-vent) 14px no-repeat;
   mask:
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) 0 50% / var(--skin-screw) var(--skin-screw) no-repeat,
-    radial-gradient(circle closest-side, currentColor 90%, transparent 100%) 100% 50% / var(--skin-screw) var(--skin-screw) no-repeat,
+    var(--skin-screw-1-mask),
+    var(--skin-screw-2-mask),
     linear-gradient(currentColor, currentColor) 50% 50% / calc(var(--skin-vent) + 2px) 16px no-repeat;
 }
 
 /* Each module was screwed down by hand: no two slots sit at the same angle,
    and the same row keeps its angles from one look to the next. */
 [data-skin="rack"] [data-ui="export.kind.camilla_dsp"] {
-  --skin-screw-a: -38deg;
-  --skin-screw-b: 71deg;
+  --skin-screw-1-a: 158deg;
+  --skin-screw-2-a: 107deg;
 }
 
 [data-skin="rack"] [data-ui="export.kind.filter_text"] {
-  --skin-screw-a: 17deg;
-  --skin-screw-b: -56deg;
+  --skin-screw-1-a: 186deg;
+  --skin-screw-2-a: 96deg;
 }
 
 [data-skin="rack"] [data-ui="export.kind.equalizer_apo"] {
-  --skin-screw-a: 104deg;
-  --skin-screw-b: 33deg;
+  --skin-screw-1-a: 111deg;
+  --skin-screw-2-a: 169deg;
 }
 
 [data-skin="rack"] [data-ui="export.kind.convolution"] {
-  --skin-screw-a: -23deg;
-  --skin-screw-b: 46deg;
+  --skin-screw-1-a: 199deg;
+  --skin-screw-2-a: 103deg;
 }
 
 [data-skin="rack"] [data-ui="export.kind.before_after_mdat"] {
-  --skin-screw-a: 58deg;
-  --skin-screw-b: -9deg;
+  --skin-screw-1-a: 94deg;
+  --skin-screw-2-a: 177deg;
 }
 
 [data-skin="rack"] [data-ui="export.kind.staged_mdat"] {
-  --skin-screw-a: 88deg;
-  --skin-screw-b: 4deg;
+  --skin-screw-1-a: 165deg;
+  --skin-screw-2-a: 201deg;
 }
 
 /* ── Lines on the faceplate are machined, never drawn ──────────────────── */

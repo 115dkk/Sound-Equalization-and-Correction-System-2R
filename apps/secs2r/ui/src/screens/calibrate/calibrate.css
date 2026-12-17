@@ -1067,12 +1067,6 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   line-height: var(--leading-tight);
 }
 
-.calibrate-rc-upper__default {
-  color: var(--warning);
-  font-size: var(--text-ui);
-  font-weight: var(--weight-semibold);
-}
-
 .calibrate-rc-upper__stale {
   color: var(--warning);
   font-size: var(--text-ui);
