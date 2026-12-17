@@ -56,7 +56,7 @@ type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure
 export function createSession(ipc: Ipc) {
   let pending = 0;
   let autoRefresh: ReturnType<typeof createAutoRefresh> | null = null;
-  let lastAutoRefreshGpuBlocked = false;
+  let lastAutoRefreshGpuBlockKey: string | null = null;
   let savePromptOpen = false;
   let saveDialogs = 0;
   const canContinueRefresh = (revision: number) => {
@@ -191,12 +191,18 @@ export function createSession(ipc: Ipc) {
       return value;
     }, (error) => { report(error); appSettingsFailure = errors.getSnapshot()?.id ?? null; }),
   };
+  const autoRefreshGpuKey = () => {
+    const compute = stores.appSettings.getSnapshot()?.compute ?? null;
+    const status = stores.computeStatus.getSnapshot();
+    const mimoFir = stores.settings.getSnapshot()?.mimo_fir ?? null;
+    return `${compute}:${status?.gpu_available ?? "null"}:${status?.reason ?? "null"}:${mimoFir}`;
+  };
   /** The session's own part of a project replacement (ADR 0056); `replaceProject` empties the table's stores and host fields after it. */
   function resetProjectRuntime() {
     jobs.replaceProject();
     projectFailures.clear();
     invalidateProjectFollowUps();
-    lastAutoRefreshGpuBlocked = false;
+    lastAutoRefreshGpuBlockKey = null;
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
@@ -303,7 +309,7 @@ export function createSession(ipc: Ipc) {
         const effects = effectsOf({ request: request.method });
         const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source,
           replaceProject: () => { replaceProject(scope, "request"); epoch = jobs.epoch; },
-          onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlocked = true; },
+          onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
         await reload(effects.reload);
@@ -345,19 +351,21 @@ export function createSession(ipc: Ipc) {
     jobs: () => jobs.getSnapshot().jobs,
     start: () => run(async () => {
       const blocked = calibrationGpuBlocked(stores);
-      lastAutoRefreshGpuBlocked = blocked;
+      lastAutoRefreshGpuBlockKey = blocked ? autoRefreshGpuKey() : null;
       try {
         await startCalibration({ stores, call, report }, true);
       } catch (error) {
-        if (error instanceof IpcFailure && error.error.code === "compute_unavailable") lastAutoRefreshGpuBlocked = true;
+        if (error instanceof IpcFailure && error.error.code === "compute_unavailable") {
+          lastAutoRefreshGpuBlockKey = autoRefreshGpuKey();
+        }
         throw error;
       }
     }),
     cancel: (job) => run(() => jobs.cancel(job)),
   });
   const checkAfterComputeChange = () => {
-    if (lastAutoRefreshGpuBlocked && !calibrationGpuBlocked(stores)) {
-      lastAutoRefreshGpuBlocked = false;
+    if (lastAutoRefreshGpuBlockKey !== null && !calibrationGpuBlocked(stores) && autoRefreshGpuKey() !== lastAutoRefreshGpuBlockKey) {
+      lastAutoRefreshGpuBlockKey = null;
       autoRefresh?.defer();
       return;
     }
@@ -668,7 +676,7 @@ export function createSession(ipc: Ipc) {
     if ((request?.epoch ?? job.epoch) !== jobs.epoch) return;
     const effects = effectsOf({ finished: job.kind, status: event.status });
     const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request }, replaceProject: () => {},
-      onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlocked = true; },
+      onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
     };
     // A failed/cancelled job may already have committed some measurements.
     run(async () => {

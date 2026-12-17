@@ -907,7 +907,8 @@
   border-top-color: var(--border);
 }
 
-[data-skin="matrix"] .ui-advanced__panel {
+[data-skin="matrix"] .ui-advanced__panel,
+[data-skin="matrix"] .calibrate-mimo-compute {
   border-left-width: 1px;
   border-left-color: var(--border-control);
 }

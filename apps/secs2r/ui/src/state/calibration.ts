@@ -10,8 +10,9 @@ export function calibrationMimo(stores: Session["stores"]): boolean {
   return !!settings && mimoIncluded(settings, stores.project.getSnapshot()?.positions.length ?? 0);
 }
 
-/** Whether an explicit GPU preference is blocked because GPU is unavailable or failed in this session. */
+/** Whether an explicit GPU preference is blocked because FIR MIMO cannot use an unavailable or failed GPU in this session. */
 export function sessionGpuBlocked(stores: Session["stores"]): boolean {
+  if (!stores.settings.getSnapshot()?.mimo_fir) return false;
   if (stores.appSettings.getSnapshot()?.compute !== "gpu") return false;
   const status = stores.computeStatus.getSnapshot();
   return status?.gpu_available === false || status?.reason === "device_failure";

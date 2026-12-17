@@ -364,7 +364,9 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("gpu-request-unavailable", "saved GPU choice unavailable: select Automatic or CPU to recover", () => <CalibrateFrame view={fx.requestedGpuUnavailableView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-request-unavailable-run", "saved GPU choice unavailable: disabled calibrate button with warning reason in verdict", () => <CalibrateFrame view={fx.requestedGpuUnavailableView} />),
   frame("gpu-unavailable", "missing runtime: normal CPU path and setup help", () => <CalibrateFrame view={fx.runtimeMissingView} scrollTo="calibrate.settings.mimo" />),
-  frame("gpu-running", "compute device locked during a job", () => <CalibrateFrame view={fx.runningMimoView} jobs={runningJobs("mimo", "engine.mimo_iir", 11)} scrollTo="calibrate.settings.mimo" />),
+  frame("gpu-running", "compute device locked during a job", () => (
+    <CalibrateFrame view={{ ...fx.runningMimoView, settings: { ...fx.runningMimoView.settings, mimo_fir: true } }} jobs={runningJobs("mimo", "engine.mimo", 11)} scrollTo="calibrate.settings.mimo" />
+  )),
   frame("gpu-loading", "compute devices loading", () => <CalibrateFrame view={fx.computeLoadingView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-error", "compute status failed with retry", () => <CalibrateFrame view={fx.computeErrorView} scrollTo="calibrate.settings.mimo" />),
   frame("gpu-fallback", "GPU failure recovered on CPU: app-wide warning toast and disabled GPU selector", () => <GpuFallbackSpecimen />),
@@ -462,6 +464,26 @@ export const calibrateSpecimens: SpecimenDef[] = [
     ),
   },
   {
+    id: "screen.calibrate.mimo-iir",
+    title: "보정 · MIMO card with IIR supports (FIR off): compute device hidden",
+    width: 720,
+    render: () => (
+      <div className="calibrate-settings">
+        <MimoSection view={fx.mimoView} actions={noActions} onSampleRateSettings={noop} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.mimo-fir",
+    title: "보정 · MIMO card with FIR supports on: subordinate indented compute device control under FIR switch",
+    width: 720,
+    render: () => (
+      <div className="calibrate-settings">
+        <MimoSection view={fx.gpuView} actions={noActions} onSampleRateSettings={noop} />
+      </div>
+    ),
+  },
+  {
     id: "screen.calibrate.mimo-advanced-open",
     title: "보정 · MIMO card with 고급 open showing per-position guard and advanced options",
     width: 720,
@@ -477,6 +499,19 @@ export const calibrateSpecimens: SpecimenDef[] = [
       <CalibrateFrame view={view} initial={open ? { rangeAdvanced: true } : undefined} scrollTo="calibrate.settings.range" />
     )),
   ),
+  ...([
+    ["volume", "strict Schroeder with room volume (42 m³) at wide width (1440 × 800): RC upper display beside room inputs", fx.rangeViews.strictWithVolume],
+    ["strict", "strict Schroeder without room volume at wide width (1440 × 800): RC upper warning beside room inputs", fx.rangeViews.strict],
+    ["lenient", "lenient Schroeder without room volume at wide width (1440 × 800): RC upper warning beside room inputs", fx.rangeViews.lenient],
+    ["agreement", "position agreement at wide width (1440 × 800): RC upper display beside agreement note", fx.rangeViews.agreement],
+    ["manual", "manual upper limit at wide width (1440 × 800): RC upper display beside manual input", fx.rangeViews.manual],
+  ] as const).map(([id, title, view]): SpecimenDef => ({
+    id: `screen.calibrate.range-${id}.wide`,
+    title: `보정 · RC upper limit: ${title}`,
+    width: 1440,
+    height: 800,
+    render: () => <CalibrateFrame view={view} scrollTo="calibrate.settings.range" />,
+  })),
   {
     id: "screen.calibrate.range-volume.narrow",
     title: "보정 · RC upper limit with room volume at narrow width (500 px): accent summary strip",
@@ -494,6 +529,36 @@ export const calibrateSpecimens: SpecimenDef[] = [
     render: () => (
       <div className="calibrate-settings">
         <RangeSection view={fx.rangeViews.strict} actions={noActions} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.range-lenient.narrow",
+    title: "보정 · RC upper limit lenient Schroeder without room volume at narrow width (500 px): warning summary strip",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.lenient} actions={noActions} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.range-agreement.narrow",
+    title: "보정 · RC upper limit position agreement at narrow width (500 px): accent summary strip",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.agreement} actions={noActions} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.range-manual.narrow",
+    title: "보정 · RC upper limit manual at narrow width (500 px): accent summary strip",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.manual} actions={noActions} />
       </div>
     ),
   },

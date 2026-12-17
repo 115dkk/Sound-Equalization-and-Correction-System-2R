@@ -1323,7 +1323,6 @@
   "calibrate.mimo.badge.low": "Lower limit {hz} Hz",
   "calibrate.mimo.badge.max": "Max supports {count}",
   "calibrate.mimo.badge.max_unlimited": "Unlimited supports",
-  "calibrate.mimo.badge.iir": "IIR supports",
   "calibrate.mimo.badge.early": "Early interval {ms} ms",
   "calibrate.group.front": "Front",
   "calibrate.group.center": "Center",

@@ -25,9 +25,9 @@ export function gpuDeviceFailed(view: Pick<CalibrateView, "compute">): boolean {
   return view.compute.status?.reason === "device_failure";
 }
 
-/** Whether an explicit GPU preference is blocked because GPU is unavailable or has failed. */
-export function requestedGpuBlocked(view: Pick<CalibrateView, "compute">): boolean {
-  return view.compute.preference === "gpu" && (view.compute.status?.gpu_available === false || gpuDeviceFailed(view));
+/** Whether an explicit GPU preference is blocked because FIR MIMO cannot use an unavailable or failed GPU. */
+export function requestedGpuBlocked(view: Pick<CalibrateView, "compute" | "settings">): boolean {
+  return view.settings.mimo_fir && view.compute.preference === "gpu" && (view.compute.status?.gpu_available === false || gpuDeviceFailed(view));
 }
 
 /** Availability describes the next run; runtime GPU failures disable GPU until the app restarts. */
@@ -37,7 +37,6 @@ export function ComputeControl({ view, actions }: { view: CalibrateView; actions
   const gpuFailed = gpuDeviceFailed(view);
   const gpuDisabled = status?.gpu_available === false || gpuFailed;
   const requestedGpuUnavailable = requestedGpuBlocked(view);
-  const iirReference = !view.settings.mimo_fir;
   const busy = locked || view.running !== null || view.measuring;
   const disabled = busy || loading || saving || error !== null || status === null;
   return (
@@ -51,9 +50,9 @@ export function ComputeControl({ view, actions }: { view: CalibrateView; actions
           <p className="calibrate-compute__device">{t("compute.selected.unavailable")}</p>
           <p className="calibrate-hint">{t("compute.selected.unavailable.next")}</p>
         </> : !error && status ? <>
-          <p className="calibrate-compute__device">{!gpuFailed && !iirReference && status.selected === "cuda"
+          <p className="calibrate-compute__device">{!gpuFailed && status.selected === "cuda"
             ? t("compute.selected.gpu", { device: status.device?.name ?? "GPU" }) : t("compute.selected.cpu")}</p>
-          <p className="calibrate-hint">{t(gpuFailed ? "compute.reason.device_failure" : iirReference ? "compute.reason.iir_reference" : REASONS[status.reason])}</p>
+          <p className="calibrate-hint">{t(gpuFailed ? "compute.reason.device_failure" : REASONS[status.reason])}</p>
         </> : null}
         {busy && <p className="calibrate-hint">{t("compute.locked")}</p>}
       </div>

@@ -9,6 +9,7 @@ import { gpuComputeStatus, newProjectSettings, resultsSummary } from "../../ipc/
 import { createMockService } from "../../ipc/mock";
 import { recordedEngineKey, recordedCalibration } from "../../ipc/recorded";
 import { SessionProvider } from "../../state/react";
+import { calibrationGpuBlocked, sessionGpuBlocked } from "../../state/calibration";
 import { createSession } from "../../state/session";
 import { installFakeCanvas } from "../../test/canvas";
 import { renderWith } from "../../test/render";
@@ -820,7 +821,7 @@ describe("useCalibrateScreen", () => {
     }
   });
 
-  it("reports compute_unavailable for blocked explicit GPU on startCalibration and computeMimo, does not preemptively block null status, and allows non-MIMO calibration", async () => {
+  it("reports compute_unavailable for blocked explicit GPU on FIR MIMO, never client-blocks IIR, does not preemptively block null status, and allows non-MIMO calibration", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     await perform(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
     await perform(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
@@ -830,6 +831,21 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.compute.preference).toBe("gpu");
     expect(result.current.view?.compute.status?.gpu_available).toBe(false);
 
+    // While IIR (mimo_fir: false), explicit GPU is never client-blocked.
+    expect(result.current.view?.settings.mimo_fir).toBe(false);
+    expect(sessionGpuBlocked(session.stores)).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    mock.calls.length = 0;
+    await perform(result.current.actions.calibrate);
+    expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    session.errors.set(null);
+
+    // Enabling FIR restores client-side GPU blocking for the saved "gpu" preference.
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+    expect(result.current.view?.compute.preference).toBe("gpu");
+    expect(sessionGpuBlocked(session.stores)).toBe(true);
+    expect(calibrationGpuBlocked(session.stores)).toBe(true);
+
     mock.calls.length = 0;
     await perform(result.current.actions.calibrate);
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
@@ -838,7 +854,7 @@ describe("useCalibrateScreen", () => {
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
 
-    // Backend computeStatus with reason: device_failure blocks explicit GPU MIMO runs and reports device_failure.
+    // Backend computeStatus with reason: device_failure blocks explicit GPU FIR MIMO runs and reports device_failure.
     await act(async () => {
       session.stores.computeStatus.set({ ...gpuComputeStatus, preference: "gpu", selected: "cpu", reason: "device_failure", gpu_available: false });
       session.errors.set(null);
@@ -850,6 +866,13 @@ describe("useCalibrateScreen", () => {
     await perform(result.current.actions.computeMimo);
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "device_failure" } });
     expect(mock.calls.some((call) => call.method === "calibrate" || call.method === "mimo" || call.method === "recommend_xo")).toBe(false);
+
+    // Turning FIR off while device_failure is latched clears client-side GPU blocking.
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: false }));
+    expect(sessionGpuBlocked(session.stores)).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    await perform(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+    expect(sessionGpuBlocked(session.stores)).toBe(true);
 
     // Unknown status (null) is NOT preemptively blocked on the client side.
     await act(async () => {

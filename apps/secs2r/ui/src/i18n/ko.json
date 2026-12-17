@@ -1323,7 +1323,6 @@
   "calibrate.mimo.badge.low": "하한 {hz} Hz",
   "calibrate.mimo.badge.max": "최대 서포트 {count}개",
   "calibrate.mimo.badge.max_unlimited": "서포트 무제한",
-  "calibrate.mimo.badge.iir": "IIR 서포트",
   "calibrate.mimo.badge.early": "초기 구간 {ms} ms",
   "calibrate.group.front": "프론트",
   "calibrate.group.center": "센터",

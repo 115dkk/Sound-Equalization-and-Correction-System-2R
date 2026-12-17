@@ -50,7 +50,7 @@
 
 ## 결정
 
-보정 설정 화면(`apps/secs2r/ui/src/screens/calibrate/Settings.tsx`)의 주 경로를 정리해 핵심 범위·상한·안전 설정을 본문에 두고 상황적·실험적 옵션을 `고급`으로 격리하며, 접힌 `고급` 줄 인라인 요약으로 숨김 활성 상태의 가시성을 확보합니다. 아울러 [ADR 0064](0064-one-low-limit.md)의 통합 저역 하한(`low_limit`)을 보정 범위 카드 본문 상단의 단일 컨트롤로 배치합니다. 실행 중 GPU 폴백(메모리 부족 포함)이 발생하면 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우고, 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없도록 분리하며, GPU 직접 선택 불가 시에는 `MIMO만 계산` 단추와 MIMO가 함께 계산될 때의 `보정 계산` 단추만 비활성화합니다.
+보정 설정 화면(`apps/secs2r/ui/src/screens/calibrate/Settings.tsx`)의 주 경로를 정리해 핵심 범위·상한·안전 설정과 MIMO FIR 전환을 본문에 두고 상황적·실험적 옵션을 `고급`으로 격리하며, 접힌 `고급` 줄 인라인 요약으로 숨김 활성 상태의 가시성을 확보합니다. 아울러 [ADR 0064](0064-one-low-limit.md)의 통합 저역 하한(`low_limit`)을 보정 범위 카드 본문 상단의 단일 컨트롤로 배치합니다. 실행 중 GPU 폴백(메모리 부족 포함)이 발생하면 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우고, 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없도록 분리하며, GPU 직접 선택 불가 시에는 FIR 서포트가 켜져 있을 때만(`mimo_fir = true`) `MIMO만 계산` 단추와 MIMO가 함께 계산될 때의 `보정 계산` 단추를 비활성화합니다(IIR에서는 계산 장치 선택을 숨기고 클라이언트 차단을 걸지 않으며, FIR를 다시 켜면 저장된 GPU 선택과 차단이 복원됨).
 
 ### 기존 유지보수자 결정 개정 목록
 
@@ -71,8 +71,8 @@
 | **모드** | `calibrate.mode.main_delay_off` (ADR 0061) | **`고급` 유지 + 접힌 요약** | 드문 외부 지연 보정 환경용이므로 `고급`에 두고, 접혀 있을 때 `calibrate.mode.advanced.summary`로 노출합니다. |
 | **보정 범위** (`calibrate.settings.range`) | `calibrate.range.low_limit` (`꺼짐` / `자동 하한` / `수동`), 조건부 `calibrate.range.low_limit.off_notice`·`auto_hint`·`calibrate.range.lower` | **본문 최상단 통합 (ADR 0064)** | 분리돼 있던 하한·극저역 보호 자동 설정을 본문 상단의 단일 3지선다로 합칩니다(ADR 0064 초안의 스위치+하위 선택 줄 대신 PR #252 2단계 리뷰 확정에 따라 단일 3지선다로 배치). `꺼짐`은 부스트 무제한 안내를, `자동 하한`은 롤오프 보호·서브 하이패스 안내를, `수동`은 20~200 Hz 입력(시작값 25 Hz, 수동 20 Hz ≠ 꺼짐)을 표시합니다. |
 | **보정 범위** | `calibrate.range.basis` (`엄격한 슈뢰더` / `너그러운 슈뢰더` / `측정 위치 일치도` / `직접 입력`) | **본문 유지** | 네 가지 상한 기준은 방 특성과 측정 수에 따라 자주 비교하는 핵심 선택이므로 본문에 유지하고, 슈뢰더 전이 배수만 `고급`으로 내립니다. |
-| **보정 범위** | `<UpperPanel>` 안 `calibrate.range.volume` (`room_volume_m3`), `<RoomDims />` (`calibrate.range.dims.{w,d,h}`), `calibrate.range.agreement.positions`, `calibrate.range.upper` (`rc_hi`) | **본문 유지** | 방 부피·치수는 물리적 방 사실이므로 절대 `고급`이나 요약에 넣지 않습니다. `<UpperPanel>` 높이 고정과 경고 예약 줄로 상한 기준·경고 전환 시 아래 `dip_limit`의 수직 위치 변동이 0.0 px입니다. |
-| **보정 범위** | `RcUpperDisplay` (`calibrate.range.upper_display`) | **본문 전용 반응형 표시** | 현재 적용 중인 RC 상한을 넓은 화면에서는 입력 우측 결과 카드로, 좁은 화면에서는 하단 요약 스트립으로 표시합니다. 슈뢰더 기준에서 방 부피를 입력하지 않았을 때만 경고 상태와 입력 안내를 띄우며, 오래된 결과(stale)에서도 기준·전이 배수가 일치하면 마지막 계산 RC 상한을 '다시 계산 필요'(`calibrate.range.upper_display.stale`) 표시와 함께 유지하고 '직접 입력' 전환 시 시작값으로 씁니다(전이 배수나 기준이 다르면 `—`로 숨김). 세부 근거는 도움말 툴팁으로 제공합니다. |
+| **보정 범위** | `<UpperPanel>` 안 `calibrate.range.volume` (`room_volume_m3`), `<RoomDims />` (`calibrate.range.dims.{w,d,h}`), `calibrate.range.agreement.positions`, `calibrate.range.upper` (`rc_hi`) | **본문 유지 (선택 패널만 렌더링)** | 방 부피·치수는 물리적 방 사실이므로 절대 `고급`이나 요약에 넣지 않습니다. `<UpperPanel>`은 선택된 상한 기준의 패널만 렌더링하고 비활성 패널이나 빈 경고 예약 줄을 두지 않아, 선택하지 않은 기준이나 경고가 불필요한 빈칸을 차지하지 않습니다. |
+| **보정 범위** | `RcUpperDisplay` (`calibrate.range.upper_display`) | **본문 전용 반응형 표시** | 현재 적용 중인 RC 상한을 넓은 화면(`>= 680px`)에서는 두 열을 왼쪽 정렬(`minmax(0, max-content) auto`, `justify-content: start`, 간격 `--space-4`)해 입력 묶음 바로 옆에 배치하고(`측정 위치 일치도` 설명은 `max-width: 46ch`), 좁은 화면(`< 680px`)에서는 하단 요약 스트립으로 표시합니다. 높이도 경고 예약 줄 없이 내용 높이에 맞춥니다. Rack 스킨에서는 19인치 랙 전면 패널 규칙(ADR 0010)에 따라 바깥 상자·옅은 경고 바탕·테두리 없이 금속 각인 라벨, 숫자만 넣은 어두운 LCD 창 + 형광 숫자, 창 밖 패널 면 각인 단위(`Hz`), 경고 시 노란 LED + 라벨(좁은 화면은 가공 홈 구분)로 표시합니다. 슈뢰더 기준에서 방 부피를 입력하지 않았을 때만 경고 상태와 입력 안내를 띄우며, 오래된 결과(stale)에서도 기준·전이 배수가 일치하면 마지막 계산 RC 상한을 '다시 계산 필요'(`calibrate.range.upper_display.stale`) 표시와 함께 유지하고 '직접 입력' 전환 시 시작값으로 씁니다(전이 배수나 기준이 다르면 `—`로 숨김). 세부 근거는 도움말 툴팁으로 제공합니다. |
 | **보정 범위** | `calibrate.range.dip_limit` | **본문 유지** | 신규 프로젝트 기본값이자 기본 안전 장치이므로 상한 영역 바로 아래에 남깁니다. |
 | **보정 범위 `고급`** (`calibrate.range.advanced`, 5개 묶음) | 1. 전이 구간 (`calibrate.range.transition`, `×1`/`×2`/`×4`) | **본문 → `고급` 이동** (직접 입력·측정 위치 일치도 시 비활성) | 기본 `×1`에서 바꿀 일이 드문 슈뢰더 확장 배수입니다. 비적용 기준에서도 렌더링을 유지해 펼침 시 수직 밀림을 막고, 항목 개수는 배열에서 동적 계산합니다. |
 | **보정 범위 `고급`** | 2. 추가 보정 구간 (`ExtraBands`, `rc_bands`, `calibrate.range.extra`) | **본문 → `고급` 이동** | 특정 고역/보조 대역을 추가로 손보는 드문 구성입니다. |
@@ -81,9 +81,9 @@
 | **보정 범위 `고급`** | 5. 해석적 미분 (`calibrate.analytic`, `peq_analytic_derivatives` / `mimo_iir_analytic_derivatives`) | **`고급` 유지** | 실험 설정(ADR 0012, D43/D44)입니다. |
 | **크로스오버** (`calibrate.settings.xo`) | 본문(`group`, `hz`, `xo_rec_include`, `recommend`, `XoRecommendation`) 및 `고급`(`peq`, `peq_lo`, `peq_hi`) | **변경 없음** | 현행 구조를 유지합니다. |
 | **서브 정렬 (BA)** (`calibrate.settings.ba`) | 단일 서브 안내(`calibrate.ba.single_notice`) + 고정 필터 + MIMO 지원(ADR 0062), 다중 서브 본문 및 `고급`(`infra*`) | **변경 없음** | 현행 구조를 유지합니다. |
-| **MIMO** (`calibrate.settings.mimo`) | `calibrate.mimo.on`, `ComputeControl`, `fsiso`, `compute`, `state`, `notes` (+ 실행 중 GPU 폴백 시 앱 전체 토스트 `calibrate.compute.fallback_toast`) | **본문 유지 + 앱 전체 GPU 폴백 알림** | MIMO 실행·상한·결과 확인의 주 경로입니다. 실행 중 GPU 문제나 메모리 부족으로 CPU 폴백이 발생하면 어느 단계에 있든 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우며(이벤트 id를 소비해 닫힘·단계 이동·재마운트 뒤 재표시하지 않고, 과거 저장 프로젝트의 이력과 구분), 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없습니다. GPU를 직접 선택한 상태에서 사용할 수 없을 때는 MIMO만 계산 단추와 MIMO가 함께 계산될 때의 보정 계산 단추를 비활성화하고 이유와 해결 안내(`calibrate.compute.gpu_blocked`, `calibrate.compute.unavailable_reason`)를 함께 표시합니다. |
-| **MIMO `고급`** (`calibrate.mimo.advanced`) | `calibrate.mimo.seat_guard` (`mimo_seat_guard`) | **본문 → `고급` 이동** | `v0.63.0` 기본 가드에 광대역 `+3.0 dB` 좌석 소프트 가드가 포함됨에 따라 협대역 `+1.0 dB` 엄격 가드는 서포트를 크게 줄이는(`oracle_room` 12→0) 공격적 후퇴 옵션으로 격리합니다. |
-| **MIMO `고급`** | `low_auto`, `low`, `max`, `fir`, `early` | **`고급` 유지 + 접힌 요약** | 기존 `고급` 구성과 안내 문구를 다듬고 비기본 활성 상태를 접힌 요약으로 노출합니다. |
+| **MIMO** (`calibrate.settings.mimo`) | `calibrate.mimo.on`, `calibrate.mimo.fir` (+ FIR 켜짐 시 하위 들여 쓴 `ComputeControl`), `fsiso`, `compute`, `state`, `notes` (+ 실행 중 GPU 폴백 시 앱 전체 토스트 `calibrate.compute.fallback_toast`) | **본문 유지 + FIR 승격·계산 장치 하위 종속 + 앱 전체 GPU 폴백 알림** | MIMO 실행·필터 종류·상한·결과 확인의 주 경로입니다. `'서포트를 FIR로 계산'`(`calibrate.mimo.fir`)을 MIMO `고급`에서 본문의 `calibrate.mimo.on` 바로 아래로 올리고, `<ComputeControl>`은 `mimo_fir`가 켜져 있을 때만 왼쪽 세로줄로 들여 써(`.calibrate-mimo-compute`) FIR의 하위 종속 설정임을 드러냅니다. IIR(`mimo_fir = false`)에서는 계산 장치 선택과 안내를 숨기고 클라이언트 GPU 차단(`requestedGpuBlocked`·`sessionGpuBlocked`)을 적용하지 않으며, FIR를 다시 켜면 저장된 `compute: "gpu"` 선택과 차단이 그대로 복원됩니다. 실행 중 GPU 문제나 메모리 부족으로 CPU 폴백이 발생하면 어느 단계에 있든 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우며(이벤트 id를 소비해 닫힘·단계 이동·재마운트 뒤 재표시하지 않고, 과거 저장 프로젝트의 이력과 구분), 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없습니다. GPU를 직접 선택한 상태에서 사용할 수 없고 FIR 서포트가 켜져 있을 때만 MIMO만 계산 단추와 MIMO가 함께 계산될 때의 보정 계산 단추를 비활성화하고 이유와 해결 안내(`calibrate.compute.gpu_blocked`, `calibrate.compute.unavailable_reason`)를 함께 표시합니다. |
+| **MIMO `고급`** (`calibrate.mimo.advanced`, 기본 4개 / 자동 하한 끔 시 5개) | `calibrate.mimo.seat_guard` (`mimo_seat_guard`) | **본문 → `고급` 이동** | `v0.63.0` 기본 가드에 광대역 `+3.0 dB` 좌석 소프트 가드가 포함됨에 따라 협대역 `+1.0 dB` 엄격 가드는 서포트를 크게 줄이는(`oracle_room` 12→0) 공격적 후퇴 옵션으로 격리합니다. |
+| **MIMO `고급`** | `low_auto`, `low`, `max`, `early` | **`고급` 유지 + 접힌 요약** | `calibrate.mimo.fir`를 본문으로 올리고 남은 4개(`low_auto` 끔 시 `low` 포함 5개)로 정리합니다. 비기본 활성 상태는 접힌 요약으로 노출하며, 본문으로 이동한 `mimo_fir`/IIR은 요약에서 제외합니다. |
 
 ### 접힌 `고급` 줄 인라인 요약 (`Hide != Reset`)
 
@@ -91,7 +91,7 @@
 - **표시 조건:** 해당 카드의 `고급` 접힘 줄 안에 기본값이 아닌 활성 숨김 옵션이 하나 이상 있을 때 `바뀐 설정 N개` 라벨과 함께 모든 활성 항목을 `+N` 축약 없이 쉼표로 나열합니다. `고급`을 펼치면 요약을 숨기고 실제 컨트롤을 보여 줍니다.
 - **제외 규칙 (실제 적용되는 숨김 설정만 표시):**
   - `room_volume_m3`와 `room_dims_m`은 물리적 방 사실이자 본문 항목이므로 요약에 넣지 않습니다.
-  - 본문에 있는 통합 `low_limit`(`꺼짐`/`자동 하한`/`수동`)과 4종 `basis` 선택도 요약에 넣지 않습니다.
+  - 본문에 있는 통합 `low_limit`(`꺼짐`/`자동 하한`/`수동`), 4종 `basis` 선택, MIMO `'서포트를 FIR로 계산'`(`mimo_fir`)도 요약에 넣지 않습니다.
   - Zero 모드에서 비활성화(`disabledWhen: zeroMode`)된 `lf_align`과 `hf_phase`는 실제로 적용되지 않으므로 요약에서 제외합니다.
   - 방 부피를 입력하지 않아 500 Hz로 대체되는 슈뢰더 `transition` 배수(`levels.rs`), MIMO 꺼짐·FIR 사용·측정 위치 3곳 미만으로 적용되지 않는 `mimo_iir_analytic_derivatives`(및 `both` 중 미적용 부분)도 요약에서 제외하거나 실제로 적용되는 범위(예: `PEQ`)만 표시합니다.
 - **상호작용 및 불변식:**
@@ -101,7 +101,7 @@
 ## 확인
 
 - **UI 단위·통합 시험:** `apps/secs2r/ui`에서 Vitest(`CalibrateScreen.test.tsx`, `useCalibrateScreen.test.tsx`, `ComputeControl.test.tsx`, `flow.test.tsx`, `settingsView.test.ts`, `settingRows.test.ts`, `text.test.ts`), `i18n.test.ts`, `tokens.test.ts`, `contrast.test.ts`(모든 스킨·테마 4.5:1 대비 검증 포함)로 통합 저역 하한, 4종 상한 기준·`RcUpperDisplay`(오래된 결과 유지·직접 입력 시작값 포함), 동적 `count`, `Hide != Reset` 불변식, 접힌 요약, 앱 전체 GPU 장애 폴백 토스트와 GPU 차단 안내, 다국어 키·문구를 검증합니다.
-- **시각 검증:** `gallery-shots.mjs`로 보정 설정 화면 견본(각 카드 고급 접힘/펼침, 접힌 요약, 통합 저역 하한 꺼짐/자동/수동, 상한 표시 넓음/좁음, GPU 폴백 토스트, 서브 0·1·2대, 초고지연, 한·영, 밝게/어둡게/스킨)을 촬영해 레이아웃·접힘·반응형 렌더링을 확인합니다. `screen-tour.mjs`는 CI(`ubuntu-24.04`)에서 최종 확인합니다.
+- **시각 검증:** `gallery-shots.mjs`로 보정 설정 화면 견본(각 카드 고급 접힘/펼침, 접힌 요약, 통합 저역 하한 꺼짐/자동/수동, 상한 4종 넓음 1440 px/좁음 500 px, MIMO IIR/FIR 단독 카드, GPU 폴백 토스트, 서브 0·1·2대, 초고지연, 한·영, 밝게/어둡게/스킨)을 촬영해 레이아웃·접힘·반응형·랙 LCD/LED 렌더링을 확인합니다. `screen-tour.mjs`는 CI(`ubuntu-24.04`)에서 최종 확인합니다.
 - **저장소 정합성 게이트:** `cargo test -p secs-policy`, `python3 .github/scripts/upstream.py check-tree`, `python3 -m unittest discover -s .github/scripts -p "test_*.py"`, `.github/scripts/check_feature_tests.py` 통과를 확인합니다.
 
 ## 결과

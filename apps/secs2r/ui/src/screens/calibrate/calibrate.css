@@ -949,9 +949,8 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   color: var(--text-muted);
 }
 
-/* The upper limit's controls for each basis share one place: the hidden ones
-   still take their room, so the card keeps the height of the tallest and
-   choosing a basis moves nothing below it. */
+/* The upper limit's controls for the active basis sit beside the RC upper-limit
+   readout when wide and stack over its summary strip when narrow. */
 .calibrate-range-upper {
   container: calibrate-range / inline-size;
   min-width: 0;
@@ -965,17 +964,11 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 }
 
 .calibrate-upper {
-  display: grid;
   min-width: 0;
 }
 
 .calibrate-upper__panel {
-  grid-area: 1 / 1;
   min-width: 0;
-}
-
-.calibrate-upper__panel[inert] {
-  visibility: hidden;
 }
 
 .calibrate-range-schroeder {
@@ -990,6 +983,11 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   flex-direction: column;
   gap: var(--space-1);
   min-width: 0;
+}
+
+.calibrate-range-agreement .calibrate-hint {
+  margin: 0;
+  max-width: 46ch;
 }
 
 .calibrate-range-agreement__positions {
@@ -1088,23 +1086,8 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   font-weight: var(--weight-medium);
 }
 
-.calibrate-rc-upper__strip-reserve {
-  margin: var(--space-1) 0 0;
-  font-size: var(--text-ui);
-  font-weight: var(--weight-medium);
-  visibility: hidden;
-  user-select: none;
-  pointer-events: none;
-}
-
 .calibrate-rc-upper__wide-warn {
   margin: 0;
-}
-
-.calibrate-rc-upper__warn-reserve {
-  visibility: hidden;
-  user-select: none;
-  pointer-events: none;
 }
 
 @container calibrate-range (max-width: 679.98px) {
@@ -1116,7 +1099,8 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 @container calibrate-range (min-width: 680px) {
   .calibrate-range-upper__layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, max-content) auto;
+    justify-content: start;
     align-items: start;
     gap: var(--space-4);
   }
@@ -1134,15 +1118,14 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
 
   .calibrate-rc-upper__row {
     display: grid;
-    grid-template-columns: auto auto;
+    grid-template-columns: max-content minmax(0, 1fr);
     align-items: center;
     justify-content: start;
     gap: var(--space-1) var(--space-1);
   }
 
   .calibrate-rc-upper__strip-icon,
-  .calibrate-rc-upper__strip-warn,
-  .calibrate-rc-upper__strip-reserve {
+  .calibrate-rc-upper__strip-warn {
     display: none;
   }
 
@@ -1155,6 +1138,7 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   .calibrate-rc-upper__help {
     grid-column: 2;
     grid-row: 1;
+    justify-self: start;
     order: 0;
   }
 
@@ -1204,6 +1188,20 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+}
+
+/* FIR support switch and its subordinate compute device selector. */
+.calibrate-mimo-fir {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.calibrate-mimo-compute {
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-subtle);
+  min-width: 0;
 }
 
 /* Computation preference and the previous result use the card's existing surface. */

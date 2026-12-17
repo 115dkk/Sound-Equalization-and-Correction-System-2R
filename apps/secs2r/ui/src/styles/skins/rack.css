@@ -1801,6 +1801,120 @@
   color: var(--skin-segment-muted);
 }
 
+/* RC upper-limit readout on the rack faceplate: an engraved caption over a
+   dark LCD well for the digits only (no outer box, unit engraved on the
+   panel beside the well), with a yellow bezel LED for warnings and a
+   machined groove on narrow cards instead of a tinted banner. */
+[data-skin="rack"] .calibrate-rc-upper,
+[data-skin="rack"] .calibrate-rc-upper--warning {
+  padding: var(--space-2) 0 0;
+  border: 0;
+  border-top: 1px solid var(--skin-groove);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 1px 0 var(--skin-bevel-hi);
+}
+
+@container calibrate-range (min-width: 680px) {
+  [data-skin="rack"] .calibrate-rc-upper,
+  [data-skin="rack"] .calibrate-rc-upper--warning {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  [data-skin="rack"] .calibrate-rc-upper__row {
+    row-gap: var(--space-1-5);
+  }
+
+  [data-skin="rack"] .calibrate-rc-upper__number {
+    min-height: var(--control-h);
+  }
+}
+
+[data-skin="rack"] .calibrate-rc-upper__label,
+[data-skin="rack"] .calibrate-rc-upper--warning .calibrate-rc-upper__label {
+  color: var(--text-muted);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-shadow: var(--skin-engrave);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__value-line {
+  align-items: center;
+}
+
+[data-skin="rack"] .calibrate-rc-upper__value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__number {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--skin-well);
+  box-shadow: var(--skin-well-bezel);
+  color: var(--skin-segment);
+  font-family: var(--font-mono);
+  text-shadow: 0 0 5px var(--skin-segment-glow);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__unit {
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-shadow: var(--skin-engrave);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__default,
+[data-skin="rack"] .calibrate-rc-upper__stale {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--warning);
+  text-shadow: var(--skin-engrave);
+}
+
+[data-skin="rack"] .calibrate-rc-upper__default::before,
+[data-skin="rack"] .calibrate-rc-upper__stale::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: 3px;
+  --skin-lamp: var(--skin-lamp-yellow);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 30%, var(--skin-led-spec) 0 14%, transparent 34%),
+    radial-gradient(circle at 50% 45%, var(--skin-lamp) 0 42%, color-mix(in oklch, var(--skin-lamp) 55%, var(--skin-led-bezel)) 100%);
+  box-shadow: 0 0 0 1.5px var(--skin-led-bezel), 0 0 0 2.5px var(--skin-bevel-hi), 0 0 6px 1px color-mix(in oklch, var(--skin-lamp-yellow) 50%, transparent);
+  opacity: 1;
+}
+
+[data-skin="rack"] .calibrate-rc-upper__default + .calibrate-rc-upper__stale::before {
+  display: none;
+}
+
+[data-skin="rack"] .calibrate-rc-upper__strip-icon {
+  display: none;
+}
+
+[data-skin="rack"] .calibrate-rc-upper__strip-warn {
+  color: var(--warning);
+  text-shadow: var(--skin-engrave);
+}
+
+[data-skin="rack"] .calibrate-mimo-compute {
+  border-left: 2px solid var(--skin-groove);
+  box-shadow: inset 1px 0 0 var(--skin-bevel-hi);
+}
+
 /* The destinations are the unit's output selector: a bank of machined caps
    in a recessed bed, one per output. A cap reads its output's name as an
    engraved legend over what that output is; the chosen cap latches down and

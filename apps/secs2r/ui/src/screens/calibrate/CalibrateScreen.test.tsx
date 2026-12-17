@@ -1310,8 +1310,6 @@ describe("scorecard after MIMO", () => {
 
 /* ── RC upper limit basis (ADR 0021, P140) ──────────────────────────────── */
 
-/** Laid out but hidden: inside an inert panel of the upper limit's shared place. */
-const inert = (id: string) => must(id).closest("[inert]") !== null;
 const checked = (id: string) => must(id).getAttribute("aria-checked") === "true";
 const basisHint = () => document.getElementById("calibrate.range.basis-hint")?.textContent ?? null;
 
@@ -1346,8 +1344,8 @@ describe("RC upper limit basis and display", () => {
 
   it("keeps room volume and dimensions in the body for Schroeder bases and moves only transition under 고급", () => {
     const actions = setup(fx.rangeViews.strict, { initial: { rangeAdvanced: true } });
-    for (const id of ["calibrate.range.volume", "calibrate.range.dims.w"]) expect(inert(id), id).toBe(false);
-    expect(inert("calibrate.range.upper")).toBe(true);
+    for (const id of ["calibrate.range.volume", "calibrate.range.dims.w"]) expect(ui(id), id).not.toBeNull();
+    expect(ui("calibrate.range.upper")).toBeNull();
     expect(must("calibrate.range.transition").closest(".ui-advanced")).not.toBeNull();
     expect(checked("calibrate.range.transition.1")).toBe(true);
     expect(must("calibrate.range.transition").textContent).toBe("×1×2×4");
@@ -1372,25 +1370,52 @@ describe("RC upper limit basis and display", () => {
       for (const factor of ["1", "2", "4"]) {
         expect((must(`calibrate.range.transition.${factor}`) as HTMLButtonElement).disabled, factor).toBe(true);
       }
-      expect(inert("calibrate.range.volume")).toBe(true);
+      expect(ui("calibrate.range.volume")).toBeNull();
       cleanupAll();
     }
     setup(fx.rangeViews.manual);
-    expect(inert("calibrate.range.upper")).toBe(false);
+    expect(ui("calibrate.range.upper")).not.toBeNull();
     cleanupAll();
     setup(fx.rangeViews.agreement);
-    expect(inert("calibrate.range.agreement")).toBe(false);
+    expect(ui("calibrate.range.agreement")).not.toBeNull();
     expect(must("calibrate.range.agreement.positions").textContent).toBe("측정 위치 9곳");
     expect(must("calibrate.range.agreement").textContent).toContain(t("calibrate.range.agreement.note"));
   });
 
-  it("keeps the card's height: every basis's controls share one place, the others hidden and inert", () => {
-    const panels = () => [...document.querySelectorAll(".calibrate-upper > .calibrate-upper__panel")].map((panel) => [panel.getAttribute("data-ui"), panel.hasAttribute("inert")]);
+  it("renders only the selected basis panel without inert panels or empty warning reserve lines", () => {
+    const panels = () => [...document.querySelectorAll(".calibrate-upper > .calibrate-upper__panel")].map((panel) => panel.getAttribute("data-ui"));
+    const assertNoReserves = () => {
+      expect(document.querySelector(".calibrate-upper [inert]")).toBeNull();
+      expect(document.querySelector(".calibrate-rc-upper__warn-reserve")).toBeNull();
+      expect(document.querySelector(".calibrate-rc-upper__strip-reserve")).toBeNull();
+    };
     setup(fx.rangeViews.strict);
-    expect(panels()).toEqual([["calibrate.range.schroeder", false], ["calibrate.range.agreement", true], ["calibrate.range.manual", true]]);
+    expect(panels()).toEqual(["calibrate.range.schroeder"]);
+    expect(ui("calibrate.range.agreement")).toBeNull();
+    expect(ui("calibrate.range.manual")).toBeNull();
+    expect(ui("calibrate.range.volume_warning")).not.toBeNull();
+    assertNoReserves();
     cleanupAll();
+
+    setup(fx.rangeViews.strictWithVolume);
+    expect(panels()).toEqual(["calibrate.range.schroeder"]);
+    expect(ui("calibrate.range.volume_warning")).toBeNull();
+    expect(document.querySelector(".calibrate-rc-upper__strip-warn")).toBeNull();
+    assertNoReserves();
+    cleanupAll();
+
+    setup(fx.rangeViews.agreement);
+    expect(panels()).toEqual(["calibrate.range.agreement"]);
+    expect(ui("calibrate.range.schroeder")).toBeNull();
+    expect(ui("calibrate.range.manual")).toBeNull();
+    assertNoReserves();
+    cleanupAll();
+
     setup(fx.rangeViews.manual);
-    expect(panels()).toEqual([["calibrate.range.schroeder", true], ["calibrate.range.agreement", true], ["calibrate.range.manual", false]]);
+    expect(panels()).toEqual(["calibrate.range.manual"]);
+    expect(ui("calibrate.range.schroeder")).toBeNull();
+    expect(ui("calibrate.range.agreement")).toBeNull();
+    assertNoReserves();
   });
 
   it("turns agreement off below three measured positions with the reason, and warns in the body when short agreement is selected", () => {
@@ -2364,6 +2389,7 @@ describe("reach table", () => {
     add(idsOf(screenOf(fx.mimoActiveBadgeView)));
     // Folded Mode 고급 inline summary, blocked explicit GPU verdict reason, stale RC upper limit, and app-wide GPU fallback toast.
     add(idsOf(<CalibrateScreen view={fx.mainDelayOffViews.on} actions={mockActions()} initial={{ modeAdvanced: false }} />));
+    add(idsOf(screenOf(fx.rangeViews.agreement)));
     add(idsOf(screenOf(fx.requestedGpuUnavailableView)));
     add(idsOf(screenOf({ ...fx.rangeViews.strictWithVolume, lines: { ...fx.rangeViews.strictWithVolume.lines, stale: true } })));
     add(idsOf(screenOf(fx.gpuFallbackView), [{ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast"), duration: 0 }]));
@@ -2563,27 +2589,44 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     expect(ui("calibrate.mimo.advanced.summary")).toBeNull();
     cleanupAll();
 
-    // MIMO on with 3+ positions and 3 non-default advanced options: all 3 listed comma-separated (NO +1 truncation), count=5 when mimo_low=null.
+    // MIMO on with 3+ positions and 2 non-default advanced options (FIR is in body, excluded from 고급 and summary):
+    // count=4 when mimo_low=null, compute control hidden while IIR.
     const actions = setup(fx.mimoActiveBadgeView);
+    const firSwitch = must("calibrate.mimo.fir");
+    expect(firSwitch.closest(".ui-advanced")).toBeNull();
+    expect(document.querySelector(".calibrate-compute")).toBeNull();
+    expect(ui("calibrate.compute.preference")).toBeNull();
+    expect(document.querySelector(".calibrate-mimo-compute")).toBeNull();
+    expect(must("calibrate.mimo.on").compareDocumentPosition(firSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(firSwitch.compareDocumentPosition(must("calibrate.mimo.fsiso")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const adv = must("calibrate.mimo.advanced");
     expect(adv.getAttribute("aria-expanded")).toBe("false");
-    expect(adv.querySelector(".ui-advanced__count")?.textContent).toBe("5개");
+    expect(adv.querySelector(".ui-advanced__count")?.textContent).toBe("4개");
     const summary = must("calibrate.mimo.advanced.summary");
-    expect(summary.querySelector(".ui-advanced__changed")?.textContent).toBe("바뀐 설정 3개");
-    expect(summary.querySelector(".ui-advanced__items")?.textContent).toBe("위치별 가드, 서포트 무제한, IIR 서포트");
+    expect(summary.querySelector(".ui-advanced__changed")?.textContent).toBe("바뀐 설정 2개");
+    expect(summary.querySelector(".ui-advanced__items")?.textContent).toBe("위치별 가드, 서포트 무제한");
     expect(summary.textContent).not.toContain("+1");
+    expect(summary.textContent).not.toContain("IIR");
     fireEvent.click(adv);
     expect(adv.getAttribute("aria-expanded")).toBe("true");
     expect(ui("calibrate.mimo.advanced.summary")).toBeNull();
     expect(actions.changeSetting).not.toHaveBeenCalled();
     const mimoPanel = adv.closest(".ui-advanced")!.querySelector(".ui-advanced__panel")!;
     expect(mimoPanel.querySelector('[data-ui]')?.getAttribute("data-ui")).toBe("calibrate.mimo.seat_guard");
+    expect(mimoPanel.querySelector('[data-ui="calibrate.mimo.fir"]')).toBeNull();
     expect(must("calibrate.mimo.low_auto").textContent).toBe("자동 하한");
     cleanupAll();
 
-    // When mimo_low is set, MIMO count dynamically becomes 6 and summary lists lower limit and early window.
+    // When mimo_fir is enabled and mimo_low is set, ComputeControl renders indented under FIR before fsiso,
+    // MIMO 고급 count dynamically becomes 5, and summary lists lower limit and early window only.
     setup({ ...fx.mimoView, settings: { ...fx.mimoView.settings, mimo_fir: true, mimo_low: 30, mimo_early_ms: 25 } });
-    expect(must("calibrate.mimo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("6개");
+    const computeBox = document.querySelector<HTMLElement>(".calibrate-compute")!;
+    expect(computeBox).not.toBeNull();
+    expect(computeBox.closest(".calibrate-mimo-compute")).not.toBeNull();
+    expect(must("calibrate.mimo.on").compareDocumentPosition(must("calibrate.mimo.fir")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(must("calibrate.mimo.fir").compareDocumentPosition(computeBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(computeBox.compareDocumentPosition(must("calibrate.mimo.fsiso")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(must("calibrate.mimo.advanced").querySelector(".ui-advanced__count")?.textContent).toBe("5개");
     expect(must("calibrate.mimo.advanced.summary").querySelector(".ui-advanced__changed")?.textContent).toBe("바뀐 설정 2개");
     expect(must("calibrate.mimo.advanced.summary").querySelector(".ui-advanced__items")?.textContent).toBe("하한 30 Hz, 초기 구간 25 ms");
   });
@@ -2674,6 +2717,32 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
     expect(ui("calibrate.compute.gpu_blocked")).toBeNull();
     expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
     expect(must("calibrate.mimo.compute").getAttribute("aria-describedby")).toBeNull();
+    cleanupAll();
+
+    // 3b) IIR (mimo_fir: false) with saved explicit GPU preference and unavailable/failed GPU:
+    //     ComputeControl is hidden and neither calibrate.mimo.compute nor calibrate.compute is blocked.
+    //     Re-enabling mimo_fir restores the saved "gpu" preference and re-blocks both buttons.
+    const iirUnavailableView: CalibrateView = {
+      ...fx.requestedGpuUnavailableView,
+      settings: { ...fx.requestedGpuUnavailableView.settings, mimo_fir: false },
+    };
+    setup(iirUnavailableView);
+    expect(document.querySelector(".calibrate-compute")).toBeNull();
+    expect(ui("calibrate.compute.preference")).toBeNull();
+    expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(must("calibrate.mimo.compute").getAttribute("aria-describedby")).toBeNull();
+    expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(must("calibrate.compute").getAttribute("aria-describedby")).toBeNull();
+    expect(ui("calibrate.compute.gpu_blocked")).toBeNull();
+    cleanupAll();
+
+    setup({ ...iirUnavailableView, settings: { ...iirUnavailableView.settings, mimo_fir: true } });
+    expect((must("calibrate.compute.preference") as HTMLSelectElement).value).toBe("gpu");
+    expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(must("calibrate.mimo.compute").getAttribute("aria-describedby")).toBe("calibrate.compute.unavailable_reason");
+    expect((must("calibrate.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(must("calibrate.compute").getAttribute("aria-describedby")).toBe("calibrate.compute.gpu_blocked");
+    expect(ui("calibrate.compute.gpu_blocked")).not.toBeNull();
     cleanupAll();
 
     // 4) small_problem and iir_reference never render any fallback toast.

@@ -134,6 +134,7 @@ it("keeps the chosen skin in the app settings and applies it again on the next s
 it("keeps the compute choice when the theme changes while that choice is being saved (TD-68)", async () => {
   const mock = createMockService({ tickMs: 0 });
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+  await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
   const original = mock.request;
   let release!: () => void;
   let entered!: () => void;
@@ -363,6 +364,7 @@ it("surfaces compute_unavailable error notice when recalibrating from Export wit
   await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
   mock.drain();
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+  await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
   await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mode", mode: "linear" } } });
   // Direct mock IPC contract: both calibrate(mimo: true) and mimo reject with compute_unavailable when compute === "gpu" and GPU is unavailable.
   await expect(mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
@@ -388,6 +390,25 @@ it("surfaces compute_unavailable error notice when recalibrating from Export wit
     expect(notice.textContent).toContain("선택한 GPU를 사용할 수 없습니다.");
     expect(notice.textContent).toContain("MIMO 설정에서 계산 장치를 자동 또는 CPU로 변경한 뒤 다시 계산하십시오.");
     expect(mock.calls.some((call) => call.method === "recommend_xo" || call.method === "calibrate")).toBe(false);
+
+    // Turning FIR off in Calibrate hides ComputeControl and unblocks the buttons; turning FIR back on restores saved "gpu" and re-blocks.
+    fireEvent.click(ui("frame.rail.calibrate"));
+    await waitFor(() => expect(document.querySelector('[data-ui="calibrate.mimo.fir"]')).not.toBeNull());
+    expect((ui("calibrate.compute.preference") as HTMLSelectElement).value).toBe("gpu");
+    expect((ui("calibrate.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect((ui("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(ui("calibrate.mimo.fir"));
+    await waitFor(() => expect(document.querySelector('[data-ui="calibrate.compute"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-ui="calibrate.compute.preference"]')).toBeNull());
+    expect((ui("calibrate.compute") as HTMLButtonElement).disabled).toBe(false);
+    expect(document.querySelector('[data-ui="calibrate.compute.gpu_blocked"]')).toBeNull();
+
+    fireEvent.click(ui("calibrate.mimo.fir"));
+    await waitFor(() => expect(document.querySelector('[data-ui="calibrate.compute.preference"]')).not.toBeNull());
+    expect((ui("calibrate.compute.preference") as HTMLSelectElement).value).toBe("gpu");
+    expect((ui("calibrate.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect((ui("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
   } finally {
     rendered.unmount();
     mock.dispose();

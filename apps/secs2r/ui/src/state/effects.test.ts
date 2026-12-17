@@ -372,12 +372,13 @@ it("xo.recalibrate sends the MIMO choice 보정 계산 would send and the ledger
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
-it("xo.recalibrate reports compute_unavailable instead of silently dropping when MIMO GPU becomes blocked", async () => {
+it("xo.recalibrate reports compute_unavailable instead of silently dropping when FIR MIMO GPU becomes blocked", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
   try {
     await session.start(); await session.settled();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
     await session.settled();
     await session.call({ method: "recommend_xo" });
     session.stores.appSettings.set({ ...session.stores.appSettings.getSnapshot()!, compute: "gpu" });

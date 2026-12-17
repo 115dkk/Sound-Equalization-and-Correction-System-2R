@@ -1444,7 +1444,7 @@ milestone = "M5"
 status = "partial"
 upstream = "new; ADR 0063"
 tests = []
-note = "Folded 고급 rows on Mode, Range and MIMO cards show comma-separated non-default active hidden options inline (`calibrate.{mode,range,mimo}.advanced.summary`) without +N truncation, hide the summary when expanded, exclude physical room facts and inapplicable options, and preserve Hide != Reset. Stays partial like ui.screens because UI Vitest tests are outside this Cargo registry: apps/secs2r/ui/src/screens/calibrate/CalibrateScreen.test.tsx ('advanced inline summaries, dynamic counts and Hide != Reset'), apps/secs2r/ui/src/screens/calibrate/useCalibrateScreen.test.tsx, and apps/secs2r/ui/src/styles/contrast.test.ts."
+note = "Folded 고급 rows on Mode, Range and MIMO cards show comma-separated non-default active hidden options inline (`calibrate.{mode,range,mimo}.advanced.summary`) without +N truncation, hide the summary when expanded, exclude body controls (such as low_limit, basis, mimo_fir), physical room facts, and inapplicable options, and preserve Hide != Reset. Stays partial like ui.screens because UI Vitest tests are outside this Cargo registry: apps/secs2r/ui/src/screens/calibrate/CalibrateScreen.test.tsx ('advanced inline summaries, dynamic counts and Hide != Reset'), apps/secs2r/ui/src/screens/calibrate/useCalibrateScreen.test.tsx, and apps/secs2r/ui/src/styles/contrast.test.ts."
 
 [[feature]]
 id = "ui.tutorial_help"

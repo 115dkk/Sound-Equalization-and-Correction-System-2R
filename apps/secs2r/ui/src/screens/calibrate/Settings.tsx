@@ -537,7 +537,6 @@ function RcUpperDisplay({
   const t = useT();
   const number = useNumber();
   const { hz, isDefault, missingVolume, stale } = resolved;
-  const valueText = hz !== null ? `${number(hz)} Hz` : "—";
   const tooltip = rcUpperTooltip(t, number, choice, resolved, rcNotices);
   return (
     <div className="calibrate-rc-upper-slot">
@@ -555,7 +554,8 @@ function RcUpperDisplay({
           </span>
           <span className="calibrate-rc-upper__value-line">
             <strong className="calibrate-rc-upper__value tabular" data-ui="calibrate.range.upper_display.value">
-              {valueText}
+              <span className="calibrate-rc-upper__number">{hz !== null ? number(hz) : "—"}</span>
+              {hz !== null && <span className="calibrate-rc-upper__unit">{" Hz"}</span>}
             </strong>
             {isDefault && (
               <span className="calibrate-rc-upper__default" data-ui="calibrate.range.upper_display.default">
@@ -573,21 +573,15 @@ function RcUpperDisplay({
           <p className="calibrate-rc-upper__strip-warn">{t("calibrate.range.upper_display.missing_volume")}</p>
         )}
       </div>
-      {!missingVolume && (
-        <p className="calibrate-rc-upper__strip-reserve" aria-hidden="true">{"\u00A0"}</p>
-      )}
     </div>
   );
 }
 
-/**
- * One basis's controls in the place every basis shares. The others stay laid
- * out but hidden and inert, so the card keeps the height of the tallest and
- * choosing a basis moves nothing below it.
- */
+/** One basis's controls, rendered only while that basis is active. */
 function UpperPanel({ shown, id, children }: { shown: boolean; id: string; children: ReactNode }) {
+  if (!shown) return null;
   return (
-    <div className="calibrate-upper__panel" data-ui={id} inert={!shown}>
+    <div className="calibrate-upper__panel" data-ui={id}>
       {children}
     </div>
   );
@@ -808,26 +802,15 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
                   <SettingRow id="calibrate.range.volume" view={view} change={actions.changeSetting} warning={resolved.missingVolume} />
                   <RoomDims settings={s} change={actions.changeSetting} />
                 </div>
-                <p
-                  className={[
-                    "calibrate-rc-upper__wide-warn",
-                    "calibrate-hint",
-                    "calibrate-hint--warning",
-                    "calibrate-fir-over",
-                    !resolved.missingVolume && "calibrate-rc-upper__warn-reserve",
-                  ].filter(Boolean).join(" ")}
-                  data-ui={resolved.missingVolume ? "calibrate.range.volume_warning" : undefined}
-                  aria-hidden={!resolved.missingVolume || undefined}
-                >
-                  {resolved.missingVolume ? (
-                    <>
-                      <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
-                      <span>{t("calibrate.range.upper_display.missing_volume")}</span>
-                    </>
-                  ) : (
-                    "\u00A0"
-                  )}
-                </p>
+                {resolved.missingVolume && (
+                  <p
+                    className="calibrate-rc-upper__wide-warn calibrate-hint calibrate-hint--warning calibrate-fir-over"
+                    data-ui="calibrate.range.volume_warning"
+                  >
+                    <Icon name="warning" size={16} className="calibrate-fir-over__icon" />
+                    <span>{t("calibrate.range.upper_display.missing_volume")}</span>
+                  </p>
+                )}
               </div>
             </UpperPanel>
             <UpperPanel id="calibrate.range.agreement" shown={choice === "agreement"}>
@@ -1386,7 +1369,6 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
           : t("calibrate.mimo.badge.max", { count: number(s.mimo_max_supports) }),
       );
     }
-    if (!s.mimo_fir) activeItems.push(t("calibrate.mimo.badge.iir"));
     if (s.mimo_early_ms !== LIMITS.mimo_early_ms[1]) activeItems.push(t("calibrate.mimo.badge.early", { ms: number(s.mimo_early_ms) }));
   }
   const mimoRowIds: readonly SettingRowId[] = [
@@ -1394,7 +1376,6 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
     "calibrate.mimo.low_auto",
     "calibrate.mimo.low",
     "calibrate.mimo.max",
-    "calibrate.mimo.fir",
     "calibrate.mimo.early",
   ];
   const mimoAdvancedCount = mimoRowIds.filter((id) => rowShown(id, view)).length;
@@ -1438,7 +1419,14 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
       <SettingRow id="calibrate.mimo.on" view={view} change={actions.changeSetting} />
       {on && (
         <>
-          <ComputeControl view={view} actions={actions} />
+          <div className="calibrate-mimo-fir">
+            <SettingRow id="calibrate.mimo.fir" view={view} change={actions.changeSetting} />
+            {s.mimo_fir && (
+              <div className="calibrate-mimo-compute">
+                <ComputeControl view={view} actions={actions} />
+              </div>
+            )}
+          </div>
           <div className="calibrate-fields">
             <SettingRow id="calibrate.mimo.fsiso" view={view} change={actions.changeSetting} />
           </div>
@@ -1475,7 +1463,6 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
               <SettingRow id="calibrate.mimo.low" view={view} change={actions.changeSetting} />
               <SettingRow id="calibrate.mimo.max" view={view} change={actions.changeSetting} />
             </div>
-            <SettingRow id="calibrate.mimo.fir" view={view} change={actions.changeSetting} />
             <div className="calibrate-fields">
               <SettingRow id="calibrate.mimo.early" view={view} change={actions.changeSetting} />
             </div>

@@ -48,21 +48,20 @@ describe("compute preference and fallback", () => {
     fireEvent.change(select, { target: { value: "cpu" } });
     expect(changeCompute).toHaveBeenCalledWith("cpu");
   });
-  it.each(["ko", "en"] as const)("keeps a GPU preference enabled and shows CPU for IIR without treating it as GPU failure (%s)", (locale) => {
-    renderWith(<ComputeControl view={fx.gpuIirReferenceView} actions={noActions} />, { locale });
+  it.each(["ko", "en"] as const)("does not block explicit GPU when MIMO uses IIR and blocks again when FIR is enabled (%s)", (locale) => {
+    const iirUnavailable = {
+      ...fx.requestedGpuUnavailableView,
+      settings: { ...fx.requestedGpuUnavailableView.settings, mimo_fir: false },
+    };
+    expect(requestedGpuBlocked(iirUnavailable)).toBe(false);
+    expect(requestedGpuBlocked({ ...fx.gpuFallbackView, settings: { ...fx.gpuFallbackView.settings, mimo_fir: false }, compute: { ...fx.gpuFallbackView.compute, preference: "gpu" } })).toBe(false);
+    expect(requestedGpuBlocked(fx.requestedGpuUnavailableView)).toBe(true);
+    // When FIR is enabled with an available GPU, ComputeControl shows the planned GPU copy.
+    renderWith(<ComputeControl view={fx.gpuSelectedView} actions={noActions} />, { locale });
     expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("gpu");
     expect((screen.getByRole("option", { name: "GPU" }) as HTMLOptionElement).disabled).toBe(false);
-    expect(screen.getByText(translate(locale, "compute.selected.cpu"))).toBeTruthy();
-    expect(screen.getByText(translate(locale, "compute.reason.iir_reference"))).toBeTruthy();
-    expect(screen.queryByText(translate(locale, "compute.selected.gpu", { device: "NVIDIA GeForce RTX 2080 SUPER" }))).toBeNull();
-  });
-  it("shows the available GPU planned copy when FIR is selected", () => {
-    const { unmount } = renderWith(<ComputeControl view={fx.gpuIirReferenceView} actions={noActions} />);
-    expect(screen.getByText("계산에 CPU 사용 예정")).toBeTruthy();
-    unmount();
-    renderWith(<ComputeControl view={{ ...fx.gpuIirReferenceView, settings: { ...fx.gpuIirReferenceView.settings, mimo_fir: true } }} actions={noActions} />);
-    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe("gpu");
-    expect(screen.getByText(/계산에 GPU 사용 예정 ·/)).toBeTruthy();
+    expect(screen.getByText(translate(locale, "compute.selected.gpu", { device: "NVIDIA GeForce RTX 2080 SUPER" }))).toBeTruthy();
+    expect(screen.getByText(translate(locale, "compute.reason.user_gpu"))).toBeTruthy();
   });
   it("shows persisted manual CPU preference with planned CPU copy", () => {
     renderWith(<ComputeControl view={fx.cpuSelectedView} actions={noActions} />);

@@ -866,9 +866,21 @@ export const gpuView: CalibrateView = {
 export const cpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "cpu", status: {
   ...fx.gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu",
 } } };
-export const runtimeMissingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: { ...fx.computeStatus, reason: "runtime_unavailable" } } };
-export const computeLoadingView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, loading: true } };
-export const computeErrorView: CalibrateView = { ...mimoView, compute: { ...base.compute, status: null, error: ipcError("internal", "device probe failed") } };
+export const runtimeMissingView: CalibrateView = {
+  ...mimoView,
+  settings: { ...mimoView.settings, mimo_fir: true },
+  compute: { ...base.compute, status: { ...fx.computeStatus, reason: "runtime_unavailable" } },
+};
+export const computeLoadingView: CalibrateView = {
+  ...mimoView,
+  settings: { ...mimoView.settings, mimo_fir: true },
+  compute: { ...base.compute, status: null, loading: true },
+};
+export const computeErrorView: CalibrateView = {
+  ...mimoView,
+  settings: { ...mimoView.settings, mimo_fir: true },
+  compute: { ...base.compute, status: null, error: ipcError("internal", "device probe failed") },
+};
 export const gpuFallbackView: CalibrateView = {
   ...gpuView,
   compute: { ...gpuView.compute, status: { ...fx.gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false } },
@@ -882,9 +894,13 @@ export const gpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuVie
 } } };
 
 /** A saved explicit GPU choice survives moving to a host without its runtime. */
-export const requestedGpuUnavailableView: CalibrateView = { ...runtimeMissingView, compute: {
-  ...runtimeMissingView.compute, preference: "gpu", status: { ...fx.computeStatus, preference: "gpu", reason: "runtime_unavailable" },
-} };
+export const requestedGpuUnavailableView: CalibrateView = {
+  ...runtimeMissingView,
+  settings: { ...mimoView.settings, mimo_fir: true },
+  compute: {
+    ...runtimeMissingView.compute, preference: "gpu", status: { ...fx.computeStatus, preference: "gpu", reason: "runtime_unavailable" },
+  },
+};
 
 /** The saved GPU preference does not change the CPU reference used for IIR. */
 export const gpuIirReferenceView: CalibrateView = {

@@ -2,7 +2,7 @@
    rules apply in gallery mode only (main.tsx marks <html>), so the screen
    tour (gallery.html?tour=…) draws the App exactly as the app window does. */
 html[data-gallery-page] body {
-  min-width: 1344px;
+  min-width: 1504px;
 }
 
 .gal-page {

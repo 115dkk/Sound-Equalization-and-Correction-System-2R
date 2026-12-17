@@ -3,7 +3,7 @@ import { createMockService } from "../ipc/mock";
 import { projectInfo, resultsSummary, noResults } from "../ipc/fixtures";
 import type { Request } from "../ipc/bindings/Request";
 import { createSession } from "./session";
-import { startCalibration } from "./calibration";
+import { calibrationGpuBlocked, sessionGpuBlocked, startCalibration } from "./calibration";
 import { errorCount } from "./jobLedger";
 
 let mock: ReturnType<typeof createMockService>;
@@ -312,13 +312,20 @@ describe("full correction routing", () => {
     expect(session.host.getSnapshot().xoRecTurnedOffByEdit).toBe(false);
   });
 
-  it("reports compute_unavailable once per input revision when explicit GPU is blocked, and resumes automatically once compute changes to CPU or auto", async () => {
+  it("reports compute_unavailable once per input revision when explicit GPU is blocked on FIR MIMO, never client-blocks IIR, and resumes once compute changes to CPU or auto", async () => {
     session.dispose(); await session.settled(); mock.dispose();
     mock = createMockService({ tickMs: 0, results: resultsSummary, appSettings: { auto_refresh: true, compute: "gpu" } });
     session = createSession(mock);
     await session.start(); await session.settled();
     await withoutXo();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    // IIR (mimo_fir: false) is not client-blocked even when compute === "gpu" and GPU is unavailable.
+    expect(sessionGpuBlocked(session.stores)).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    expect(sessionGpuBlocked(session.stores)).toBe(true);
+    expect(calibrationGpuBlocked(session.stores)).toBe(true);
     mock.calls.length = 0;
     session.errors.set(null);
 
@@ -349,6 +356,7 @@ describe("full correction routing", () => {
     await session.start(); await session.settled();
     await withoutXo();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
     // Simulate unknown status on client (status === null): client does not preemptively block, service refuses with compute_unavailable.
     session.stores.computeStatus.set(null);
     mock.calls.length = 0;
@@ -377,6 +385,7 @@ describe("full correction routing", () => {
       await session.start(); await session.settled();
       await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: true } } });
       await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+      await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
       const unavailableStatus = session.stores.computeStatus.getSnapshot()!;
       // Unknown computeStatus lets autoRefresh start recommend_xo before GPU availability is known.
       session.stores.computeStatus.set(null);
@@ -412,4 +421,40 @@ describe("full correction routing", () => {
       expect(session.stores.results.getSnapshot()?.calibration?.stale).toBe(false);
     },
   );
+
+  it("does not retry an IIR service compute_unavailable refusal on unrelated app setting or identical compute_status updates, and resumes when compute changes to CPU", async () => {
+    session.dispose(); await session.settled(); mock.dispose();
+    mock = createMockService({ tickMs: 0, results: resultsSummary, appSettings: { auto_refresh: true, compute: "gpu" } });
+    session = createSession(mock);
+    await session.start(); await session.settled();
+    await withoutXo();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    expect(session.stores.settings.getSnapshot()?.mimo_fir).toBe(false);
+    expect(calibrationGpuBlocked(session.stores)).toBe(false);
+    mock.calls.length = 0;
+    session.errors.set(null);
+
+    await edit(9);
+    await advance(1500);
+    expect(starts()).toEqual([{ method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } }]);
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+
+    // 1. Changing an unrelated app setting (theme) while compute remains "gpu" must not re-trigger calibrate.
+    await session.writers.app.edit({ theme: "dark" });
+    await advance(5000);
+    expect(starts()).toHaveLength(1);
+
+    // 2. Re-reading and applying an identical compute_status must not re-trigger calibrate.
+    await session.stores.computeStatus.load();
+    await advance(5000);
+    expect(starts()).toHaveLength(1);
+
+    // 3. Changing compute to "cpu" resumes autoRefresh once and succeeds.
+    await session.writers.app.edit({ compute: "cpu" });
+    await advance(1500);
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1]).toEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true, background: true } });
+    mock.drain(); await session.settled();
+    expect(session.stores.results.getSnapshot()?.calibration?.stale).toBe(false);
+  });
 });
