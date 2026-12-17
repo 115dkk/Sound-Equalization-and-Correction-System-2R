@@ -1816,7 +1816,9 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(checked("calibrate.range.low_limit.off")).toBe(true);
     expect(must("calibrate.range.low_limit.off_notice").textContent).toBe("저역 부스트를 제한하지 않고 20 Hz부터 보정합니다.");
     fireEvent.click(must("calibrate.range.low_limit.help"));
-    expect(document.getElementById("calibrate.range.low_limit.help-content")?.textContent).toContain("저역 부스트를 제한하지 않고 20 Hz부터 보정합니다. 기본값입니다.");
+    const koHelpText = document.getElementById("calibrate.range.low_limit.help-content")?.textContent;
+    expect(koHelpText).toContain("꺼짐: 기본값입니다.");
+    expect(koHelpText).not.toContain("저역 부스트를 제한하지 않고 20 Hz부터 보정합니다.");
     expect(ui("calibrate.range.low_limit.auto_hint")).toBeNull();
     expect(ui("calibrate.range.lower")).toBeNull();
     expect(ui("calibrate.range.low_limit.help")).not.toBeNull();
@@ -1852,7 +1854,9 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.range.low_limit.manual").textContent).toBe("Manual");
     expect(must("calibrate.range.low_limit.off_notice").textContent).toBe("Corrects from 20 Hz without limiting low-frequency boost.");
     fireEvent.click(must("calibrate.range.low_limit.help"));
-    expect(document.getElementById("calibrate.range.low_limit.help-content")?.textContent).toContain("Corrects from 20 Hz without limiting low-frequency boost. This is the default.");
+    const enHelpText = document.getElementById("calibrate.range.low_limit.help-content")?.textContent;
+    expect(enHelpText).toContain("Off: This is the default.");
+    expect(enHelpText).not.toContain("Corrects from 20 Hz without limiting low-frequency boost.");
     cleanupAll();
 
     setup(fx.lowProtectViews.on, { locale: "en" });

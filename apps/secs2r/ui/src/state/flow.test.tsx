@@ -292,6 +292,12 @@ it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/ste
     await act(async () => { mock.drain(); });
     await waitFor(() => expect(mock.calls.some((call) => call.method === "results")).toBe(true));
     expect(document.querySelector('[data-ui="calibrate.compute.fallback_toast"]')).toBeNull();
+
+    // Switching compute preference to CPU after device_failure keeps GPU disabled while updating the hint to user_cpu.
+    fireEvent.change(ui("calibrate.compute.preference"), { target: { value: "cpu" } });
+    await waitFor(() => expect(document.querySelector(".calibrate-compute")?.textContent).toContain("저장된 CPU 선택을 사용합니다."));
+    expect((ui("calibrate.compute.preference") as HTMLSelectElement).value).toBe("cpu");
+    expect((ui("calibrate.compute.preference").querySelector('option[value="gpu"]') as HTMLOptionElement).disabled).toBe(true);
   } finally {
     rendered.unmount();
     mock.dispose();

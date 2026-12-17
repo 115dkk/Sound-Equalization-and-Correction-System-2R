@@ -50,7 +50,7 @@
 
 ## 결정
 
-보정 설정 화면(`apps/secs2r/ui/src/screens/calibrate/Settings.tsx`)의 주 경로를 정리해 핵심 범위·상한·안전 설정을 본문에 두고 상황적·실험적 옵션을 `고급`으로 격리하며, 접힌 `고급` 줄 인라인 요약으로 숨김 활성 상태의 가시성을 확보합니다. 아울러 [ADR 0064](0064-one-low-limit.md)의 통합 저역 하한(`low_limit`)을 보정 범위 카드 본문 상단의 단일 컨트롤로 배치하고, 실시간 GPU 장애 폴백을 앱 전체 토스트 영역(`ui/Toast.tsx`)의 경고 알림과 앱을 다시 실행할 때까지 GPU 비활성화로 분리합니다.
+보정 설정 화면(`apps/secs2r/ui/src/screens/calibrate/Settings.tsx`)의 주 경로를 정리해 핵심 범위·상한·안전 설정을 본문에 두고 상황적·실험적 옵션을 `고급`으로 격리하며, 접힌 `고급` 줄 인라인 요약으로 숨김 활성 상태의 가시성을 확보합니다. 아울러 [ADR 0064](0064-one-low-limit.md)의 통합 저역 하한(`low_limit`)을 보정 범위 카드 본문 상단의 단일 컨트롤로 배치합니다. 실행 중 GPU 폴백(메모리 부족 포함)이 발생하면 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우고, 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없도록 분리하며, GPU 직접 선택 불가 시에는 `MIMO만 계산` 단추와 MIMO가 함께 계산될 때의 `보정 계산` 단추만 비활성화합니다.
 
 ### 기존 유지보수자 결정 개정 목록
 
@@ -81,7 +81,7 @@
 | **보정 범위 `고급`** | 5. 해석적 미분 (`calibrate.analytic`, `peq_analytic_derivatives` / `mimo_iir_analytic_derivatives`) | **`고급` 유지** | 실험 설정(ADR 0012, D43/D44)입니다. |
 | **크로스오버** (`calibrate.settings.xo`) | 본문(`group`, `hz`, `xo_rec_include`, `recommend`, `XoRecommendation`) 및 `고급`(`peq`, `peq_lo`, `peq_hi`) | **변경 없음** | 현행 구조를 유지합니다. |
 | **서브 정렬 (BA)** (`calibrate.settings.ba`) | 단일 서브 안내(`calibrate.ba.single_notice`) + 고정 필터 + MIMO 지원(ADR 0062), 다중 서브 본문 및 `고급`(`infra*`) | **변경 없음** | 현행 구조를 유지합니다. |
-| **MIMO** (`calibrate.settings.mimo`) | `calibrate.mimo.on`, `ComputeControl`, `fsiso`, `compute`, `state`, `notes` (+ 실시간 GPU 장애 시 앱 전체 토스트 `calibrate.compute.fallback_toast`) | **본문 유지 + 앱 전체 GPU 장애 알림** | MIMO 실행·상한·결과 확인의 주 경로입니다. 실행 중 GPU 장애로 CPU 폴백이 발생하면 어느 단계에 있든 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우고(이벤트 id를 소비해 닫힘·단계 이동·재마운트 뒤 재표시하지 않음) 앱을 다시 실행할 때까지 GPU 선택을 비활성화하며, 과거 저장 프로젝트의 이력과 구분합니다. GPU를 직접 선택한 상태에서 사용할 수 없을 때는 보정 계산·MIMO만 계산 단추를 비활성화하고 이유와 해결 안내(`calibrate.compute.gpu_blocked`, `calibrate.compute.unavailable_reason`)를 함께 표시합니다. |
+| **MIMO** (`calibrate.settings.mimo`) | `calibrate.mimo.on`, `ComputeControl`, `fsiso`, `compute`, `state`, `notes` (+ 실행 중 GPU 폴백 시 앱 전체 토스트 `calibrate.compute.fallback_toast`) | **본문 유지 + 앱 전체 GPU 폴백 알림** | MIMO 실행·상한·결과 확인의 주 경로입니다. 실행 중 GPU 문제나 메모리 부족으로 CPU 폴백이 발생하면 어느 단계에 있든 앱 전체 토스트 영역(`ui/Toast.tsx`)에 경고 알림을 띄우며(이벤트 id를 소비해 닫힘·단계 이동·재마운트 뒤 재표시하지 않고, 과거 저장 프로젝트의 이력과 구분), 장치 오류(`device_failure`)였다면 계산 장치 선호와 무관하게 앱을 다시 실행할 때까지 GPU를 쓸 수 없습니다. GPU를 직접 선택한 상태에서 사용할 수 없을 때는 MIMO만 계산 단추와 MIMO가 함께 계산될 때의 보정 계산 단추를 비활성화하고 이유와 해결 안내(`calibrate.compute.gpu_blocked`, `calibrate.compute.unavailable_reason`)를 함께 표시합니다. |
 | **MIMO `고급`** (`calibrate.mimo.advanced`) | `calibrate.mimo.seat_guard` (`mimo_seat_guard`) | **본문 → `고급` 이동** | `v0.63.0` 기본 가드에 광대역 `+3.0 dB` 좌석 소프트 가드가 포함됨에 따라 협대역 `+1.0 dB` 엄격 가드는 서포트를 크게 줄이는(`oracle_room` 12→0) 공격적 후퇴 옵션으로 격리합니다. |
 | **MIMO `고급`** | `low_auto`, `low`, `max`, `fir`, `early` | **`고급` 유지 + 접힌 요약** | 기존 `고급` 구성과 안내 문구를 다듬고 비기본 활성 상태를 접힌 요약으로 노출합니다. |
 

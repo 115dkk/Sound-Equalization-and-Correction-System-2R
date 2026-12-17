@@ -752,7 +752,8 @@ describe("useCalibrateScreen", () => {
       expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
       expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-      // 2) Live MIMO job completing with iir_reference never latches computeStatus or gpuFallbackEventId.
+      // 2) Live IIR MIMO job (fallbacks: 0) and live FIR MIMO jobs with fallbacks > 0 under
+      //    non-fallback reasons (small_problem, iir_reference) never latch computeStatus or gpuFallbackEventId.
       await performGpu(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
       await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
       await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
@@ -760,11 +761,23 @@ describe("useCalibrateScreen", () => {
 
       await performGpu(result.current.actions.computeMimo);
       await performGpu(gpuMock.drain);
+      expect(gpuSession.stores.results.getSnapshot()?.mimo?.compute).toMatchObject({ fallbacks: 0, reason: "iir_reference" });
       expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
       expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-      // 3) Live FIR MIMO fallback with insufficient_memory raises gpuFallbackEventId without latching GPU off.
       await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
+      for (const reason of ["small_problem", "iir_reference"] as const) {
+        gpuMock.failNextGpuFallback(reason);
+        await performGpu(result.current.actions.computeMimo);
+        await performGpu(gpuMock.drain);
+        const report = gpuSession.stores.results.getSnapshot()?.mimo?.compute;
+        expect(report?.fallbacks).toBeGreaterThan(0);
+        expect(report?.reason).toBe(reason);
+        expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
+        expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
+      }
+
+      // 3) Live FIR MIMO fallback with insufficient_memory raises gpuFallbackEventId without latching GPU off.
       gpuMock.failNextGpuFallback("insufficient_memory");
       gpuMock.calls.length = 0;
       await performGpu(result.current.actions.computeMimo);

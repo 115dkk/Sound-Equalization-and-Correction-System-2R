@@ -539,11 +539,11 @@ describe("mock service", () => {
       expect((await mock.request({ method: "results" })).mimo).toBeNull();
       expect(await mock.request({ method: "compute_status" })).toEqual(disabled);
 
-      // Switching preference to CPU reports user_cpu; switching to GPU reports device_failure and rejects GPU MIMO/calibrate(mimo: true).
+      // Switching preference to CPU reports user_cpu while keeping GPU unavailable; switching to GPU reports device_failure and rejects GPU MIMO/calibrate(mimo: true).
       const baseSettings = await mock.request({ method: "app_settings_get" });
       await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "cpu" } } });
       expect(await mock.request({ method: "compute_status" })).toEqual({
-        ...gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu",
+        ...gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu", gpu_available: false,
       });
 
       await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "gpu" } } });

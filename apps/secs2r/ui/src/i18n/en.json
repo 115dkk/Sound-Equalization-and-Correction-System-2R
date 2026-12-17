@@ -1128,7 +1128,7 @@
   "calibrate.range.low_limit.off": "Off",
   "calibrate.range.low_limit.auto": "Automatic lower limit",
   "calibrate.range.low_limit.manual": "Manual",
-  "calibrate.range.low_limit.off.effect": "Corrects from 20 Hz without limiting low-frequency boost. This is the default.",
+  "calibrate.range.low_limit.off.effect": "This is the default.",
   "calibrate.range.low_limit.auto.effect": "Blocks boost below each channel's measured roll-off to protect the drivers, and adds a symmetric protective high-pass to full-range subs without a user-set high-pass.",
   "calibrate.range.low_limit.manual.effect": "Stops main RC and sub-bus/bundle PEQ correction below the chosen frequency (20–200 Hz) and limits boost there. Does not add a sub high-pass.",
   "calibrate.range.low_limit.off_notice": "Corrects from 20 Hz without limiting low-frequency boost.",

@@ -204,7 +204,7 @@
 | [결과 값 가져오기] | `calibrate.ba.take_values` | 없음 | P31b |
 | 서브별 요약과 빨간 경고 | `calibrate.ba.subs`, `calibrate.ba.settings_warnings` | 없음 | P31b |
 | 서브 0대면 BA 없음(`calibrate.ba.none`), 1대면 단일 서브 안내(`calibrate.ba.single_notice`)와 고정 보호 필터·MIMO 지원 편집기 표시 | `calibrate.ba.none`, `calibrate.ba.single_notice`, `calibrate.ba.editor` | 없음 | P31b, ADR 0062 |
-| [MIMO 사용], 기본 끔, 위치 3곳 미만이면 끄고 이유; 접힌 `고급` 줄의 바뀐 설정 요약 및 GPU 계산 실패로 CPU 대체 시 앱 전체 경고 알림(앱을 다시 실행할 때까지 GPU 비활성화) | `calibrate.mimo.on`, `calibrate.mimo.advanced.summary`, `calibrate.compute.fallback_toast` | 없음 | P31b, ADR 0063 |
+| [MIMO 사용], 기본 끔, 위치 3곳 미만이면 끄고 이유; 접힌 `고급` 줄의 바뀐 설정 요약 및 실행 중 GPU 폴백(메모리 부족 포함) 시 앱 전체 경고 알림(장치 오류 `device_failure`일 때만 선호와 무관하게 앱을 다시 실행할 때까지 GPU 비활성화) | `calibrate.mimo.on`, `calibrate.mimo.advanced.summary`, `calibrate.compute.fallback_toast` | 없음 | P31b, ADR 0063 |
 | 서포트 주파수 상한 50–150 Hz, 5 단위, 기본 150 | `calibrate.mimo.fsiso` | 없음 | P31b |
 | MIMO 위치별 엄격 가드(MIMO `고급`으로 이동, 기본 가드의 광대역 +3.0 dB 소프트 가드 대신 협대역 +1.0 dB 적용) | `calibrate.mimo.advanced`, `calibrate.mimo.seat_guard` | D58 | ADR 0036, ADR 0063 |
 | 자동 하한(기본) 또는 15–150 Hz(기본 20, MIMO `고급`) | `calibrate.mimo.low_auto`, `calibrate.mimo.low` | 없음 | P31b |

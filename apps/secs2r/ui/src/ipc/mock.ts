@@ -329,10 +329,11 @@ export function createMockService(options: MockOptions = {}): MockService {
           ? { selected: "cuda" as const, reason: "user_gpu" as const }
           : {}),
     };
-    if (gpuFailed && appSettings.compute !== "cpu") {
-      return { ...base, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
+    if (!gpuFailed) return base;
+    if (appSettings.compute === "cpu") {
+      return { ...base, gpu_available: false };
     }
-    return base;
+    return { ...base, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
   };
   let measureConfig = clone(fx.measureConfig);
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
