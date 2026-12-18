@@ -14,7 +14,11 @@ It re-runs only when every job that did not succeed was cancelled with that
 annotation, or is a gate job that failed only because a job it needs did not
 run: ci.yml's Python wheels and NuGet package check the results of the jobs
 they need and fail with "... jobs ended with abandoned" (or "cancelled") after
-a capacity loss. It leaves the run alone when any job failed for another reason,
+a capacity loss. GitHub can report a run as completed a moment before every job
+of the attempt has its conclusion (CI run 50044567261 attempt 7, 17 December
+2026: the gate Python wheels was still listed without one); such an attempt is
+read again instead of being judged. It leaves the run alone when any job
+failed for another reason,
 when a newer run of the same workflow exists for the same branch and event
 (the newer run supersedes it), and when the run's pull request is closed; it
 checks these again after each wait. It stops following a run that waits for a
@@ -62,6 +66,9 @@ POLL_SECONDS = 60
 HANDOFF_SECONDS = 320 * 60
 # The longest single wait plus slack for the API calls around it.
 HANDOFF_MARGIN_SECONDS = 35 * 60
+# Readings of a completed attempt whose job list still has an unfinished job
+# before the follower gives up on it.
+SETTLE_TRIES = 10
 # Failed re-run requests in a row before the follower gives up.
 RERUN_TRIES = 6
 # Pages of 100 runs read when looking for a newer run of the same branch.
@@ -83,7 +90,7 @@ def wait_minutes(attempt: int) -> int:
 
 @dataclass
 class Decision:
-    action: str  # "retry", "done", "leave" or "cap"
+    action: str  # "retry", "done", "leave", "cap" or "pending"
     reason: str
     jobs: list[str] = field(default_factory=list)
 
@@ -94,6 +101,7 @@ class Decision:
             "done": "nothing to do",
             "leave": "no re-run",
             "cap": "no re-run (limit reached)",
+            "pending": "not judged yet",
         }[self.action]
         text = f"{head}: {verb}, because {self.reason}"
         if self.jobs:
@@ -146,6 +154,13 @@ def decide(
     """
     if run.get("conclusion") in OK_CONCLUSIONS:
         return Decision("done", f"the run's conclusion is {run.get('conclusion')}")
+    unfinished = [j for j in jobs if j.get("conclusion") is None]
+    if unfinished:
+        return Decision(
+            "pending",
+            "the completed run still lists a job without a conclusion",
+            [f"{j['name']} ({j.get('status')})" for j in unfinished],
+        )
     bad = failed_jobs(jobs)
     if not bad:
         return Decision(
@@ -436,6 +451,7 @@ def follow(
 
     waited_for = 0  # the attempt whose wait has already passed
     failures = 0  # failed re-run requests in a row
+    unsettled = 0  # readings in a row with an unfinished job in a completed attempt
     while True:
         if clock() - start > HANDOFF_SECONDS:
             return hand_off("this job is near its time limit")
@@ -454,6 +470,17 @@ def follow(
         # during the wait cancels the re-run.
         decision = evaluate(gh, run)
         attempt = int(run["run_attempt"])
+        if decision.action == "pending":
+            unsettled += 1
+            if unsettled == SETTLE_TRIES:
+                report(
+                    f"{decision.describe(run)} Stopped after {SETTLE_TRIES} readings;"
+                    f" run {workflow_file} by hand for this run."
+                )
+                return 1
+            sleep(POLL_SECONDS)
+            continue
+        unsettled = 0
         if decision.action != "retry":
             report(decision.describe(run))
             return 1 if decision.action == "cap" else 0
