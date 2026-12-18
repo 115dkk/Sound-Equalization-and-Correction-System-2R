@@ -207,6 +207,18 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(runner_retry.decide(spent, jobs, ann).action, "cap")
         self.assertEqual(runner_retry.MAX_ATTEMPT, 51)
 
+    def test_unfinished_job_in_a_completed_run_is_not_judged(self):
+        # CI run 50044567261 attempt 7: the run was completed, the gate that
+        # collects the macOS wheel jobs was still listed without a conclusion.
+        run, jobs, ann = load("capacity_gates")
+        jobs = copy.deepcopy(jobs)
+        gate = next(j for j in jobs if j["name"] == "Python wheels")
+        gate.update(status="in_progress", conclusion=None)
+        d = runner_retry.decide(run, jobs, ann, must_not_call, must_not_call)
+        self.assertEqual(d.action, "pending")
+        self.assertEqual(d.jobs, ["Python wheels (in_progress)"])
+        self.assertIn("not judged yet", d.describe(run))
+
     def test_description_names_the_run_and_jobs(self):
         run, jobs, ann = load("capacity_single")
         text = runner_retry.decide(run, jobs, ann).describe(run)
@@ -333,6 +345,38 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(self.follow(gh, clock), 0)
         self.assertEqual(clock.sleeps[:2], [runner_retry.POLL_SECONDS] * 2)
         self.assertEqual(gh.reruns, [])
+
+    def unsettled(self, gh, readings):
+        """Make ``gh`` list the gate as unfinished for the first ``readings``."""
+        real_jobs = gh.jobs
+        seen = {"n": 0}
+
+        def jobs(run_id, attempt):
+            out = copy.deepcopy(real_jobs(run_id, attempt))
+            seen["n"] += 1
+            if seen["n"] <= readings:
+                gate = next(j for j in out if j["name"] == "Python wheels")
+                gate.update(status="in_progress", conclusion=None)
+            return out
+
+        gh.jobs = jobs
+        return seen
+
+    def test_reads_an_unsettled_attempt_again_before_judging(self):
+        gh = FakeGitHub(["capacity_gates", "success"])
+        self.unsettled(gh, 2)
+        clock = Clock()
+        self.assertEqual(self.follow(gh, clock), 0)
+        self.assertEqual(clock.sleeps[:2], [runner_retry.POLL_SECONDS] * 2)
+        self.assertEqual(gh.reruns, [1])
+
+    def test_gives_up_on_an_attempt_that_never_settles(self):
+        gh = FakeGitHub(["capacity_gates"])
+        seen = self.unsettled(gh, 10**6)
+        self.assertEqual(self.follow(gh, Clock()), 1)
+        self.assertEqual(seen["n"], runner_retry.SETTLE_TRIES)
+        self.assertEqual(gh.reruns, [])
+        self.assertIn("by hand", self.lines[-1])
 
     def test_leaves_a_real_failure_without_re_running(self):
         gh = FakeGitHub(["real_failure"])
