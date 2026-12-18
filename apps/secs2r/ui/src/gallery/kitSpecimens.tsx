@@ -127,6 +127,26 @@ function NumberFields() {
   );
 }
 
+/**
+ * The window's own states: keyboard focus (the input carries
+ * data-gallery-focus, which gallery-shots.mjs focuses before the shot),
+ * the warning ring, and a count with no unit.
+ */
+function NumberStates() {
+  const t = useT();
+  const [lo, setLo] = useState(20);
+  const [count, setCount] = useState(3);
+  return (
+    <div className="gal-grid-4">
+      <div data-gallery-focus="gallery.number.focus">
+        <NumberField id="gallery.number.focus" label={t("gallery.sample.rc_lo")} value={lo} onChange={setLo} min={10} max={200} step={5} unit="Hz" />
+      </div>
+      <NumberField id="gallery.number.warning" label={t("calibrate.range.volume")} value={0} onChange={() => {}} min={0} max={10000} step={1} digits={1} unit="m³" warning />
+      <NumberField id="gallery.number.plain" label={t("gallery.sample.subs")} value={count} onChange={setCount} min={0} max={8} step={1} />
+    </div>
+  );
+}
+
 /** Shows the invalid state by typing an out-of-range value on mount. */
 function InvalidNumber() {
   const t = useT();
@@ -385,6 +405,7 @@ export const kitSpecimens: SpecimenDef[] = [
   { id: "ui.card", title: "Card · normal, stale, dense with sections and 고급", render: () => <Cards /> },
   { id: "ui.pill", title: "Status pill · every tone", render: () => <Pills /> },
   { id: "ui.number", title: "Number field · normal, with range, invalid, disabled", render: () => <NumberFields /> },
+  { id: "ui.number.states", title: "Number field · keyboard focus, warning, no unit", render: () => <NumberStates /> },
   { id: "ui.choice", title: "Select, stepper, toggle, segmented", render: () => <Choices /> },
   { id: "ui.table", title: "Table · group rows, numeric column, selected row", render: () => <TableSpecimen /> },
   { id: "ui.table.empty", title: "Table · empty", render: () => <TableSpecimen empty /> },

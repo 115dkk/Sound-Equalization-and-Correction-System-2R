@@ -162,7 +162,7 @@ const frame = (id: string, title: string, render: () => ReactNode): SpecimenDef 
 /** The range card on each upper-limit case (ADR 0021). */
 const RANGE_SPECIMENS: [string, string, CalibrateView, boolean][] = [
   ["volume", "strict Schroeder with room volume (42 m³): 154 Hz RC upper display", fx.rangeViews.strictWithVolume, false],
-  ["strict", "strict Schroeder ×1 (default) without a room volume: 500 Hz default warning state", fx.rangeViews.strict, false],
+  ["strict", "strict Schroeder ×1 (default) without a room volume: the 500 Hz fallback in the warning state", fx.rangeViews.strict, false],
   ["strict-x2", "strict Schroeder ×2 under 고급", fx.rangeViews.strictTimes2, true],
   ["strict-x4", "strict Schroeder ×4 under 고급", fx.rangeViews.strictTimes4, true],
   ["lenient", "lenient Schroeder without a room volume", fx.rangeViews.lenient, false],
@@ -501,6 +501,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   ),
   ...([
     ["volume", "strict Schroeder with room volume (42 m³) at wide width (1440 × 800): RC upper display beside room inputs", fx.rangeViews.strictWithVolume],
+    ["stale", "strict Schroeder with room volume after a settings change at wide width (1440 × 800): the kept 154 Hz marked 다시 계산 필요", fx.rangeViews.strictWithVolumeStale],
     ["strict", "strict Schroeder without room volume at wide width (1440 × 800): RC upper warning beside room inputs", fx.rangeViews.strict],
     ["lenient", "lenient Schroeder without room volume at wide width (1440 × 800): RC upper warning beside room inputs", fx.rangeViews.lenient],
     ["agreement", "position agreement at wide width (1440 × 800): RC upper display beside agreement note", fx.rangeViews.agreement],
@@ -519,6 +520,16 @@ export const calibrateSpecimens: SpecimenDef[] = [
     render: () => (
       <div className="calibrate-settings">
         <RangeSection view={fx.rangeViews.strictWithVolume} actions={noActions} />
+      </div>
+    ),
+  },
+  {
+    id: "screen.calibrate.range-stale.narrow",
+    title: "보정 · RC upper limit after a settings change at narrow width (500 px): the kept 154 Hz marked 다시 계산 필요",
+    width: 500,
+    render: () => (
+      <div className="calibrate-settings">
+        <RangeSection view={fx.rangeViews.strictWithVolumeStale} actions={noActions} />
       </div>
     ),
   },

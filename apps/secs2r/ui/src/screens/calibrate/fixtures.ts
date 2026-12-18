@@ -562,21 +562,25 @@ function rangeView(patch: Partial<CalibrationSettings>, positions: number[] = NI
   return { ...base, positions, settings, results: resultFixture({ ...run.results, calibration: summary(false, run.results.calibration!.notes, positions) }), lines: { ...lines(), notes: run.lines.notes, rc_limit: run.lines.rc_limit, rc: run.lines.rc } };
 }
 
+/** Strict Schroeder with room volume 42 m³ (4.2 × 4.0 × 2.5 m) and resolved 154 Hz Schroeder ceiling (synthetic RC ceiling for gallery/tests). */
+const strictWithVolume: CalibrateView = {
+  ...rangeView({ room_volume_m3: 42, room_dims_m: [4.2, 4.0, 2.5] }, NINE_POSITIONS, {}),
+  lines: {
+    ...lines(),
+    rc_limit: {
+      kind: "note",
+      note: { code: "rc_limit", hz: 154, auto: true, schroeder_hz: 154, basis: "strict", factor: 1, band_hz: null, band_t60_s: null, positions: null },
+    },
+    rc: [{ code: "rc_room_volume", params: { volume_m3: "42" } }],
+  },
+};
+
 /** One view per recorded upper-limit case (a new project has no room volume, so the Schroeder bases stay at 500 Hz). */
 export const rangeViews = {
   strict: rangeView({}),
-  /** Strict Schroeder with room volume 42 m³ (4.2 × 4.0 × 2.5 m) and resolved 154 Hz Schroeder ceiling (synthetic RC ceiling for gallery/tests). */
-  strictWithVolume: {
-    ...rangeView({ room_volume_m3: 42, room_dims_m: [4.2, 4.0, 2.5] }, NINE_POSITIONS, {}),
-    lines: {
-      ...lines(),
-      rc_limit: {
-        kind: "note",
-        note: { code: "rc_limit", hz: 154, auto: true, schroeder_hz: 154, basis: "strict", factor: 1, band_hz: null, band_t60_s: null, positions: null },
-      },
-      rc: [{ code: "rc_room_volume", params: { volume_m3: "42" } }],
-    },
-  },
+  strictWithVolume,
+  /** The same 154 Hz limit after a settings change: kept and marked 다시 계산 (synthetic). */
+  strictWithVolumeStale: { ...strictWithVolume, lines: { ...strictWithVolume.lines, stale: true } },
   strictTimes2: rangeView({ rc_hi_transition: 2 }),
   strictTimes4: rangeView({ rc_hi_transition: 4 }),
   lenient: rangeView({ rc_hi_basis: "lenient" }),

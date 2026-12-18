@@ -537,6 +537,8 @@ function RcUpperDisplay({
   const t = useT();
   const number = useNumber();
   const { hz, isDefault, missingVolume, stale } = resolved;
+  // The limit fell back to 500 Hz although the room volume is known: no decay time could be read.
+  const fallback = isDefault && !missingVolume && !stale && hz !== null;
   const tooltip = rcUpperTooltip(t, number, choice, resolved, rcNotices);
   return (
     <div className="calibrate-rc-upper-slot">
@@ -557,14 +559,14 @@ function RcUpperDisplay({
               <span className="calibrate-rc-upper__number">{hz !== null ? number(hz) : "—"}</span>
               {hz !== null && <span className="calibrate-rc-upper__unit">{" Hz"}</span>}
             </strong>
-            {isDefault && (
-              <span className="calibrate-rc-upper__default" data-ui="calibrate.range.upper_display.default">
-                {t("calibrate.range.upper_display.default")}
-              </span>
-            )}
             {stale && hz !== null && !missingVolume && (
               <span className="calibrate-rc-upper__stale" data-ui="calibrate.range.upper_display.stale">
                 {t("calibrate.range.upper_display.stale")}
+              </span>
+            )}
+            {fallback && (
+              <span className="calibrate-rc-upper__stale" data-ui="calibrate.range.upper_display.fallback">
+                {t("calibrate.range.upper_display.fallback")}
               </span>
             )}
           </span>
