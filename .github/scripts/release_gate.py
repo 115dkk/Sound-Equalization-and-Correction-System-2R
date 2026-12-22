@@ -29,7 +29,8 @@ Decision policy:
 
 The last rule makes "Re-run all jobs" of an old run harmless (it never mints a
 second version for the same change). A failed release is retried with
-"Re-run failed jobs", which keeps the gate's decision. If main moves while the
+"Re-run failed jobs", which keeps the gate's decision; once a newer push has
+released that version, publish_guard.py refuses the old build. If main moves while the
 gate pushes its bump, the push is rejected and the gate releases nothing for
 the same reason, instead of rebasing later commits into this release.
 

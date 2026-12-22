@@ -395,6 +395,12 @@ jobs:
           ref: ${{ needs.gate.outputs.release_sha }}
           fetch-depth: 0
 
+      # An old run that is started again must not replace what a newer push
+      # released meanwhile.
+      - name: Check that no newer commit released this version
+        id: guard
+        run: python3 .github/scripts/publish_guard.py --tag "$TAG" --sha "$RELEASE_SHA"
+
       # Only the installers: app-check-macos holds the macOS check's reports
       # and logs, which are not release assets.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -418,9 +424,12 @@ jobs:
           cat notes.md
 
       - name: Create or update the release
+        env:
+          NEWEST: ${{ steps.guard.outputs.newest }}
         run: |
           set -euo pipefail
           flags=(--latest)
+          if [ "$NEWEST" != "true" ]; then flags=(--latest=false); fi
           if [ "$PRERELEASE" = "true" ]; then flags=(--prerelease --latest=false); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --clobber
@@ -434,8 +443,10 @@ jobs:
       # While every release is a prerelease, releases/latest answers 404, so
       # installed copies read the fixed `updater` release next (ADR 0020).
       # From 1.0.0 the official releases keep it current as well; a
-      # prerelease after 1.0.0 never goes there.
+      # prerelease after 1.0.0 never goes there, and neither does a version
+      # older than one already released.
       - name: Point the updater release at this version
+        if: steps.guard.outputs.newest == 'true'
         run: |
           set -euo pipefail
           if [ "$PRERELEASE" = "true" ] && [ "${VERSION%%.*}" != "0" ]; then
