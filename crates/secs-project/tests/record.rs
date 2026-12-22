@@ -5,8 +5,9 @@ use secs_mdat::{Boxed, CalInfo, SourceDate, SourceInfo};
 use secs_oracle::Fixture;
 use secs_project::{
     IrCache, MAX_IR_BYTES, MAX_PROJECT_BYTES, MeasurementResult, MeasurementStore, Project,
-    ProjectError, PyJson, TargetCurve, calibration_fingerprint, calibration_from_project, dumps,
-    loads, save_ir, save_source, source_path, store_calibration, write_wav_float32,
+    ProjectError, PyJson, RecordError, TargetCurve, calibration_fingerprint,
+    calibration_from_project, dumps, loads, save_ir, save_source, source_path, store_calibration,
+    write_wav_float32,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -289,6 +290,39 @@ fn measurement_source_writes_exact_bytes_reads_and_deletes_stale_file() {
 
     store.record(result("L", 1, "two"), Some(&roles)).unwrap();
     assert!(!source.exists());
+}
+
+#[test]
+fn failed_source_write_puts_the_previous_wav_back_td352() {
+    let (_directory, path, mut store, roles) = setup();
+    store.record(result("L", 1, "one"), Some(&roles)).unwrap();
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let before = fs::read(&wav).unwrap();
+    // A folder with the sidecar's name makes its write fail after the WAV's.
+    fs::create_dir(source_path(&wav)).unwrap();
+
+    let mut again = result("L", 1, "two");
+    again.ir = vec![0.125; 8];
+    again.t0_s = 0.5;
+    again.source_info = Some(SourceInfo::default());
+    let error = store.record(again, Some(&roles)).unwrap_err();
+
+    // `Invalid` tells the session that nothing changed, so the samples must
+    // still be the ones the entry's t0 belongs to.
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    assert_eq!(fs::read(&wav).unwrap(), before);
+    assert_eq!(store.t0_of("L", 1), -0.25);
+    assert_eq!(
+        &*store.ir_of("L", 1).unwrap().0,
+        &[-1.0, -0.25, 0.0, 0.5, 1.0]
+    );
+
+    let new_wav = path.with_extension("irs").join("R_P1.wav");
+    fs::create_dir(source_path(&new_wav)).unwrap();
+    let mut first = result("R", 1, "three");
+    first.source_info = Some(SourceInfo::default());
+    assert!(store.record(first, Some(&roles)).is_err());
+    assert!(!new_wav.exists());
 }
 
 #[test]

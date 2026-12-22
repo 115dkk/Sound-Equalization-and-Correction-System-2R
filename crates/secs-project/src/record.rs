@@ -184,11 +184,15 @@ impl MeasurementRecord {
     }
 }
 
-/// Failure before or after a measurement changed the in-memory project.
+/// Failure before or after a measurement changed the project.
 #[derive(Debug, Error)]
 pub enum RecordError {
+    /// Nothing changed: the project, its WAV files and their sidecars are as
+    /// they were.
     #[error("{0}")]
     Invalid(#[source] ProjectError),
+    /// The measurement is in the project (or, if the old WAV could not be put
+    /// back, in its folder), but the project file was not written.
     #[error("{0}")]
     SaveFailed(#[source] ProjectError),
 }
@@ -433,6 +437,11 @@ impl MeasurementStore {
     ) -> Result<MeasurementRecord, RecordError> {
         let source_info = result.source_info.clone();
         let source_fingerprint = source_info.as_ref().and_then(calibration_fingerprint);
+        let previous = crate::irs::read_bounded(
+            &ir_file(&self.path, &result.role, result.pos),
+            MAX_IR_BYTES,
+            "WAV",
+        );
         let path = save_ir(
             &self.path,
             &result.role,
@@ -441,10 +450,17 @@ impl MeasurementStore {
             result.sample_rate,
         )
         .map_err(RecordError::Invalid)?;
-        save_source(&path, result.source_info.as_ref()).map_err(RecordError::Invalid)?;
-        self.cache
-            .remember(&path, &result.ir, result.sample_rate)
-            .map_err(RecordError::Invalid)?;
+        if let Err(error) = save_source(&path, result.source_info.as_ref()) {
+            // The entry still holds the old t0 and level, which must not meet
+            // the new samples (audit #266 TD-352).
+            return Err(match put_back(&path, previous) {
+                Ok(()) => RecordError::Invalid(error),
+                Err(_) => RecordError::SaveFailed(error),
+            });
+        }
+        // A miss costs the next `ir_of` one file read; an error here would
+        // have to undo both files.
+        let _ = self.cache.remember(&path, &result.ir, result.sample_rate);
         let relative = relative_to_project(&self.path, &path);
         let label = self.label_for(result.pos);
         let role = result.role.clone();
@@ -811,6 +827,18 @@ use confine::*;
 use entries::*;
 use source::*;
 pub use source::{save_source, source_path};
+
+/// Gives `path` back what was read from it before it was replaced: its old
+/// bytes, or no file.
+fn put_back(path: &Path, previous: Result<Vec<u8>, ProjectError>) -> Result<(), ProjectError> {
+    match previous {
+        Ok(bytes) => atomic_write(path, &bytes),
+        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(fs::remove_file(path)?)
+        }
+        Err(error) => Err(error),
+    }
+}
 
 pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), ProjectError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
