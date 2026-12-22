@@ -559,6 +559,36 @@ fn mimo_seat_guard_applies_to_iir_guards() {
 }
 
 #[test]
+fn mimo_seat_guard_covers_the_iir_support_band_up_to_its_upper_limit() {
+    // audit #266 TD-343, the IIR realization.
+    let mut pb = problem(&fixtures()[0]);
+    assert_eq!(pb.fsiso, 150.0);
+    let (xs, added) = super::mimo::upper_edge_burst();
+    pb.xs = xs;
+    pb.roles.truncate(1);
+    let mut ir = added;
+    ir.resize(pb.nf, 0.0);
+    let burst = secs_dsp::fft::rfft(&ir);
+    let silent = vec![C::default(); burst.len()];
+    pb.g = vec![vec![burst], vec![silent.clone()], vec![silent]];
+    let t = Tuning {
+        mimo_k_bands: 0,
+        mimo_a_bands: 0,
+        ..Default::default()
+    };
+    let supports: Vec<_> = unpack(&[0.0, 0.0], &[1], &t)
+        .into_iter()
+        .enumerate()
+        .collect();
+    let [default, seat] = [false, true].map(|seat_guard| {
+        pb.seat_guard = seat_guard;
+        worst_band_db(&pb, &supports)
+    });
+    assert!(default > 3.0, "{default}");
+    assert_eq!(seat, default);
+}
+
+#[test]
 fn mimo_iir_problem_from_replayed_design_matches_oracle() {
     for case_name in ["room", "room_dba"] {
         let case = super::cases::load(&crate::tests::Oracle, case_name);

@@ -544,7 +544,9 @@ impl BandGuard {
             before_by_position: None,
         };
         if seat_guard {
-            guard.before_by_position = Some(guard.position_energies(xs, true));
+            let (before, broad) = guard.position_energies(xs, true);
+            guard.before_by_position = Some(before);
+            guard.broadband.before = broad;
         } else {
             (guard.before, guard.broadband.before) = guard.energies(xs, true);
         }
@@ -583,18 +585,24 @@ impl BandGuard {
         (totals, broad)
     }
 
-    fn position_energies(&self, responses: &[Vec<f64>], baseline: bool) -> Vec<Vec<f64>> {
+    fn position_energies(
+        &self,
+        responses: &[Vec<f64>],
+        baseline: bool,
+    ) -> (Vec<Vec<f64>>, Vec<f64>) {
         responses
             .iter()
             .zip(&self.starts)
             .map(|(response, &start)| {
                 let spectrum = self.spectrum(response, start, baseline);
-                self.bands
+                let bands = self
+                    .bands
                     .iter()
                     .map(|&(begin, end)| pairwise_sum(&spectrum[begin..end]))
-                    .collect()
+                    .collect();
+                (bands, self.broadband.energy(&spectrum))
             })
-            .collect()
+            .unzip()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -608,8 +616,8 @@ impl BandGuard {
         &self,
         ys: &[Vec<f64>],
     ) -> (f64, Option<(f64, f64)>, Option<usize>) {
-        if let Some(before) = &self.before_by_position {
-            let after = self.position_energies(ys, false);
+        let (worst, band, position, broad) = if let Some(before) = &self.before_by_position {
+            let (after, broad) = self.position_energies(ys, false);
             let mut worst = -99.0;
             let mut band = None;
             let mut position = None;
@@ -625,32 +633,35 @@ impl BandGuard {
                     }
                 }
             }
-            return (worst, band, position);
-        }
-
-        let (after, broad) = self.energies(ys, false);
-        let changes: Vec<_> = self
-            .before
-            .iter()
-            .zip(after)
-            .map(|(a, b)| (*a > 0.0).then(|| 10.0 * ((b + 1e-30) / a).log10()))
-            .collect();
-        let worst = changes
-            .iter()
-            .flatten()
-            .copied()
-            .reduce(f64::max)
-            .unwrap_or(-99.0);
+            (worst, band, position, broad)
+        } else {
+            let (after, broad) = self.energies(ys, false);
+            let changes: Vec<_> = self
+                .before
+                .iter()
+                .zip(after)
+                .map(|(a, b)| (*a > 0.0).then(|| 10.0 * ((b + 1e-30) / a).log10()))
+                .collect();
+            let worst = changes
+                .iter()
+                .flatten()
+                .copied()
+                .reduce(f64::max)
+                .unwrap_or(-99.0);
+            let band = changes
+                .iter()
+                .position(|change| *change == Some(worst))
+                .map(|k| self.hz[k]);
+            (worst, band, None, broad)
+        };
+        // Either way the bands end below `fsiso`, so the broadband limit alone
+        // sees the top of the support range (audit #266 TD-343).
         if let Some((p, db)) = self.broadband.violation(&broad)
             && (worst <= 1.0 || (db - BROADBAND_SEAT_LIMIT_DB) > (worst - 1.0))
         {
             return (db, Some((20.0, self.fsiso)), Some(p));
         }
-        let band = changes
-            .iter()
-            .position(|change| *change == Some(worst))
-            .map(|k| self.hz[k]);
-        (worst, band, None)
+        (worst, band, position)
     }
 }
 

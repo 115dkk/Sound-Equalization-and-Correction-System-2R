@@ -624,6 +624,36 @@ pub(super) fn broadband_seats() -> Vec<Vec<f64>> {
     vec![x; 3]
 }
 
+/// Three seats with a flat late response, and what a support adds to the first
+/// one: a 140 Hz burst 60 to 300 ms after the onset. That is above the last
+/// third-octave band (127 Hz) and below the 150 Hz upper limit.
+pub(super) fn upper_edge_burst() -> (Vec<Vec<f64>>, Vec<f64>) {
+    let mut added = vec![0.0; 720];
+    for (k, value) in added[40..180].iter_mut().enumerate() {
+        let t = k as f64;
+        let window = 0.5 - 0.5 * (std::f64::consts::TAU * t / 140.0).cos();
+        *value = 0.06 * window * (std::f64::consts::TAU * 140.0 * t / 600.0).sin();
+    }
+    (broadband_seats(), added)
+}
+
+#[test]
+fn mimo_seat_guard_covers_the_support_band_up_to_its_upper_limit() {
+    use crate::mimo::design::BandGuard;
+    // audit #266 TD-343: the stricter setting must not accept what the default refuses.
+    let (xs, added) = upper_edge_burst();
+    let mut ys = xs.clone();
+    for (y, a) in ys[0].iter_mut().zip(&added) {
+        *y += a;
+    }
+    let [default, seat] =
+        [false, true].map(|seat_guard| BandGuard::new(&xs, 150.0, seat_guard).evaluate_band(&ys));
+    assert!(default.0 > 3.0, "{default:?}");
+    assert_eq!(default.1, Some((20.0, 150.0)));
+    assert_eq!(default.2, Some(0));
+    assert_eq!(seat, default);
+}
+
 #[test]
 fn mimo_guard_cause_names_the_last_rejected_level_and_its_guards() {
     use crate::mimo::design::{GuardStep, guard_cause};

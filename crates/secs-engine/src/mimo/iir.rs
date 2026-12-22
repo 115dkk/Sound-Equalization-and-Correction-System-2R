@@ -840,7 +840,9 @@ impl BandGuard {
             before_by_position: None,
         };
         if pb.seat_guard {
-            guard.before_by_position = Some(guard.power_by_position(pb, &pb.xs));
+            let (before, broad) = guard.power_by_position(pb, &pb.xs);
+            guard.before_by_position = Some(before);
+            guard.broadband.before = broad;
         } else {
             (guard.before, guard.broadband.before) = guard.power(pb, &pb.xs);
         }
@@ -868,7 +870,7 @@ impl BandGuard {
         (total, broad)
     }
 
-    fn power_by_position(&self, pb: &Problem, ys: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    fn power_by_position(&self, pb: &Problem, ys: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<f64>) {
         ys.iter()
             .zip(&self.windows)
             .map(|(y, window)| {
@@ -881,39 +883,39 @@ impl BandGuard {
                         a * a
                     })
                     .collect();
-                self.bounds
+                let bands = self
+                    .bounds
                     .iter()
                     .map(|&(a, b)| pairwise_sum(&power[a..b]))
-                    .collect()
+                    .collect();
+                (bands, self.broadband.energy(&power))
             })
-            .collect()
+            .unzip()
     }
 
     fn evaluate(&self, pb: &Problem, ys: &[Vec<f64>]) -> BandResult {
-        if let Some(before) = &self.before_by_position {
+        let (db, broad) = if let Some(before) = &self.before_by_position {
+            let (after, broad) = self.power_by_position(pb, ys);
             let db = before
                 .iter()
-                .zip(self.power_by_position(pb, ys))
+                .zip(after)
                 .flat_map(|(before, after)| before.iter().copied().zip(after))
                 .filter_map(|(b, a)| super::design::seat_change(b, a))
-                .reduce(f64::max)
-                .unwrap_or(-99.0);
-            return BandResult {
-                db,
-                broadband: None,
-            };
-        }
-        let (after, broad) = self.power(pb, ys);
-        let db = self
-            .before
-            .iter()
-            .zip(after)
-            .filter(|(b, _)| **b > 0.0)
-            .map(|(b, a)| 10.0 * ((a + 1e-30) / b).log10())
-            .reduce(f64::max)
-            .unwrap_or(-99.0);
+                .reduce(f64::max);
+            (db, broad)
+        } else {
+            let (after, broad) = self.power(pb, ys);
+            let db = self
+                .before
+                .iter()
+                .zip(after)
+                .filter(|(b, _)| **b > 0.0)
+                .map(|(b, a)| 10.0 * ((a + 1e-30) / b).log10())
+                .reduce(f64::max);
+            (db, broad)
+        };
         BandResult {
-            db,
+            db: db.unwrap_or(-99.0),
             broadband: self.broadband.violation(&broad),
         }
     }
