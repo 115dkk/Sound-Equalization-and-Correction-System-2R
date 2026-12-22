@@ -1783,6 +1783,16 @@ fn convolution_guide(
         String::new(),
         "입력 → 출력 | 파일 | 최대 이득 | 지연".to_owned(),
     ];
+    lines.extend(paths.iter().map(|path| {
+        format!(
+            "{} → {} | {} | {} dB | {} ms",
+            path.input,
+            path.output,
+            path.wav,
+            format_fixed(path.peak_gain_db, 1, true),
+            format_fixed(path.delay_ms, 3, false)
+        )
+    }));
     if !extra_rates.is_empty() {
         lines.extend([
             String::new(),
@@ -1796,16 +1806,6 @@ fn convolution_guide(
             ),
         ]);
     }
-    lines.extend(paths.iter().map(|path| {
-        format!(
-            "{} → {} | {} | {} dB | {} ms",
-            path.input,
-            path.output,
-            path.wav,
-            format_fixed(path.peak_gain_db, 1, true),
-            format_fixed(path.delay_ms, 3, false)
-        )
-    }));
     lines.extend([
         String::new(),
         "같은 이름의 .csv에는 줄마다 주파수 응답(Hz, dB, 위상)이 있습니다. 기계가 읽는 표는 routing.json입니다.".to_owned(),
@@ -2102,6 +2102,28 @@ mod generation_entry_tests {
         let guide = super::convolution_guide(48_000, 4096, 2.25, &[route], &[]);
         assert!(guide.contains("모든 파일에 2.2 dB 감쇠"));
         assert!(guide.contains("L → L | L_to_L.wav | +2.2 dB | 1.234 ms"));
+    }
+
+    #[test]
+    fn convolution_guide_rows_follow_their_header_td357() {
+        let route = super::ConvolutionRoute {
+            input: "L".into(),
+            output: "L".into(),
+            wav: "L_to_L.wav".into(),
+            csv: "L_to_L.csv".into(),
+            peak_gain_db: 2.0,
+            delay_ms: 1.0,
+        };
+        let guide = super::convolution_guide(48_000, 4096, 2.0, &[route], &[44_100, 96_000]);
+        assert!(
+            guide.contains(
+                "입력 → 출력 | 파일 | 최대 이득 | 지연\r\n\
+                 L → L | L_to_L.wav | +2.0 dB | 1.000 ms\r\n\
+                 \r\n\
+                 추가 샘플레이트 폴더: 44100Hz/, 96000Hz/\r\n"
+            ),
+            "{guide}"
+        );
     }
 }
 
