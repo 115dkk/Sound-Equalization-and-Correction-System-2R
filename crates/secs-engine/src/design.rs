@@ -826,14 +826,15 @@ fn polarity_stage(
     setup: &Setup,
     run_final_checks: bool,
     notes: &mut Vec<Note>,
-) {
+) -> Result<(), EngineError> {
     let config = pass.req.config;
     if run_final_checks {
         notes.extend(crate::polarity::check(
             pass.req.measurements,
             &config.mains,
             config.main_position,
-        ));
+            pass.ctx,
+        )?);
     }
     if let Some(from_ms) = setup.lift_capped_from_ms {
         notes.push(Note::LiftCapped {
@@ -864,6 +865,7 @@ fn polarity_stage(
                 .collect(),
         });
     }
+    Ok(())
 }
 
 fn levels_stage(
@@ -1669,7 +1671,7 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     let positions = prepared.h.positions().to_vec();
     let mut notes = Vec::new();
     let run_final_checks = !req.subs_only && !matches!(pass, RcPass::Probe);
-    polarity_stage(&stage, &setup, run_final_checks, &mut notes);
+    polarity_stage(&stage, &setup, run_final_checks, &mut notes)?;
     let level = levels_stage(&stage, &mut setup, positions, &mut notes)?;
     let ba = ba_stage(&stage, &setup, &level, &mut notes)?;
     #[cfg(test)]
