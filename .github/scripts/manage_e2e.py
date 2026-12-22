@@ -1051,6 +1051,13 @@ class Scenario:
             require(service_binary_path(service["PathName"]) == PureWindowsPath(str(copy)),
                     f"wrong registered binary: {service}")
             require(service["StartName"] == "LocalSystem" and copy.is_file(), f"wrong service account/copy: {service}")
+            # What the service control manager stored, not what the setup asked for.
+            actions = command(["sc.exe", "qfailure", "SECS2RHost"]).stdout
+            flag = command(["sc.exe", "qfailureflag", "SECS2RHost"]).stdout
+            require(re.findall(r"RESTART -- Delay = (\d+) milliseconds", actions) == ["5000", "30000", "60000"]
+                    and re.search(r"RESET_PERIOD[^:]*:\s*86400\b", actions) is not None, f"wrong service recovery: {actions}")
+            require(re.search(r"FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE\b", flag) is not None,
+                    f"recovery ignores nonzero exit codes: {flag}")
             import winreg
             require(registry_value(winreg.HKEY_CURRENT_USER, RUN_KEY, "SECS2RHostShell") == f'"{self.shell}" --hidden', "missing shell logon command")
             wait_for("Manage enabled", lambda: self.driver.attribute(self.driver.find(ui("export.apply.camilla")), "disabled"), lambda value: value is None)

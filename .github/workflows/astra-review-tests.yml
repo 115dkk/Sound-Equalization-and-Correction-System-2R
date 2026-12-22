@@ -8,11 +8,13 @@ on:
     paths:
       - '.github/astra-review/**'
       - '.github/workflows/astra-review*.yml'
+      - '.github/scripts/_http.py'
   push:
     branches: [main]
     paths:
       - '.github/astra-review/**'
       - '.github/workflows/astra-review*.yml'
+      - '.github/scripts/_http.py'
 
 permissions:
   contents: read
