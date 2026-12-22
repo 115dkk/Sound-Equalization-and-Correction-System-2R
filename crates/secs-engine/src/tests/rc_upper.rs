@@ -414,3 +414,40 @@ fn rc_schroeder_design_applies_basis_factor_and_evidence() {
         config.room_volume_m3 = Some(60.0);
     }
 }
+
+#[test]
+fn an_automatic_limit_at_or_below_the_low_limit_is_a_warning() {
+    // audit #266 TD-340: the short decay of a treated room pulls the strict
+    // limit below what a manual low limit may ask for (200 Hz).
+    let set = room(0.8, 0.12, 1);
+    let mut config = config(&set);
+    let hi = levels::schroeder_hz(&set, &config).unwrap();
+    assert!((150.0..180.0).contains(&hi), "{hi}");
+    let mut crossed = |lo: f64| {
+        config.rc_range.0 = lo;
+        let design = crate::design(
+            &DesignRequest {
+                measurements: &set,
+                config: &config,
+                tuning: &Tuning::default(),
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &Context::serial(),
+            &|_| Box::new(|_| vec![]),
+        )
+        .unwrap();
+        assert_eq!(design.rc_hi, hi, "the limit itself never moves");
+        design
+            .notes
+            .iter()
+            .filter_map(|note| match note {
+                crate::Note::RcRangeCrossed { lo_hz, hi_hz } => Some((*lo_hz, *hi_hz)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(crossed(200.0), [(200.0, hi)]);
+    assert_eq!(crossed(hi), [(hi, hi)]);
+    assert_eq!(crossed(100.0), []);
+}

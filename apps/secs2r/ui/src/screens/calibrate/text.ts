@@ -245,6 +245,8 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
       return [rcCeilingText(t, number, note)];
     case "rc_bands":
       return note.bands.length === 0 ? [] : [t("notice.rc_bands", { bands: note.bands.map(({ lo_hz, hi_hz }) => t("notice.rc_bands.band", { lo: number(lo_hz), hi: number(hi_hz) })).join(", ") })];
+    case "rc_range_crossed":
+      return [t("notice.rc_range_crossed", { lo_hz: number(note.lo_hz), hi_hz: number(note.hi_hz) })];
     case "lf_align": {
       const params = { role: roleCode(note.role), strength: t("calibrate.unit.percent", { value: number(note.strength * 100) }), arrival: note.arrival_ms === null ? "" : signed(note.arrival_ms) };
       const text = t(note.arrival_ms === null ? "notice.lf_align.no_arrival" : "notice.lf_align", params);
@@ -637,6 +639,14 @@ export function lowProtectFailures(notes: readonly (Notice | Note)[]): (Notice |
 
 /** The warning's next step for `lowProtectFailures`. */
 export const LOW_PROTECT_NEXT: MessageKey = "notice.low_protect.limited.next";
+
+/** An automatic RC upper limit at or below the low limit (ADR 0064): a warning with what to do, never a calculation note. */
+export function rangeWarnings(notes: readonly (Notice | Note)[]): (Notice | Note)[] {
+  return notes.filter((note) => note.code === "rc_range_crossed");
+}
+
+/** The warning's next step for `rangeWarnings`. */
+export const RANGE_CROSSED_NEXT: MessageKey = "notice.rc_range_crossed.next";
 
 /** The polarity notice codes (ADR 0033): one main against the majority, or two groups with no majority. */
 export type PolarityCode = "polarity_reversed" | "polarity_split";

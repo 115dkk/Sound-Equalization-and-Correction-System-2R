@@ -11,7 +11,7 @@ import { requestedGpuBlocked } from "./ComputeControl";
 import { availableTabs } from "./ResultGraph";
 import { scorecardModel, type ChangeValues, type LatePositions, type ScoreRow } from "./scorecard";
 import { MIMO_MIN_POSITIONS, mimoIncluded, xoRecInclude, xoRecOffByEdit as offByEdit } from "./settingsView";
-import { FAILED_TEXT, LOW_PROTECT_NEXT, POLARITY_NEXT, type PolarityCode, groupOf, lowProtectFailures, modeName, noteLines, noticeText, polarityRole, polarityWarnings, subRoles } from "./text";
+import { FAILED_TEXT, LOW_PROTECT_NEXT, POLARITY_NEXT, RANGE_CROSSED_NEXT, type PolarityCode, groupOf, lowProtectFailures, modeName, noteLines, noticeText, polarityRole, polarityWarnings, rangeWarnings, subRoles } from "./text";
 import type { CalibrateActions, CalibrateView, StaleReason } from "./types";
 
 const STALE_TEXT: Record<StaleReason | "unknown", "calibrate.stale.settings" | "calibrate.stale.target" | "calibrate.stale.measurements" | "calibrate.stale.config" | "calibrate.stale.unknown"> = {
@@ -270,8 +270,10 @@ export function Verdict({
   const unprotected = lowProtectFailures(allNotes);
   // A main whose direct sound is opposite to the others is a warning with a one-click fix (ADR 0033), not a note.
   const polarity = polarityWarnings(allNotes);
+  // An automatic upper limit below the low limit leaves the mains nearly uncorrected (ADR 0064).
+  const crossed = rangeWarnings(allNotes);
   // The engine notes as sentences, for everyone, as upstream shows them; rc_limit is the RC card's line.
-  const notes = noteLines(t, number, allNotes.filter((note) => note.code !== "rc_limit" && !unprotected.includes(note) && !polarity.includes(note)), view.settings.lf_align, view.settings.mode !== "zero");
+  const notes = noteLines(t, number, allNotes.filter((note) => note.code !== "rc_limit" && !unprotected.includes(note) && !crossed.includes(note) && !polarity.includes(note)), view.settings.lf_align, view.settings.mode !== "zero");
 
   return (
     <Card
@@ -299,6 +301,15 @@ export function Verdict({
           next={t(LOW_PROTECT_NEXT)}
         />
       )}
+      {crossed.map((note) => (
+        <ErrorNotice
+          key={note.code}
+          id="calibrate.verdict.rc_range_crossed"
+          tone="warning"
+          cause={noticeText(t, number, note)}
+          next={t(RANGE_CROSSED_NEXT)}
+        />
+      ))}
       {polarity.map((note) => {
         const code = note.code as PolarityCode;
         // The reversed main, or the first role of the first group when no side is known to be right.

@@ -904,6 +904,15 @@ fn levels_stage(
         positions: (rc_auto && config.rc_hi_basis == RcHiBasis::Agreement)
             .then(|| agreement_positions(pass.req.measurements, config)),
     });
+    // An upper limit given by hand is refused here instead (`check_config`).
+    // An automatic one is the room's, so the design goes on and says why the
+    // mains keep almost none of their magnitude correction.
+    if rc_auto && setup.rc_lo >= setup.rc_hi {
+        notes.push(Note::RcRangeCrossed {
+            lo_hz: setup.rc_lo,
+            hi_hz: setup.rc_hi,
+        });
+    }
     let rc_bands = if setup.rc_bands.is_empty() {
         Vec::new()
     } else {

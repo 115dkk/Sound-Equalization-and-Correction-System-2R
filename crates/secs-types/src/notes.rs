@@ -349,6 +349,16 @@ pub enum Note {
     RcBands {
         bands: Vec<Band>,
     },
+    /// The automatic upper limit came out at or below a manual low limit, so
+    /// the mains get almost no magnitude correction (ADR 0064).
+    RcRangeCrossed {
+        #[serde(with = "finite")]
+        #[ts(type = "number")]
+        lo_hz: f64,
+        #[serde(with = "finite")]
+        #[ts(type = "number")]
+        hi_hz: f64,
+    },
     LfAlign {
         role: String,
         #[serde(with = "finite")]
@@ -470,6 +480,7 @@ mod tests {
             r#"{"code":"low_protect","role":"L","rolloff_hz":76.0,"hp_hz":null,"xo_peq":true,"limited":true,"reduced":1,"cuts":0}"#,
             r#"{"code":"rc_limit","hz":300.0,"auto":true,"schroeder_hz":null,"basis":"strict","factor":1,"band_hz":null,"band_t60_s":null,"positions":null}"#,
             r#"{"code":"rc_bands","bands":[{"lo_hz":20.0,"hi_hz":300.0}]}"#,
+            r#"{"code":"rc_range_crossed","lo_hz":200.0,"hi_hz":149.0}"#,
             r#"{"code":"lf_align","role":"L","strength":0.75,"arrival_ms":null,"limited":false}"#,
             r#"{"code":"mode_decay","role":"L","target_t60_s":0.25,"modes":[{"hz":63.0,"t60_s":0.8,"cut_db":-6.5}]}"#,
             r#"{"code":"hf_phase","role":"L","rotation_deg":-90.0,"limited":false}"#,

@@ -2085,6 +2085,18 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit or raise the RC lower limit, then press 'Correct again'.");
   });
 
+  it("warns when the automatic upper limit is not above the low limit, with what to change", () => {
+    const { off } = fx.lowProtectViews;
+    const calibration = off.results.calibration!;
+    setup({ ...off, results: { ...off.results, calibration: { ...calibration, notes: [...calibration.notes, { code: "rc_range_crossed", lo_hz: 200, hi_hz: 149.4 }] } } });
+    const warning = must("calibrate.verdict.rc_range_crossed");
+    expect(warning.className).toContain("ui-error--warning");
+    expect(warning.textContent).toContain("자동 RC 상한(149 Hz)이 저역 하한(200 Hz)보다 높지 않아 메인의 크기 보정이 거의 들어가지 않았습니다.");
+    expect(warning.textContent).toContain("저역 하한을 낮추거나 상한 기준을 바꾼 뒤 '다시 보정하기'를 누르십시오.");
+    const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
+    expect(lines.some((line) => line.includes("자동 RC 상한"))).toBe(false);
+  });
+
   it("opens the notes and the range card's 고급 from the start when asked (gallery)", () => {
     setup(fx.lowProtectViews.off, { initial: { rangeAdvanced: true, notesOpen: true } });
     expect(must("calibrate.range.advanced").getAttribute("aria-expanded")).toBe("true");

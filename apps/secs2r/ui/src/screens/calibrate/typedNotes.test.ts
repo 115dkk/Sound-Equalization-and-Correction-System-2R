@@ -28,6 +28,7 @@ const notes = {
   low_protect: { code: "low_protect", role: "Tfl + Tfr", rolloff_hz: 31.498, hp_hz: 25, limited: true, reduced: 2, cuts: 1 },
   rc_limit: { code: "rc_limit", hz: 400, auto: true, schroeder_hz: 154, basis: "lenient", factor: 2, band_hz: 200, band_t60_s: 0.5, positions: null },
   rc_bands: { code: "rc_bands", bands: [{ lo_hz: 20, hi_hz: 310.42 }, { lo_hz: 15000, hi_hz: 20000 }] },
+  rc_range_crossed: { code: "rc_range_crossed", lo_hz: 200, hi_hz: 149.4 },
   lf_align: { code: "lf_align", role: "Tfl", strength: 0.6666666666666666, arrival_ms: -1.25, limited: true },
   mode_decay: { code: "mode_decay", role: "Rb", target_t60_s: 0.31, modes: [{ hz: 42.1, t60_s: 0.82, cut_db: -8.4 }, { hz: 63, t60_s: 0.55, cut_db: 4.9 }] },
   hf_phase: { code: "hf_phase", role: "Rb", rotation_deg: -114.6, limited: true },

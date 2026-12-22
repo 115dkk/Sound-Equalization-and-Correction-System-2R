@@ -1364,6 +1364,8 @@
   "notice.rc_auto_cap": "The automatic upper limit is at most {hz} Hz.",
   "notice.rc_bands": "RC correction bands {bands}",
   "notice.rc_bands.band": "{lo}–{hi} Hz",
+  "notice.rc_range_crossed": "The automatic RC upper limit ({hi_hz} Hz) is not above the low limit ({lo_hz} Hz), so the mains got almost no magnitude correction.",
+  "notice.rc_range_crossed.next": "Lower the low limit or choose another upper limit basis, then press 'Correct again'.",
   "notice.lf_align": "Align bass arrival ({role}): phase correction strength {strength}, bass arrival relative to treble {arrival} ms (+ means bass arrives later)",
   "notice.lf_align.no_arrival": "Align bass arrival ({role}): phase correction strength {strength}",
   "notice.lf_align.limited": "partial alignment due to delay and pre-ringing limits",

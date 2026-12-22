@@ -234,6 +234,12 @@ exports[`typed note text parity (en) > keeps rc_limit text 1`] = `
 ]
 `;
 
+exports[`typed note text parity (en) > keeps rc_range_crossed text 1`] = `
+[
+  "The automatic RC upper limit (149 Hz) is not above the low limit (200 Hz), so the mains got almost no magnitude correction.",
+]
+`;
+
 exports[`typed note text parity (en) > keeps sub_filters text 1`] = `
 [
   "Sub fixed filters (SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 38 Hz Q 5.00 −4.3 dB · PEQ 63 Hz Q 2.00 +1.5 dB",
@@ -478,6 +484,12 @@ exports[`typed note text parity (ko) > keeps rc_bands text 1`] = `
 exports[`typed note text parity (ko) > keeps rc_limit text 1`] = `
 [
   "RC 상한 400 Hz(너그러운 슈뢰더 200 Hz × 2, 대역 T60 0.50초)",
+]
+`;
+
+exports[`typed note text parity (ko) > keeps rc_range_crossed text 1`] = `
+[
+  "자동 RC 상한(149 Hz)이 저역 하한(200 Hz)보다 높지 않아 메인의 크기 보정이 거의 들어가지 않았습니다.",
 ]
 `;
 
