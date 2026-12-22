@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, VecDeque, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, ErrorKind, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -73,7 +73,9 @@ impl CallbackServer {
         }
     }
     pub fn is_running(&self) -> bool {
-        self.thread.is_some()
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
     }
     pub fn port(&self) -> u16 {
         self.port
@@ -113,6 +115,14 @@ impl CallbackServer {
         self.state.lock().unwrap().history.iter().cloned().collect()
     }
     pub fn start(&mut self) -> Result<String, RewError> {
+        self.start_accepting(TcpListener::accept)
+    }
+    fn start_accepting(
+        &mut self,
+        mut accept: impl FnMut(&TcpListener) -> std::io::Result<(TcpStream, SocketAddr)>
+        + Send
+        + 'static,
+    ) -> Result<String, RewError> {
         if self.is_running() {
             return Ok(self.url());
         }
@@ -141,7 +151,7 @@ impl CallbackServer {
                         i += 1;
                     }
                 }
-                match listener.accept() {
+                match accept(&listener) {
                     Ok((stream, _)) if workers.len() < 16 => {
                         let state = state.clone();
                         let stop = stop.clone();
@@ -156,10 +166,13 @@ impl CallbackServer {
                         }));
                     }
                     Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    // No connection waits, or one failed: a peer that hung up
+                    // before it was accepted, or a system out of descriptors.
+                    // Neither ends the server, because REW keeps sending to an
+                    // address it was given once.
+                    Err(_) => {
                         stop.wait(Duration::from_millis(5));
                     }
-                    Err(_) => break,
                 }
             }
             for worker in workers {
@@ -467,6 +480,50 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The path of a registered route and what a GET there answers.
+    fn answer(server: &CallbackServer, url: &str) -> String {
+        let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());
+        String::from_utf8_lossy(&request(server.port(), &path).1).into_owned()
+    }
+
+    #[test]
+    fn a_failed_accept_does_not_end_the_server_td386() {
+        let mut failures = vec![
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::Interrupted,
+            ErrorKind::OutOfMemory,
+        ];
+        let mut server = CallbackServer::default();
+        server
+            .start_accepting(move |listener| match failures.pop() {
+                Some(kind) => Err(kind.into()),
+                None => listener.accept(),
+            })
+            .unwrap();
+        let url = server.route("levels", Arc::new(|_| {}));
+        assert!(answer(&server, &url).starts_with("HTTP/1.1 200 OK"));
+    }
+
+    #[test]
+    fn a_server_whose_thread_ended_is_not_running_and_starts_again_td386() {
+        let mut server = CallbackServer::default();
+        server
+            .start_accepting(|_| panic!("accept thread ended"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while server.is_running() {
+            assert!(
+                Instant::now() < deadline,
+                "an ended server reads as running"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.start().unwrap();
+        let url = server.route("levels", Arc::new(|_| {}));
+        assert!(answer(&server, &url).starts_with("HTTP/1.1 200 OK"));
     }
 
     #[test]
