@@ -47,14 +47,16 @@ type SessionCall = <M extends Request["method"]>(
   context?: CallContext,
 ) => Promise<ResponseOf<M>>;
 /**
- * `ownsFailure`: the caller shows this request's typed failure where it was
- * asked (the open project dialog), so it is not also a global notice.
+ * `ownsFailure`: called with this request's typed failure when it arrives, and
+ * true when the caller shows it where it was asked (the open project dialog),
+ * so it is not also a global notice. The panel can close before the answer,
+ * and the notice is then the only place left to show it.
  * `keepsErrors`: nobody asked for this request (a poll, a read or a write that
  * follows another request, the status stream), so its success leaves the
  * global notice up and withdraws only the one its own earlier failure raised.
  * The automatic refresh's calculations (`background`) count as such without it.
  */
-export type RequestContext = { ownsFailure?: boolean; keepsErrors?: boolean };
+export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
 type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & RequestContext;
 /** For a request the user did not ask for. */
 const AUTOMATIC: RequestContext = { keepsErrors: true };
@@ -351,7 +353,7 @@ export function createSession(ipc: Ipc) {
           // 연결·점검 shows a refused REW executable path at its field (TD-221).
           const rewExecutable = request.method === "measure_configure" && error instanceof IpcFailure && error.error.params.field === "rew_executable";
           if (rewExecutable) host.set({ rewExecutableError: error.error });
-          const shown = error instanceof IpcFailure && (micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure);
+          const shown = error instanceof IpcFailure && (micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure?.(error.error));
           if (!shown && keepsErrors) {
             const notice = automaticNotices.get(request.method) ?? ownNotice();
             automaticNotices.set(request.method, notice);

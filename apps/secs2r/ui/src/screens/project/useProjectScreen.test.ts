@@ -240,3 +240,25 @@ it.each(["openRecent", "createProject", "onSave"] as const)("keeps the notice of
     expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
   } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });
+
+it("raises the global notice when an open fails after its dialog was cancelled (audit #266 TD-420)", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    if (request.method === "project_open") await held;
+    return mock.request(request);
+  } });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_save", params: { path: "C:/room.secs" } });
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  try {
+    act(() => hook.result.current.menu.onOpen());
+    mock.failNext("project_open", "project_io", "missing file");
+    await act(async () => { hook.result.current.actions.openRecent("C:/gone.secs"); });
+    act(() => hook.result.current.actions.cancel());
+    await act(async () => { release(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("missing file");
+  } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
+});

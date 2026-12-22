@@ -127,10 +127,12 @@ const STUB_STATUS: LocalApiStatus = {
   token_path: "",
 };
 
-/** The popover row and the dialog show `view.error`, so these requests raise no global notice as well. */
-const HERE = { ownsFailure: true };
-/** The status is read by itself, on opening and after a save, so its success leaves another request's notice up. */
-const STATUS_READ = { ...HERE, keepsErrors: true };
+/**
+ * The status is read by itself, on opening and after a save: its success
+ * leaves another request's notice up, and its failure is `view.error` alone,
+ * as the next opening reads it again.
+ */
+const STATUS_READ = { ownsFailure: () => true, keepsErrors: true };
 
 const NO_ACTIONS: LocalApiActions = { setEnabled: () => {}, setPort: () => {}, regenerateToken: () => {}, copy: () => {} };
 
@@ -149,10 +151,16 @@ export function useLocalApi(open: boolean): LocalApi {
   const busy = useRef(false);
   const generation = useRef(0);
   const alive = useRef(false);
+  /** Whether the popover or the dialog is there to show `view.error`: both can close before an action's answer. */
+  const shown = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; generation.current++; };
   }, [session]);
+  useEffect(() => {
+    shown.current = open;
+    return () => { shown.current = false; };
+  }, [open]);
 
   useEffect(() => {
     if (!session || !open) return;
@@ -182,31 +190,31 @@ export function useLocalApi(open: boolean): LocalApi {
       void work().then((status) => {
         if (alive.current && ticket === generation.current) setView((prior) => ({ status: status ?? prior.status, pending: null, error: null }));
       }, (error: unknown) => {
-        if (alive.current && ticket === generation.current) setView((prior) => ({ ...prior, pending: null, error: typedError(error) }));
+        if (alive.current && ticket === generation.current) setView((prior) => ({ ...prior, pending: null, error: shown.current ? typedError(error) : null }));
       }).finally(() => {
         busy.current = false;
         if (alive.current) setView((prior) => ({ ...prior, pending: null }));
       });
     };
+    // An action's failure is shown here while the panel is open, and as the global notice once it closed.
+    const here = { ownsFailure: () => shown.current };
     const save = async (patch: Partial<LocalApiSettings>) => {
       if (!session.stores.appSettings.getSnapshot()) {
-        session.stores.appSettings.set(await session.call({ method: "app_settings_get" }, HERE));
+        session.stores.appSettings.set(await session.call({ method: "app_settings_get" }, here));
       }
-      const before = session.errors.getSnapshot()?.id;
-      const accepted = await session.writers.app.edit((latest) => ({ local_api: { ...latest.local_api, ...patch } }));
-      if (!accepted) {
-        // The settings writer reports globally and answers only false: the failure it just raised is shown here instead.
-        const failure = session.errors.getSnapshot();
-        if (!failure || failure.id === before) throw new IpcFailure(typedError("App settings were not saved"));
-        session.errors.set(null);
-        throw new IpcFailure(failure.error);
-      }
+      // The writer answers only false, so its requests hand over the failure itself.
+      const refused: IpcError[] = [];
+      const accepted = await session.writers.app.edit(
+        (latest) => ({ local_api: { ...latest.local_api, ...patch } }),
+        { ownsFailure: (error) => { refused.push(error); return shown.current; } },
+      );
+      if (!accepted) throw new IpcFailure(refused[0] ?? typedError("App settings were not saved"));
       return session.call({ method: "local_api_status" }, STATUS_READ);
     };
     return {
       setEnabled: (enabled) => perform("toggle", () => save({ enabled })),
       setPort: (port) => perform("port", () => save({ port })),
-      regenerateToken: () => perform("token", () => session.call({ method: "local_api_token_regenerate" }, HERE)),
+      regenerateToken: () => perform("token", () => session.call({ method: "local_api_token_regenerate" }, here)),
       copy: (text) => perform(null, async () => {
         await navigator.clipboard.writeText(text);
         if (alive.current) toast.show({ message: t("frame.local_api.copied"), tone: "neutral" });

@@ -13,8 +13,11 @@ export function useProjectScreen(close: () => Promise<void>) {
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
-  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234). */
-  const ask: typeof session.call = (request) => session.call(request, { ownsFailure: dialogOpen.current });
+  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234), unless it was cancelled before the answer. */
+  const ask: typeof session.call = (request) => {
+    const asked = dialogOpen.current;
+    return session.call(request, { ownsFailure: () => asked && dialogOpen.current });
+  };
   const show = (dialog: ProjectDialog | null) => {
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
