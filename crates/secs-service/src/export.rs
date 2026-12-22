@@ -71,98 +71,6 @@ struct FinishDeps<'a> {
     log: &'a crate::LogSink,
 }
 
-struct ConvolutionWriter {
-    prepared: Option<secs_graph::files::PreparedBundle>,
-}
-
-impl ConvolutionWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        design_name: Option<&str>,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: Some(
-                secs_filters::prepare_convolution(graph, run, options, design_name, ctx)
-                    .map_err(filter_error)?,
-            ),
-        })
-    }
-
-    fn write(
-        mut self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        install_writer_bundle(
-            self.prepared
-                .take()
-                .expect("convolution writer was prepared"),
-            folder,
-            log,
-            ctx,
-        )
-    }
-}
-
-struct EqapoWriter {
-    prepared: secs_graph::files::PreparedBundle,
-}
-
-impl EqapoWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        outputs: Option<&[(String, usize)]>,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: secs_filters::prepare_eqapo(graph, run, options, outputs, ctx)
-                .map_err(filter_error)?,
-        })
-    }
-
-    fn write(
-        self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        install_writer_bundle(self.prepared, folder, log, ctx)
-    }
-}
-
-struct FilterTextWriter {
-    prepared: secs_graph::files::PreparedBundle,
-}
-
-impl FilterTextWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: secs_filters::prepare_filter_text(graph, run, options, ctx)
-                .map_err(filter_error)?,
-        })
-    }
-
-    fn write(
-        self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
-        install_writer_bundle(self.prepared, folder, log, ctx)
-    }
-}
-
 fn install_writer_bundle(
     prepared: secs_graph::files::PreparedBundle,
     folder: &Path,
@@ -1118,33 +1026,30 @@ impl Service {
                         output_rate,
                         extra_rates,
                     };
-                    match kind {
+                    // Preparation can still be cancelled; only the install
+                    // is behind the commit.
+                    let prepared = match kind {
                         ExportKind::FilterText => {
-                            let writer = FilterTextWriter::prepare(graph, &run, &options, &ctx)?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
+                            secs_filters::prepare_filter_text(graph, &run, &options, &ctx)
                         }
-                        ExportKind::EqualizerApo => {
-                            let writer = EqapoWriter::prepare(
-                                graph,
-                                &run,
-                                &options,
-                                eqapo_outputs.as_deref(),
-                                &ctx,
-                            )?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
-                        }
-                        ExportKind::Convolution => {
-                            let writer = ConvolutionWriter::prepare(
-                                graph,
-                                &run,
-                                &options,
-                                requested_design_name.as_deref(),
-                                &ctx,
-                            )?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
-                        }
+                        ExportKind::EqualizerApo => secs_filters::prepare_eqapo(
+                            graph,
+                            &run,
+                            &options,
+                            eqapo_outputs.as_deref(),
+                            &ctx,
+                        ),
+                        ExportKind::Convolution => secs_filters::prepare_convolution(
+                            graph,
+                            &run,
+                            &options,
+                            requested_design_name.as_deref(),
+                            &ctx,
+                        ),
                         _ => unreachable!(),
                     }
+                    .map_err(filter_error)?;
+                    commit_write(&job, || install_writer_bundle(prepared, folder, &log, &ctx))?
                 }
                 kind => {
                     let (design, settings) = if let Some(values) = live_values.take() {

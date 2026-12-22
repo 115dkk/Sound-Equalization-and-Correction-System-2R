@@ -146,3 +146,4 @@ impl ResultBook {
 - 그 결과 이름 없이 고른 기존 폴더의 무관한 파일은 네 종류 모두에서 남습니다. 동작이 바뀌므로 그 경우의 시험을 먼저 쓰고 변경 기록에 적습니다.
 - ADR 0047이 남긴 시험 hook 둘(`after_stage_write`, `boundary`)은 그대로 둡니다.
 - 내보낸 파일의 바이트는 바뀌지 않습니다. `secs-filters`와 `secs-camilla`의 골든은 준비된 바이트를 파일 시스템 없이 비교하고, 설치 시험은 `secs-graph`에 한 벌을 둡니다.
+- 필터 텍스트, Equalizer APO, 컨볼루션에는 서비스의 작성기 타입을 두지 않습니다(감사 #266 TD-332). 위 구현 메모가 구체 타입을 둔 이유는 준비에 드는 입력이 종류마다 다르다는 것인데, 세 종류의 차이는 이제 `secs_filters::prepare_*`의 매개변수에 있습니다. `start_export`가 셋 가운데 하나로 묶음을 준비하고, `commit_write` 안에서 `install_writer_bundle`을 한 번 부릅니다. 자기 동작이 있는 `CamillaWriter`와 mdat 작성기 둘은 남깁니다.
