@@ -202,12 +202,19 @@ impl<P: HostPlatform> HostShell<P> {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn log(&self, lines: u32) -> Result<Vec<HostLogLine>, IpcError> {
+    /// The latest lines: the service's while it answers (`service`), and
+    /// always the shell's own. A failed update of SECS 2R shows nowhere else,
+    /// so it does not wait for a service (audit #266 TD-378).
+    fn log(&self, lines: u32, service: bool) -> Result<Vec<HostLogLine>, IpcError> {
         let lines = clamp_log_lines(lines);
-        let mut host_lines = match self.managed.call(&HostRequest::Log { lines })? {
-            HostResponse::Log(lines) => lines,
-            HostResponse::Error(error) => return Err(error),
-            response => return Err(unexpected_response("host log", &response)),
+        let mut host_lines = if service {
+            match self.managed.call(&HostRequest::Log { lines })? {
+                HostResponse::Log(lines) => lines,
+                HostResponse::Error(error) => return Err(error),
+                response => return Err(unexpected_response("host log", &response)),
+            }
+        } else {
+            Vec::new()
         };
         host_lines.extend(
             self.local_logs
@@ -530,10 +537,11 @@ async fn host_status(
 #[tauri::command]
 async fn host_log(
     lines: u32,
+    service: bool,
     shell: State<'_, Arc<HostShell<NativeHost>>>,
 ) -> Result<Vec<HostLogLine>, IpcError> {
     let shell = Arc::clone(shell.inner());
-    run_blocking(move || shell.log(lines)).await
+    run_blocking(move || shell.log(lines, service)).await
 }
 
 #[tauri::command]
@@ -1070,7 +1078,7 @@ mod tests {
 
         shell.app_update_failed("connection timed out".into());
 
-        let lines = shell.log(50).unwrap();
+        let lines = shell.log(50, true).unwrap();
         assert_eq!(
             lines
                 .iter()
@@ -1082,6 +1090,19 @@ mod tests {
             lines[1].fields.get("detail").map(String::as_str),
             Some("connection timed out")
         );
+    }
+
+    #[test]
+    fn a_failed_app_update_is_read_without_the_service_td378() {
+        let fake = FakeHost::new(ServiceState::Stopped, Vec::new());
+        let shell = host_shell(fake, PathBuf::from("SECS 2R").join("secs2r-host-shell.exe"));
+
+        shell.app_update_failed("connection timed out".into());
+
+        let lines = shell.log(50, false).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].event, "app_update_failed");
+        assert_eq!(shell.platform.actions(), [""; 0], "nothing asks the pipe");
     }
 
     #[test]
@@ -1170,7 +1191,7 @@ mod tests {
         let folder = PathBuf::from("SECS 2R");
         let shell_path = folder.join("secs2r-host-shell.exe");
         let shell = host_shell(fake, shell_path.clone());
-        assert!(shell.log(0).unwrap().is_empty());
+        assert!(shell.log(0, true).unwrap().is_empty());
         shell.install().unwrap();
         assert_eq!(
             shell.platform.actions(),

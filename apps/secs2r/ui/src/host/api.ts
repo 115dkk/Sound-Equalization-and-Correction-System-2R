@@ -11,8 +11,8 @@ import type { ServiceState } from "../ipc/bindings/ServiceState";
 export type HostShellApi = {
   /** The service's state, and its status over the pipe while it runs and answers (else null). */
   status(): Promise<{ service: ServiceState; host: HostStatus | null }>;
-  /** The latest `lines` log lines, oldest first, as the service keeps them. */
-  log(lines: number): Promise<HostLogLine[]>;
+  /** The latest `lines` log lines, oldest first: the shell's own, with the service's among them when `service` asks for those too (it rejects when the service does not answer). */
+  log(lines: number, service: boolean): Promise<HostLogLine[]>;
   /** Registers the service (`secs2r-host.exe install` through Windows's administrator approval). */
   install(): Promise<void>;
   /** Stops and removes the service (administrator approval again). */
@@ -29,7 +29,7 @@ export type HostShellApi = {
 export function createTauriHostApi(): HostShellApi {
   return {
     status: () => invoke<{ service: ServiceState; host: HostStatus | null }>("host_status"),
-    log: (lines) => invoke<HostLogLine[]>("host_log", { lines }),
+    log: (lines, service) => invoke<HostLogLine[]>("host_log", { lines, service }),
     install: () => invoke<void>("host_install"),
     uninstall: () => invoke<void>("host_uninstall"),
     stopManaging: () => invoke<void>("host_stop_managing"),

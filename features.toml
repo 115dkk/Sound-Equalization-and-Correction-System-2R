@@ -1414,6 +1414,7 @@ tests = [
   "secs2r-host-shell::a_failed_service_update_is_offered_again_after_a_wait_td385",
   "secs2r-host-shell::a_download_past_the_limit_is_given_up_td378",
   "secs2r-host-shell::a_failed_app_update_is_in_the_window_log_in_time_order_td378",
+  "secs2r-host-shell::a_failed_app_update_is_read_without_the_service_td378",
 ]
 
 # ---- Screens (M5) ----
