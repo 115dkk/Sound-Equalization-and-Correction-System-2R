@@ -1,3 +1,4 @@
+use crate::pyjson::{python_repr, python_str};
 use crate::{Project, PyJson};
 use secs_types::role::{RoleKind, role_kind};
 use std::cmp::Ordering;
@@ -151,52 +152,6 @@ pub fn estimate_xo_seconds_on(
     let workers = candidates.min(cpu_count / 2).max(1);
     let rounds = candidates.div_ceil(workers);
     estimate_seconds(project, mode) * rounds as f64 * if rounds < candidates { 1.1 } else { 1.0 }
-}
-
-fn python_str(value: &PyJson) -> String {
-    match value {
-        PyJson::Null => "None".into(),
-        PyJson::Bool(true) => "True".into(),
-        PyJson::Bool(false) => "False".into(),
-        PyJson::Int(value) | PyJson::Str(value) => value.clone(),
-        PyJson::Float(value) => python_float(*value),
-        PyJson::Array(_) | PyJson::Object(_) => crate::dumps(value),
-    }
-}
-
-fn python_repr(value: &PyJson) -> String {
-    match value {
-        PyJson::Null => "None".into(),
-        PyJson::Bool(true) => "True".into(),
-        PyJson::Bool(false) => "False".into(),
-        PyJson::Int(value) => value.clone(),
-        PyJson::Float(value) => python_float(*value),
-        PyJson::Str(value) => format!("'{value}'"),
-        PyJson::Array(_) | PyJson::Object(_) => crate::dumps(value),
-    }
-}
-
-fn python_float(value: f64) -> String {
-    if value.is_nan() {
-        "nan".into()
-    } else if value == f64::INFINITY {
-        "inf".into()
-    } else if value == f64::NEG_INFINITY {
-        "-inf".into()
-    } else {
-        let mut text = format!("{value:?}");
-        if let Some((mantissa, exponent)) = text.split_once('e') {
-            let sign = exponent.starts_with(['+', '-']);
-            let digits = exponent.trim_start_matches(['+', '-']);
-            if digits.len() == 1 {
-                text = format!(
-                    "{mantissa}e{}0{digits}",
-                    if sign { &exponent[..1] } else { "+" }
-                );
-            }
-        }
-        text
-    }
 }
 
 #[cfg(test)]

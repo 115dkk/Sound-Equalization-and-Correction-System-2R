@@ -7,7 +7,7 @@
 //! 두 구조체의 `Debug` 출력을 그대로 유지하십시오. 캐시 파일의 `VERSION`과는 별개입니다.
 
 use std::fs;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use secs_types::calibration::RcBand;
@@ -96,18 +96,7 @@ fn has_lowrate_fir(results: &CachedResults) -> bool {
 
 pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
     let path = path(project_path);
-    let metadata = fs::metadata(&path).ok()?;
-    if metadata.len() > MAX_CACHE_BYTES {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_CACHE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_CACHE_BYTES {
-        return None;
-    }
+    let bytes = secs_project::read_bounded(&path, MAX_CACHE_BYTES, "cache").ok()?;
     // Current caches deserialize directly into their owned DSP arrays. Only
     // legacy layouts need a temporary JSON tree for moving the old fields.
     if let Ok(file) = serde_json::from_slice::<CacheFile>(&bytes) {
