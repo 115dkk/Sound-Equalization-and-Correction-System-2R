@@ -1,8 +1,7 @@
 //! The upstream `make_plan` topology and its as-written transfer functions.
 //!
 //! Upstream source: `export_filters.py` (`make_plan`, `plan_responses`,
-//! `headroom_db`), moved here from `secs-filters` so every writer reads one
-//! plan (#92 C11).
+//! `headroom_db`).
 
 use crate::emit::guard::find_ops;
 use crate::validate::non_negative_delay;

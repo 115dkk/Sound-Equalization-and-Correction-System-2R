@@ -22,8 +22,9 @@ secs-types.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# Path only, no version: Cargo leaves these dev-dependencies out of the published
-# package, so secs-filters (which depends on this crate) does not form a cycle.
+# Path only, no version: Cargo then leaves them out of the published package.
+# secs-apply is not published, so a version here would make the package refer to
+# a crate that crates.io does not have.
 secs-apply = { path = "../secs-apply" }
 secs-filters = { path = "../secs-filters" }
 secs-oracle.workspace = true

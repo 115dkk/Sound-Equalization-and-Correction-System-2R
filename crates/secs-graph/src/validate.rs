@@ -1,9 +1,9 @@
 //! The one validation of a chain, its MIMO paths and the LFE choice.
 //!
-//! Each rule is the strictest of the versions the writers carried before
-//! #92 C11: the CamillaDSP writer's field names and finite checks, the
-//! filter writers' letters-and-digits identifiers, P77's duplicate-role
-//! (TD-46) and negative-delay (TD-94) rules, and one low-rate FIR rule.
+//! The rules are listed at [`ExportGraph::build`](crate::ExportGraph::build);
+//! each refusal names the field. Identifiers follow the CamillaDSP writer,
+//! which takes `_` and `-`. The text and Equalizer APO writers allow letters
+//! and digits only and check that themselves (`secs-filters`).
 
 use crate::emit::guard::{finite, identifier, no_line_breaks};
 use crate::plan::lowrate_fits;
