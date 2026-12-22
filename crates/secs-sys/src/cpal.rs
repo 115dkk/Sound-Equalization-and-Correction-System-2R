@@ -29,10 +29,10 @@ use secs_audio::{
     OutputSession, PlaybackReport, ProbeResult, ShareMode, StreamSpec,
 };
 
-use crate::STALL;
 use crate::channels::{
     device_fits, frame_aligned, is_frame_aligned, narrow_frames, validate_spec, widen_frames,
 };
+use crate::{STALL, collect_endpoints};
 
 const POLL: Duration = Duration::from_millis(5);
 const PACKET_SAMPLES: usize = 1024;
@@ -204,7 +204,7 @@ impl AudioBackend for CpalBackend {
     }
 
     fn enumerate(&self) -> Result<Vec<Endpoint>, AudioError> {
-        let mut endpoints = Vec::new();
+        let mut read = Vec::new();
         for id in cpal::available_hosts() {
             // Headless Linux CI commonly exposes ALSA without a sound card. Treat
             // an unavailable host as an empty host so enumeration remains a query,
@@ -235,9 +235,9 @@ impl AudioBackend for CpalBackend {
                 let default = device
                     .default_output_config()
                     .or_else(|_| device.default_input_config())
-                    .map_err(backend_error)?;
+                    .map_err(backend_error);
                 let name = device_name(&device);
-                endpoints.push(Endpoint {
+                read.push(default.map(|default| Endpoint {
                     id: name.clone(),
                     name: name.clone(),
                     host_api: id.name().into(),
@@ -246,10 +246,10 @@ impl AudioBackend for CpalBackend {
                     default_samplerate: f64::from(default.sample_rate()),
                     is_default_input: max_input > 0 && default_input.as_ref() == Some(&name),
                     is_default_output: max_output > 0 && default_output.as_ref() == Some(&name),
-                });
+                }));
             }
         }
-        Ok(endpoints)
+        collect_endpoints(read)
     }
 
     fn probe(

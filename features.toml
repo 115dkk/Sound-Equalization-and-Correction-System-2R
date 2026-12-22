@@ -935,7 +935,7 @@ id = "sys.audio_backends"
 kind = "sys"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-sys::default_backend_enumeration_is_recoverable", "secs-sys::shared_mode_rejects_more_channels_than_mix_format", "secs-sys::callback_native_sample_conversion", "secs-sys::first_packet_discontinuity_is_start_transition_not_gap", "secs-sys::later_discontinuity_flag_is_gap", "secs-sys::position_jump_is_traced_but_not_a_gap", "secs-sys::pending_packet_keeps_gap_flag_across_reads"]
+tests = ["secs-sys::default_backend_enumeration_is_recoverable", "secs-sys::one_device_that_does_not_answer_leaves_the_others_selectable_td298", "secs-sys::shared_mode_rejects_more_channels_than_mix_format", "secs-sys::callback_native_sample_conversion", "secs-sys::first_packet_discontinuity_is_start_transition_not_gap", "secs-sys::later_discontinuity_flag_is_gap", "secs-sys::position_jump_is_traced_but_not_a_gap", "secs-sys::pending_packet_keeps_gap_flag_across_reads"]
 note = "WASAPI on Windows; cpal on macOS and Linux. Auto policy is tested in secs-audio."
 
 [[feature]]
