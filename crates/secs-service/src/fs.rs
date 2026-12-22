@@ -23,6 +23,32 @@ pub(crate) fn io_failure(path: &Path, error: &std::io::Error, code: ErrorCode) -
     .with_param("path", path.to_string_lossy())
 }
 
+/// The largest settings or target-curve file the service reads or writes.
+pub(crate) const SMALL_FILE_LIMIT: u64 = 1024 * 1024;
+
+/// Reads a file of at most [`SMALL_FILE_LIMIT`] bytes.
+pub(crate) fn read_small(path: &Path) -> Result<Vec<u8>, IpcError> {
+    use std::io::Read as _;
+
+    let failed = |error| IpcError::io(ErrorCode::ProjectIo, path, error);
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(failed)?
+        .take(SMALL_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 > SMALL_FILE_LIMIT {
+        return Err(bad_file(path, "file exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
+/// A file that was read but does not hold what it should.
+pub(crate) fn bad_file(path: &Path, detail: impl ToString) -> IpcError {
+    IpcError::new(ErrorCode::ProjectIo, detail.to_string())
+        .with_param("path", path.to_string_lossy())
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], code: ErrorCode) -> Result<(), IpcError> {
     secs_types::fs::write_atomic_bytes(path, bytes).map_err(|error| io_failure(path, &error, code))
 }

@@ -575,28 +575,40 @@ pub(crate) enum ServiceError {
         #[source]
         source: secs_project::ProjectError,
     },
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectWrite {
+        path: PathBuf,
+        #[source]
+        source: secs_project::ProjectError,
+    },
 }
 
 fn project_open_ipc(path: PathBuf, source: secs_project::ProjectError) -> IpcError {
-    let (code, reason) = match &source {
+    let reason = match &source {
         secs_project::ProjectError::Io(error)
             if error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            (ErrorCode::PermissionDenied, "permission_denied")
+            "permission_denied"
         }
         secs_project::ProjectError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            (ErrorCode::ProjectIo, "not_found")
+            "not_found"
         }
-        secs_project::ProjectError::Io(_) => (ErrorCode::ProjectIo, "io"),
-        secs_project::ProjectError::Json(_) => (ErrorCode::ProjectIo, "json"),
-        secs_project::ProjectError::Invalid(_) => (ErrorCode::ProjectIo, "invalid"),
-        secs_project::ProjectError::Wav(_) => (ErrorCode::ProjectIo, "wav"),
-        secs_project::ProjectError::IrPath { .. } => (ErrorCode::ProjectIo, "ir_path"),
+        secs_project::ProjectError::Io(_) => "io",
+        secs_project::ProjectError::Json(_) => "json",
+        secs_project::ProjectError::Invalid(_) => "invalid",
+        secs_project::ProjectError::Wav(_) => "wav",
+        secs_project::ProjectError::IrPath { .. } => "ir_path",
     };
-    // TD-208: use IpcError::io once P184 lands.
-    IpcError::new(code, source.to_string())
-        .with_param("path", path.to_string_lossy().into_owned())
-        .with_param("reason", reason)
+    project_file_ipc(&path, source).with_param("reason", reason)
+}
+
+/// A project file that could not be read or written: its path, and denied
+/// access as its own code.
+fn project_file_ipc(path: &std::path::Path, source: secs_project::ProjectError) -> IpcError {
+    match source {
+        secs_project::ProjectError::Io(error) => IpcError::io(ErrorCode::ProjectIo, path, error),
+        error => fs::bad_file(path, error),
+    }
 }
 
 impl From<ServiceError> for IpcError {
@@ -619,6 +631,9 @@ impl From<ServiceError> for IpcError {
             ServiceError::Io(source) => IpcError::new(ErrorCode::ProjectIo, source.to_string()),
             ServiceError::ProjectMessage(detail) => IpcError::new(ErrorCode::ProjectIo, detail),
             ServiceError::ProjectOpen { path, source } => project_open_ipc(path, source),
+            // No `reason`: the reasons' sentences are about opening a file, and
+            // the codes' own sentences about writing one.
+            ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
         }
     }
 }
@@ -667,6 +682,27 @@ mod app_effect_tests {
             missing.params.get("reason").map(String::as_str),
             Some("not_found")
         );
+    }
+
+    #[test]
+    fn a_denied_project_write_is_permission_denied_with_its_path_td208() {
+        let path = std::path::PathBuf::from("locked/room.secs");
+        let written = |source| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectWrite {
+                path: path.clone(),
+                source,
+            })
+        };
+        let denied = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        let full = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull,
+        )));
+        assert_eq!(full.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(full.params["path"], path.to_string_lossy());
     }
 }
 

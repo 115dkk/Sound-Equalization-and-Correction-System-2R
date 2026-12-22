@@ -646,6 +646,48 @@ fn new_project(service: &Service, path: &Path) {
 }
 
 #[test]
+fn a_project_that_cannot_be_written_names_its_path_td208() {
+    let root = temp_root("write-failure");
+    fs::create_dir_all(root.join("rooms")).unwrap();
+    fs::write(root.join("file"), b"not a folder").unwrap();
+    let path = root.join("rooms/room.secs");
+    let service = service();
+    let refused = |request, path: &Path| {
+        let Envelope::Err(error) = service.call(request, Arc::new(NoEvents)) else {
+            panic!("{} must not be writable", path.display())
+        };
+        assert_eq!(error.code, ErrorCode::ProjectIo);
+        assert_eq!(error.params["path"], path.to_string_lossy());
+    };
+    let new = |path: &Path| {
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        })
+    };
+    let below_file = root.join("file/room.secs");
+    refused(new(&below_file), &below_file);
+
+    call_ok(&service, new(&path), Arc::new(NoEvents));
+    refused(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(below_file.to_string_lossy().into_owned()),
+        }),
+        &below_file,
+    );
+    fs::remove_dir_all(root.join("rooms")).unwrap();
+    fs::write(root.join("rooms"), b"not a folder").unwrap();
+    refused(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        &path,
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn tutorial_projects_block_save_without_writing() {
     let root = temp_root("tutorial");
     fs::create_dir_all(&root).unwrap();

@@ -399,7 +399,10 @@ impl Session {
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
         if !tutorial {
-            store.save()?;
+            store.save().map_err(|source| ServiceError::ProjectWrite {
+                path: path.clone(),
+                source,
+            })?;
         }
         self.open = Some(OpenProject {
             path,
@@ -442,11 +445,26 @@ impl Session {
             && path != open.path
         {
             refuse_empty_path(&path)?;
-            let next = prepare_save_as(open, &path)?;
+            let next = prepare_save_as(open, &path).map_err(|error| match error {
+                ServiceError::Io(error) => ServiceError::ProjectWrite {
+                    path: path.clone(),
+                    source: error.into(),
+                },
+                ServiceError::Project(source) => ServiceError::ProjectWrite {
+                    path: path.clone(),
+                    source,
+                },
+                error => error,
+            })?;
             open.path = path;
             open.store = next.finish();
         } else {
-            open.store.save()?;
+            open.store
+                .save()
+                .map_err(|source| ServiceError::ProjectWrite {
+                    path: open.path.clone(),
+                    source,
+                })?;
         }
         open.mark_saved();
         self.info()

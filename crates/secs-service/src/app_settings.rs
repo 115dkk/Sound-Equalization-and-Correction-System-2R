@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -11,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RevisedAppSettings, UpdateAdapter, lock};
 
-const FILE_LIMIT: u64 = 1024 * 1024;
 const APP_SETTINGS_VERSION: u32 = 1;
 
 #[derive(Debug)]
@@ -120,7 +118,7 @@ impl AppSettingsStore {
         if let Some((width, height)) = settings.last_window_size
             && (width == 0 || height == 0)
         {
-            return Err(invalid(
+            return Err(IpcError::invalid(
                 "last_window_size",
                 "window dimensions must be positive",
             ));
@@ -129,9 +127,9 @@ impl AppSettingsStore {
             version: APP_SETTINGS_VERSION,
             settings: settings.clone(),
         })
-        .map_err(|error| invalid("settings", error.to_string()))?;
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err(invalid("settings", "settings exceed 1 MiB"));
+        .map_err(|error| IpcError::invalid("settings", error.to_string()))?;
+        if bytes.len() as u64 > crate::fs::SMALL_FILE_LIMIT {
+            return Err(IpcError::invalid("settings", "settings exceed 1 MiB"));
         }
 
         let revision = {
@@ -152,7 +150,7 @@ impl AppSettingsStore {
                 IpcError::new(ErrorCode::Internal, "app settings revision exhausted")
             })?;
             if let Some(path) = &self.path {
-                if read_bounded(path)
+                if crate::fs::read_small(path)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
                     .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
@@ -272,7 +270,7 @@ fn load(
             )),
         )
     };
-    let bytes = match read_bounded(path) {
+    let bytes = match crate::fs::read_small(path) {
         Ok(bytes) => bytes,
         Err(error) => return unreadable(error.detail, Some("settings_unreadable")),
     };
@@ -330,34 +328,6 @@ fn newer(
     )
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>, IpcError> {
-    let file = fs::File::open(path).map_err(|error| project_io(path, error))?;
-    let length = file
-        .metadata()
-        .map_err(|error| project_io(path, error))?
-        .len();
-    if length > FILE_LIMIT {
-        return Err(project_io(path, "file exceeds 1 MiB"));
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| project_io(path, error))?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err(project_io(path, "file exceeds 1 MiB"));
-    }
-    Ok(bytes)
-}
-
-fn invalid(field: &str, detail: impl Into<String>) -> IpcError {
-    IpcError::new(ErrorCode::InvalidRequest, detail).with_param("field", field)
-}
-
-fn project_io(path: &Path, error: impl ToString) -> IpcError {
-    IpcError::new(ErrorCode::ProjectIo, error.to_string())
-        .with_param("path", path.to_string_lossy())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,7 +349,10 @@ mod tests {
         let root = root("unreadable");
         for (name, bytes) in [
             ("damaged", b"{not json".to_vec()),
-            ("oversized", vec![b'x'; FILE_LIMIT as usize + 1]),
+            (
+                "oversized",
+                vec![b'x'; crate::fs::SMALL_FILE_LIMIT as usize + 1],
+            ),
         ] {
             let path = root.join(format!("{name}.json"));
             std::fs::write(&path, bytes).unwrap();
