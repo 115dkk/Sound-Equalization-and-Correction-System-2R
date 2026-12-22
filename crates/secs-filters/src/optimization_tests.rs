@@ -1,5 +1,10 @@
 use super::*;
-use secs_types::chain::{MainChannel, MimoFilter, MimoPath, SubChannel};
+use crate::{
+    filter_text, headroom_db, make_plan, make_plan_with_lfe, plan_responses, render_paths,
+};
+use secs_dsp::Complex64;
+use secs_graph::emit::guard::find_ops;
+use secs_types::chain::{MainChannel, MimoFilter, MimoPath, MimoPaths, SignalChain, SubChannel};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
