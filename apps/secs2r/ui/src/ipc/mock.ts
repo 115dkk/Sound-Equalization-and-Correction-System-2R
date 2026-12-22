@@ -427,7 +427,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       host_status: { ...host, managed, ...(target === "camilla" ? { camilla: clone(fx.hostIdle.camilla) } : { eqapo_include: "absent" as const }) },
     };
   };
-  /** A target whose level leaves 관리 is released before the setting is stored (secs-service `release_lowered`). */
+  /** A target whose level leaves 관리 is released before the setting is stored (secs-service `Management::store`). */
   const releaseLowered = (next: ApplySettings) => {
     for (const target of ["camilla", "eqapo"] as const) {
       if (appSettings.apply[target].level === "manage" && next[target].level !== "manage") release(target);

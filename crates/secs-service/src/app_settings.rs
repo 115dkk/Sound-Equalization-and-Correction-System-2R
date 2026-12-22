@@ -115,55 +115,51 @@ impl AppSettingsStore {
         }
     }
 
-    pub fn set(&self, mut settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
-        settings.recent_projects.truncate(RECENT_PROJECTS_MAX);
-        if let Some((width, height)) = settings.last_window_size
-            && (width == 0 || height == 0)
-        {
-            return Err(invalid(
-                "last_window_size",
-                "window dimensions must be positive",
-            ));
-        }
-        let bytes = serde_json::to_vec_pretty(&AppSettingsFile {
-            version: APP_SETTINGS_VERSION,
-            settings: settings.clone(),
-        })
-        .map_err(|error| invalid("settings", error.to_string()))?;
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err(invalid("settings", "settings exceed 1 MiB"));
-        }
+    /// Whether [`Self::set`] would store `settings`, as far as that shows
+    /// without writing the file.
+    pub fn check(&self, settings: &AppSettings) -> Result<(), IpcError> {
+        encoded(settings.clone())?;
+        self.writable(&mut lock(&self.state))
+    }
 
+    fn writable(&self, state: &mut State) -> Result<(), IpcError> {
+        if let Some(reason) = state.read_only_reason {
+            let reason = if reason == "newer_version" {
+                "app_settings_newer"
+            } else {
+                reason
+            };
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "existing settings cannot be overwritten",
+            )
+            .with_param("reason", reason));
+        }
+        if self.path.as_deref().is_some_and(|path| {
+            read_bounded(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
+                .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
+        }) {
+            state.read_only_reason = Some("newer_version");
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "existing settings cannot be overwritten",
+            )
+            .with_param("reason", "app_settings_newer"));
+        }
+        Ok(())
+    }
+
+    pub fn set(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
+        let (settings, bytes) = encoded(settings)?;
         let revision = {
             let mut state = lock(&self.state);
-            if let Some(reason) = state.read_only_reason {
-                let reason = if reason == "newer_version" {
-                    "app_settings_newer"
-                } else {
-                    reason
-                };
-                return Err(IpcError::new(
-                    ErrorCode::Unsupported,
-                    "existing settings cannot be overwritten",
-                )
-                .with_param("reason", reason));
-            }
+            self.writable(&mut state)?;
             let revision = state.revision.checked_add(1).ok_or_else(|| {
                 IpcError::new(ErrorCode::Internal, "app settings revision exhausted")
             })?;
             if let Some(path) = &self.path {
-                if read_bounded(path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
-                    .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
-                {
-                    state.read_only_reason = Some("newer_version");
-                    return Err(IpcError::new(
-                        ErrorCode::Unsupported,
-                        "existing settings cannot be overwritten",
-                    )
-                    .with_param("reason", "app_settings_newer"));
-                }
                 let parent = path.parent().unwrap_or_else(|| Path::new("."));
                 fs::create_dir_all(parent)
                     .map_err(|error| crate::fs::io_failure(path, &error, ErrorCode::ProjectIo))?;
@@ -237,6 +233,28 @@ impl SettingsEffect for UpdatePolicyEffect {
             self.0.set_policy(next.updates);
         }
     }
+}
+
+/// What the settings file holds for `settings`, and their stored form.
+fn encoded(mut settings: AppSettings) -> Result<(AppSettings, Vec<u8>), IpcError> {
+    settings.recent_projects.truncate(RECENT_PROJECTS_MAX);
+    if let Some((width, height)) = settings.last_window_size
+        && (width == 0 || height == 0)
+    {
+        return Err(invalid(
+            "last_window_size",
+            "window dimensions must be positive",
+        ));
+    }
+    let bytes = serde_json::to_vec_pretty(&AppSettingsFile {
+        version: APP_SETTINGS_VERSION,
+        settings: settings.clone(),
+    })
+    .map_err(|error| invalid("settings", error.to_string()))?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(invalid("settings", "settings exceed 1 MiB"));
+    }
+    Ok((settings, bytes))
 }
 
 fn load(

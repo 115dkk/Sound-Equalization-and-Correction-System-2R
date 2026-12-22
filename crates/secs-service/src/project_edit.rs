@@ -787,9 +787,8 @@ impl Service {
         &self,
         params: AppSettingsParams,
     ) -> Result<AppSettings, IpcError> {
-        self.release_lowered(&self.app_settings.apply(), &params.settings.apply)?;
-        self.app_settings
-            .set(params.settings)
+        self.management
+            .store(|stored| stored.clone_from(&params.settings))
             .map(|revised| revised.settings)
     }
 

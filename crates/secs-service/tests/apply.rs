@@ -104,7 +104,9 @@ impl ApplyAdapter for NativeApply {
 #[cfg(target_os = "windows")]
 #[derive(Debug)]
 struct FixedApply {
-    result: Result<ApplyOutcome, IpcError>,
+    result: Arc<Mutex<Result<ApplyOutcome, IpcError>>>,
+    /// What happens elsewhere while the job runs.
+    meanwhile: Arc<Meanwhile>,
 }
 
 #[cfg(target_os = "windows")]
@@ -124,7 +126,12 @@ impl ApplyAdapter for FixedApply {
         _config_text: &str,
         _timeout: Duration,
     ) -> Result<ApplyOutcome, IpcError> {
-        self.result.clone()
+        lock(&self.result).clone()
+    }
+
+    fn before_generation_install(&self, _root: &Path, _stage: &Path) -> Result<(), IpcError> {
+        self.meanwhile.happen();
+        Ok(())
     }
 
     fn eqapo_include_state(&self, config_text: &str) -> IncludeState {
@@ -543,9 +550,36 @@ struct ManagingHost {
     state: ServiceState,
     status: Mutex<HostStatus>,
     refuse_release: bool,
+    /// Runs, but answers nothing.
+    silent: bool,
     /// `config.txt` as it was when Equalizer APO was released.
     config: PathBuf,
     config_at_release: Mutex<Option<String>>,
+    /// What happens elsewhere while the service lets go.
+    meanwhile: Meanwhile,
+    releases: Mutex<Vec<HostRequest>>,
+}
+
+#[derive(Default)]
+struct Meanwhile(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl Meanwhile {
+    fn set(&self, change: impl FnOnce() + Send + 'static) {
+        *lock(&self.0) = Some(Box::new(change));
+    }
+
+    fn happen(&self) {
+        let change = lock(&self.0).take();
+        if let Some(change) = change {
+            change();
+        }
+    }
+}
+
+impl std::fmt::Debug for Meanwhile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Meanwhile")
+    }
 }
 
 impl ManagingHost {
@@ -569,8 +603,11 @@ impl ManagingHost {
                 ..host_status()
             }),
             refuse_release: false,
+            silent: false,
             config,
             config_at_release: Mutex::new(None),
+            meanwhile: Meanwhile::default(),
+            releases: Mutex::default(),
         }
     }
 
@@ -590,6 +627,15 @@ impl ManagedHostAdapter for ManagingHost {
 
     fn call(&self, request: &HostRequest) -> Result<HostResponse, IpcError> {
         assert_eq!(self.state, ServiceState::Running, "{request:?}");
+        if self.silent {
+            return Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                "read managed-host response: timed out",
+            ));
+        }
+        if !matches!(request, HostRequest::Status) {
+            lock(&self.releases).push(request.clone());
+        }
         let mut status = lock(&self.status);
         match request {
             HostRequest::Status => Ok(HostResponse::Status(Box::new(status.clone()))),
@@ -600,10 +646,21 @@ impl ManagedHostAdapter for ManagingHost {
                     "read managed-host response: the pipe has been ended",
                 ))
             }
-            HostRequest::ReleaseTarget { .. } if self.refuse_release => Ok(HostResponse::Error(
-                IpcError::new(ErrorCode::ApplyFailed, "write host.json: disk full"),
-            )),
+            HostRequest::ReleaseTarget { .. } | HostRequest::StopManaging
+                if self.refuse_release =>
+            {
+                Ok(HostResponse::Error(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "write host.json: disk full",
+                )))
+            }
+            HostRequest::StopManaging => {
+                self.meanwhile.happen();
+                status.managed = HostManaged::default();
+                Ok(HostResponse::Ok)
+            }
             HostRequest::ReleaseTarget { target } => {
+                self.meanwhile.happen();
                 match target {
                     HostTarget::Camilla => status.managed.camilla = None,
                     HostTarget::Eqapo => {
@@ -1199,7 +1256,8 @@ fn managed_camilla_hands_over_only_when_nothing_is_listening() {
             ..Deps::default()
         },
         Arc::new(FixedApply {
-            result: Err(refused),
+            result: Arc::new(Mutex::new(Err(refused))),
+            meanwhile: Arc::default(),
         }),
     );
     set_apply(
@@ -1233,10 +1291,11 @@ fn managed_camilla_hands_over_only_when_nothing_is_listening() {
             ..Deps::default()
         },
         Arc::new(FixedApply {
-            result: Err(IpcError::new(
+            result: Arc::new(Mutex::new(Err(IpcError::new(
                 ErrorCode::ApplyFailed,
                 "listening CamillaDSP rejected the design",
-            )),
+            )))),
+            meanwhile: Arc::default(),
         }),
     );
     set_apply(
@@ -1258,6 +1317,93 @@ fn managed_camilla_hands_over_only_when_nothing_is_listening() {
         }
     ));
     assert!(lock(&requests).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_level_lowered_while_an_apply_runs_keeps_the_design_from_the_service_td291() {
+    let root = root("managed-lowered");
+    let refused = IpcError::new(ErrorCode::ApplyFailed, "connection refused")
+        .with_param("reason", "connection_refused");
+    let install_root = root.join("apo");
+    fs::create_dir_all(&install_root).unwrap();
+    fs::write(install_root.join("config.txt"), b"Preamp: -3 dB\n").unwrap();
+    let install = EqApoInstall {
+        config_path: install_root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let reply = Arc::new(Mutex::new(Ok(ApplyOutcome::Applied)));
+    let meanwhile = Arc::new(Meanwhile::default());
+    let service = Arc::new(calibrated_service_with_apply(
+        &root,
+        Deps {
+            managed_host: Arc::new(RecordingManagedHost {
+                state: ServiceState::Running,
+                status: host_status(),
+                requests: requests.clone(),
+            }),
+            eqapo_install: Arc::new(move || Some(install.clone())),
+            ..Deps::default()
+        },
+        Arc::new(FixedApply {
+            result: reply.clone(),
+            meanwhile: meanwhile.clone(),
+        }),
+    ));
+    for (result, eqapo) in [
+        (Ok(ApplyOutcome::Applied), false),
+        (Err(refused), false),
+        (Ok(ApplyOutcome::Applied), true),
+    ] {
+        lock(&reply).clone_from(&result);
+        ok(&service, Request::ApplySettingsSet(managed_levels()));
+        meanwhile.set({
+            let service = service.clone();
+            move || {
+                let mut lowered = managed_levels();
+                lowered.camilla.level = ApplyLevel::Apply;
+                lowered.eqapo.level = ApplyLevel::Apply;
+                ok(&service, Request::ApplySettingsSet(lowered));
+            }
+        });
+
+        let events = Arc::new(Events::default());
+        let job = if eqapo {
+            started(&service, Request::ApplyEqapo, events.clone())
+        } else {
+            apply_camilla(&service, events.clone())
+        };
+
+        match (events.wait(job.job), result) {
+            (
+                JobEvent::Finished {
+                    status: JobStatus::Succeeded,
+                    ..
+                },
+                Ok(_),
+            ) => {}
+            // Nobody runs the design: CamillaDSP did not answer, and the service was not asked.
+            (
+                JobEvent::Finished {
+                    status: JobStatus::Failed,
+                    error: Some(error),
+                    ..
+                },
+                Err(refused),
+            ) => assert_eq!(error, refused),
+            (event, result) => panic!("{result:?} ended as {event:?}"),
+        }
+        assert!(
+            !lock(&requests)
+                .iter()
+                .any(|request| matches!(request, HostRequest::SetManaged(_))),
+            "{:?}",
+            lock(&requests)
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -3001,41 +3147,81 @@ fn revert_leaves_config_txt_alone_when_management_cannot_end_td290() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The CLI keeps no settings, so the stored level says nothing about what the
+/// service took over: a service that does not say is never assumed to be idle.
 #[test]
-fn revert_asks_a_silent_service_only_when_the_line_was_put_under_management_td290() {
+fn revert_is_refused_at_every_level_while_the_service_does_not_say_td290() {
     let root = root("revert-silent");
     let (config, text, install) = eqapo_with_lines(&root);
-    let host = Arc::new(ManagingHost {
-        state: ServiceState::Stopped,
-        ..ManagingHost::new(config.clone())
-    });
-    let service = service_with_host(install, &host);
-    set_apply(
-        &service,
-        CamillaApply::default(),
-        EqApoApply {
-            level: ApplyLevel::Manage,
-        },
-    );
-    let error = refused(&service, Request::RevertEqapo);
-    assert_eq!(
-        error.params.get("reason").map(String::as_str),
-        Some("host_unreachable")
-    );
-    assert_eq!(fs::read_to_string(&config).unwrap(), text);
+    for (state, silent) in [
+        (ServiceState::Stopped, false),
+        (ServiceState::Unreachable, false),
+        (ServiceState::Running, true),
+    ] {
+        for level in [ApplyLevel::Files, ApplyLevel::Apply, ApplyLevel::Manage] {
+            let host = Arc::new(ManagingHost {
+                state,
+                silent,
+                ..ManagingHost::new(config.clone())
+            });
+            let service = service_with_host(install.clone(), &host);
+            set_apply(&service, CamillaApply::default(), EqApoApply { level });
 
-    let root_applied = root.join("applied");
-    fs::create_dir_all(&root_applied).unwrap();
-    let (config, _, install) = eqapo_with_lines(&root_applied);
-    let service = service_with_host(install, &host);
-    set_apply(
-        &service,
-        CamillaApply::default(),
-        EqApoApply {
-            level: ApplyLevel::Apply,
-        },
+            let error = refused(&service, Request::RevertEqapo);
+
+            assert_eq!(
+                error.params.get("reason").map(String::as_str),
+                Some("host_unreachable"),
+                "{state:?} {level:?} {error:?}"
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), text);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn revert_keeps_what_was_written_to_config_txt_while_the_service_let_go_td290() {
+    let root = root("revert-meanwhile");
+    let (config, text, install) = eqapo_with_lines(&root);
+    let host = Arc::new(ManagingHost::new(config.clone()));
+    host.meanwhile.set({
+        let config = config.clone();
+        let text = text.replace("Preamp: -3 dB", "Preamp: -6 dB");
+        move || fs::write(config, text).unwrap()
+    });
+    ok(
+        &service_with_host(install.clone(), &host),
+        Request::RevertEqapo,
     );
-    ok(&service, Request::RevertEqapo);
+    assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -6 dB\n");
+
+    // The service's own repair can put the lines back just before it lets go.
+    fs::write(&config, "Preamp: -3 dB\n").unwrap();
+    let host = Arc::new(ManagingHost::new(config.clone()));
+    host.meanwhile.set({
+        let config = config.clone();
+        move || fs::write(config, text).unwrap()
+    });
+    ok(&service_with_host(install, &host), Request::RevertEqapo);
+    assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -3 dB\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn revert_works_with_an_older_service_that_manages_nothing_else_td290() {
+    let root = root("revert-older");
+    let (config, _, install) = eqapo_with_lines(&root);
+    let host = Arc::new(ManagingHost::new(config.clone()));
+    {
+        let mut status = lock(&host.status);
+        status.protocol = 0;
+        status.managed.camilla = None;
+    }
+
+    ok(&service_with_host(install, &host), Request::RevertEqapo);
+
+    assert_eq!(*lock(&host.releases), [HostRequest::StopManaging]);
     assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -3 dB\n");
     fs::remove_dir_all(root).unwrap();
 }
@@ -3152,6 +3338,98 @@ fn the_level_stays_when_the_service_does_not_let_go_td291() {
         assert_eq!(stored_apply(&service), settings, "{reason}");
         assert_eq!(host.managed(), (true, true), "{reason}");
     }
+}
+
+#[test]
+fn leaving_the_manage_level_for_both_targets_is_one_request_td291() {
+    let mut lowered = managed_levels();
+    lowered.camilla.level = ApplyLevel::Apply;
+    lowered.eqapo.level = ApplyLevel::Files;
+    for refuse_release in [true, false] {
+        let host = Arc::new(ManagingHost {
+            refuse_release,
+            ..ManagingHost::new("unused".into())
+        });
+        let service = Service::new(Deps {
+            managed_host: host.clone(),
+            ..Deps::default()
+        });
+        ok(&service, Request::ApplySettingsSet(managed_levels()));
+
+        let answer = service.call(
+            Request::ApplySettingsSet(lowered.clone()),
+            Arc::new(NoEvents),
+        );
+
+        assert_eq!(matches!(answer, Envelope::Err(_)), refuse_release);
+        assert_eq!(*lock(&host.releases), [HostRequest::StopManaging]);
+        assert_eq!(host.managed(), (refuse_release, refuse_release));
+        assert_eq!(
+            stored_apply(&service),
+            if refuse_release {
+                managed_levels()
+            } else {
+                lowered.clone()
+            }
+        );
+    }
+}
+
+#[test]
+fn settings_that_cannot_be_stored_end_no_management_td291() {
+    let host = Arc::new(ManagingHost::new("unused".into()));
+    let service = Service::new(Deps {
+        managed_host: host.clone(),
+        ..Deps::default()
+    });
+    ok(&service, Request::ApplySettingsSet(managed_levels()));
+    let Response::AppSettingsGet(mut app) = ok(&service, Request::AppSettingsGet) else {
+        panic!()
+    };
+    app.apply.camilla.level = ApplyLevel::Files;
+    app.last_window_size = Some((0, 600));
+
+    let error = refused(
+        &service,
+        Request::AppSettingsSet(AppSettingsParams { settings: app }),
+    );
+
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(host.managed(), (true, true));
+    assert_eq!(stored_apply(&service), managed_levels());
+}
+
+#[test]
+fn a_level_change_keeps_settings_stored_while_the_service_let_go_td291() {
+    let host = Arc::new(ManagingHost::new("unused".into()));
+    let service = Arc::new(Service::new(Deps {
+        managed_host: host.clone(),
+        ..Deps::default()
+    }));
+    ok(&service, Request::ApplySettingsSet(managed_levels()));
+    host.meanwhile.set({
+        let service = service.clone();
+        move || {
+            let Response::AppSettingsGet(mut app) = ok(&service, Request::AppSettingsGet) else {
+                panic!()
+            };
+            app.last_window_size = Some((1234, 567));
+            ok(
+                &service,
+                Request::AppSettingsSet(AppSettingsParams { settings: app }),
+            );
+        }
+    });
+    let mut lowered = managed_levels();
+    lowered.camilla.level = ApplyLevel::Files;
+
+    ok(&service, Request::ApplySettingsSet(lowered.clone()));
+
+    let Response::AppSettingsGet(app) = ok(&service, Request::AppSettingsGet) else {
+        panic!()
+    };
+    assert_eq!(app.last_window_size, Some((1234, 567)));
+    assert_eq!(app.apply, lowered);
 }
 
 /// Applies `times` designs to a CamillaDSP that reports the one before, and

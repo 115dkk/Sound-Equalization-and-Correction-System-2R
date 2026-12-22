@@ -6,17 +6,14 @@ use std::time::Duration;
 use secs_types::ipc::*;
 
 use crate::export_plan::ExportPurpose;
-use crate::{
-    ApplyAdapter, EventSink, LogLevel, LogSink, ManagedHostAdapter, Service, results::MimoView,
-};
+use crate::management::{expect_host_ok, host_status};
+use crate::{ApplyAdapter, EventSink, LogLevel, LogSink, Service, results::MimoView};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const EQAPO_FOLDER: &str = "SECS2R";
 const EQAPO_BACKUP: &str = "config.txt.secs2r-backup";
 const CAMILLA_CURRENT: &str = "camilladsp-current.txt";
 const RETAINED_GENERATIONS: &str = "secs-retained-generations.txt";
-/// The [`HOST_PROTOCOL`] that brought [`HostRequest::ReleaseTarget`].
-const RELEASE_PROTOCOL: u32 = 1;
 
 impl Service {
     /// Each target answers for itself: one that cannot be read never hides the
@@ -98,7 +95,7 @@ impl Service {
         let final_for_job = final_folder.clone();
         let current_marker = final_folder.with_file_name(CAMILLA_CURRENT);
         let apply = self.deps.apply.clone();
-        let managed_host = self.deps.managed_host.clone();
+        let management = self.management.clone();
         let log = self.deps.log.clone();
         let plan = self.plan_export(
             ExportParams {
@@ -149,6 +146,7 @@ impl Service {
                 crate::deploy::install(&final_for_job, design_folder(&design_id), &stage)?;
             let config = generation.dir.join(relative);
             let marker_before = marker_generation(&final_for_job, &current_marker);
+            let mut nothing_listens = None;
             let (outcome, reported_previous) =
                 match apply.camilla_apply_report(&address, &config, &text, TIMEOUT) {
                     Ok(result) => result,
@@ -159,6 +157,7 @@ impl Service {
                                 .get("reason")
                                 .is_some_and(|reason| reason == "connection_refused") =>
                     {
+                        nothing_listens = Some(error);
                         (ApplyOutcome::HandedOver, None)
                     }
                     Err(error) => {
@@ -202,28 +201,30 @@ impl Service {
                         ),
                     );
                 }
-                let managing = managed_exe.is_some();
-                if let Some(exe_path) = managed_exe
-                    && let Err(error) = managed_host
-                        .call(&HostRequest::SetManaged(HostManaged {
-                            camilla: Some(ManagedCamilla {
-                                exe_path,
-                                config_path: config.to_string_lossy().into_owned(),
-                                port: managed_port,
-                                design_id: design_id.clone(),
-                            }),
-                            eqapo: None,
-                            ..HostManaged::default()
-                        }))
-                        .and_then(expect_host_ok)
-                {
-                    let mut retained = Vec::new();
-                    if let Some(previous) = reported_generation.as_deref() {
-                        retained.push(previous);
+                let handed_over = match managed_exe {
+                    Some(exe_path) => management.hand_over(HostManaged {
+                        camilla: Some(ManagedCamilla {
+                            exe_path,
+                            config_path: config.to_string_lossy().into_owned(),
+                            port: managed_port,
+                            design_id: design_id.clone(),
+                        }),
+                        ..HostManaged::default()
+                    }),
+                    None => Ok(false),
+                };
+                let managing = match (handed_over, nothing_listens) {
+                    // The level left `manage` meanwhile, so no CamillaDSP runs this design.
+                    (Ok(false), Some(error)) | (Err(error), _) => {
+                        let mut retained = Vec::new();
+                        if let Some(previous) = reported_generation.as_deref() {
+                            retained.push(previous);
+                        }
+                        remember_retained(&final_for_job, &retained, &log);
+                        return Err(error);
                     }
-                    remember_retained(&final_for_job, &retained, &log);
-                    return Err(error);
-                }
+                    (Ok(managing), _) => managing,
+                };
                 // The marker is diagnostic only. Retirement follows the path
                 // CamillaDSP reported during this apply (audit #155 TD-108).
                 let mut keep = vec![generation.name.as_str()];
@@ -235,7 +236,7 @@ impl Service {
                 let managed = if managing {
                     Ok(None)
                 } else {
-                    reach_host(managed_host.as_ref())
+                    management.status()
                 };
                 let known = reported_generation.is_some() && managed.is_ok();
                 let managed = managed
@@ -274,7 +275,7 @@ impl Service {
         let final_for_job = final_folder.clone();
         let apply = self.deps.apply.clone();
         let managed = settings.level == ApplyLevel::Manage;
-        let managed_host = self.deps.managed_host.clone();
+        let management = self.management.clone();
         let log = self.deps.log.clone();
         let plan = self.plan_export(
             ExportParams {
@@ -357,14 +358,13 @@ impl Service {
             }
             retire_after_success(&final_for_job, &keep, previous_generation.is_some(), &log);
             if managed {
-                expect_host_ok(managed_host.call(&HostRequest::SetManaged(HostManaged {
-                    camilla: None,
+                management.hand_over(HostManaged {
                     eqapo: Some(ManagedEqApo {
                         config_path: config_root.to_string_lossy().into_owned(),
                         design_id: design_id.clone(),
                     }),
                     ..HostManaged::default()
-                }))?)?;
+                })?;
             }
             Ok(JobResult::Apply(ApplyResult {
                 outcome: ApplyOutcome::Applied,
@@ -381,9 +381,13 @@ impl Service {
                 .with_param("target", "equalizer_apo")
         })?;
         let path = eqapo_config_root(&install.config_path)?.join("config.txt");
-        let text = read_eqapo_config(&path)?;
+        // A file that cannot be read ends no management.
+        read_eqapo_config(&path)?;
         // A service that watches config.txt puts the lines back within seconds.
-        self.release_managed(HostTarget::Eqapo, self.app_settings.apply().eqapo.level)?;
+        self.management.release(&[HostTarget::Eqapo])?;
+        // Read again: until it let go, which can take seconds, the service
+        // repaired the lines and other editors could save the file.
+        let text = read_eqapo_config(&path)?;
         if let Some(updated) = self.deps.apply.eqapo_without_include(&text)? {
             write_changed(&path, updated.as_bytes())?;
         }
@@ -395,65 +399,9 @@ impl Service {
         settings: ApplySettings,
     ) -> Result<ApplySettings, IpcError> {
         validate_address(&settings.camilla.address)?;
-        let mut app = self.app_settings.get();
-        self.release_lowered(&app.apply, &settings)?;
-        app.apply = settings.clone();
-        self.app_settings.set(app)?;
+        self.management
+            .store(|stored| stored.apply.clone_from(&settings))?;
         Ok(settings)
-    }
-
-    /// Has the managed service let go of `target`, and only of it. `level` is
-    /// the stored control level: when the service cannot be asked, it is what
-    /// tells whether the target was put under management.
-    fn release_managed(&self, target: HostTarget, level: ApplyLevel) -> Result<(), IpcError> {
-        let host = self.deps.managed_host.as_ref();
-        let status = match reach_host(host) {
-            Ok(Some(status)) => status,
-            Err(error) if level == ApplyLevel::Manage => {
-                return Err(release_error("host_unreachable", target, &error.detail));
-            }
-            Ok(None) | Err(_) => return Ok(()),
-        };
-        let managed = match target {
-            HostTarget::Camilla => status.managed.camilla.is_some(),
-            HostTarget::Eqapo => status.managed.eqapo.is_some(),
-        };
-        if !managed {
-            return Ok(());
-        }
-        if status.protocol < RELEASE_PROTOCOL {
-            return Err(release_error(
-                "host_outdated",
-                target,
-                &format!("version {} cannot release one target", status.version),
-            ));
-        }
-        host.call(&HostRequest::ReleaseTarget { target })
-            .and_then(expect_host_ok)
-            .map_err(|error| release_error("host_release", target, &error.detail))
-    }
-
-    /// Ends management of each target whose level leaves `manage`. Otherwise
-    /// the service would go on with a design the screen no longer shows, and
-    /// start it again after the next logon.
-    pub(crate) fn release_lowered(
-        &self,
-        stored: &ApplySettings,
-        next: &ApplySettings,
-    ) -> Result<(), IpcError> {
-        for (target, from, to) in [
-            (
-                HostTarget::Camilla,
-                stored.camilla.level,
-                next.camilla.level,
-            ),
-            (HostTarget::Eqapo, stored.eqapo.level, next.eqapo.level),
-        ] {
-            if from == ApplyLevel::Manage && to != ApplyLevel::Manage {
-                self.release_managed(target, from)?;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn host_install(&self) -> Result<(), IpcError> {
@@ -582,49 +530,6 @@ fn port_from_address(address: &str) -> Result<u16, IpcError> {
             )
             .with_param("field", "camilla.address")
         })
-}
-
-fn host_status(host: &dyn ManagedHostAdapter) -> Result<Box<HostStatus>, IpcError> {
-    match host.call(&HostRequest::Status)? {
-        HostResponse::Status(status) => Ok(status),
-        HostResponse::Error(error) => Err(error),
-        HostResponse::Ok | HostResponse::Log(_) => Err(IpcError::new(
-            ErrorCode::ApplyFailed,
-            "managed host returned the wrong response",
-        )),
-    }
-}
-
-/// The managed service's status, `None` without a service. `Err` when one is
-/// installed but does not say.
-fn reach_host(host: &dyn ManagedHostAdapter) -> Result<Option<Box<HostStatus>>, IpcError> {
-    match host.service_state() {
-        ServiceState::NotInstalled => Ok(None),
-        ServiceState::Running => host_status(host).map(Some),
-        state @ (ServiceState::Stopped | ServiceState::Unreachable) => Err(IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("the managed service is {state:?}"),
-        )),
-    }
-}
-
-fn release_error(reason: &str, target: HostTarget, detail: &str) -> IpcError {
-    IpcError::new(
-        ErrorCode::ApplyFailed,
-        format!("the managed service still manages {target:?}: {detail}"),
-    )
-    .with_param("reason", reason)
-}
-
-fn expect_host_ok(response: HostResponse) -> Result<(), IpcError> {
-    match response {
-        HostResponse::Ok => Ok(()),
-        HostResponse::Error(error) => Err(error),
-        HostResponse::Status(_) | HostResponse::Log(_) => Err(IpcError::new(
-            ErrorCode::ApplyFailed,
-            "managed host returned the wrong response",
-        )),
-    }
 }
 
 fn validate_address(address: &str) -> Result<(), IpcError> {
