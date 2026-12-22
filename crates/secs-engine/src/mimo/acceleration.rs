@@ -96,10 +96,14 @@ impl RidgeBackend for CpuRidgeBackend {
 impl ShiftedSystem for CpuSystem<'_> {
     fn solve(&mut self, lambda: f64, cancel: &CancelToken) -> Result<Vec<f64>, AccelerationError> {
         cancelled(cancel)?;
-        let result = self
-            .0
-            .solve(lambda)
-            .map_err(|e| AccelerationError::failed(ComputeReason::DeviceFailure, e.to_string()))?;
+        let result = self.0.solve(lambda).map_err(|error| {
+            // `run_sweep_progress` wraps this detail in `Solver` again.
+            let detail = match error {
+                EngineError::Solver(detail) => detail,
+                other => other.to_string(),
+            };
+            AccelerationError::failed(ComputeReason::DeviceFailure, detail)
+        })?;
         cancelled(cancel)?;
         Ok(result)
     }
@@ -540,6 +544,22 @@ mod tests {
         assert_eq!(report.device.as_deref(), Some("Fake CUDA"));
         assert_eq!(report.reason, Some(ComputeReason::DeviceFailure));
         assert_eq!(report.detail.as_deref(), Some("injected device loss"));
+    }
+    #[test]
+    fn a_cpu_solver_failure_is_named_once() {
+        let singular = RidgeProblem {
+            ata: &[0.0],
+            atb: &[1.0],
+            normalization: 0.0,
+            ..problem()
+        };
+        let Err(error) = run_sweep(singular, &CancelToken::new(), None) else {
+            panic!("a zero pivot has no solution");
+        };
+        assert_eq!(
+            error.to_string(),
+            "solver failed: singular MIMO normal equations"
+        );
     }
     #[test]
     fn cancellation_during_shift_never_falls_back() {

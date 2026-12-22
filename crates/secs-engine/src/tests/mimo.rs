@@ -1281,6 +1281,19 @@ fn mimo_ridge_sweep_falls_back() {
 }
 
 #[test]
+fn a_candidate_without_path_energy_is_a_solver_failure() {
+    use crate::{EngineError, mimo::design::rank_supports};
+    // audit #266 TD-249: its normal equations are singular. The measurements
+    // are valid, so the service must not read this as an input error.
+    let (n, taps) = (160, 4);
+    let xs = vec![(0..n).map(|k| 1.0 / (k + 1) as f64).collect::<Vec<_>>(); 3];
+    let paths = vec![vec![vec![0.0; n]]; 3];
+    let error =
+        rank_supports(&["SW1".into()], &xs, &paths, taps, 36, &Context::serial()).unwrap_err();
+    assert!(matches!(error, EngineError::Solver(_)), "{error}");
+}
+
+#[test]
 fn mimo_ridge_sweep_recorded_systems_and_trajectories() {
     use crate::mimo::solve::{RidgeSweep, solve};
     use faer::{
