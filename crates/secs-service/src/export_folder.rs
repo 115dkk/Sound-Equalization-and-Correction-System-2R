@@ -159,21 +159,25 @@ use crate::{LocalTime, Service, lock};
 impl Service {
     pub(crate) fn export_folder_get(&self) -> Result<ExportFolderResult, IpcError> {
         let session = lock(&self.session);
-        let project_path = match session.require() {
-            Ok(open) => {
-                if let Some(folder) = stored_folder(open.project()) {
-                    return Ok(ExportFolderResult {
-                        folder: folder.to_owned(),
-                        stored: true,
-                    });
-                }
-                Some(open.path.as_path())
-            }
-            Err(crate::ServiceError::ProjectNotOpen) => None,
-            Err(error) => return Err(error.into()),
-        };
+        match session.require() {
+            Ok(open) => self.shown_export_folder(Some(open)),
+            Err(crate::ServiceError::ProjectNotOpen) => self.shown_export_folder(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn shown_export_folder(
+        &self,
+        open: Option<&crate::session::OpenProject>,
+    ) -> Result<ExportFolderResult, IpcError> {
+        if let Some(folder) = open.and_then(|open| stored_folder(open.project())) {
+            return Ok(ExportFolderResult {
+                folder: folder.to_owned(),
+                stored: true,
+            });
+        }
         let folder = default_export_folder(
-            project_path,
+            open.map(|open| open.path.as_path()),
             &self.deps.host.home_dir()?,
             (self.deps.clock)(),
         );
@@ -191,10 +195,7 @@ impl Service {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| set_stored_folder(project, &params.folder));
-        Ok(ExportFolderResult {
-            folder: params.folder,
-            stored: true,
-        })
+        self.shown_export_folder(Some(open))
     }
 
     pub(crate) fn resolved_export_base_for(

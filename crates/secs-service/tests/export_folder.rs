@@ -515,7 +515,24 @@ fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
     assert_eq!(error.code, ErrorCode::InvalidRequest);
     assert_eq!(error.params["reason"], "relative_folder");
     assert_eq!(error.params["field"], "folder");
-    assert_eq!(shown(), (default, false));
+    assert_eq!(shown(), (default.clone(), false));
+
+    // The reply is what the project exports to from then on.
+    let chosen = root.join("chosen");
+    for (folder, expected) in [
+        (chosen.to_string_lossy().into_owned(), (chosen, true)),
+        (String::new(), (default, false)),
+    ] {
+        let Response::ExportFolderSet(result) = call(
+            &service,
+            Request::ExportFolderSet(ExportFolderSetParams { folder }),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!((PathBuf::from(result.folder), result.stored), expected);
+        assert_eq!(shown(), expected);
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
