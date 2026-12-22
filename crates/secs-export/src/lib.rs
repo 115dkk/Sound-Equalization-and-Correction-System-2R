@@ -602,10 +602,13 @@ fn before_after_items_with_mimo(
     let label = run.settings.label();
     let source_env = sources.and_then(|sources| sources.get(&position));
     let mut items = Vec::new();
+    // Roles whose measurement at the listening position is in the file.
+    let mut included = Vec::new();
     let mut seq = 0;
     for main in run.design.main_channels() {
         seq += 1;
         if let Some(measured) = run.design.measured(position, &main.role) {
+            included.push(main.role.as_str());
             items.push(measured_item(
                 seq,
                 &main.role,
@@ -688,6 +691,7 @@ fn before_after_items_with_mimo(
     }
     for sub in run.design.sub_channels() {
         if let Some(measured) = run.design.measured(position, &sub.role) {
+            included.push(sub.role.as_str());
             seq += 1;
             items.push(measured_item(
                 seq,
@@ -704,7 +708,11 @@ fn before_after_items_with_mimo(
         items.extend(
             originals
                 .iter()
-                .filter(|original| original.position != position)
+                // A speaker taken out of the configuration is not in the
+                // design but keeps its measurements (F19).
+                .filter(|original| {
+                    original.position != position || !included.contains(&original.role.as_str())
+                })
                 .map(|original| original.item.clone()),
         );
     }

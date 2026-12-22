@@ -520,6 +520,37 @@ fn rew_mdat_scopes_choose_items_and_names() {
     );
 }
 
+/// A speaker taken out of the configuration keeps its measurements, so the
+/// file must hold it at every position, the listening position included.
+#[test]
+fn all_scope_keeps_the_listening_position_of_a_removed_speaker_td368() {
+    let case = replay_case("room_filters");
+    let settings: CalibrationSettings = serde_json::from_value(case.settings).unwrap();
+    let run = ExportRun {
+        design: &case.design,
+        settings: &settings,
+    };
+    let position = run.design.main_position();
+    let kept = run.design.main_roles().next().unwrap().to_owned();
+    assert!(run.design.main_roles().all(|role| role != "Lw"));
+    let originals = vec![
+        original(position, &kept, 96_000, SourceInfo::default()),
+        original(position, "Lw", 48_000, SourceInfo::default()),
+        original(position + 1, "Lw", 48_000, SourceInfo::default()),
+    ];
+
+    let all = rew_mdat_items(Some(&run), MdatScope::All, &originals, None, None).unwrap();
+
+    let count = |title: &str| all.iter().filter(|item| item.title == title).count();
+    assert_eq!(count(&format!("Lw_P{position}")), 1);
+    assert_eq!(count(&format!("Lw_P{}", position + 1)), 1);
+    // The designed speaker is there under its before-and-after title only.
+    assert_eq!(count(&format!("{kept}_P{position}")), 0);
+
+    let results = rew_mdat_items(Some(&run), MdatScope::Results, &originals, None, None).unwrap();
+    assert!(results.iter().all(|item| !item.title.contains("Lw")));
+}
+
 #[test]
 fn all_scope_takes_stored_originals_and_strips_curves_from_results() {
     let case = replay_case("room_filters");
