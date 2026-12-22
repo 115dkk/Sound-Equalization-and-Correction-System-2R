@@ -21,7 +21,7 @@
 //! | --- | --- |
 //! | Project files, imported measurements, calibration, MIMO, results, and exports | Native audio-device measurement |
 //! | CPU calculation | GPU acceleration |
-//! | An injectable [`secs_audio::AudioBackend`] with `engine` | SECS 2R's operating-system audio adapters |
+//! | An injectable [`secs_audio::AudioBackend`] with `engine` (unstable) | SECS 2R's operating-system audio adapters |
 //! | A client for the running app with `client` | Desktop screens and dialogs |
 //!
 //! # Licence
@@ -462,6 +462,9 @@ mod engine {
     }
 
     /// Builder for an embedded [`Engine`].
+    ///
+    /// Methods marked unstable take a type of an internal crate, which can change
+    /// in any release. The others are part of this crate's version policy.
     pub struct EngineBuilder {
         deps: Deps,
     }
@@ -531,7 +534,9 @@ mod engine {
             self
         }
 
-        /// Supplies the process probe used to find REW.
+        /// Unstable: supplies the process probe used to find REW.
+        ///
+        /// [`secs_rew::launch::ProcessProbe`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn process(
             mut self,
@@ -541,21 +546,27 @@ mod engine {
             self
         }
 
-        /// Supplies the memory probe used for compute budgets.
+        /// Unstable: supplies the memory probe used for compute budgets.
+        ///
+        /// [`secs_compute::MemoryProbe`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn memory(mut self, memory: Arc<dyn secs_compute::MemoryProbe>) -> Self {
             self.deps.memory = memory;
             self
         }
 
-        /// Supplies the DSP apply adapter.
+        /// Unstable: supplies the DSP apply adapter.
+        ///
+        /// [`secs_service::ApplyAdapter`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn apply(mut self, apply: Arc<dyn secs_service::ApplyAdapter>) -> Self {
             self.deps.apply = apply;
             self
         }
 
-        /// Supplies the managed-host adapter.
+        /// Unstable: supplies the managed-host adapter.
+        ///
+        /// [`secs_service::ManagedHostAdapter`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn managed_host(
             mut self,
@@ -575,7 +586,9 @@ mod engine {
             self
         }
 
-        /// Supplies a local wall clock and its offset east of UTC.
+        /// Unstable: supplies a local wall clock and its offset east of UTC.
+        ///
+        /// [`secs_service::LocalTime`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn clock(
             mut self,
@@ -594,14 +607,18 @@ mod engine {
             self
         }
 
-        /// Supplies UUID values for exported measurements.
+        /// Unstable: supplies UUID values for exported measurements.
+        ///
+        /// [`secs_service::UuidSource`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn uuid(mut self, uuid: secs_service::UuidSource) -> Self {
             self.deps.uuid = uuid;
             self
         }
 
-        /// Supplies the compute acceleration selector.
+        /// Unstable: supplies the compute acceleration selector.
+        ///
+        /// [`secs_engine::AccelerationSelection`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn acceleration(
             mut self,
@@ -620,7 +637,10 @@ mod engine {
             self
         }
 
-        /// Adds an observer that receives every job event in service order.
+        /// Unstable: adds an observer that receives every job event in service order.
+        /// [`Engine::subscribe`] is the stable way to follow events.
+        ///
+        /// [`EventSink`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn observer(mut self, observer: Arc<dyn EventSink>) -> Self {
             self.deps.observer = observer;

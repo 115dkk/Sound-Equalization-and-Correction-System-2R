@@ -61,7 +61,7 @@ impl From<&Error> for WireError { … }
 
 ### 호환 약속의 문장
 
-ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 약속하는 표면은 `Secs` trait의 세 함수, `Subscription`과 `Event`, `WireError`, `EngineBuilder`의 setter입니다. `Engine::service()`와 builder가 받는 내부 crate의 trait(`AudioBackend`, `Transport`)는 불안정한 탈출구이며 rustdoc에 그렇게 표시합니다'(TD-168). 0.x에서 minor는 호환이 깨질 수 있으므로 이 ADR의 변경(`Error` variant 추가, `Display` 변경)은 다음 minor에 들어갑니다.
+ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 약속하는 표면은 `Secs` trait의 함수, `Subscription`과 `Event`, `WireError`, 그리고 `EngineBuilder`의 setter 가운데 내부 crate의 타입을 받지 않는 것(`app_settings_path`, `compute_preference`, `unix_ms`, `log_dir`, `eqapo_install`)입니다. `Engine::service()`, `from_deps`, 내부 crate의 타입을 받는 나머지 setter는 불안정한 탈출구이며 rustdoc에 그렇게 표시합니다'(TD-168, ADR 0016). 0.x에서 minor는 호환이 깨질 수 있으므로 이 ADR의 변경(`Error` variant 추가, `Display` 변경)은 다음 minor에 들어갑니다.
 
 ## 시험
 

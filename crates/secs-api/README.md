@@ -7,7 +7,7 @@
 - `engine` is enabled by default. It embeds the file-based project, calibration, MIMO, result, and export service without the desktop app.
 - `client` talks to a running SECS 2R desktop app through its authenticated loopback HTTP and WebSocket API. Use `--no-default-features --features client` for a client-only build.
 
-The public API does not include SECS 2R's native operating-system audio adapters or GPU acceleration. An `engine` user may inject an implementation of `secs_audio::AudioBackend`.
+The public API does not include SECS 2R's native operating-system audio adapters or GPU acceleration. An `engine` user may inject an implementation of `secs_audio::AudioBackend`; like every builder method that takes an internal crate's type, this is unstable and can change in any release.
 
 ## Install
 
