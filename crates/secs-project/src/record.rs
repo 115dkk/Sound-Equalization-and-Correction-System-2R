@@ -301,8 +301,27 @@ impl MeasurementStore {
     }
 
     /// Moves an open store to another project path without reparsing source sidecars.
+    ///
+    /// The warnings go along: what they report (a source left out, a reset
+    /// output) is still true of the copy, as it is after a plain save.
     pub fn relocated(&self, path: PathBuf, project: Project) -> Self {
+        let old_irs = ir_directory(&self.path);
+        let new_irs = ir_directory(&path);
         let mut relocated = Self::new(path, project);
+        relocated.warnings = self
+            .warnings
+            .iter()
+            .map(|warning| MigrationWarning {
+                code: warning.code,
+                // A sidecar's entry is its path; other entries have no folder.
+                entry: Path::new(&warning.entry)
+                    .strip_prefix(&old_irs)
+                    .map_or_else(
+                        |_| warning.entry.clone(),
+                        |rest| new_irs.join(rest).to_string_lossy().into_owned(),
+                    ),
+            })
+            .collect();
         relocated.sources = self.sources.clone();
         relocated.source_budget = self.source_budget.clone();
         relocated.source_parse_count = self.source_parse_count;
@@ -1006,6 +1025,29 @@ mod source_budget_tests {
             "warnings: {:?}, sidecar: {}",
             store.warnings(),
             sidecar.display()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "uses temporary files")]
+    fn relocated_store_still_reports_the_skipped_sidecar_td373() {
+        let (root, project_path, sidecar) = sidecar_project("moved", b"{not json");
+        let store = MeasurementStore::open(&project_path).unwrap();
+
+        let copy = root.join("copies").join("other.secs");
+        let relocated = store.relocated(copy.clone(), store.project().clone());
+
+        // Its IR is still read without the calibration, so jobs go on saying so.
+        let moved = copy
+            .with_extension("irs")
+            .join(sidecar.file_name().unwrap());
+        assert_eq!(
+            relocated.warnings(),
+            [MigrationWarning {
+                code: "measurement.source.skipped",
+                entry: moved.to_string_lossy().into_owned(),
+            }]
         );
         fs::remove_dir_all(root).unwrap();
     }
