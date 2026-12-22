@@ -118,6 +118,11 @@ pub enum Input {
         detail: String,
         now: Instant,
     },
+    /// CamillaDSP could not be started for a reason other than its port.
+    LaunchFailed {
+        detail: String,
+        now: Instant,
+    },
     TakeoverWorkFinished {
         pending: PendingTakeover,
         started_child: bool,
@@ -565,6 +570,16 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             effects.push(Effect::Log(event_line(
                 "port_busy",
                 [("reason".into(), reason.into()), ("detail".into(), detail)],
+            )));
+            if next.managed.camilla.is_some() {
+                schedule_restart(&mut next, &mut effects, now);
+            }
+        }
+        Input::LaunchFailed { detail, now } => {
+            next.pending_takeover = None;
+            effects.push(Effect::Log(event_line(
+                "launch_failed",
+                [("detail".into(), detail)],
             )));
             if next.managed.camilla.is_some() {
                 schedule_restart(&mut next, &mut effects, now);
@@ -1144,6 +1159,35 @@ mod tests {
             Effect::SetCamillaState(ManagedProcessState::GivenUp { reason })
                 if reason == "five exits within five minutes"
         )));
+    }
+
+    #[test]
+    fn a_failed_launch_backs_off_without_blaming_the_port_td382() {
+        let now = Instant::now();
+        let mut state = State::new(managed_camilla(), None);
+        state.pending_takeover = Some(PendingTakeover {
+            session: 7,
+            target: camilla("camilladsp.exe"),
+        });
+
+        let (next, effects) = decide(
+            &state,
+            Input::LaunchFailed {
+                detail: "camilladsp.exe is missing".into(),
+                now,
+            },
+        );
+
+        assert_eq!(
+            logged(&effects, "launch_failed")["detail"],
+            "camilladsp.exe is missing"
+        );
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Log(line) if line.event == "port_busy"
+        )));
+        assert_eq!(next.restart_due, Some(now + Duration::from_secs(1)));
+        assert_eq!(next.pending_takeover, None);
     }
 
     #[test]

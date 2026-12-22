@@ -1162,19 +1162,17 @@ enum PortTakeover {
     Busy(&'static str, String),
 }
 
+/// Frees `port` for the service's CamillaDSP. `Err` means the port could not
+/// be examined, not that it is taken.
 #[cfg(windows)]
-fn takeover_port(port: u16) -> PortTakeover {
+fn takeover_port(port: u16) -> Result<PortTakeover, IpcError> {
     // netstat, not a connect probe, says whether anything listens (see
     // `tcp_listener_pid`: a free loopback port times out a short connect).
-    match secs_sys::host::tcp_listener_pid(port) {
-        Ok(None) => {
-            return match rules::takeover_decision(false, Some(rules::PortObservation::Empty)) {
-                rules::TakeoverDecision::Launch => PortTakeover::Free,
-                _ => PortTakeover::Busy("refused", String::new()),
-            };
-        }
-        Ok(Some(_)) => {}
-        Err(error) => return PortTakeover::Busy("netstat", error.detail),
+    if secs_sys::host::tcp_listener_pid(port)?.is_none() {
+        return match rules::takeover_decision(false, Some(rules::PortObservation::Empty)) {
+            rules::TakeoverDecision::Launch => Ok(PortTakeover::Free),
+            _ => Ok(PortTakeover::Busy("refused", String::new())),
+        };
     }
 
     let address = format!("127.0.0.1:{port}");
@@ -1184,45 +1182,47 @@ fn takeover_port(port: u16) -> PortTakeover {
             Err(secs_apply::ApplyError::Connect {
                 connection_refused: true,
                 ..
-            }) => return PortTakeover::Free,
+            }) => return Ok(PortTakeover::Free),
             Err(error) => {
-                return match rules::takeover_decision(
-                    false,
-                    Some(rules::PortObservation::OtherProcess),
-                ) {
-                    rules::TakeoverDecision::PortBusy => {
-                        PortTakeover::Busy("not_camilla", error.to_string())
-                    }
-                    _ => PortTakeover::Free,
-                };
+                return Ok(
+                    match rules::takeover_decision(
+                        false,
+                        Some(rules::PortObservation::OtherProcess),
+                    ) {
+                        rules::TakeoverDecision::PortBusy => {
+                            PortTakeover::Busy("not_camilla", error.to_string())
+                        }
+                        _ => PortTakeover::Free,
+                    },
+                );
             }
         };
     if rules::takeover_decision(false, Some(rules::PortObservation::CamillaDsp))
         != rules::TakeoverDecision::RequestExit
     {
-        return PortTakeover::Busy("policy", String::new());
+        return Ok(PortTakeover::Busy("policy", String::new()));
     }
     let mut camilla = secs_apply::camilla::Camilla::new(transport);
     if let Err(error) = camilla.version().and_then(|_| camilla.exit()) {
-        return PortTakeover::Busy("exit_request", error.to_string());
+        return Ok(PortTakeover::Busy("exit_request", error.to_string()));
     }
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match secs_sys::host::tcp_listener_pid(port) {
             Ok(None) => {
-                return match rules::after_exit_decision(false) {
+                return Ok(match rules::after_exit_decision(false) {
                     rules::TakeoverDecision::Launch => PortTakeover::TakenOver,
                     _ => PortTakeover::Busy("policy", String::new()),
-                };
+                });
             }
             _ if Instant::now() >= deadline => {
                 if rules::after_exit_decision(true) != rules::TakeoverDecision::PortBusy {
-                    return PortTakeover::TakenOver;
+                    return Ok(PortTakeover::TakenOver);
                 }
                 // CamillaDSP 4.1.3 stops processing on Exit but keeps the
                 // port when a capture thread blocks (a silent loopback).
-                return match secs_sys::host::terminate_camilla_listener(port) {
+                return Ok(match secs_sys::host::terminate_camilla_listener(port) {
                     Ok(secs_sys::host::ListenerOutcome::Terminated(pid)) => {
                         if port_closes(port, Duration::from_secs(5)) {
                             PortTakeover::Terminated(pid)
@@ -1236,7 +1236,7 @@ fn takeover_port(port: u16) -> PortTakeover {
                         PortTakeover::Busy("other_program", format!("{pid} {image}"))
                     }
                     Err(error) => PortTakeover::Busy("terminate_failed", error.detail),
-                };
+                });
             }
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
@@ -1272,7 +1272,7 @@ fn spawn_host_work(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(
 
 #[cfg(windows)]
 fn takeover_work(pending: &transitions::PendingTakeover) -> Result<TakeoverWorkResult, IpcError> {
-    let takeover = takeover_port(pending.target.port);
+    let takeover = takeover_port(pending.target.port)?;
     if let PortTakeover::Busy(reason, detail) = takeover {
         return Ok(TakeoverWorkResult::Busy { reason, detail });
     }
@@ -1294,7 +1294,7 @@ fn takeover_work(pending: &transitions::PendingTakeover) -> Result<TakeoverWorkR
             if error
                 .params
                 .get("reason")
-                .is_some_and(|value| value == "no_session") =>
+                .is_some_and(|reason| reason == secs_sys::host::NO_SESSION_REASON) =>
         {
             Ok(TakeoverWorkResult::NoSession)
         }
@@ -1447,17 +1447,10 @@ fn finish_takeover_work(
             Ok(())
         }
         Err(error) => {
-            let detail = error.detail;
-            record(
-                core,
-                paths,
-                rules::log_line("launch_failed", [("detail".to_owned(), detail.clone())]),
-            )?;
             let (next, effects) = transitions::decide(
                 transition_state,
-                TransitionInput::PortBusy {
-                    reason: "launch_failed",
-                    detail,
+                TransitionInput::LaunchFailed {
+                    detail: error.detail,
                     now: Instant::now(),
                 },
             );

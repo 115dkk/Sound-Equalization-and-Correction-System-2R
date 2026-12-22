@@ -12,6 +12,8 @@ pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\secs2r-host";
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const PIPE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `params.reason` when nobody is signed in to the session a call named.
+pub const NO_SESSION_REASON: &str = "no_session";
 /// How long a client waits for the service's answer once its request is
 /// written. Some requests work for seconds first: taking over a busy port
 /// waits up to 5 s for the old CamillaDSP to exit before the service starts
@@ -21,6 +23,23 @@ pub const PIPE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(any(target_os = "windows", test))]
 fn ipc_error(detail: impl Into<String>) -> IpcError {
     IpcError::new(ErrorCode::ApplyFailed, detail)
+}
+
+/// A failure to open a session's user token. `reason` is `no_session` when
+/// Windows says that nobody is signed in there: the caller then waits for a
+/// logon instead of counting a failed start.
+#[cfg(any(target_os = "windows", test))]
+fn session_token_error(operation: &str, error: &std::io::Error) -> IpcError {
+    const ERROR_NO_TOKEN: i32 = 1008;
+    const ERROR_CTX_WINSTATION_NOT_FOUND: i32 = 7022;
+
+    let failure = ipc_error(format!("{operation}: {error}"));
+    match error.raw_os_error() {
+        Some(ERROR_NO_TOKEN | ERROR_CTX_WINSTATION_NOT_FOUND) => {
+            failure.with_param("reason", NO_SESSION_REASON)
+        }
+        _ => failure,
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -491,7 +510,7 @@ pub fn launch_camilla(
     use win_custody::{Job, JobLimits, Launch, PrimaryToken};
 
     let token = PrimaryToken::for_session_user(session)
-        .map_err(|error| ipc_error(format!("open active session token: {error}")))?;
+        .map_err(|error| session_token_error("open active session token", &error))?;
     let job = Job::create(&JobLimits::new().kill_on_close(true))
         .map_err(|error| ipc_error(format!("create CamillaDSP job: {error}")))?;
     let process = Launch::new(executable)
@@ -587,8 +606,9 @@ pub fn active_console_session() -> Option<u32> {
 /// Canonical `S-1-...` SID of the user represented by the session token.
 #[cfg(windows)]
 pub fn session_user_identity(session: u32) -> Result<String, IpcError> {
-    let token = win_custody::PrimaryToken::for_session_user(session)
-        .map_err(|error| ipc_error(format!("open session {session} user token: {error}")))?;
+    let token = win_custody::PrimaryToken::for_session_user(session).map_err(|error| {
+        session_token_error(&format!("open session {session} user token"), &error)
+    })?;
     token
         .user_sid_string()
         .map_err(|error| ipc_error(format!("read session {session} user SID: {error}")))
@@ -1312,6 +1332,25 @@ mod tests {
             shell_autostart_value(Path::new(r"C:\Program Files\SECS 2R\secs2r-host-shell.exe")),
             r#""C:\Program Files\SECS 2R\secs2r-host-shell.exe" --hidden"#
         );
+    }
+
+    #[test]
+    fn a_session_without_a_user_is_told_apart_from_other_token_failures_td382() {
+        let reason = |code| {
+            session_token_error(
+                "open active session token",
+                &std::io::Error::from_raw_os_error(code),
+            )
+            .params
+            .get("reason")
+            .cloned()
+        };
+        // ERROR_NO_TOKEN: the logon screen, or the user has just signed out.
+        assert_eq!(reason(1008).as_deref(), Some("no_session"));
+        // ERROR_CTX_WINSTATION_NOT_FOUND: the session is gone.
+        assert_eq!(reason(7022).as_deref(), Some("no_session"));
+        // ERROR_PRIVILEGE_NOT_HELD is a real failure to start.
+        assert_eq!(reason(1314), None);
     }
 
     #[test]
