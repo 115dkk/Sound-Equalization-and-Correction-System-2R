@@ -46,6 +46,10 @@ export default defineConfig(({ mode }) => ({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    // Both windows load pictures only from their own files (`img-src 'self'`,
+    // tauri.conf.json), so a small one written into the script as a data: URL
+    // would not be drawn (audit #266 TD-389).
+    assetsInlineLimit: 0,
     rollupOptions: {
       input: mode === "app" ? shipped : { ...shipped, gallery: resolve(import.meta.dirname, "gallery.html") },
       // The libraries and the two catalogs go in their own chunks so no chunk
