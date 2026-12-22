@@ -244,6 +244,12 @@ impl<R: Runtime> TauriUpdates<R> {
                     .app
                     .updater_builder()
                     .restart_after_install(false)
+                    // On Windows this runs before the installer is started,
+                    // which can still fail. The plugin's own hook hides every
+                    // window for good, and with them the failure and the way
+                    // to try again (audit #266 TD-297). A started installer
+                    // ends the process, so nothing needs hiding.
+                    .on_before_exit(|| {})
                     .timeout(Duration::from_secs(60));
                 if let Some(endpoint) = this.endpoint.as_deref() {
                     let url = endpoint.parse().map_err(|error| UpdateFailure {

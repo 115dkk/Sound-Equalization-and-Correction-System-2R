@@ -27,6 +27,7 @@ const PORTABLE_MARKER: &str = "portable";
 const SETTINGS_FILE: &str = "settings.json";
 const PENDING_UPDATE_FILE: &str = "update.json";
 const APP_CONFIG_DIRECTORY: &str = "io.github.115dkk.secs2r";
+const TRAY_ID: &str = "main";
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// The app's own limits. Without one, a server that accepts the connection and
@@ -458,9 +459,16 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
+    let shell_app = app.clone();
     let mut builder = app
         .updater_builder()
         .restart_after_install(false)
+        // On Windows this runs before the installer is started, which can
+        // still fail. The plugin's own hook removes the tray icon and hides
+        // the window for good, and a shell without them cannot be reached
+        // (audit #266 TD-378). The icon still has to go before the process
+        // ends, or Windows keeps drawing it beside the new shell's.
+        .on_before_exit(move || show_tray(&shell_app, false))
         .timeout(UPDATE_CHECK_TIMEOUT);
     if let Some(endpoint) = endpoint_override() {
         let endpoint = endpoint
@@ -499,7 +507,16 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
     update
         .restart_after_install(false)
         .install(&bytes)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            show_tray(app, true);
+            error.to_string()
+        })
+}
+
+fn show_tray(app: &AppHandle, visible: bool) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(visible);
+    }
 }
 
 fn start_update_scheduler(app: AppHandle) {
@@ -637,7 +654,7 @@ fn main() {
             let open_app = MenuItem::with_id(app, "open_app", "Open SECS 2R", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &open_app, &quit])?;
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id(TRAY_ID)
                 .tooltip("SECS 2R Host")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

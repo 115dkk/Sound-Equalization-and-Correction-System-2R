@@ -82,6 +82,8 @@ impl UpdateMachine {
 
 `apps/secs2r/src/update.rs`에 남는 것은 `Mutex<UpdateMachine>`을 쥐고 `step`을 부르는 일과 명령 실행입니다. `Check { generation }`은 `updater_builder().check()`를 띄워 결과를 `CheckResult`로 되돌리고, `Download`는 `Update::download`의 진행 콜백을 `DownloadProgress`로, 끝을 `DownloadResult`로 되돌립니다. `Install`은 `update.install(bytes)`와 `app.restart()`, `SavePending`/`RemovePending`은 `update.json` 파일, `Log`는 `AppLog::line`입니다. `tauri_plugin_updater::Update`와 받은 바이트는 adapter가 들고 있고 기계는 모릅니다. `Cancel`은 `generation`을 올리고 `JoinHandle::abort`를 부르는 지금의 `cancel_locked`입니다. 6시간 주기의 조건 변수 루프(`start`, `:179-216`)는 그대로 두되 `Tick`을 보낼 뿐 단계를 보지 않습니다.
 
+Windows에서 플러그인은 설치본을 실행하기 직전에 `on_before_exit` 훅을 부르고, 실행하지 못하면(백신, 실행 정책) 앱은 계속 돕니다. 플러그인의 기본 훅은 끝나는 앱을 정리하는 함수라서 모든 창을 숨기고 알림 영역 아이콘을 지웁니다. 그러면 실패를 볼 창도 다시 시도할 자리도 없으므로, 앱은 빈 훅을 넘기고 셸은 아이콘만 숨겼다가 실패하면 다시 보입니다(2026-12-22에 추가함, 감사 #266 TD-297, TD-378).
+
 `secs2r-host-shell`의 업데이터(ADR 0020 '관리 서비스와 셸')는 이 ADR의 범위 밖입니다. 셸은 앱이 꺼진 동안 조용히 설치하는 다른 정책이고 화면 상태가 없습니다.
 
 ### 모의 서비스
