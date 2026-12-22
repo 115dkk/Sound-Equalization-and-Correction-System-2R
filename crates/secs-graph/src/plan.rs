@@ -188,6 +188,20 @@ impl<'a> FirView<'a> {
         Ok(())
     }
 
+    /// Whether both views give the same filter. A stem used once is compared
+    /// with itself and must match, NaN included: that is for the checks of the
+    /// numbers to refuse.
+    fn same_taps(self, other: Self) -> bool {
+        let same = |a: &[f64], b: &[f64]| std::ptr::eq(a, b) || a == b;
+        match (self, other) {
+            (Self::Full(a), Self::Full(b)) => same(a, b),
+            (Self::LowRate(a, fs_a), Self::LowRate(b, fs_b)) => {
+                same(a, b) && fs_a.to_bits() == fs_b.to_bits()
+            }
+            _ => false,
+        }
+    }
+
     /// Number of taps at 48 kHz.
     pub fn len_48k(self) -> usize {
         match self {
@@ -218,9 +232,24 @@ impl<'a> FirView<'a> {
     }
 }
 
+/// The stem and taps of a FIR operation.
+fn fir_of(op: &Op) -> Option<(&str, FirView<'_>)> {
+    match op {
+        Op::Fir { name, taps, .. } => Some((name, FirView::Full(taps))),
+        Op::FirLowRate {
+            name,
+            taps_low,
+            fs_low,
+            ..
+        } => Some((name, FirView::LowRate(taps_low, *fs_low))),
+        _ => None,
+    }
+}
+
 impl FilterPlan {
-    /// The plan's FIRs by stem, input corrections first, then MIMO paths; a
-    /// repeated stem keeps its first position and its last taps.
+    /// The plan's FIRs by stem, input corrections first, then MIMO paths. A
+    /// stem used twice is listed once: [`Self::check_structure`] refuses a
+    /// plan whose uses of one stem hold different taps.
     pub fn firs(&self) -> Vec<(&str, FirView<'_>)> {
         let mut out: Vec<(&str, FirView<'_>)> = Vec::new();
         for ops in self
@@ -229,20 +258,8 @@ impl FilterPlan {
             .map(|(_, ops)| ops)
             .chain(self.mimo.iter().map(|m| &m.ops))
         {
-            for op in ops {
-                let (name, view) = match op {
-                    Op::Fir { name, taps, .. } => (name.as_str(), FirView::Full(taps)),
-                    Op::FirLowRate {
-                        name,
-                        taps_low,
-                        fs_low,
-                        ..
-                    } => (name.as_str(), FirView::LowRate(taps_low, *fs_low)),
-                    _ => continue,
-                };
-                if let Some(found) = out.iter_mut().find(|(key, _)| *key == name) {
-                    found.1 = view;
-                } else {
+            for (name, view) in ops.iter().filter_map(fir_of) {
+                if !out.iter().any(|(key, _)| *key == name) {
                     out.push((name, view));
                 }
             }
@@ -285,6 +302,14 @@ impl FilterPlan {
             }
         }
         for feed in &self.mimo {
+            // LFE is an input without a main path, so no writer has a raw
+            // main channel to copy for it.
+            if feed.input == "LFE" || !self.inputs.contains(&feed.input) {
+                return Err(GraphError::Invalid(format!(
+                    "MIMO input {} is not a main input",
+                    feed.input
+                )));
+            }
             if !self.outputs.contains(&feed.support) {
                 return Err(GraphError::Invalid(format!(
                     "MIMO support {} is not an output",
@@ -293,11 +318,7 @@ impl FilterPlan {
             }
         }
 
-        let firs = self
-            .firs()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>();
+        let firs = self.firs();
         let operations = self
             .input_ops
             .iter()
@@ -307,13 +328,19 @@ impl FilterPlan {
             .chain(std::iter::once(self.lfe_ops.as_slice()))
             .chain(self.subs.iter().map(|(_, feed)| feed.ops.as_slice()))
             .chain(self.mimo.iter().map(|feed| feed.ops.as_slice()));
-        for op in operations.flatten() {
-            if let Op::Fir { name, .. } | Op::FirLowRate { name, .. } = op
-                && !firs.contains(&name.as_str())
-            {
-                return Err(GraphError::Invalid(format!(
-                    "FIR {name} is missing from plan FIRs"
-                )));
+        for (name, view) in operations.flatten().filter_map(fir_of) {
+            match firs.iter().find(|(stem, _)| *stem == name) {
+                None => {
+                    return Err(GraphError::Invalid(format!(
+                        "FIR {name} is missing from plan FIRs"
+                    )));
+                }
+                Some((_, listed)) if !view.same_taps(*listed) => {
+                    return Err(GraphError::Invalid(format!(
+                        "FIR {name} is used with different taps"
+                    )));
+                }
+                Some(_) => {}
             }
         }
         Ok(())
@@ -876,5 +903,46 @@ mod tests {
             missing_support.check_structure(),
             Err(GraphError::Invalid(message)) if message.contains("missing_support")
         ));
+    }
+
+    /// Each writer resolves a repeated stem its own way (the file writers one
+    /// WAV per stem, the renderer the first taps, the responses each op's own)
+    /// and drops an input it does not list, or copies from a channel that does
+    /// not exist.
+    #[test]
+    fn check_structure_rejects_what_the_writers_would_read_differently_td359() {
+        let fir = |name: &str, taps: Vec<f64>| Op::Fir {
+            name: name.into(),
+            taps,
+            fixed: false,
+        };
+        let mimo = |input: &str, op: Op| MimoFeed {
+            input: input.into(),
+            support: "L".into(),
+            ops: vec![op],
+        };
+
+        let mut two_filters = plan();
+        two_filters.mimo.push(mimo("L", fir("L_fir", vec![0.25])));
+        assert!(matches!(
+            two_filters.check_structure(),
+            Err(GraphError::Invalid(message)) if message.contains("L_fir")
+        ));
+
+        let mut one_filter_twice = plan();
+        one_filter_twice
+            .mimo
+            .push(mimo("L", fir("L_fir", vec![1.0, 0.5])));
+        one_filter_twice.check_structure().unwrap();
+
+        for input in ["ghost", "LFE"] {
+            let mut unknown_input = plan();
+            unknown_input.inputs.push("LFE".into());
+            unknown_input.mimo.push(mimo(input, fir("g", vec![1.0])));
+            assert!(matches!(
+                unknown_input.check_structure(),
+                Err(GraphError::Invalid(message)) if message.contains(input)
+            ));
+        }
     }
 }
