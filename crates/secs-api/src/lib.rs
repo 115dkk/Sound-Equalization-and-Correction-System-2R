@@ -119,7 +119,10 @@
 //! answer that does not fit is an [`Error::Protocol`] that names both
 //! versions, and the request has run by then.
 
+use std::collections::BTreeMap;
 use std::fmt;
+
+use serde_json::Value;
 
 mod queue;
 mod run;
@@ -135,7 +138,7 @@ pub enum Error {
     /// A structured error returned by the SECS service, or by the running app
     /// when it refuses a request before the service sees it. A refusal carries
     /// the HTTP status in `params["http_status"]`: `401` is a wrong token.
-    Api(IpcError),
+    Api(ApiError),
     /// A structured error of a running app whose [`ErrorCode`] this crate does
     /// not know, because the app has another version.
     UnknownApi(WireError),
@@ -156,6 +159,35 @@ pub enum Error {
     },
 }
 
+/// The content of [`Error::Api`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiError {
+    /// Stable error code.
+    pub code: ErrorCode,
+    /// Diagnostic detail.
+    pub detail: String,
+    /// Structured error parameters.
+    pub params: BTreeMap<String, String>,
+    /// Whether retrying the same operation can succeed.
+    pub retryable: bool,
+    /// The whole error object as the service sent it. An app of another version
+    /// may have put more in it than the fields above can hold.
+    pub raw: Box<Value>,
+}
+
+impl From<IpcError> for ApiError {
+    fn from(error: IpcError) -> Self {
+        let raw = serde_json::to_value(&error).expect("an error has string keys and serializes");
+        Self {
+            code: error.code,
+            detail: error.detail,
+            params: error.params,
+            retryable: error.retryable,
+            raw: Box::new(raw),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&WireError::from(self).message)
@@ -171,18 +203,24 @@ pub struct WireError {
     pub message: String,
     /// Original diagnostic detail; `message` has it on one line.
     pub detail: String,
-    /// Structured error parameters.
-    pub params: std::collections::BTreeMap<String, String>,
+    /// Structured error parameters. One that is not a string is its JSON text.
+    pub params: BTreeMap<String, String>,
     /// Whether retrying the same operation can succeed.
     pub retryable: bool,
+    /// The error object of the service as it was sent, with the fields this
+    /// crate does not know. Absent when the error is this side's own, such as a
+    /// timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<Box<Value>>,
 }
 
 impl WireError {
     fn new(
         code: String,
         detail: String,
-        params: std::collections::BTreeMap<String, String>,
+        params: BTreeMap<String, String>,
         retryable: bool,
+        raw: Option<Box<Value>>,
     ) -> Self {
         let message = format!(
             "{code}: {}",
@@ -194,50 +232,34 @@ impl WireError {
             detail,
             params,
             retryable,
+            raw,
         }
     }
 }
 
 impl From<&Error> for WireError {
     fn from(error: &Error) -> Self {
-        let (code, detail, params, retryable) = match error {
+        let (code, detail) = match error {
             Error::UnknownApi(error) => return error.clone(),
-            Error::Api(error) => (
-                serde_json::to_value(error.code)
-                    .expect("error code serialization")
-                    .as_str()
-                    .expect("string error code")
-                    .to_owned(),
-                error.detail.clone(),
-                error.params.clone(),
-                error.retryable,
-            ),
-            Error::Transport(detail) => (
-                "transport_error".into(),
-                detail.clone(),
-                Default::default(),
-                false,
-            ),
-            Error::Protocol(detail) => (
-                "protocol_error".into(),
-                detail.clone(),
-                Default::default(),
-                false,
-            ),
-            Error::Timeout { job } => (
-                "timeout".into(),
-                format!("job {}", job.0),
-                Default::default(),
-                false,
-            ),
-            Error::JobNotFound { job } => (
-                "job_not_found".into(),
-                format!("job {}", job.0),
-                Default::default(),
-                false,
-            ),
+            Error::Api(error) => {
+                return Self::new(
+                    serde_json::to_value(error.code)
+                        .expect("error code serialization")
+                        .as_str()
+                        .expect("string error code")
+                        .to_owned(),
+                    error.detail.clone(),
+                    error.params.clone(),
+                    error.retryable,
+                    Some(error.raw.clone()),
+                );
+            }
+            Error::Transport(detail) => ("transport_error", detail.clone()),
+            Error::Protocol(detail) => ("protocol_error", detail.clone()),
+            Error::Timeout { job } => ("timeout", format!("job {}", job.0)),
+            Error::JobNotFound { job } => ("job_not_found", format!("job {}", job.0)),
         };
-        Self::new(code, detail, params, retryable)
+        Self::new(code.into(), detail, BTreeMap::new(), false, None)
     }
 }
 
@@ -245,7 +267,7 @@ impl std::error::Error for Error {}
 
 impl From<IpcError> for Error {
     fn from(error: IpcError) -> Self {
-        Self::Api(error)
+        Self::Api(error.into())
     }
 }
 
@@ -342,7 +364,8 @@ pub trait Secs {
     ///
     /// An error envelope becomes [`Error::Api`], or [`Error::UnknownApi`] with
     /// a code this crate does not know. A running app's answer arrives with
-    /// every field as it was sent, so this works with an app of any version.
+    /// every field as it was sent, and an error has them in `raw`, so this
+    /// works with an app of any version.
     fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value>;
     /// Waits for one job's terminal event. [`Duration::MAX`](std::time::Duration::MAX)
     /// waits without a limit.
@@ -379,7 +402,7 @@ fn unreadable(what: &str, error: &serde_json::Error, other: Result<String>) -> E
 fn envelope_result(envelope: secs_types::ipc::Envelope) -> Result<Response> {
     match envelope {
         secs_types::ipc::Envelope::Ok(response) => Ok(*response),
-        secs_types::ipc::Envelope::Err(error) => Err(Error::Api(error)),
+        secs_types::ipc::Envelope::Err(error) => Err(error.into()),
     }
 }
 
@@ -979,7 +1002,7 @@ mod client {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use secs_types::ipc::{IpcError, JobEvent, JobId, JobStatus, Request, Response};
+    use secs_types::ipc::{ErrorCode, JobEvent, JobId, JobStatus, Request, Response};
     use secs_types::local_api::{self, Status};
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -989,7 +1012,8 @@ mod client {
 
     use crate::queue::{self, Queued, WAIT_SLICE};
     use crate::{
-        Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError, unreadable,
+        ApiError, Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError,
+        unreadable,
     };
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
@@ -1109,26 +1133,27 @@ mod client {
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
         }
 
-        /// Opens a blocking iterator over local-API WebSocket events. Connecting
-        /// and the upgrade together take at most `limit`.
-        fn open_events(&self, limit: Duration) -> Result<RawEvents> {
+        fn connect(&self, limit: Duration) -> Result<TcpStream> {
+            let address = SocketAddr::from(([127, 0, 0, 1], self.port));
+            TcpStream::connect_timeout(&address, limit).map_err(socket_error)
+        }
+
+        /// Opens a blocking iterator over local-API WebSocket events. The app
+        /// has `limit` to answer the upgrade.
+        fn open_events(&self, stream: TcpStream, limit: Duration) -> Result<RawEvents> {
             let uri = format!("ws://127.0.0.1:{}{}", self.port, local_api::EVENTS_PATH)
                 .parse()
                 .map_err(|error| Error::Protocol(format!("event URL: {error}")))?;
             let request = ClientRequestBuilder::new(uri)
                 .with_header("Authorization", format!("Bearer {}", self.token));
             // A server that accepts the connection but never answers the
-            // upgrade must not hold the caller forever, so connecting and the
-            // handshake have a time limit. The events themselves then wait as
-            // long as the server is quiet; the closer ends that wait.
-            let socket_error =
-                |error: std::io::Error| Error::Transport(format!("event socket: {error}"));
-            let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-            let started = Instant::now();
-            let stream = TcpStream::connect_timeout(&address, limit).map_err(socket_error)?;
-            let left = Some(time_left(started, limit));
-            stream.set_read_timeout(left).map_err(socket_error)?;
-            stream.set_write_timeout(left).map_err(socket_error)?;
+            // upgrade must not hold the caller forever, so the handshake has a
+            // time limit. The events themselves then wait as long as the
+            // server is quiet; the closer ends that wait.
+            stream.set_read_timeout(Some(limit)).map_err(socket_error)?;
+            stream
+                .set_write_timeout(Some(limit))
+                .map_err(socket_error)?;
             let refusal = stream.try_clone().map_err(socket_error)?;
             let (socket, _) = tungstenite::client::client_with_config(
                 request,
@@ -1168,11 +1193,13 @@ mod client {
 
         /// Opens a bounded event subscription.
         pub fn subscribe(&self) -> Result<Subscription> {
-            self.subscribe_within(HANDSHAKE_TIMEOUT)
+            let started = Instant::now();
+            let stream = self.connect(HANDSHAKE_TIMEOUT)?;
+            self.subscribe_on(stream, time_left(started, HANDSHAKE_TIMEOUT))
         }
 
-        fn subscribe_within(&self, limit: Duration) -> Result<Subscription> {
-            let events = self.open_events(limit)?;
+        fn subscribe_on(&self, stream: TcpStream, limit: Duration) -> Result<Subscription> {
+            let events = self.open_events(stream, limit)?;
             let raw_closer = events.closer()?;
             let (sender, mut subscription) = queue::subscription();
             let queue_closer = subscription.closer.clone();
@@ -1239,7 +1266,10 @@ mod client {
             let Some(snapshot) = snapshot else {
                 return Err(Error::JobNotFound { job });
             };
-            if JobStatus::deserialize(&snapshot["status"]).is_ok_and(JobStatus::is_terminal) {
+            // A status this crate does not know is an end ([`JobStatus`]).
+            let running = JobStatus::deserialize(&snapshot["status"])
+                .is_ok_and(|status| !status.is_terminal());
+            if !running {
                 return Ok(Some(json!({
                     "event": "finished",
                     "job": job,
@@ -1283,14 +1313,20 @@ mod client {
 
         /// Subscribes, then reads the status, so that a job which ends in
         /// between is seen by one of the two. Both together take at most `limit`
-        /// from `started`; past it the wait for `job` has timed out.
+        /// from `started`; an app that has not answered by then is a timeout of
+        /// the wait for `job`.
         fn look_up(
             &self,
             started: Instant,
             limit: Duration,
             job: JobId,
         ) -> Result<(Subscription, Value)> {
-            self.subscribe_within(time_left(started, limit).min(HANDSHAKE_TIMEOUT))
+            let left = || time_left(started, limit).min(HANDSHAKE_TIMEOUT);
+            // An app that is not running is never a timeout, whatever time the
+            // system took to say so: Windows tries a refused loopback
+            // connection again for about two seconds.
+            let stream = self.connect(left())?;
+            self.subscribe_on(stream, left())
                 .and_then(|subscription| {
                     let status = self.status_within(time_left(started, limit))?;
                     Ok((subscription, status))
@@ -1406,7 +1442,7 @@ mod client {
                         stream,
                         closed: Arc::clone(&self.closed),
                     })
-                    .map_err(|error| Error::Transport(format!("event socket: {error}"))),
+                    .map_err(socket_error),
                 _ => Err(Error::Protocol(
                     "event socket is not a plain TCP stream".into(),
                 )),
@@ -1527,6 +1563,10 @@ mod client {
         body.map_err(transport)
     }
 
+    fn socket_error(error: std::io::Error) -> Error {
+        Error::Transport(format!("event socket: {error}"))
+    }
+
     /// What is left of `limit` since `started`. The socket calls refuse a
     /// timeout of zero, so it is never quite used up.
     fn time_left(started: Instant, limit: Duration) -> Duration {
@@ -1598,23 +1638,35 @@ mod client {
 
     /// Reads the `error` object of an envelope; `None` when it has no code.
     fn api_error(error: &Value) -> Option<Error> {
-        if let Ok(error) = IpcError::deserialize(error) {
-            return Some(Error::Api(error));
-        }
+        let code = error["code"].as_str()?;
+        let detail = error["detail"].as_str().unwrap_or_default().to_owned();
         let params = error["params"].as_object().into_iter().flatten();
-        Some(Error::UnknownApi(WireError::new(
-            error["code"].as_str()?.to_owned(),
-            error["detail"].as_str().unwrap_or_default().to_owned(),
-            params
-                .map(|(name, value)| {
-                    let text = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
-                    (name.clone(), text)
-                })
-                .collect(),
-            error["retryable"].as_bool().unwrap_or(false),
-        )))
+        let params = params
+            .map(|(name, value)| {
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                (name.clone(), text)
+            })
+            .collect();
+        let retryable = error["retryable"].as_bool().unwrap_or(false);
+        let raw = Box::new(error.clone());
+        Some(match ErrorCode::deserialize(&error["code"]) {
+            Ok(code) => Error::Api(ApiError {
+                code,
+                detail,
+                params,
+                retryable,
+                raw,
+            }),
+            Err(_) => Error::UnknownApi(WireError::new(
+                code.to_owned(),
+                detail,
+                params,
+                retryable,
+                Some(raw),
+            )),
+        })
     }
 
     fn library_version(status: &Value) -> Result<String> {
@@ -1673,6 +1725,20 @@ mod client {
                 drop(socket);
             });
             (port, release, server)
+        }
+
+        /// On Windows the connection to a closed app can fail after a short
+        /// wait's time is over. The caller has to hear that the app is gone, not
+        /// that its job is slow.
+        #[test]
+        fn a_failed_connection_is_no_timeout_however_late_td280() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(listener.local_addr().unwrap().port(), "token");
+            drop(listener);
+            // The wait's time is over when the connection fails.
+            let (started, limit) = (Instant::now(), Duration::ZERO);
+            let found = client.look_up(started, limit, JobId(7));
+            assert!(matches!(found, Err(Error::Transport(_))), "{found:?}");
         }
 
         #[test]

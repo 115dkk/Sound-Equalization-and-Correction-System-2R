@@ -335,6 +335,13 @@ fn secs_error(py: Python<'_>, error: RustError) -> PyErr {
     if let Err(error) = value.setattr("retryable", wire.retryable) {
         return error;
     }
+    let raw = match wire.raw {
+        Some(raw) => json_to_python(py, &raw),
+        None => Ok(py.None()),
+    };
+    if let Err(error) = raw.and_then(|raw| value.setattr("raw", raw)) {
+        return error;
+    }
     exception
 }
 

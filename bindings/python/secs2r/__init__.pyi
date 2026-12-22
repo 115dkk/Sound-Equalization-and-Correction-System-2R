@@ -9,6 +9,7 @@ class SecsError(Exception):
     detail: str
     params: dict[str, str]
     retryable: bool
+    raw: Optional[dict[str, Any]]
 
 class _Events(Iterator[dict[str, Any]]):
     """Event iterator shared by Engine and Client, with a 1024-event queue.

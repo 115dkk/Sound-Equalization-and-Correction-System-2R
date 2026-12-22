@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sound_equalization_and_correction_system_rust_api::{
-    Client, Error, Event, JobId, Request, Secs, WireError, call_and_wait,
+    Client, Error, ErrorCode, Event, JobId, Request, Secs, WireError, call_and_wait,
 };
 
 /// An HTTP status with its body, or `None` to never answer.
@@ -127,23 +127,28 @@ fn untyped_calls_get_the_answer_of_another_app_version_unchanged_td271() {
 
 #[test]
 fn an_error_code_of_another_app_version_arrives_as_sent_td271() {
-    let client = app(Vec::new(), |_, _| {
-        Some((
-            200,
-            json!({"ok": false, "error": {
-                "code": "quota_exceeded", "detail": "too many\nrooms",
-                "params": {"limit": "3"}, "retryable": true,
-            }}),
-        ))
+    let client = app(Vec::new(), |_, error| {
+        Some((200, json!({"ok": false, "error": error})))
     });
-    let error = client
-        .call_json(json!({"method": "bootstrap"}))
-        .unwrap_err();
-    assert_eq!(
-        serde_json::to_value(WireError::from(&error)).unwrap(),
-        json!({"code": "quota_exceeded", "message": "quota_exceeded: too many rooms",
-               "detail": "too many\nrooms", "params": {"limit": "3"}, "retryable": true})
-    );
+    // A code this crate knows is typed, whatever else the app sent with it.
+    for (code, known) in [("job_busy", true), ("quota_exceeded", false)] {
+        let sent = json!({
+            "code": code, "detail": "too many\nrooms", "retryable": true, "retry_after_ms": 500,
+            "params": {"limit": "3", "jobs": [7, 8]},
+        });
+        let error = client.call_json(sent.clone()).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(WireError::from(&error)).unwrap(),
+            json!({"code": code, "message": format!("{code}: too many rooms"),
+                   "detail": "too many\nrooms", "params": {"limit": "3", "jobs": "[7,8]"},
+                   "retryable": true, "raw": sent})
+        );
+        assert_eq!(
+            matches!(&error, Error::Api(error) if error.code == ErrorCode::JobBusy),
+            known,
+            "{error:?}"
+        );
+    }
 }
 
 fn names_both_versions(error: &Error) {
@@ -173,6 +178,20 @@ fn wait_job_reads_only_its_own_job_from_the_status_td271() {
     assert_eq!(
         client.status_json().unwrap()["results"]["calibration"]["mode"],
         "psychic"
+    );
+}
+
+/// Its event is gone, so nothing would ever end the wait.
+#[test]
+fn wait_job_takes_an_unknown_status_for_the_end_of_the_job_td271() {
+    let ended = json!({"job": 7, "kind": "export", "status": "timed_out", "error": {"code": "x"}});
+    let client = app(Vec::new(), move |_, _| Some((200, status(json!([ended])))));
+    assert_eq!(
+        client.wait_job_json(JobId(7), Duration::from_secs(1), &|| true),
+        Ok(Some(
+            json!({"event": "finished", "job": 7, "status": "timed_out",
+                   "result": null, "error": {"code": "x"}})
+        ))
     );
 }
 
@@ -287,6 +306,15 @@ fn wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_short_wait_job_tells_a_closed_app_from_a_slow_job_td280() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(listener.local_addr().unwrap().port(), "token");
+    drop(listener);
+    let waited = client.wait_job(JobId(7), Duration::from_millis(200));
+    assert!(matches!(waited, Err(Error::Transport(_))), "{waited:?}");
 }
 
 #[test]

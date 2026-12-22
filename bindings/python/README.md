@@ -26,7 +26,7 @@ info = engine.call({"method": "bootstrap"})
 print(info["data"]["version"])
 ```
 
-A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, `params` holds the fields of its parameter type, and each entry says what the request needs, which job it starts, and which error codes are its own.
+A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, and `params` holds the fields of its parameter type. The entries for projects, measuring, calculation, and export also say what the request needs, which job it starts, and which error codes to expect.
 
 Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine. Dropping an engine waits up to three seconds for a measurement to leave its device and for a save to write its mdat file; other Python threads keep running meanwhile.
 
@@ -61,7 +61,7 @@ The application updates itself and this package does not, so the two are often o
 
 ## Errors
 
-Failures raise `SecsError` with `code`, `message`, `detail`, `params`, and `retryable`. Use `code` for program logic; `params` names details such as the rejected `field`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
+Failures raise `SecsError` with `code`, `message`, `detail`, `params`, `retryable`, and `raw`. Use `code` for program logic; `params` names details such as the rejected `field`, with every value as text. `raw` is the error object as the engine or the application sent it, including fields newer than this package; it is `None` when the error comes from the package itself, such as `timeout` or `transport_error`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
 
 ## Stopping event iteration
 

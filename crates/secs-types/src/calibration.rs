@@ -1048,6 +1048,13 @@ pub const RETIRED_SETTINGS: [(&str, &str); 3] = [
     ("low_protect", "low_limit"),
     ("input_hp_hz", "low_limit"),
 ];
+/// The `kind`s of [`SettingEdit`] that went with [`RETIRED_SETTINGS`], each with
+/// the one that took its place.
+pub const RETIRED_EDITS: [(&str, &str); 3] = [
+    ("rc_lo", "low_limit"),
+    ("low_protect", "low_limit"),
+    ("input_hp", "low_limit"),
+];
 
 /// Whether an edit belongs to the scalar declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1836,6 +1843,11 @@ mod tests {
         for (retired, replacement) in RETIRED_SETTINGS {
             assert!(settings.get(retired).is_none(), "{retired} is a setting");
             assert!(settings.get(replacement).is_some(), "{replacement} is not");
+        }
+        let is_edit = |kind| SCALAR_EDITS.iter().any(|rule| rule.kind == kind);
+        for (retired, replacement) in RETIRED_EDITS {
+            assert!(!is_edit(retired), "{retired} is an edit");
+            assert!(is_edit(replacement), "{replacement} is not");
         }
     }
 

@@ -130,6 +130,7 @@ internal static unsafe class Native
             error.GetProperty("message").GetString() ?? "SECS 2R returned an error.",
             error.GetProperty("detail").GetString() ?? string.Empty,
             error.TryGetProperty("retryable", out JsonElement retryable) && retryable.GetBoolean(),
-            new ReadOnlyDictionary<string, string>(parameters));
+            new ReadOnlyDictionary<string, string>(parameters),
+            error.TryGetProperty("raw", out JsonElement raw) ? raw.Clone() : (JsonElement?)null);
     }
 }

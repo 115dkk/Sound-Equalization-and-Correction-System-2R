@@ -25,12 +25,15 @@ pub use crate::settings_edit::CalibrationSettingsEditParams;
 /// is `{"method": "project_open", "params": {"path": "room.secs"}}`: the method
 /// is the variant in snake_case, and `params` is left out when it has none.
 ///
-/// Requests about a project fail with `project_not_open` while none is open.
+/// Requests about a project fail with `project_not_open` while none is open, and
+/// those that write its files with `project_io` when that fails.
 /// Requests that start a job answer with its [`JobStarted`] at once, or with
 /// `job_busy` while another job of its group runs
 /// ([`crate::rules::JOB_GROUPS`]). What goes wrong later is in the `error` of
-/// the job's `finished` event. The local API refuses requests that open a window
-/// or start a program with `ui_only` ([`Request::access`]).
+/// the job's `finished` event: `stale_inputs`, for example, when another project
+/// was opened before the job could store its result. The local API refuses
+/// requests that open a window or start a program with `ui_only`
+/// ([`Request::access`]).
 // The method names come from the variant names in one place: serde and strum
 // both rename them to snake_case, and `method_names_match_the_wire` checks that
 // the two agree.
@@ -45,7 +48,10 @@ pub enum Request {
     /// platform. The first call the screen makes.
     Bootstrap,
     /// Creates a project from a speaker preset, saves it at `path` and opens it.
-    /// The project that was open closes, with its unsaved changes.
+    /// The project that was open closes, with its unsaved changes. `sample` takes
+    /// the layout of the sample room instead of the preset. `tutorial` does so too
+    /// and saves nothing at `path`: such a project cannot be saved or exported.
+    /// An unknown preset fails with `project_io`.
     ProjectNew(ProjectNewParams),
     /// Opens a `.secs` file. The project that was open closes, with its unsaved
     /// changes; when the file cannot be read it stays open. Results saved beside
@@ -63,17 +69,23 @@ pub enum Request {
     ProjectInfo,
     /// Replaces the project's measurements with those of a sample room, so that
     /// everything after measuring can be tried without a microphone. The job ends
-    /// with [`JobResult::Measurement`].
+    /// with [`JobResult::Measurement`]. A refused `positions` fails with
+    /// `measurement_input`.
     SampleLoad(SampleLoadParams),
     /// Computes the correction from the project's measurements. The job ends with
     /// the marker [`JobResult::Calibration`]; read the result with
     /// [`Request::Results`]. It fails with `engine_input` when no main speaker has
-    /// been measured. With `mimo` it goes on to MIMO, which needs `mimo_on` in the
-    /// settings and three measured positions (`engine_input` at once).
+    /// been measured. With `mimo`, and without `subs_only`, it goes on to MIMO.
+    /// That needs `mimo_on` in the settings and three measured positions
+    /// (`engine_input` at once). When it designs FIR supports and
+    /// [`AppSettings::compute`] demands a GPU, it also needs one that works
+    /// (`compute_unavailable` at once, with a `params.reason`). A setting out of
+    /// its range fails with `invalid_request` and its name in `params.field`.
     Calibrate(CalibrateParams),
     /// Scores the crossover candidates of each speaker group and stores the best
     /// ones in the project's settings. The job ends with [`JobResult::Xo`], the
-    /// only place that has the scores.
+    /// only place that has the scores. It fails with `engine_input` when no main
+    /// speaker has been measured or the project has no subwoofer.
     #[ts(untagged)]
     RecommendXo(#[ts(as = "RecommendXoRequest")] Option<RecommendXoParams>),
     /// Computes the MIMO support paths on top of the calibration. The job ends
@@ -81,7 +93,8 @@ pub enum Request {
     /// [`Request::Results`]. It needs `mimo_on` in the settings, three measured
     /// positions and a calibration computed since the project was opened
     /// (`engine_input`), and that calibration must still match the project
-    /// (`stale_inputs`).
+    /// (`stale_inputs`). It fails with `compute_unavailable` as
+    /// [`Request::Calibrate`] does.
     Mimo(MimoParams),
     /// Returns the summaries of the latest calibration and MIMO, whether they still
     /// match the project, and which exports they allow. A summary is `null` until
@@ -91,8 +104,10 @@ pub enum Request {
     /// [`JobResult::Export`]: the files, their folder and sample rate. It needs a
     /// calibration (`engine_input`), except for a REW mdat of the measurements
     /// alone. `export_scope` names in `params.reason` the [`ExportBlock`] that
-    /// keeps this kind from carrying the result. A folder must be absolute, and a
-    /// tutorial session fails with `tutorial_blocked`.
+    /// keeps this kind from carrying the result. A folder that is not absolute, or
+    /// an option of another kind, fails with `invalid_request` and a
+    /// `params.reason`, and a tutorial session with `tutorial_blocked`. In the job,
+    /// a bundle that cannot be written fails with `export_failed`.
     Export(ExportParams),
     /// Asks a job to stop and returns its state. The job ends as `cancelled` at
     /// its next check; one that has ended or is storing its result is left alone.
@@ -108,7 +123,8 @@ pub enum Request {
     MeasureMethods,
     /// Stores how [`Request::MeasurePosition`] measures: the method, devices,
     /// channels and sweep. A field left out keeps its value. A refused one fails
-    /// with `measurement_input` and its name in `params.field`.
+    /// with `measurement_input` and its name in `params.field`. REW's devices
+    /// cannot change while a measurement runs (`job_busy`).
     MeasureConfigure(MeasureConfigureParams),
     /// Returns the measurement settings stored in the open project.
     MeasureConfigGet,
@@ -148,11 +164,12 @@ pub enum Request {
     RewLaunch,
     /// Lists the measurements in a REW `.mdat` or a Dirac Live `.liveproject`, with
     /// a suggested role and position for each. It changes nothing, needs no
-    /// project, and answers when the whole file has been read. A file of another
-    /// kind fails with `measurement_input`.
+    /// project, and answers when the whole file has been read. A file that
+    /// cannot be read or is of another kind fails with `measurement_input`.
     MdatScan(MdatScanParams),
     /// Imports measurements of such a file into the project, by the roles and
-    /// positions the caller assigns. The job ends with [`JobResult::MdatImport`].
+    /// positions the caller assigns. The job ends with [`JobResult::MdatImport`],
+    /// or fails with `measurement_input` when the file or an assignment is refused.
     MdatImport(MdatImportParams),
     /// Returns the editable speaker configuration.
     ConfigGet,
@@ -1688,6 +1705,10 @@ pub enum JobKind {
     StatusWatch,
 }
 /// The current lifecycle state of a job.
+///
+/// A status added to this list has to be an end. An installed client that waits
+/// for a job takes a status it does not know for the end: nothing would tell it
+/// that such a job is over, and it would wait for an event that is long gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

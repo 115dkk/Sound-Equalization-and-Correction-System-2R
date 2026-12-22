@@ -24,7 +24,7 @@ JsonElement info = engine.Call(request.RootElement);
 Console.WriteLine(info.GetProperty("data").GetProperty("version"));
 ```
 
-A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, `params` holds the fields of its parameter type, and each entry says what the request needs, which job it starts, and which error codes are its own.
+A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, and `params` holds the fields of its parameter type. The entries for projects, measuring, calculation, and export also say what the request needs, which job it starts, and which error codes to expect.
 
 Long-running requests return a job identifier. Call `WaitJob` for the terminal event, or open `Events` to receive every later job event. `Events` subscribes when it is called, so open it before starting the job it should watch.
 
@@ -81,7 +81,7 @@ The application updates itself and this package does not, so the two are often o
 
 ## Errors
 
-Engine, client, transport, protocol, and binding errors throw `SecsException`. Its `Code` is stable for program logic, and `Params` names details such as the rejected `field`; `Message`, `Detail`, and `Retryable` carry the error text and retry guidance. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `Params["http_status"]`; `"401"` is a wrong token, so read the token file again.
+Engine, client, transport, protocol, and binding errors throw `SecsException`. Its `Code` is stable for program logic, and `Params` names details such as the rejected `field`; `Message`, `Detail`, and `Retryable` carry the error text and retry guidance. `Raw` is the error object as the engine or the application sent it, including properties newer than this package; it is null when the error comes from the package itself, such as `timeout` or `transport_error`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `Params["http_status"]`; `"401"` is a wrong token, so read the token file again.
 
 ## What is not included
 

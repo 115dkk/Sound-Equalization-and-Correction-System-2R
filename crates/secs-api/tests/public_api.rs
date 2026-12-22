@@ -252,6 +252,8 @@ fn client_status_call_authentication_and_changed_event() {
         };
         assert_eq!(error.params["http_status"], status);
         assert_eq!(error.detail, detail);
+        // The status is the client's addition; the app did not write it.
+        assert_eq!(error.raw["params"], serde_json::json!({}));
     };
     let wrong = Client::new(server.port(), "wrong");
     let missing = "bearer token is missing or invalid";
@@ -325,9 +327,10 @@ open",
     api.retryable = true;
     for (error, expected) in [
         (
-            Error::Api(api),
+            Error::from(api),
             serde_json::json!({"code":"project_not_open","message":"project_not_open: no project open","detail":"no project
-open","params":{"field":"x"},"retryable":true}),
+open","params":{"field":"x"},"retryable":true,"raw":{"code":"project_not_open","params":{"field":"x"},"retryable":true,"detail":"no project
+open"}}),
         ),
         (
             Error::Transport("offline".into()),
@@ -432,7 +435,7 @@ fn dropping_the_engine_stops_its_jobs_within_three_seconds_td206() {
 fn error_display_prints_snake_case_codes() {
     use sound_equalization_and_correction_system_rust_api::{Error, ErrorCode, IpcError, JobId};
 
-    let api = Error::Api(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
+    let api = Error::from(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
     assert_eq!(api.to_string(), "project_not_open: no project");
     assert_eq!(
         Error::Timeout { job: JobId(7) }.to_string(),
@@ -1153,6 +1156,26 @@ fn a_retired_calibration_setting_is_refused_with_its_replacement_td276() {
         }
     }
     send("calibration_settings_set", &settings).unwrap();
+
+    // Each had an edit of its own as well.
+    let edit = |edit: serde_json::Value| {
+        engine.call_json(serde_json::json!({
+            "method": "calibration_settings_edit", "params": {"edit": edit},
+        }))
+    };
+    for old in [
+        serde_json::json!({"kind": "rc_lo", "hz": 30.0}),
+        serde_json::json!({"kind": "low_protect", "on": true}),
+        serde_json::json!({"kind": "input_hp", "hz": 30.0}),
+    ] {
+        let Err(Error::Api(error)) = edit(old.clone()) else {
+            panic!("took the retired edit {old}")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], old["kind"].as_str().unwrap());
+        assert_eq!(error.params["replacement"], "low_limit");
+    }
+    edit(serde_json::json!({"kind": "lf_align", "on": true})).unwrap();
     drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }

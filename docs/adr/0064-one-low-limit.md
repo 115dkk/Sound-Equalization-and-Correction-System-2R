@@ -84,7 +84,7 @@ ADR 0031의 입력 저역 컷을 없앱니다. 설정 키, 신호 체인의 필�
 
 ### API 요청
 
-`rc_lo`, `low_protect`, `input_hp_hz`를 보내는 API 요청은 `invalid_request`로 거절합니다. `params.field`는 없어진 키이고 `params.replacement`는 `low_limit`입니다. 모르는 키는 무시하므로, 거절하지 않으면 저역 보호를 요청한 호출자가 성공이라는 답을 받고 보호는 꺼집니다(감사 #266 TD-276). 없어진 키의 표는 `secs-types`의 `RETIRED_SETTINGS`이고, 설정을 없앨 때마다 더합니다. 모르는 키를 모두 거절하지는 않습니다. 새 클라이언트가 늘 보내는 새 설정 때문에 옛 앱이 요청 전체를 거절하게 되기 때문입니다.
+`rc_lo`, `low_protect`, `input_hp_hz`를 보내는 API 요청은 `invalid_request`로 거절합니다. `params.field`는 없어진 키이고 `params.replacement`는 `low_limit`입니다. 모르는 키는 무시하므로, 거절하지 않으면 저역 보호를 요청한 호출자가 성공이라는 답을 받고 보호는 꺼집니다(감사 #266 TD-276). `calibration_settings_edit`의 없어진 종류(`rc_lo`, `low_protect`, `input_hp`)도 같은 모양으로 거절하고, 이때 `params.field`는 그 종류입니다. 없어진 이름의 표는 `secs-types`의 `RETIRED_SETTINGS`와 `RETIRED_EDITS`이고, 설정을 없앨 때마다 더합니다. 모르는 키를 모두 거절하지는 않습니다. 새 클라이언트가 늘 보내는 새 설정 때문에 옛 앱이 요청 전체를 거절하게 되기 때문입니다.
 
 ### 편차
 

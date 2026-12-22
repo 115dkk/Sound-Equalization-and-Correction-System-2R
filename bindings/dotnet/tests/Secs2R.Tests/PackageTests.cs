@@ -80,6 +80,7 @@ public sealed class PackageTests
         Assert.Equal("project_not_open", error.Code);
         Assert.False(string.IsNullOrWhiteSpace(error.Message));
         Assert.False(string.IsNullOrWhiteSpace(error.Detail));
+        Assert.Equal("project_not_open", error.Raw!.Value.GetProperty("code").GetString());
     }
 
     [Fact]
