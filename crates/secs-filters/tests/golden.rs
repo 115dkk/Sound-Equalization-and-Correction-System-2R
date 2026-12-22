@@ -1429,6 +1429,67 @@ fn convolution_prepare_cancelled_midway_writes_nothing() {
     assert!(fs::read_dir(&destination.0).unwrap().next().is_none());
 }
 
+/// Only a context with more than one thread encodes the paths on the pool, and
+/// every other test here has one thread (ADR 0007, audit #266 TD-361).
+#[test]
+fn convolution_files_do_not_depend_on_the_thread_count_td361() {
+    let chain = f11_synthetic_chain(true, true, true);
+    let mimo = MimoPaths {
+        fsiso: 120.0,
+        paths: vec![MimoPath {
+            input: "L".into(),
+            support: "R".into(),
+            filter: MimoFilter::FirLowRate {
+                taps_low: vec![0.0, 0.25, 0.5, 0.25],
+                fs_low: 1000.0,
+            },
+            low_hz: 30.0,
+            delay_ms: 1.0,
+        }],
+    };
+    let run = FilterRun {
+        mode: "mixed",
+        note: "threads",
+        label: "threads",
+        latency_ms: chain.latency_ms,
+        rc_pieces: &[],
+        stamp: "2026-12-22 00:00",
+    };
+    let options = Options {
+        extra_rates: vec![44_100],
+        ..Options::default()
+    };
+    let bundle = |threads| {
+        let ctx = Context::new(
+            threads,
+            MemoryBudget::new(u64::MAX),
+            Arc::new(NoProgress),
+            CancelToken::new(),
+        );
+        let design = (&chain, Some(&mimo));
+        prepare_convolution_named_with_options(design, &run, &options, None, &ctx).unwrap()
+    };
+    let (one, four) = (bundle(1), bundle(4));
+    let names = |bundle: &secs_graph::files::PreparedBundle| {
+        let names = bundle.files().iter().map(|(path, _)| path.clone());
+        names.collect::<Vec<_>>()
+    };
+
+    // The sub bus, the MIMO path and the extra rate are all among the files.
+    let written = names(&one);
+    for path in [
+        PathBuf::from("L_to_SW1.wav"),
+        PathBuf::from("L_to_R.wav"),
+        Path::new("44100Hz").join("L_to_R.csv"),
+    ] {
+        assert!(written.contains(&path), "{path:?} is not in {written:?}");
+    }
+    assert_eq!(names(&four), written);
+    for ((path, one), (_, four)) in one.files().iter().zip(four.files()) {
+        assert!(one == four, "{} differs with four threads", path.display());
+    }
+}
+
 #[test]
 fn eqapo_disabled_and_case_sensitive_mapping_f11() {
     let mut chain = f11_synthetic_chain(true, true, false);
