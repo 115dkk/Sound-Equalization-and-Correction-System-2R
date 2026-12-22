@@ -880,11 +880,6 @@ fn levels_stage(
     let schroeder_hz = pass.schroeder.strict;
     let lenient = pass.schroeder.lenient;
     if rc_auto {
-        if !matches!(config.rc_hi_transition, 1 | 2 | 4) {
-            return Err(EngineError::Input(
-                "RC transition factor must be 1, 2 or 4".into(),
-            ));
-        }
         setup.rc_hi = match pass.pass {
             RcPass::Probe => 2000.0,
             RcPass::Final(hz) => hz,

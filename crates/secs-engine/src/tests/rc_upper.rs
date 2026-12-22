@@ -120,7 +120,7 @@ fn schroeder_cancels_during_sample_processing() {
         config.rc_hi_basis = basis;
         let (cancel, polls) = CancelToken::probe(11);
         let ctx = Context::new(1, MemoryBudget::new(u64::MAX), Arc::new(NoProgress), cancel);
-        let result = levels::Schroeder::analyze_until(&set, &config, &ctx);
+        let result = levels::Schroeder::analyze(&set, &config, &ctx);
         assert!(
             matches!(result, Err(EngineError::Cancelled)),
             "{basis:?}: analysis finished instead of cancelling during samples ({} polls)",
@@ -132,7 +132,7 @@ fn schroeder_cancels_during_sample_processing() {
             "must return at the first cancelled poll"
         );
         super::cancel::assert_cancels("Schroeder", 1, |ctx| {
-            levels::Schroeder::analyze_until(&set, &config, ctx)
+            levels::Schroeder::analyze(&set, &config, ctx)
         });
     }
 }

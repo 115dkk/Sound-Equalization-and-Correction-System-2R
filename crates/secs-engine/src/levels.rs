@@ -104,14 +104,6 @@ impl Schroeder {
         config: &EngineConfig,
         ctx: &secs_compute::Context,
     ) -> Result<Self, crate::EngineError> {
-        Self::analyze_until(set, config, ctx)
-    }
-
-    pub(crate) fn analyze_until(
-        set: &MeasurementSet,
-        config: &EngineConfig,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, crate::EngineError> {
         ctx.cancel().check()?;
         if config.rc_range.1.is_some() || room_volume(config).is_none() {
             return Ok(Self::default());
