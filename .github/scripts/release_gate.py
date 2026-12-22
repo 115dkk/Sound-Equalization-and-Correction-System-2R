@@ -108,6 +108,18 @@ NOT_SHIPPED = (
     "apps/secs2r/ui/gallery.html",
     "apps/secs2r/ui/src/gallery/*",
     "apps/secs2r/ui/scripts/*",
+    # What only the gallery and the tests import: the specimens, their
+    # fixtures and the mock service with its recorded answers.
+    # test_release_gate.py follows the pages' imports to keep it so.
+    "specimens.ts",
+    "specimens.tsx",
+    "fixtures.ts",
+    "apps/secs2r/ui/src/ipc/mock.ts",
+    "apps/secs2r/ui/src/ipc/recorded.ts",
+    "apps/secs2r/ui/src/ipc/recorded/*",
+    "apps/secs2r/ui/src/host/mockApi.ts",
+    "apps/secs2r/ui/src/test/*",
+    "*.snap",
     # Makes the icons next to it; the icons ship, the script does not.
     "apps/secs2r/icons/*.py",
 )

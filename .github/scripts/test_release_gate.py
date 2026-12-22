@@ -1,6 +1,7 @@
 """Unit tests for release_gate.py (python -m unittest, no dependencies)."""
 import contextlib
 import io
+import re
 import subprocess
 import tempfile
 import unittest
@@ -61,6 +62,17 @@ class ShipsTest(unittest.TestCase):
             "apps/secs2r/ui/src/gallery/tour/scenes.ts",
             "apps/secs2r/ui/scripts/screen-tour.mjs",
             "apps/secs2r/icons/render_icons.py",
+            "apps/secs2r/ui/src/screens/specimens.ts",
+            "apps/secs2r/ui/src/screens/measure/specimens.tsx",
+            "apps/secs2r/ui/src/host/specimens.tsx",
+            "apps/secs2r/ui/src/screens/measure/fixtures.ts",
+            "apps/secs2r/ui/src/ipc/fixtures.ts",
+            "apps/secs2r/ui/src/ipc/mock.ts",
+            "apps/secs2r/ui/src/ipc/recorded.ts",
+            "apps/secs2r/ui/src/ipc/recorded/results.json",
+            "apps/secs2r/ui/src/host/mockApi.ts",
+            "apps/secs2r/ui/src/test/render.tsx",
+            "apps/secs2r/ui/src/screens/calibrate/__snapshots__/typedNotes.test.ts.snap",
             "crates/secs-sys/examples/hardware_probe.rs",
             "crates/secs-engine-testkit/src/lib.rs",
             "bindings/python/tests/test_secs2r.py",
@@ -81,6 +93,31 @@ class ShipsTest(unittest.TestCase):
             "",
         ]:
             self.assertFalse(g.ships(path), path)
+
+    def test_every_file_the_screens_import_ships(self):
+        """The gallery's own files are left out by name, so nothing an app
+        page reaches may carry such a name: its change would not be released."""
+        ui = Path(__file__).resolve().parents[2] / "apps/secs2r/ui"
+        imported = re.compile(r"""(?:\bfrom|\bimport|\bimport\(|@import|\burl\()\s*["']?(\.\.?/[^"'?)\s]+)""")
+        # The two pages vite.config.ts builds for the app and the host shell.
+        pending = [ui / "src/main.tsx", ui / "src/host/main.tsx"]
+        reached: set[Path] = set()
+        while pending:
+            file = pending.pop()
+            if file in reached:
+                continue
+            reached.add(file)
+            if file.suffix not in (".ts", ".tsx", ".css"):
+                continue
+            for relative in imported.findall(file.read_text(encoding="utf-8")):
+                target = (file.parent / relative).resolve()
+                found = [path for path in (target, Path(f"{target}.ts"), Path(f"{target}.tsx"),
+                                           target / "index.ts") if path.is_file()]
+                self.assertTrue(found, f"{file} imports {relative}")
+                pending.append(found[0])
+        own = [path.relative_to(ui.parents[2]).as_posix() for path in reached if path.is_relative_to(ui)]
+        self.assertGreater(len(own), 200)
+        self.assertEqual([path for path in own if not g.ships(path)], [])
 
 
 class VersionTest(unittest.TestCase):
