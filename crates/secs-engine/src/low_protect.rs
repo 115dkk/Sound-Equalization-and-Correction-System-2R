@@ -1,4 +1,4 @@
-//! Measured rolloff and realized-response protection (ADR 0022).
+//! Measured rolloff and realized-response protection (ADRs 0022 and 0064).
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -8,7 +8,7 @@ use secs_dsp::{
     smooth::{Fraction, smooth_power},
 };
 
-use crate::{C, decay, grid::design_freqs, input::Peq, levels};
+use crate::{C, Note, decay, grid::design_freqs, input::Peq, levels};
 
 /// Position-weighted power, not the coherent sum across microphone positions.
 /// User filter corners select the same passband-maximum rule as MIMO; MIMO's
@@ -161,6 +161,65 @@ fn worst(
 
 pub(crate) fn limited(peq: &[Peq], fixed: &[C], rolloff: f64) -> bool {
     worst(peq, fixed, rolloff, 10.0, None).is_none()
+}
+
+/// A PEQ whose own response keeps the bound, and what that took.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PeqGuard {
+    pub rolloff_hz: f64,
+    pub limited: bool,
+    pub outcome: LimitOutcome,
+}
+
+impl PeqGuard {
+    /// [`limit`] for a PEQ with no other filter beside it.
+    pub(crate) fn apply(peq: &mut Vec<Peq>, rolloff_hz: f64) -> Self {
+        let unity = vec![C::new(1.0, 0.0); design_freqs().len()];
+        let outcome = limit(peq, &unity, rolloff_hz, LimitOutcome::default());
+        Self {
+            rolloff_hz,
+            limited: limited(peq, &unity, rolloff_hz),
+            outcome,
+        }
+    }
+
+    /// Report the crossover PEQ of `role` beside its room correction. The two
+    /// share one note when they share the bound, which a manual limit always
+    /// does. The automatic limit finds the crossover PEQ's bound on the main
+    /// alone, so a change there is named separately.
+    pub(crate) fn report(&self, role: &str, notes: &mut Vec<Note>) {
+        let (reduced, cuts) = (self.outcome.reduced.len(), self.outcome.cuts);
+        for note in &mut *notes {
+            if let Note::LowProtect {
+                role: noted,
+                rolloff_hz,
+                limited,
+                reduced: noted_reduced,
+                cuts: noted_cuts,
+                ..
+            } = note
+                && noted == role
+                && *rolloff_hz == Some(self.rolloff_hz)
+            {
+                *limited &= self.limited;
+                *noted_reduced += reduced;
+                *noted_cuts += cuts;
+                return;
+            }
+        }
+        if reduced + cuts > 0 {
+            notes.push(Note::LowProtect {
+                role: role.to_owned(),
+                rolloff_hz: Some(self.rolloff_hz),
+                hp_hz: None,
+                hp_from: None,
+                xo_peq: true,
+                limited: self.limited,
+                reduced,
+                cuts,
+            });
+        }
+    }
 }
 
 /// Reduce only the boost contributing most at the worst protected bin, then

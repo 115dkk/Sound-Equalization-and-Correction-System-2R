@@ -557,6 +557,91 @@ fn fixed_guard_bounds_bundle_and_bus_without_highpass() {
     assert!(design.notes.iter().any(|note| matches!(note, Note::LowProtect {role,rolloff_hz:Some(40.0),hp_hz:None,limited:true,..} if role=="SW1")));
 }
 
+#[test]
+fn low_limit_bounds_the_crossover_peq_of_the_mains() {
+    // audit #266 TD-286. L is a BW4 high-pass at 100 Hz: -10 dB at
+    // 100 / 9^(1/8) Hz. The sub is flat, so the main RC, which corrects the
+    // sum of the two, has no roll-off of its own under the automatic limit.
+    let knee = 100.0 / 9.0_f64.powf(1.0 / 8.0);
+    let (leak, cut) = ((90.0, 0.7, 6.0), (50.0, 4.0, -8.0));
+    let run = |low_limit| {
+        let settings = CalibrationSettings {
+            mode: Mode::Zero,
+            low_limit,
+            ..Default::default()
+        };
+        let (set, config) = inputs(100.0, Some(0.0), &settings);
+        assert!(config.xo_peq_on);
+        crate::design(
+            &DesignRequest {
+                measurements: &set,
+                config: &config,
+                tuning: &Tuning {
+                    gd_cuts: false,
+                    ..Default::default()
+                },
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &Context::serial(),
+            &|stage| {
+                let top = matches!(stage, crate::FitStage::Top(_));
+                Box::new(move |request| {
+                    if top {
+                        assert_eq!(request.lo, 40.0, "half the 80 Hz crossover");
+                        vec![leak, cut]
+                    } else {
+                        vec![]
+                    }
+                })
+            },
+        )
+        .unwrap()
+    };
+    let max = |design: &crate::Design, hz| {
+        max_below(
+            &response::peq_response(design_freqs(), &design.chain.mains[0].top_peq),
+            hz,
+        )
+    };
+    let notes = |design: &crate::Design| {
+        design
+            .notes
+            .iter()
+            .filter_map(|note| match note {
+                Note::LowProtect {
+                    role,
+                    rolloff_hz: Some(hz),
+                    xo_peq,
+                    limited: true,
+                    reduced,
+                    cuts,
+                    ..
+                } if role == "L" => Some((*hz, *xo_peq, reduced + cuts)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let off = run(LowLimit::Off);
+    assert_eq!(off.chain.mains[0].top_peq, [leak, cut]);
+    assert!(notes(&off).is_empty());
+
+    // One bound for the whole channel, so the RC's note counts both. The cut
+    // below the limit shapes the crossover and stays.
+    let manual = run(LowLimit::Manual { hz: 100.0 });
+    assert!(max(&manual, 100.0) <= 0.5, "{}", max(&manual, 100.0));
+    assert!(manual.chain.mains[0].top_peq.contains(&cut));
+    assert_eq!(notes(&manual), [(100.0, false, 1)]);
+
+    let auto = run(LowLimit::Auto);
+    let [(hz, true, 1)] = notes(&auto)[..] else {
+        panic!("{:?}", notes(&auto));
+    };
+    assert!((hz - knee).abs() < 2.0, "{hz}");
+    assert!(max(&auto, hz) <= 0.5);
+}
+
 fn check_scores(design: &crate::Design) {
     let main = &design.mains[0];
     let output = crate::chain::input_response(design, &main.role, &design.spectra.used, 1).unwrap();

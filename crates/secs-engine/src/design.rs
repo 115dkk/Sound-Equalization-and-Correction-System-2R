@@ -786,6 +786,7 @@ struct BaStage {
     used: Spectra,
     top_peq: Vec<(String, Vec<Peq>)>,
     top_responses: Vec<(String, Arc<[C]>)>,
+    top_guards: Vec<(String, crate::low_protect::PeqGuard)>,
     bus_delay_ms: f64,
     bus_polarity: i8,
     rows: Vec<BaRow>,
@@ -1112,6 +1113,7 @@ fn ba_stage(
     let top_started = std::time::Instant::now();
     let mut top_peq = Vec::new();
     let mut top_responses = Vec::new();
+    let mut top_guards = Vec::new();
     let total = pass.work.top.len() as u64;
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
@@ -1149,7 +1151,7 @@ fn ba_stage(
             .iter()
             .map(|(weight, response)| (*weight, response.as_slice()))
             .collect();
-        let peq = fit::xo_target_peq(
+        let mut peq = fit::xo_target_peq(
             &weighted,
             &config.target,
             level.ref_level,
@@ -1161,6 +1163,28 @@ fn ba_stage(
             &mut *(pass.fitters)(FitStage::Top(role)),
         );
         pass.ctx.cancel().check()?;
+        // The low limit bounds this boost too (ADR 0064). The fit saw the main
+        // without the subs, so the automatic limit is that main's roll-off.
+        // The fit keeps its own range: its cuts below the limit shape the
+        // crossover, and dropping them moved the phase strength of single
+        // channels, which turned L against R over the whole band.
+        let guard = config.low_guard.frequency(|| {
+            let measured: Vec<_> = level
+                .positions
+                .iter()
+                .filter_map(|&position| {
+                    used.get(position, role)
+                        .map(|response| (position, response.clone()))
+                })
+                .collect();
+            crate::low_protect::rolloff(&measured, config.main_position, None)
+        });
+        if let Some(hz) = guard {
+            top_guards.push((
+                role.clone(),
+                crate::low_protect::PeqGuard::apply(&mut peq, hz),
+            ));
+        }
         let response: Arc<[C]> = response::peq_response(design_freqs(), &peq).into();
         for &position in &level.positions {
             if let Some(measured) = used.get(position, role) {
@@ -1253,6 +1277,7 @@ fn ba_stage(
         used,
         top_peq,
         top_responses,
+        top_guards,
         bus_delay_ms,
         bus_polarity,
         rows,
@@ -1372,6 +1397,10 @@ fn rc_stage(
                 .zip(response.iter())
                 .map(|(measured, correction)| measured * correction)
                 .collect();
+            let mut channel_notes = result.out.notes;
+            if let Some(guard) = RoleMap::get_from(&ba.top_guards, role) {
+                guard.report(role, &mut channel_notes);
+            }
             let mut peq = result.out.peq;
             peq.extend(result.gd_cuts);
             let channel = MainChannel {
@@ -1404,7 +1433,7 @@ fn rc_stage(
             let elapsed = rc_started.elapsed();
             #[cfg(not(test))]
             let elapsed = ();
-            Ok(Some((channel, main, result.out.notes, elapsed, agreement)))
+            Ok(Some((channel, main, channel_notes, elapsed, agreement)))
         },
     )?;
     (pass.observed)("rc_all", rc_all_started.elapsed());

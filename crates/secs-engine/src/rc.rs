@@ -1762,6 +1762,7 @@ fn channel_with_cuts_progress(
             rolloff_hz: Some(hz),
             hp_hz: None,
             hp_from: None,
+            xo_peq: false,
             limited,
             reduced: outcome.reduced.len(),
             cuts: outcome.cuts,

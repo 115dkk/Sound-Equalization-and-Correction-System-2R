@@ -220,7 +220,10 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
         code: roleCode(role), filters: filterSpec(t, number, [value.hp_hz, value.hp_type], [value.lp_hz, value.lp_type], value.peq.map(({ hz, q, gain_db }) => [hz, q, gain_db])),
       }));
     case "low_protect": {
-      const code = note.role.split(" + ").map(roleCode).join(" + ");
+      const roles = note.role.split(" + ").map(roleCode).join(" + ");
+      // The automatic limit bounds a main's crossover PEQ at that main's own
+      // roll-off, so the sentence names the filter and not the whole channel.
+      const code = note.xo_peq ? `${roles} ${t("calibrate.xo.peq")}` : roles;
       const rolloff_hz = note.rolloff_hz === null ? "" : number(note.rolloff_hz);
       const hp_hz = note.hp_hz === null ? "" : number(note.hp_hz);
       const from = note.hp_from ? roleCode(note.hp_from) : "";

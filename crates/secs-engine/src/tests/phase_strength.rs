@@ -18,16 +18,27 @@ fn total_filter(main: &MainChannel) -> Vec<C> {
     crate::measurement::spectrum(&main.fir)
         .into_iter()
         .zip(response::peq_response(design_freqs(), &main.input_peq))
-        .map(|(fir, peq)| fir * peq)
+        .zip(response::peq_response(design_freqs(), &main.top_peq))
+        .map(|((fir, peq), top)| fir * peq * top)
         .collect()
 }
 
 /// Rotation above 300 Hz that a manual limit may leave through the sub bus.
-/// `room` measures up to 17.5 degrees in Mixed and 38.9 in Linear.
+/// `room` measures up to 17.5 degrees in Mixed and 37.5 in Linear.
 const ROTATION_DEG: f64 = 45.0;
-/// How far the channels may differ in that rotation. `room` measures up to
-/// 6.5 degrees (Mixed, 2 kHz upper limit, 150 Hz, at 300 Hz).
-const SPREAD_DEG: f64 = 8.0;
+
+/// How far the channels may differ in that rotation, in degrees, and the group
+/// delay it may leave, in ms. `room` stays within 3.4 degrees and 0.36 ms while
+/// the limit is at or below the 80 Hz crossover. 150 Hz also takes boost from
+/// the crossover PEQ of each main, at 86 and 154 Hz (audit #266 TD-286). The
+/// input PEQ refits around that, which reaches 300 Hz: up to 16.9 degrees
+/// (Linear) and 1.83 ms (Mixed, 2 kHz upper limit).
+fn guarded_bounds(low_limit: LowLimit) -> (f64, f64) {
+    match low_limit {
+        LowLimit::Manual { hz } if hz > 80.0 => (20.0, 2.0),
+        _ => (8.0, 0.5),
+    }
+}
 
 fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
     let case = super::cases::load(&super::Oracle, "room");
@@ -111,6 +122,7 @@ fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
             }
             (phase, gd)
         };
+        let (spread_deg, guarded_gd_ms) = guarded_bounds(low_limit);
         let mut guarded_phase = Vec::new();
         for (i, baseline) in reference.mains.iter().enumerate() {
             let label = format!("{mode:?} hi={rc_hi:?} {low_limit:?} {}", baseline.role);
@@ -140,18 +152,18 @@ fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
                 "{label} guarded phase={phase:?}"
             );
             assert!(
-                min > -0.5 && max < 0.5,
+                min > -guarded_gd_ms && max < guarded_gd_ms,
                 "{label} guarded GD=[{min},{max}] ms"
             );
             guarded_phase.push(phase);
         }
-        // The rotation left by the refitted subs is common to the channels.
+        // The rotation left by the refitted subs is mostly common to the channels.
         for (k, hz) in points.iter().enumerate() {
             let values = guarded_phase.iter().map(|phase| phase[k]);
             let spread = values.clone().fold(f64::NEG_INFINITY, f64::max)
                 - values.fold(f64::INFINITY, f64::min);
             assert!(
-                guarded_phase.is_empty() || spread < SPREAD_DEG,
+                guarded_phase.is_empty() || spread < spread_deg,
                 "{mode:?} hi={rc_hi:?} {low_limit:?} spread={spread} at {hz} Hz"
             );
         }

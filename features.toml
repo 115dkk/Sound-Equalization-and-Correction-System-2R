@@ -2255,6 +2255,7 @@ tests = [
   "secs-types::low_limit_preserves_legacy_keys_and_distinguishes_manual",
   "secs-project::low_limit_round_trip_and_default_project_bytes",
   "secs-project::low_limit_legacy_table_and_unknown_tag",
+  "secs-engine::low_limit_bounds_the_crossover_peq_of_the_mains",
 ]
 note = "Off by default. Manual uses the fixed RC edge for bus and bundle fits and the +0.5 dB response check, without a high-pass. Auto: weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
 
