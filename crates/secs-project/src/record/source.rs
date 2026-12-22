@@ -150,10 +150,11 @@ impl SourceBudget {
     }
 }
 
+/// Why a sidecar that passed the size check could not be read. A file that
+/// grew past the limit since then is `Invalid`.
 pub(super) fn source_error_reason(error: &ProjectError) -> SourceSkipReason {
     match error {
         ProjectError::Io(_) => SourceSkipReason::Unreadable,
-        ProjectError::Invalid(detail) if detail.contains(" exceeds ") => SourceSkipReason::TooLarge,
         ProjectError::Json(_)
         | ProjectError::Invalid(_)
         | ProjectError::Wav(_)
