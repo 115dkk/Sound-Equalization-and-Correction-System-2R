@@ -58,7 +58,7 @@ fn target_preset_follows_the_points_not_the_stored_label() {
     let service = Service::new(Deps::default());
     new_project(&service, &project, "2.0");
     // A new project stores upstream's `target_preset = "flat"` next to the
-    // non-flat default points; upstream's menu checks 사용자 지정 for it.
+    // default points, which upstream's menu can only call 사용자 지정 (U21).
     let Response::TargetGet(target) = call(&service, Request::TargetGet) else {
         panic!()
     };
@@ -66,7 +66,15 @@ fn target_preset_follows_the_points_not_the_stored_label() {
         target.points,
         [(25.0, 0.0), (200.0, 0.0), (1000.0, 0.0), (16000.0, 0.0)]
     );
-    assert_eq!(target.preset, None);
+    assert_eq!(target.preset.as_deref(), Some("default"));
+    assert_eq!(
+        target
+            .presets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["default", "flat", "harman", "cinema"]
+    );
     let Response::TargetSetPoints(edited) = call(
         &service,
         Request::TargetSetPoints(TargetPointsParams {
@@ -76,6 +84,33 @@ fn target_preset_follows_the_points_not_the_stored_label() {
         panic!()
     };
     assert_eq!(edited.preset.as_deref(), Some("flat"));
+
+    // Another preset can be left for the curve the project started on.
+    let apply = |preset: &str| {
+        let Response::TargetApplyPreset(applied) = call(
+            &service,
+            Request::TargetApplyPreset(TargetPresetParams {
+                preset: preset.into(),
+            }),
+        ) else {
+            panic!()
+        };
+        applied
+    };
+    assert_eq!(apply("harman").preset.as_deref(), Some("harman"));
+    let back = apply("default");
+    assert_eq!(back.preset.as_deref(), Some("default"));
+    assert_eq!(back.points, target.points);
+
+    let mut points = back.points;
+    points[0].1 += 1.0;
+    let Response::TargetSetPoints(custom) = call(
+        &service,
+        Request::TargetSetPoints(TargetPointsParams { points }),
+    ) else {
+        panic!()
+    };
+    assert_eq!(custom.preset, None);
 }
 
 #[test]

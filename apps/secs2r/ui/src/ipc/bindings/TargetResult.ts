@@ -13,6 +13,6 @@ points: Array<[number, number]>,
  */
 preset: string | null, 
 /**
- * Preset names the target menu offers.
+ * Preset names and points, in the order the screen offers them.
  */
 presets: Array<[string, Array<[number, number]>]>, };

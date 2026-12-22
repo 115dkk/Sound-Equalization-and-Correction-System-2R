@@ -95,8 +95,8 @@ describe("settingRows", () => {
     const table = { toggle: rows("toggle"), number: rows("number"), segmented: rows("segmented"), select: rows("select") };
     const byHand = { toggle: count(/<Toggle\b/g), number: count(/<NumberField\b/g), segmented: count(/<Segmented\b/g), select: count(/<Select\b/g) };
     expect(table).toEqual({ toggle: 9, number: 10, segmented: 3, select: 0 });
-    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), plus ADR 0061's toggle, less ADR 0064's removed input cut and low_protect toggle, plus ADR 0064's unified low-limit Segmented.
+    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), plus ADR 0061's toggle, less ADR 0064's removed input cut and low_protect toggle, plus ADR 0064's unified low-limit Segmented and ADR 0065's target presets (target_apply_preset, not a calibration setting).
     expect({ toggle: table.toggle + byHand.toggle, number: table.number + byHand.number, segmented: table.segmented + byHand.segmented, select: table.select + byHand.select })
-      .toEqual({ toggle: 12, number: 26, segmented: 9, select: 6 });
+      .toEqual({ toggle: 12, number: 26, segmented: 10, select: 6 });
   });
 });

@@ -12,7 +12,7 @@ import { Card, type ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader, type CalibrateScreenProps } from "./CalibrateScreen";
 import * as fx from "./fixtures";
 import { noticeText } from "./text";
-import { BaSection, MimoSection, ModeSection, RangeSection, XoSection } from "./Settings";
+import { BaSection, MimoSection, ModeSection, RangeSection, TargetSection, XoSection } from "./Settings";
 import { calibrateStepState, type CalibrateActions, type CalibrateView } from "./types";
 
 const noop = () => {};
@@ -404,6 +404,35 @@ export const calibrateSpecimens: SpecimenDef[] = [
       </div>
     ),
   },
+  // The target card, first of the settings (ADR 0065).
+  frame("target", "settings of a new project: the target card first, on 기본", () => (
+    <CalibrateFrame view={fx.targetViews.default} scrollTo="calibrate.settings" />
+  )),
+  {
+    id: "screen.calibrate.target.min",
+    title: "보정 · target card with an edited target at the smallest window (1024 × 700)",
+    width: 1024,
+    height: 700,
+    render: () => <CalibrateFrame view={fx.targetViews.custom} scrollTo="calibrate.settings" />,
+  },
+  ...([
+    ["default", "기본, a new project's curve", 720],
+    ["flat", "플랫", 720],
+    ["harman", "하만", 720],
+    ["cinema", "시네마", 720],
+    ["custom", "an edited target: 사용자 지정 listed and chosen", 720],
+    ["harman", "하만 at narrow width (500 px)", 500],
+    ["custom", "an edited target at narrow width (500 px)", 500],
+  ] as const).map(([name, title, width]): SpecimenDef => ({
+    id: `screen.calibrate.target-card.${name}${width === 500 ? ".narrow" : ""}`,
+    title: `보정 · target card: ${title}`,
+    width,
+    render: () => (
+      <div className="calibrate-settings">
+        <TargetSection view={fx.targetViews[name]} actions={noActions} onShowGraph={noop} />
+      </div>
+    ),
+  })),
   frame("mode-active-badge", "mode card folded with main delay off in the 고급 row summary", () => (
     <CalibrateFrame view={fx.mainDelayOffViews.on} initial={{ modeAdvanced: false }} scrollTo="calibrate.settings.mode" />
   )),

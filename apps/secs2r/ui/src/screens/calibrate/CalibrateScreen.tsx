@@ -1,12 +1,13 @@
 // The 보정 step (upstream wizard/step_calibration.py). Results first: the
 // verdict with the run beside it, the per-channel scorecard and one graph;
-// then the settings that change them, in five sections grouped by what they
+// then the settings that change them, in six sections grouped by what they
 // change. The screen draws the view and reports what the user did; P33
 // wires the actions.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
 import type { Translate } from "../../i18n/react";
 import { StatusPill } from "../../ui";
+import { scrollToTop } from "./controls";
 import { ResultGraph } from "./ResultGraph";
 import { Scorecard, Verdict } from "./Results";
 import { Settings } from "./Settings";
@@ -44,8 +45,16 @@ export function CalibrateScreen({ view, actions, initial, blocked }: CalibrateSc
   const computed = view.results.calibration !== null;
   const [sampleRateRequest, setSampleRateRequest] = useState(0);
   const openSampleRateSettings = () => setSampleRateRequest((request) => request + 1);
+  const root = useRef<HTMLDivElement>(null);
+  /** 타겟 곡선's 'SPL 그래프로 이동': the SPL tab open and focused, the graph in view. */
+  const showSplGraph = () => {
+    if (view.tab !== "spl") actions.selectTab("spl");
+    root.current?.querySelector<HTMLElement>('[data-ui="calibrate.tab.spl"]')?.focus({ preventScroll: true });
+    const graph = root.current?.querySelector<HTMLElement>('[data-ui="calibrate.graph"]');
+    if (graph) scrollToTop(graph);
+  };
   return (
-    <div className="calibrate" data-ui="calibrate">
+    <div className="calibrate" data-ui="calibrate" ref={root}>
       <Verdict
         view={view}
         actions={actions}
@@ -72,6 +81,7 @@ export function CalibrateScreen({ view, actions, initial, blocked }: CalibrateSc
         mimoAdvanced={initial?.mimoAdvanced}
         sampleRateRequest={sampleRateRequest}
         onSampleRateSettings={openSampleRateSettings}
+        onShowGraph={showSplGraph}
       />
     </div>
   );

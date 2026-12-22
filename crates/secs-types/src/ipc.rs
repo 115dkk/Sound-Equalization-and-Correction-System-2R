@@ -3018,7 +3018,7 @@ pub struct TargetPointsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TargetPresetParams {
-    /// Target preset: `flat`, `harman` or `cinema`.
+    /// Target preset: `default`, `flat`, `harman` or `cinema`.
     pub preset: String,
 }
 /// Target curve, selected preset, and built-in preset table.
@@ -3029,7 +3029,7 @@ pub struct TargetResult {
     pub points: Vec<(f64, f64)>,
     /// Preset name, or absent when the points were edited (custom).
     pub preset: Option<String>,
-    /// Preset names the target menu offers.
+    /// Preset names and points, in the order the screen offers them.
     pub presets: Vec<(String, Vec<(f64, f64)>)>,
 }
 /// Complete calibration settings replacement.

@@ -181,13 +181,13 @@ describe("보정 screen", () => {
     // Every fixture twice: about 3 s alone, past the 5 s default on a loaded runner.
   }, 30_000);
 
-  it("puts results first: verdict, then the scorecard beside the graph, then the five settings sections in order", () => {
+  it("puts results first: verdict, then the scorecard beside the graph, then the six settings sections in order", () => {
     setup(fx.splView);
     const order = [...document.querySelectorAll("[data-ui]")].map((n) => n.getAttribute("data-ui"));
     const at = (id: string) => order.indexOf(id);
     expect(at("calibrate.verdict")).toBeLessThan(at("calibrate.scorecard.card"));
     expect(at("calibrate.scorecard.card")).toBeLessThan(at("calibrate.graph"));
-    const sections = ["mode", "range", "xo", "ba", "mimo"].map((s) => at(`calibrate.settings.${s}`));
+    const sections = ["target", "mode", "range", "xo", "ba", "mimo"].map((s) => at(`calibrate.settings.${s}`));
     expect(sections.every((v, i) => v > at("calibrate.graph") && (i === 0 || v > sections[i - 1]!))).toBe(true);
     expect(ui("calibrate.settings.lf")).toBeNull();
   });
@@ -1740,12 +1740,21 @@ const REACH_IDS = [
   ...["before", "after", "target", "mimo", "measured", "main", "sub", "sum", "align_before", "align_after", "sub_sum"].map((key) => `calibrate.plot.legend.${key}`),
   "calibrate.target.point.1",
   "calibrate.target.menu",
+  "calibrate.target.preset.default",
   "calibrate.target.preset.flat",
   "calibrate.target.preset.harman",
   "calibrate.target.preset.cinema",
   "calibrate.target.custom",
   "calibrate.target.save",
   "calibrate.target.load",
+  "calibrate.settings.target",
+  ...["", ".default", ".flat", ".harman", ".cinema", ".custom"].map((option) => `calibrate.target.choice${option}`),
+  "calibrate.target.effect",
+  "calibrate.target.levels",
+  "calibrate.target.adjust",
+  "calibrate.target.adjust.open",
+  "calibrate.settings.target.save",
+  "calibrate.settings.target.load",
   "calibrate.xo.line.handle",
   "calibrate.ba.metrics",
   "calibrate.ba.table",
@@ -1833,6 +1842,89 @@ function idsOf(node: ReactNode, initialToasts?: ToastInput[]): Set<string> {
   unmount();
   return ids;
 }
+
+describe("타겟 곡선 카드 (ADR 0065)", () => {
+  const choices = () => within(must("calibrate.target.choice")).getAllByRole("radio");
+
+  it("is the first card of the settings, with no filled action of its own", () => {
+    setup(fx.targetViews.default);
+    const cards = [...must("calibrate.settings").querySelectorAll(".calibrate-settings__card")].map((card) => card.getAttribute("data-ui"));
+    expect(cards.slice(0, 2)).toEqual(["calibrate.settings.target", "calibrate.settings.mode"]);
+    expect(must("calibrate.settings.target").querySelector(".ui-button--primary")).toBeNull();
+  });
+
+  it("starts a new project on 기본 and applies the preset the user picks, not the one already chosen", () => {
+    const actions = setup(fx.targetViews.default);
+    expect(checked("calibrate.target.choice.default")).toBe(true);
+    expect(choices().map((choice) => choice.textContent)).toEqual(["기본", "플랫", "하만", "시네마"]);
+    fireEvent.click(must("calibrate.target.choice.default"));
+    expect(actions.applyTargetPreset).not.toHaveBeenCalled();
+    fireEvent.click(must("calibrate.target.choice.harman"));
+    expect(actions.applyTargetPreset).toHaveBeenCalledTimes(1);
+    expect(actions.applyTargetPreset).toHaveBeenCalledWith("harman");
+  });
+
+  it("lists 사용자 지정 only while the target is none of the presets, as a state that sends nothing", () => {
+    for (const name of ["default", "flat", "harman", "cinema"] as const) {
+      setup(fx.targetViews[name]);
+      expect(checked(`calibrate.target.choice.${name}`), name).toBe(true);
+      expect(ui("calibrate.target.choice.custom"), name).toBeNull();
+      cleanupAll();
+    }
+    const actions = setup(fx.targetViews.custom);
+    expect(choices().at(-1)).toBe(must("calibrate.target.choice.custom"));
+    expect(choices().filter((choice) => choice.getAttribute("aria-checked") === "true")).toEqual([must("calibrate.target.choice.custom")]);
+    fireEvent.click(must("calibrate.target.choice.custom"));
+    expect(actions.applyTargetPreset).not.toHaveBeenCalled();
+    fireEvent.click(must("calibrate.target.choice.flat"));
+    expect(actions.applyTargetPreset).toHaveBeenCalledWith("flat");
+  });
+
+  it("names and orders the presets like the graph's target menu, in the service's order", () => {
+    const { target } = fx.targetViews.custom;
+    setup({ ...fx.targetViews.custom, target: { ...target, presets: [...target.presets].reverse() } });
+    fireEvent.click(must("calibrate.target.menu"));
+    const menu = within(must("calibrate.target.menu.list")).getAllByRole("menuitemradio").map((item) => item.textContent);
+    expect(choices().map((choice) => choice.textContent)).toEqual(menu);
+    expect(menu).toEqual(["시네마", "하만", "플랫", "기본", "사용자 지정"]);
+  });
+
+  it("says the bass and treble levels of the target's own points, on screen and in the group's description", () => {
+    const levels = { default: "+2 dB, 고음(16,000 Hz) −2 dB", flat: "0 dB, 고음(16,000 Hz) 0 dB", harman: "+6 dB, 고음(16,000 Hz) −3 dB", cinema: "+4 dB, 고음(16,000 Hz) −5 dB" };
+    for (const [name, text] of Object.entries(levels)) {
+      setup(fx.targetViews[name as keyof typeof levels]);
+      expect(must("calibrate.target.levels").textContent, name).toBe(`저음(25 Hz) ${text}`);
+      cleanupAll();
+    }
+    setup(fx.targetViews.custom);
+    expect(must("calibrate.target.levels").textContent).toBe("점 6개 · 저음(20 Hz) +8.5 dB, 고음(16,000 Hz) −2.5 dB");
+    expect(document.getElementById("calibrate.target.choice-hint")?.textContent).toContain("+8.5 dB");
+    expect(must("calibrate.target.choice").getAttribute("aria-describedby")).toContain("calibrate.target.choice-hint");
+    cleanupAll();
+    setup(fx.targetViews.custom, { locale: "en" });
+    expect(must("calibrate.target.levels").textContent).toBe("Points: 6 · Bass (20 Hz) +8.5 dB, treble (16,000 Hz) −2.5 dB");
+  });
+
+  it("opens the SPL tab, focuses it and scrolls the graph into view; saves and loads like the menu", () => {
+    for (const view of [fx.gdView, fx.splView]) {
+      const actions = mockActions();
+      renderWith(<div className="app-content"><CalibrateScreen view={view} actions={actions} /></div>);
+      const content = document.querySelector<HTMLElement>(".app-content")!;
+      content.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+      must("calibrate.graph").getBoundingClientRect = () => ({ top: -300 }) as DOMRect;
+      content.scrollTop = 900;
+      fireEvent.click(must("calibrate.target.adjust.open"));
+      expect(actions.selectTab.mock.calls).toEqual(view.tab === "spl" ? [] : [["spl"]]);
+      expect(document.activeElement).toBe(must("calibrate.tab.spl"));
+      expect(content.scrollTop).toBe(484);
+      fireEvent.click(must("calibrate.settings.target.save"));
+      expect(actions.saveTarget).toHaveBeenCalledTimes(1);
+      fireEvent.click(must("calibrate.settings.target.load"));
+      expect(actions.loadTarget).toHaveBeenCalledTimes(1);
+      cleanupAll();
+    }
+  });
+});
 
 describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
   it("renders a unified 3-way control in the Range card body above basis in Korean and English with contextual notices", () => {
@@ -2387,6 +2479,7 @@ describe("reach table", () => {
     add(idsOf(screenOf(fx.extraBandViews.two)));
     // The mains without alignment delay (ADR 0061): the mode card's 고급 opens with it.
     add(idsOf(screenOf(fx.mainDelayOffViews.on)));
+    add(idsOf(screenOf(fx.targetViews.custom)));
     // 1-sub BA editor (single_notice), 2-sub BA, and active header badges.
     add(idsOf(screenOf(fx.planViews.oneSub)));
     add(idsOf(screenOf(fx.baTwoSubsView)));

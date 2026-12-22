@@ -961,12 +961,14 @@ tests = [
     "secs-audio::level_check_uses_simulated_capture_and_calibration",
     "secs-audio::level_check_rejects_each_recording_issue",
     "secs-audio::sub_noise_is_deterministic_band_limited_pink",
-    "secs-audio::sub_noise_accepts_every_pink_level",
+    "secs-audio::main_noise_is_deterministic_band_limited_pink",
+    "secs-audio::band_noise_reads_a_main_and_a_sub_of_equal_gain_alike",
+    "secs-audio::band_noise_accepts_every_pink_level",
     "secs-audio::sub_noise_resists_a_50_hz_room_null",
-    "secs-service::native_level_check_uses_band_noise_only_for_subs",
+    "secs-service::native_level_check_plays_each_band_its_noise",
 ]
 upstream = "wizard/step3_level.py, wizard/mic_meter.py"
-note = "native pink noise (30–80 Hz on subwoofers), RMS, peak, clip and calibrated SPL"
+note = "native pink noise (30–80 Hz on subwoofers, 500 Hz–2 kHz on mains), RMS, peak, clip and calibrated SPL"
 
 [[feature]]
 id = "measure.mic_calibration"
@@ -1791,7 +1793,7 @@ id = "ipc.target_apply_preset"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes"]
+tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes", "secs-service::target_preset_follows_the_points_not_the_stored_label"]
 
 [[feature]]
 id = "ipc.target_save"
