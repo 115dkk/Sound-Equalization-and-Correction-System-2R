@@ -141,16 +141,25 @@ fn run(cli: Cli) -> Result<(), IpcError> {
             prepare_service_directory(&paths.directory)?;
             let existed = secs_sys::host::stop_service_for_update()?;
             let action = rules::install_action(existed);
-            files::replace_host_executable(&source, &paths).map_err(|error| {
-                IpcError::new(
-                    ErrorCode::ApplyFailed,
-                    format!("install {}: {error}", paths.executable.display()),
-                )
-            })?;
-            secs_sys::host::register_service(
-                &paths.executable,
-                action == rules::InstallAction::ReplaceAndUpdate,
-            )
+            let installed =
+                files::replace_host_executable(&mut files::RealUpdateFileOps, &source, &paths)
+                    .map_err(|error| {
+                        IpcError::new(
+                            ErrorCode::ApplyFailed,
+                            format!("install {}: {error}", paths.executable.display()),
+                        )
+                    })
+                    .and_then(|()| {
+                        secs_sys::host::register_service(
+                            &paths.executable,
+                            action == rules::InstallAction::ReplaceAndUpdate,
+                        )
+                    });
+            if installed.is_err() && existed {
+                // Management goes on with the version that was there.
+                let _ = secs_sys::host::start_service();
+            }
+            installed
         }
         Action::Uninstall => {
             let paths = rules::host_install_paths(&program_files_root()?);

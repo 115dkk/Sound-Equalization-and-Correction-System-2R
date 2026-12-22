@@ -200,6 +200,8 @@ pub struct HostInstallPaths {
     pub directory: std::path::PathBuf,
     pub executable: std::path::PathBuf,
     pub staged: std::path::PathBuf,
+    /// The previous executable, which the new service removes when it starts.
+    pub old: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +215,7 @@ pub fn host_install_paths(program_files: &Path) -> HostInstallPaths {
     HostInstallPaths {
         executable: directory.join(INSTALLED_HOST_EXECUTABLE),
         staged: directory.join(STAGED_HOST_EXECUTABLE),
+        old: directory.join(UPDATE_OLD_EXECUTABLE),
         directory,
     }
 }

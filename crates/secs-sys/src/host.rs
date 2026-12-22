@@ -970,11 +970,51 @@ pub fn spawn_detached(_executable: &Path, _args: &[&str]) -> Result<(), IpcError
     Err(unsupported("detached process launch"))
 }
 
+/// Stops the service and waits until its process is gone. Needs `QUERY_STATUS`
+/// and `STOP`.
+#[cfg(windows)]
+fn stop_and_wait(service: &windows_service::service::Service) -> Result<(), IpcError> {
+    let status = service
+        .query_status()
+        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
+    // SCM reports Stopped before the process has exited; its executable
+    // cannot be deleted until then.
+    let process = status.process_id.and_then(|pid| {
+        win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
+    });
+    if status.current_state != windows_service::service::ServiceState::Stopped {
+        service
+            .stop()
+            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if service
+                .query_status()
+                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
+                .current_state
+                == windows_service::service::ServiceState::Stopped
+            {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(ipc_error(format!(
+                    "stop {SERVICE_NAME}: timed out after 30 seconds"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if let Some(process) = process {
+        let _ = process.wait(Some(Duration::from_secs(10)));
+    }
+    Ok(())
+}
+
 /// Stops the existing host service before its protected executable is replaced.
 /// Returns whether the service was registered.
 #[cfg(windows)]
 pub fn stop_service_for_update() -> Result<bool, IpcError> {
-    use windows_service::service::{ServiceAccess, ServiceState as WindowsState};
+    use windows_service::service::ServiceAccess;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
@@ -989,33 +1029,7 @@ pub fn stop_service_for_update() -> Result<bool, IpcError> {
         }
         Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
     };
-    if service
-        .query_status()
-        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-        .current_state
-        != WindowsState::Stopped
-    {
-        service
-            .stop()
-            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if service
-                .query_status()
-                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-                .current_state
-                == WindowsState::Stopped
-            {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(ipc_error(format!(
-                    "stop {SERVICE_NAME}: timed out after 30 seconds"
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    stop_and_wait(&service)?;
     Ok(true)
 }
 
@@ -1189,39 +1203,7 @@ pub fn unregister_service() -> Result<(), IpcError> {
         }
         Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
     };
-    let status = service
-        .query_status()
-        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
-    // SCM reports Stopped before the process has exited; its executable
-    // cannot be deleted until then.
-    let process = status.process_id.and_then(|pid| {
-        win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
-    });
-    if status.current_state != windows_service::service::ServiceState::Stopped {
-        service
-            .stop()
-            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if service
-                .query_status()
-                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-                .current_state
-                == windows_service::service::ServiceState::Stopped
-            {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(ipc_error(format!(
-                    "stop {SERVICE_NAME}: timed out after 30 seconds"
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    if let Some(process) = process {
-        let _ = process.wait(Some(Duration::from_secs(10)));
-    }
+    stop_and_wait(&service)?;
     service
         .delete()
         .map_err(|error| ipc_error(format!("delete {SERVICE_NAME}: {error}")))
