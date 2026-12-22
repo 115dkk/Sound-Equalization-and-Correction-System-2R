@@ -1,18 +1,21 @@
 #![forbid(unsafe_code)]
 
-#[path = "../examples/support/case_project.rs"]
-mod case_project;
+mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use secs_service::{Deps, EventSink, Host, LocalTime, NoEvents, Service};
 use secs_types::ipc::*;
+use support::{Events, case_project};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// How long a job may take on a loaded machine.
+const JOB_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug)]
 struct Home(PathBuf);
@@ -50,43 +53,6 @@ fn root() -> PathBuf {
     ));
     fs::create_dir_all(&path).unwrap();
     path
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        lock(&self.values).push(event);
-        self.changed.notify_all();
-    }
-}
-
-impl Events {
-    fn wait(&self, job: JobId) -> JobEvent {
-        let deadline = Instant::now() + Duration::from_secs(180);
-        let mut values = lock(&self.values);
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|event| matches!(event, JobEvent::Finished { job: id, .. } if *id == job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job {job:?} did not finish");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
 }
 
 fn calibrated(root: &Path) -> Service {
@@ -132,7 +98,7 @@ fn calibrated_with(root: &Path, without_subs: bool) -> Service {
         panic!("calibration response is wrong")
     };
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Succeeded,
             ..
@@ -310,7 +276,7 @@ fn cancelled_convolution_compute_installs_no_files() {
         panic!("export response is wrong")
     };
     assert!(matches!(
-        events.events.wait(started.job),
+        events.events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Cancelled,
             ..
@@ -371,7 +337,7 @@ fn export(
     let Response::Export(started) = *response else {
         panic!("{kind:?} export response is wrong")
     };
-    events.wait(started.job)
+    events.wait(started.job, JOB_TIMEOUT)
 }
 
 fn exported(event: JobEvent) -> ExportResult {
@@ -663,7 +629,7 @@ fn unnamed_filter_exports_preserve_unrelated_files_in_existing_folders() {
             status: JobStatus::Succeeded,
             result: Some(result),
             ..
-        } = events.wait(started.job)
+        } = events.wait(started.job, JOB_TIMEOUT)
         else {
             panic!("{kind:?} export must succeed")
         };
@@ -759,7 +725,7 @@ fn explicit_unnamed_export_merges_the_chosen_folder_into_valid_existing_index() 
         panic!("export response is wrong")
     };
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Succeeded,
             ..

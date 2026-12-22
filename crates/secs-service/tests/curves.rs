@@ -1,49 +1,20 @@
 #![forbid(unsafe_code)]
 
-#[path = "../examples/support/case_project.rs"]
-mod case_project;
+mod support;
 
 use secs_oracle::Fixture;
-use secs_service::{Deps, EventSink, NoEvents, Service};
+use secs_service::{Deps, NoEvents, Service};
 use secs_types::ipc::*;
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, Weak,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use support::{Events, case_project, finished_result};
 
-#[derive(Debug, Default)]
-struct Events {
-    events: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.events.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-impl Events {
-    fn wait(&self, id: JobId) {
-        let end = Instant::now() + Duration::from_secs(300);
-        let mut events = self.events.lock().unwrap();
-        loop {
-            if let Some(JobEvent::Finished { status, .. }) = events
-                .iter()
-                .find(|e| matches!(e, JobEvent::Finished {job, ..} if *job == id))
-            {
-                assert_eq!(*status, JobStatus::Succeeded, "{events:?}");
-                return;
-            }
-            let remaining = end.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "calibration timed out");
-            events = self.changed.wait_timeout(events, remaining).unwrap().0;
-        }
-    }
-}
 fn call(service: &Service, request: Request) -> Response {
     match service.call(request, Arc::new(NoEvents)) {
         Envelope::Ok(value) => *value,
@@ -554,7 +525,7 @@ fn result_curves_use_stored_then_run_extra_rc_bands() {
     let Response::Calibrate(started) = *response else {
         panic!()
     };
-    events.wait(started.job);
+    finished_result(events.wait(started.job, Duration::from_secs(300)));
     for tab in [ResultTab::Spl, ResultTab::Gd] {
         assert_eq!(
             graph(&service, tab, None).rc_bands_hz,
@@ -624,7 +595,7 @@ fn result_curves_lines_take_values_and_staleness() {
     let Response::Calibrate(started) = *response else {
         panic!()
     };
-    events.wait(started.job);
+    finished_result(events.wait(started.job, Duration::from_secs(300)));
     let fx = Fixture::load("service_curves", name);
     let out = fx.outputs();
     for tab in [ResultTab::Spl, ResultTab::Gd, ResultTab::Xo, ResultTab::Ba] {
@@ -739,7 +710,7 @@ fn calibrate(service: &Service, subs_only: bool) {
     let Response::Calibrate(started) = *response else {
         panic!()
     };
-    events.wait(started.job);
+    finished_result(events.wait(started.job, Duration::from_secs(300)));
 }
 
 fn ba_lines(service: &Service) -> SubResultLines {

@@ -117,6 +117,23 @@ impl Events {
             .collect()
     }
 
+    pub(crate) fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
+        let deadline = Instant::now() + timeout;
+        let mut values = lock(&self.values);
+        while !predicate(&values) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "event timeout: {values:?}");
+            values = self.changed.wait_timeout(values, remaining).unwrap().0;
+        }
+    }
+
+    pub(crate) fn wait_finished(&self, job: JobId, timeout: Duration) -> JobStatus {
+        match self.wait(job, timeout) {
+            JobEvent::Finished { status, .. } => status,
+            other => unreachable!("waited for the end of a job: {other:?}"),
+        }
+    }
+
     pub(crate) fn wait(&self, job: JobId, timeout: Duration) -> JobEvent {
         self.try_wait(job, timeout)
             .unwrap_or_else(|| panic!("job {job:?} did not finish"))

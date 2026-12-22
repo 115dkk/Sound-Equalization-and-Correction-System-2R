@@ -1,6 +1,8 @@
 #![allow(deprecated)]
 #![forbid(unsafe_code)]
 
+mod support;
+
 use secs_service::{Deps, EventSink, MockMeasurer, NoEvents, Service, plan_for, sample};
 use secs_types::ipc::*;
 use serde_json::json;
@@ -11,45 +13,8 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use support::Events;
 
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-impl Events {
-    fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        while !predicate(&values) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "event timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-
-    fn wait(&self, job: JobId, timeout: Duration) -> JobEvent {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|e| matches!(e,JobEvent::Finished{job:id,..} if *id==job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-}
 fn root(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../target/measure-ipc-{}-{name}",
