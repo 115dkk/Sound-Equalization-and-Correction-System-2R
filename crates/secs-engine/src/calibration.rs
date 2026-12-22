@@ -72,7 +72,7 @@ pub fn calibrate_with(
     ctx: &secs_compute::Context,
     fitters: &crate::design::FitterFactory<'_>,
 ) -> Result<Calibration, EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)?;
+    ctx.cancel().check()?;
     let inputs = engine_inputs(req.view, req.irs, req.settings)?;
     let (inputs, resampled) = prepare_inputs(inputs, req.settings.sample_rate_policy, ctx)?;
     let design = crate::design::design(
@@ -99,7 +99,7 @@ pub(crate) fn prepare_inputs(
     policy: secs_types::calibration::SampleRatePolicy,
     ctx: &secs_compute::Context,
 ) -> Result<(EngineInputs, usize), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)?;
+    ctx.cancel().check()?;
     let resampled = inputs
         .measurements
         .positions

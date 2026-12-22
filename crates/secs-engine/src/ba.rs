@@ -69,13 +69,6 @@ pub struct SubAlignment {
     pub notes: Vec<Note>,
 }
 
-fn check(input: &BaInput<'_>) -> Result<(), EngineError> {
-    if input.cancel.is_cancelled() {
-        Err(EngineError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
 fn row(gain_db: f64, delay_ms: f64, polarity: i8, allpass: Vec<(f64, f64)>) -> BaRow {
     BaRow {
         gain_db,
@@ -792,7 +785,7 @@ fn bus_response(
     rows: &[BaRow],
     fitter: &mut Fitter<'_>,
 ) -> Result<Option<Vec<C>>, EngineError> {
-    check(input)?;
+    input.cancel.check()?;
     if !input.tuning.xo_stage || input.xo_of.is_empty() {
         return Ok(None);
     }
@@ -813,7 +806,7 @@ fn bus_response(
         }
     }
     let (peq, _, _) = bus_fit(input, &by_pos, fitter);
-    check(input)?;
+    input.cancel.check()?;
     Ok((!peq.is_empty()).then(|| response::peq_response(design_freqs(), &peq)))
 }
 
@@ -886,7 +879,7 @@ impl SubAlignment {
         let mut measured = Vec::new();
         let mut group_shared: Vec<(ProtectGroup, f64, String)> = Vec::new();
         for role in &input.config.subs {
-            check(input)?;
+            input.cancel.check()?;
             let (hp, lp) = RoleMap::get_from(&self.sub_filters, role)
                 .map_or((0.0, 0.0), |s| (s.hp_hz, s.lp_hz));
             let group = if hp > 0.0 || lp > 0.0 {
@@ -989,7 +982,7 @@ fn layout_stage(
         .map(|(i, _)| i)
         .collect();
     for (name, lay) in &input.setup.layouts {
-        check(input)?;
+        input.cancel.check()?;
         let positions = complete(h, &lay.members);
         if positions.is_empty() {
             return Err(EngineError::Input(format!(
@@ -1088,7 +1081,7 @@ fn layout_stage(
                 let lo = (gap.min(59.0) * 4.0).ceil() / 4.0;
                 let mut best = (f64::INFINITY, 0.0);
                 for k in 0..=((60.0 - lo) * 4.0) as usize {
-                    check(input)?;
+                    input.cancel.check()?;
                     let delay = lo + k as f64 * 0.25;
                     let trial: Vec<_> = gains
                         .iter()
@@ -1153,7 +1146,7 @@ fn layout_stage(
             None,
             fitter,
         );
-        check(input)?;
+        input.cancel.check()?;
         if let Some(hz) = rolloff.filter(|_| {
             matches!(input.config.low_guard, crate::input::LowGuard::Fixed(_))
                 || outcome.reduced.len() + outcome.cuts > 0
@@ -1253,7 +1246,7 @@ fn two_way(input: &BaInput<'_>, h: &Spectra, out: &mut SubAlignment) -> Result<u
     let mut iterations = 0;
     for _ in 0..4 {
         iterations += 1;
-        check(input)?;
+        input.cancel.check()?;
         let sum = sums(
             h,
             &input.config.subs,
@@ -1315,7 +1308,7 @@ fn align_with(
     fitter: &mut Fitter<'_>,
     solver: &mut DeSolver<'_>,
 ) -> Result<SubAlignment, EngineError> {
-    check(input)?;
+    input.cancel.check()?;
     let mut out = SubAlignment {
         rows: vec![],
         sub_filters: input.setup.sub_filters.clone(),
@@ -1365,7 +1358,7 @@ fn align_with(
             None,
             DifferentialEvolutionOptions::default(),
         )?;
-        check(input)?;
+        input.cancel.check()?;
         out.notes.push(Note::BaCost { value: res.fun });
         let mut x = res.x;
         if input.tuning.sub_bus_fix
@@ -1388,7 +1381,7 @@ fn align_with(
                     ..Default::default()
                 },
             )?;
-            check(input)?;
+            input.cancel.check()?;
             let b1 = bus_response(input, &h, &out, &search.unpack(input, &x), fitter)?;
             let c1 = s.cost_with_db(
                 input,
@@ -1415,7 +1408,7 @@ fn align_with(
         out.rows = search.unpack(input, &x);
     }
     two_way(input, &h, &mut out)?;
-    check(input)?;
+    input.cancel.check()?;
     out.sub_sum_by_pos = sums(
         &h,
         &input.config.subs,
@@ -1460,7 +1453,7 @@ fn align_with(
             cuts: outcome.cuts,
         });
     }
-    check(input)?;
+    input.cancel.check()?;
     if input.tuning.xo_stage && !input.xo_of.is_empty() {
         let p = response::peq_response(design_freqs(), &out.bus_peq);
         for (_, h) in &mut out.sub_sum_by_pos {

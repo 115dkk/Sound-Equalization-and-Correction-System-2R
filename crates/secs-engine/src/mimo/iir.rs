@@ -136,10 +136,6 @@ impl IirSolveOptions {
     }
 }
 
-fn check(ctx: &Context) -> Result<(), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)
-}
-
 fn per(t: &Tuning) -> usize {
     2 + 3 * t.mimo_k_bands + 2 * t.mimo_a_bands
 }
@@ -234,7 +230,7 @@ pub(crate) fn fit_one(
     seed_peq_derivatives: PeqDerivatives,
     ctx: &Context,
 ) -> Result<SeedResult, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let lo = lo.max(15.0);
     let step = (hi.log10() - lo.log10()) / 159.0;
     let mut f: Vec<_> = (0..160)
@@ -274,7 +270,7 @@ pub(crate) fn fit_one(
         ctx,
         seed_peq_derivatives,
     );
-    check(ctx)?;
+    ctx.cancel().check()?;
     let middle = (lo * hi).sqrt();
     peq.resize(t.mimo_k_bands, (middle, 1.0, 0.0));
     let mut x0 = vec![base, 1000.0 * k as f64 / FS];
@@ -354,7 +350,7 @@ pub(crate) fn fit_one(
             )
         }
     };
-    check(ctx)?;
+    ctx.cancel().check()?;
     Ok(match result {
         Ok(sol) => SeedResult {
             x: sol.x,
@@ -661,7 +657,7 @@ pub(crate) fn solve_joint_with_options(
     pols: &[i8],
     options: &IirSolveOptions,
 ) -> Result<optimize::LeastSquaresResult, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let mut lb = Vec::new();
     let mut ub = Vec::new();
     for &(lo, hi) in &pb.ranges {
@@ -693,7 +689,7 @@ pub(crate) fn solve_joint_with_options(
                 ..OperatorOptions::default()
             },
         );
-        check(ctx)?;
+        ctx.cancel().check()?;
         match result {
             Ok(solution) => return Ok(solution),
             Err(error) if !options.dense_fallback => return Err(error.into()),
@@ -712,7 +708,7 @@ pub(crate) fn solve_joint_with_options(
                 ..NormalOptions::default()
             },
         );
-        check(ctx)?;
+        ctx.cancel().check()?;
         if let Ok(sol) = result {
             return Ok(sol);
         }
@@ -1054,7 +1050,7 @@ pub(crate) fn postprocess(
     let mut violations = Vec::new();
     let mut guard = OutcomeGuard::new(pb);
     let mut violation = |s: &[(usize, IirSupport)], steps: usize| -> Result<_, EngineError> {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let (band, (tail, mode_hz, tail_position)) = guard.evaluate(s)?;
         // Rank removal trials by the largest threshold excess. A trial
         // failing both bands must not hide the narrowband violation.
@@ -1216,7 +1212,7 @@ pub(crate) fn build_problem(
         );
     }
     for &p in &design.spectra.positions {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let h = crate::input_response(design, input, spectra, p)
             .ok_or_else(|| EngineError::Input(format!("missing MIMO input {p}/{input}")))?;
         let x = secs_dsp::lowrate::to_low(&h, design_freqs(), N)?;
@@ -1355,7 +1351,7 @@ pub fn design_mimo_iir_with_options(
     options: &IirSolveOptions,
     ctx: &Context,
 ) -> Result<MimoIir, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     validate_request(req, t)?;
     options.validate()?;
     if ideal.supports.iter().all(|(_, s)| s.is_empty()) {
@@ -1396,7 +1392,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
     options: &IirSolveOptions,
     ctx: &Context,
 ) -> Result<MimoIir, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     validate_request(req, t)?;
     options.validate()?;
     let inputs: Vec<_> = ideal

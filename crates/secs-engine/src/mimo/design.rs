@@ -16,6 +16,7 @@ use crate::{
     decay::{self, onset},
     grid::design_freqs,
     measurement::delay_response,
+    memory::memory_error,
 };
 
 const FS_LOW: f64 = 600.0;
@@ -31,7 +32,7 @@ use super::solve::solve;
 use crate::{EngineConfig, MeasurementSet};
 #[cfg(test)]
 use secs_compute::MapError;
-use secs_compute::{Context, MemoryError, StageProgress};
+use secs_compute::{Context, StageProgress};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MimoRequest {
@@ -368,21 +369,19 @@ fn normal_equations_progress(
     ctx: &Context,
     progress: Option<&StageProgress<'_>>,
 ) -> Result<(Vec<f64>, Vec<f64>), EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let candidates = paths[0].len();
     let dim = candidates * taps;
     let (mut ata, mut atb) = (vec![0.0; dim * dim], vec![0.0; dim]);
     // Retain at most eight completed blocks alongside AᵀA. Each block keeps
     // its original position/time sums; placement only copies disjoint entries.
     for pairs in pairs.chunks(8) {
-        let blocks = ctx
-            .map(pairs.to_vec(), |pair| {
-                (
-                    pair,
-                    block_pair(xs, paths, pair, taps, early_weight, early_samples),
-                )
-            })
-            .map_err(|_| EngineError::Cancelled)?;
+        let blocks = ctx.map(pairs.to_vec(), |pair| {
+            (
+                pair,
+                block_pair(xs, paths, pair, taps, early_weight, early_samples),
+            )
+        })?;
         place(blocks, &mut ata, &mut atb, taps);
         if let Some(progress) = progress {
             progress.advance(pairs.len() as u64);
@@ -966,10 +965,6 @@ pub(crate) struct InputResult {
     pub trace: InputTrace,
 }
 
-fn check(ctx: &Context) -> Result<(), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)
-}
-
 pub(crate) fn rank_supports(
     candidates: &[String],
     xs: &[Vec<f64>],
@@ -991,7 +986,7 @@ pub(crate) fn rank_supports(
     let work = xs.iter().map(Vec::len).sum::<usize>() + 3 * taps;
     let mut scored = Vec::new();
     for (j, role) in candidates.iter().enumerate() {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let candidate_paths: Vec<_> = paths.iter().map(|g| vec![g[j].clone()]).collect();
         let (ata, atb) = normal_equations(xs, &candidate_paths, taps, 0.0, early_samples);
         let diagonal: Vec<_> = (0..taps).map(|k| ata[k * taps + k]).collect();
@@ -1028,7 +1023,7 @@ pub(crate) fn rank_supports(
     }
     let mut scores = Vec::with_capacity(scored.len());
     for (j, ((role, score, _, u), direct)) in scored.into_iter().zip(direct).enumerate() {
-        check(ctx)?;
+        ctx.cancel().check()?;
         scores.push((
             role,
             if direct {
@@ -1317,7 +1312,7 @@ fn design_selected(
     let band_guard = BandGuard::new(xs, req.fsiso, req.seat_guard);
     let mut tail_guard = T60Guard::new(xs, 6, req.seat_guard);
     for step in 0..5 {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let trial: Vec<Vec<_>> = supports
             .iter()
             .map(|s| s.iter().map(|v| v * scale).collect())
@@ -1430,7 +1425,7 @@ pub(crate) fn design_mimo_inputs_observed(
     input: Option<&str>,
     observe: &(dyn Fn(&str, std::time::Duration) + Sync),
 ) -> Result<(MimoDesign, Vec<(String, InputTrace)>), EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let mut out = MimoDesign::default();
     let positions = &design.spectra.positions;
     if positions.len() < 3 {
@@ -1517,7 +1512,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
     observe: &(dyn Fn(&str, std::time::Duration) + Sync),
     acceleration: Option<&super::acceleration::RunAcceleration<'_>>,
 ) -> Result<(MimoDesign, Vec<(String, InputTrace)>), EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let mut out = MimoDesign::default();
     let positions = &design.spectra.positions;
     if positions.len() < 3 {
@@ -1617,7 +1612,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
             let mut xs = Vec::new();
             let mut paths = Vec::new();
             for &p in positions {
-                check(ctx)?;
+                ctx.cancel().check()?;
                 let response =
                     crate::input_response(design, &main.role, spectra, p).ok_or_else(|| {
                         EngineError::Input(format!("missing MIMO input {p}/{}", main.role))
@@ -1696,13 +1691,6 @@ fn validate_request(req: &MimoRequest) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn memory_error(error: MemoryError) -> EngineError {
-    match error {
-        MemoryError::Cancelled => EngineError::Cancelled,
-        MemoryError::TooLarge { requested, total } => EngineError::Memory { requested, total },
-    }
-}
-
 fn input_bytes(positions: usize, candidates: usize, taps: usize) -> usize {
     let dim = candidates * taps;
     8 * (4 * dim * dim
@@ -1723,7 +1711,7 @@ pub(crate) fn design_mimo_before(
     ctx: &Context,
     input: Option<&str>,
 ) -> Result<(MimoDesign, Vec<(String, InputTrace)>), EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let mut out = MimoDesign::default();
     let positions = &design.spectra.positions;
     if positions.len() < 3 {
@@ -1763,19 +1751,14 @@ pub(crate) fn design_mimo_before(
                         + 32 * design_freqs().len()
                         + 16 * dim
                         + 16384);
-                let _permit =
-                    ctx.budget()
-                        .acquire(bytes as u64, ctx.cancel())
-                        .map_err(|e| match e {
-                            MemoryError::Cancelled => EngineError::Cancelled,
-                            MemoryError::TooLarge { requested, total } => {
-                                EngineError::Memory { requested, total }
-                            }
-                        })?;
+                let _permit = ctx
+                    .budget()
+                    .acquire(bytes as u64, ctx.cancel())
+                    .map_err(memory_error)?;
                 let mut xs = Vec::new();
                 let mut paths = Vec::new();
                 for &p in positions {
-                    check(ctx)?;
+                    ctx.cancel().check()?;
                     let response = crate::input_response(design, &main.role, &spectra, p)
                         .ok_or_else(|| {
                             EngineError::Input(format!("missing MIMO input {p}/{}", main.role))
