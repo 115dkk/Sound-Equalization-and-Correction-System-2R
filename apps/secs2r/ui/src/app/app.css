@@ -618,11 +618,6 @@
   gap: var(--space-2);
 }
 
-.step-header__purpose {
-  max-width: 72ch;
-  color: var(--text-muted);
-}
-
 .step-header__blocked {
   display: flex;
   flex-wrap: wrap;

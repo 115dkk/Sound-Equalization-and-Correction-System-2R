@@ -380,10 +380,6 @@
   gap: var(--space-3);
 }
 
-.measure-dialog__intro {
-  color: var(--text-muted);
-}
-
 .measure-dialog__table .ui-table-wrap {
   max-height: min(440px, 52vh);
   border-radius: var(--radius-sm);

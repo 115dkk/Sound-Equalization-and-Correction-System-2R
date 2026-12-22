@@ -324,7 +324,7 @@ export function createSession(ipc: Ipc) {
           else if (edit === "xoEdit" && xoWasIncluded) host.set({ xoRecTurnedOffByEdit: true });
         }
         // Undo restores saved settings; the previous manual-edit notice is no longer current.
-        if (["undo", "redo"].includes(request.method)) host.set({ xoRecTurnedOffByEdit: false });
+        if (request.method === "undo") host.set({ xoRecTurnedOffByEdit: false });
         // A REW executable path taken clears the refusal shown at its field.
         if (request.method === "measure_configure" && (request as Extract<Request, { method: "measure_configure" }>).params.rew_executable !== undefined) host.set({ rewExecutableError: null });
         const effects = effectsOf({ request: request.method });
