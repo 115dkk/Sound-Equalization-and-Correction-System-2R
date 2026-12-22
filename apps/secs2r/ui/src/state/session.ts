@@ -126,7 +126,7 @@ export function createSession(ipc: Ipc) {
     camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
-    rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, sideMdatKept: null, opened: 0,
+    rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
   });
   const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null });
   const errors = createStore<Failure | null>(null);
