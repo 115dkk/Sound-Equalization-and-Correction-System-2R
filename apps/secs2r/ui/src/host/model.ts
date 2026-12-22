@@ -170,6 +170,7 @@ const LOG_TEXT: Record<(typeof HOST_LOG_EVENTS)[number]["name"], Sentence> = {
   update_timeout: { key: "host.log.update_timeout", fields: ["version"] },
   old_cleanup_failed: { key: "host.log.old_cleanup_failed", fields: [] },
   update_self_answer: { key: "host.log.update_self_answer", fields: ["version"] },
+  app_update_failed: { key: "host.log.app_update_failed", fields: [] },
 };
 
 /** The line's sentence; two events say something else when a field holds a word instead of a value. */

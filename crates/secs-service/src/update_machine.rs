@@ -6,6 +6,16 @@ use secs_types::ipc::{
 use crate::LogLevel;
 
 pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Whether a download is refused: more than was announced, or more than an
+/// update may be. The bytes are held in memory until the signature is checked,
+/// so a wrong address must not be able to fill it.
+#[must_use]
+pub fn exceeds_download_limit(received: u64, total: Option<u64>) -> bool {
+    received > MAX_DOWNLOAD_BYTES
+        || total.is_some_and(|total| received > total || total > MAX_DOWNLOAD_BYTES)
+}
+
 const RELEASES: &str =
     "https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/tag/v";
 
@@ -237,10 +247,7 @@ impl UpdateMachine {
                 if !matches!(self.status.phase, UpdatePhase::Downloading { .. }) {
                     return Ok(Vec::new());
                 }
-                let exceeds_total = total.is_some_and(|total| received > total);
-                let exceeds_cap = received > MAX_DOWNLOAD_BYTES
-                    || total.is_some_and(|total| total > MAX_DOWNLOAD_BYTES);
-                if exceeds_total || exceeds_cap {
+                if exceeds_download_limit(received, total) {
                     self.next_generation();
                     let expected = total.map_or_else(|| "unknown".into(), |t| t.to_string());
                     let mut commands = vec![UpdateCommand::Cancel];

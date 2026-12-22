@@ -1757,6 +1757,7 @@
   "host.log.old_cleanup_failed": "Could not delete the previous version's service file.",
   "host.log.update_self_answer": "Asked the service to update to version {version}.",
   "host.log.update_self_answer.failed": "Asked the service to update to version {version}, but the request failed.",
+  "host.log.app_update_failed": "Could not update SECS 2R automatically. The next check will try again.",
   "host.log.unknown": "Unknown entry",
   "help.title": "Help · {step}",
   "help.step": "{n} / {total}",

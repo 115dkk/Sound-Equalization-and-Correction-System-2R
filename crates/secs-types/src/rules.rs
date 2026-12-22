@@ -286,6 +286,9 @@ host_log_events! {
     OldCleanupFailed => ("old_cleanup_failed", ["path", "reason"]),
     /// The shell's own line; `result` is `ok` or `error`.
     UpdateSelfAnswer => ("update_self_answer", ["version", "result"]),
+    /// The shell's own line: it could not check for, download or install a
+    /// new version of SECS 2R while the app was closed.
+    AppUpdateFailed => ("app_update_failed", ["detail"]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
