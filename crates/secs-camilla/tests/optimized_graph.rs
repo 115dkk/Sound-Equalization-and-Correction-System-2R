@@ -567,6 +567,33 @@ fn controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema() {
             .contains("title: \"SECS 2R \\u00b7 Oracle room \\u00b7 \\uc800\\uc9c0\\uc5f0\"")
     );
     assert!(configured.yaml.contains("secs-design 0123456789abcdef"));
+    // CamillaGUI shows the description, so it must agree with the devices
+    // below it (audit #266 TD-353). No device chosen: file placeholders.
+    assert!(!configured.yaml.contains("file placeholders"));
+    assert!(
+        configured
+            .yaml
+            .contains("devices are the ones selected for this export")
+    );
+    let without_devices = Options {
+        capture: None,
+        playback: None,
+        ..options.clone()
+    };
+    let placeholders = make_config(
+        &chain,
+        &out,
+        &out.join("configs"),
+        "secs_",
+        &without_devices,
+        Some(&mimo),
+    )
+    .unwrap();
+    assert!(
+        placeholders
+            .yaml
+            .contains("devices are file placeholders: set capture = loopback")
+    );
     assert!(
         configured
             .yaml

@@ -120,6 +120,14 @@ pub struct Options {
     pub bypass: bool,
 }
 
+impl Options {
+    /// Whether the text tells the reader to replace the devices. Without a
+    /// design identity the text is upstream's, which always says so.
+    fn file_placeholders(&self) -> bool {
+        self.design.is_none() || (self.capture.is_none() && self.playback.is_none())
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -854,7 +862,7 @@ fn head_comment(
         options.latency_ms,
         &options.mode,
         options.output_rate,
-        options.design.is_none() || (options.capture.is_none() && options.playback.is_none()),
+        options.file_placeholders(),
         options.design.is_some() && (device_is(capture, "Asio") || device_is(playback, "Asio")),
     ));
 
@@ -883,7 +891,7 @@ fn title_and_description(
         )
     };
     let mut description = format!(
-        "inputs {} | outputs {} | numbers start at 0, change routing in Mixers route_in / route_out | devices are file placeholders: set capture = loopback, playback = interface",
+        "inputs {} | outputs {} | numbers start at 0, change routing in Mixers route_in / route_out | {}",
         inputs
             .iter()
             .enumerate()
@@ -895,7 +903,12 @@ fn title_and_description(
             .enumerate()
             .map(|(index, role)| format!("{index} {role}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        if options.file_placeholders() {
+            "devices are file placeholders: set capture = loopback, playback = interface"
+        } else {
+            "devices are the ones selected for this export"
+        }
     );
     if let Some(design) = &options.design {
         write!(description, " | {}", design_marker(design)).expect("String write");
