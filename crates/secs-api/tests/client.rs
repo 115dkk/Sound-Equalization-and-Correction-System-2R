@@ -340,3 +340,49 @@ fn call_and_wait_reports_an_unreadable_result_instead_of_dropping_it_td277() {
     let request = Request::Mimo(Default::default());
     names_both_versions(&call_and_wait(&client, request, WAIT).unwrap_err());
 }
+
+#[test]
+fn call_and_wait_does_not_guess_the_side_job_of_an_older_app_td324() {
+    let project = json!({"path": "room.secs", "name": "room", "preset": "2.0", "sub_count": 0,
+                         "positions": [], "dirty": false, "tutorial": false,
+                         "migration_warnings": []});
+    let finished = json!({"event": "finished", "job": 7, "status": "failed",
+                          "result": null, "error": null});
+    let client = app(
+        vec![json!({"kind": "job", "event": finished}).to_string()],
+        move |_, _| {
+            Some((
+                200,
+                json!({"ok": true, "data": {"method": "project_save", "data": project}}),
+            ))
+        },
+    );
+    let saved = call_and_wait(&client, Request::ProjectSave(Default::default()), WAIT).unwrap();
+    assert!(saved.finished.is_none(), "{:?}", saved.finished);
+}
+
+#[test]
+fn call_and_wait_keeps_its_timeout_while_a_job_is_busy() {
+    let progress = json!({"kind": "job", "event":
+        {"event": "progress", "job": 7, "stage": "x", "done": 1, "total": 2}});
+    let client = app(std::iter::repeat(progress.to_string()), |path, _| {
+        Some(match path {
+            "/v1/status" => (200, status(json!([running(7)]))),
+            _ => (
+                200,
+                json!({"ok": true, "data": {"method": "mimo", "data": running(7)}}),
+            ),
+        })
+    });
+    let started = Instant::now();
+    let request = Request::Mimo(Default::default());
+    assert_eq!(
+        call_and_wait(&client, request, Duration::from_millis(200)).unwrap_err(),
+        Error::Timeout { job: JobId(7) }
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}

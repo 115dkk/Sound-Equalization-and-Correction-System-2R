@@ -994,3 +994,115 @@ fn call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277() {
     server.stop();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A save joins the side mdat write that is already running, and another job
+/// ends before that write does (audit #266 TD-324).
+#[cfg(feature = "engine")]
+#[test]
+fn call_and_wait_takes_only_the_saves_own_job_for_its_end_td324() {
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        JobKind, ProjectNewParams, ProjectSaveParams, SampleLoadParams,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, EngineBuilder, JobEvent, JobId, Request, Response, Result, Secs, Subscription,
+        call_and_wait,
+    };
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    /// Holds the first export job at its first progress.
+    #[derive(Debug, Default)]
+    struct Hold {
+        side: Mutex<(Option<JobId>, bool)>,
+        changed: Condvar,
+    }
+    impl secs_service::EventSink for Hold {
+        fn send(&self, event: JobEvent) {
+            let mut side = self.side.lock().unwrap();
+            match event {
+                JobEvent::Started {
+                    job,
+                    kind: JobKind::Export,
+                } if side.0.is_none() => {
+                    side.0 = Some(job);
+                }
+                JobEvent::Progress { job, .. } if side.0 == Some(job) => {
+                    drop(self.changed.wait_while(side, |side| !side.1).unwrap());
+                }
+                _ => {}
+            }
+        }
+    }
+    impl Hold {
+        fn release(&self) {
+            self.side.lock().unwrap().1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The engine, with a sample load that runs to its end after each call.
+    struct Busy<'a>(&'a Engine, &'a Hold);
+    impl Secs for Busy<'_> {
+        fn call(&self, request: Request) -> Result<Response> {
+            let response = self.0.call(request)?;
+            let load = Request::SampleLoad(SampleLoadParams { positions: Some(2) });
+            let job = self.0.call(load)?.finite_job().unwrap();
+            self.0.wait_job(job, Duration::from_secs(120))?;
+            self.1.release();
+            Ok(response)
+        }
+        fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+            self.0.call_json(request)
+        }
+        fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
+            self.0.wait_job(job, timeout)
+        }
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<serde_json::Value>> {
+            self.0.wait_job_json(job, timeout, keep_waiting)
+        }
+        fn subscribe(&self) -> Result<Subscription> {
+            self.0.subscribe()
+        }
+        fn library_version(&self) -> Result<String> {
+            self.0.library_version()
+        }
+    }
+
+    let root = temp_root("joined-save");
+    std::fs::create_dir_all(&root).unwrap();
+    let hold = Arc::new(Hold::default());
+    let engine = EngineBuilder::default().observer(hold.clone()).build();
+    engine
+        .call(Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: true,
+            tutorial: false,
+        }))
+        .unwrap();
+    let load = Request::SampleLoad(SampleLoadParams { positions: Some(2) });
+    call_and_wait(&engine, load, Duration::from_secs(120)).unwrap();
+    let save = || Request::ProjectSave(ProjectSaveParams::default());
+    engine.call(save()).unwrap();
+    let side = hold
+        .side
+        .lock()
+        .unwrap()
+        .0
+        .expect("a save writes a side mdat");
+
+    let saved = call_and_wait(&Busy(&engine, &hold), save(), Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(saved.finished, Some(JobEvent::Finished { job, .. }) if job == side),
+        "side job {side:?}: {:?}",
+        saved.finished
+    );
+    drop(engine);
+    std::fs::remove_dir_all(root).unwrap();
+}

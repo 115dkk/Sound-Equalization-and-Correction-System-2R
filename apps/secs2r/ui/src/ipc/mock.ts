@@ -865,7 +865,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         project = { ...current, path, name: basename(path).replace(/\.secs$/i, ""), dirty: false };
         if (!exportFolder.stored) exportFolder = { folder: `${path.replace(/[^\\/\\\\]+$/, "")}SECS_export/2026-10-24 ${project.name}`, stored: false };
         savedProjects.set(path, state());
-        return { method: req.method, data: project };
+        return { method: req.method, data: { ...project, side_mdat_job: null } };
       }
       case "results": return { method: req.method, data: results };
       case "jobs": return { method: req.method, data: [...jobs.values()].map(snapshot) };

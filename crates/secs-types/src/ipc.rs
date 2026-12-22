@@ -816,7 +816,7 @@ pub enum Response {
     /// The `ProjectOpen` Response variant.
     ProjectOpen(ProjectInfo),
     /// The `ProjectSave` Response variant.
-    ProjectSave(ProjectInfo),
+    ProjectSave(ProjectSaved),
     /// The `ProjectInfo` Response variant.
     ProjectInfo(ProjectInfo),
     /// The `SampleLoad` Response variant.
@@ -1013,12 +1013,12 @@ impl Response {
             | Self::ApplyEqapo(started)
             | Self::MeasurePosition(started)
             | Self::MdatImport(started) => Some(started.job),
+            Self::ProjectSave(saved) => saved.side_mdat_job,
             // These jobs run until explicitly stopped.
             Self::LevelMonitorStart(_) | Self::StatusWatchStart(_) => None,
             Self::Bootstrap(_)
             | Self::ProjectNew(_)
             | Self::ProjectOpen(_)
-            | Self::ProjectSave(_)
             | Self::ProjectInfo(_)
             | Self::Results(_)
             | Self::JobCancel(_)
@@ -1125,6 +1125,20 @@ mod response_tests {
         ] {
             assert_eq!(response.finite_job(), Some(started.job));
         }
+        // An answer without the field is from an older app.
+        let saved = |side_mdat_job| {
+            let mut answer = serde_json::json!({"method": "project_save", "data": {
+                "path": "room.secs", "name": "room", "preset": "2.0", "sub_count": 0,
+                "positions": [], "dirty": false, "tutorial": false, "migration_warnings": [],
+            }});
+            if let Some(job) = side_mdat_job {
+                answer["data"]["side_mdat_job"] = serde_json::json!(job);
+            }
+            let response: Response = serde_json::from_value(answer).unwrap();
+            response.finite_job()
+        };
+        assert_eq!(saved(Some(42)), Some(JobId(42)));
+        assert_eq!(saved(None), None);
         assert_eq!(
             Response::LevelMonitorStart(started.clone()).finite_job(),
             None
@@ -1506,6 +1520,19 @@ pub struct ProjectInfo {
     pub tutorial: bool,
     /// Warnings produced while loading legacy project entries.
     pub migration_warnings: Vec<MigrationWarning>,
+}
+/// The saved project, and the job that writes its measurements beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectSaved {
+    /// The project as it was saved.
+    #[serde(flatten)]
+    pub project: ProjectInfo,
+    /// The export job that writes the REW mdat beside the project file. It may
+    /// have been running for an earlier save, which this one then joined.
+    /// Absent in the answer of an app older than this field.
+    #[serde(default)]
+    pub side_mdat_job: Option<JobId>,
 }
 /// A project migration warning code and affected entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

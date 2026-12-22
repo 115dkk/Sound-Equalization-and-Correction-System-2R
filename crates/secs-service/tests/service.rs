@@ -976,7 +976,7 @@ fn extension_only_save_as_without_a_source_measurement_folder_succeeds_td04() {
     ) else {
         panic!();
     };
-    assert_eq!(info.path, destination.to_string_lossy());
+    assert_eq!(info.project.path, destination.to_string_lossy());
     assert!(source.is_file());
     assert!(destination.is_file());
 

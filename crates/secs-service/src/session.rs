@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use secs_project::{
     DspProfile, MeasurementStore, Project, PyJson, RemovedPosition, measured_positions,
 };
-use secs_types::ipc::{ErrorCode, IpcError, MigrationWarning, Notice, ProjectInfo};
+use secs_types::ipc::{
+    ErrorCode, IpcError, JobId, MigrationWarning, Notice, ProjectInfo, ProjectSaved,
+};
 
 use crate::jobs::JobContext;
 use crate::measurement_load::LoadedOriginals;
@@ -458,7 +460,7 @@ impl Service {
         &self,
         params: secs_types::ipc::ProjectSaveParams,
         events: Arc<dyn EventSink>,
-    ) -> Result<ProjectInfo, IpcError> {
+    ) -> Result<ProjectSaved, IpcError> {
         let mut session = lock(&self.session);
         let info = session
             .save(params.path.map(Into::into))
@@ -474,28 +476,34 @@ impl Service {
         drop(session);
 
         let queue = self.side_mdat_queue.clone();
-        let start = {
+        let (side_mdat_job, admitted) = {
             let mut queue = lock(&queue);
             queue.next_generation = queue.next_generation.saturating_add(1);
             let generation = queue.next_generation;
             queue.pending.insert(destination, (generation, work));
-            if queue.running {
-                false
+            if let Some(job) = queue.running {
+                (job, None)
             } else {
-                queue.running = true;
-                true
+                // On the job list before the lock goes, so that a save which
+                // joins this job answers with a number its caller can wait for.
+                let admitted = self.jobs.admit_side_mdat();
+                queue.running = Some(admitted.id());
+                (admitted.id(), Some(admitted))
             }
         };
-        if start {
+        if let Some(admitted) = admitted {
             let worker_queue = queue.clone();
-            if let Err(error) = self
-                .start_side_mdat_job(events, move |job| write_side_mdat_queue(worker_queue, job))
-            {
-                lock(&queue).running = false;
+            if let Err(error) = self.launch_side_mdat_job(admitted, events, move |job| {
+                write_side_mdat_queue(worker_queue, job)
+            }) {
+                lock(&queue).running = None;
                 return Err(error);
             }
         }
-        Ok(info)
+        Ok(ProjectSaved {
+            project: info,
+            side_mdat_job: Some(side_mdat_job),
+        })
     }
 }
 
@@ -864,7 +872,8 @@ struct SideMdatWork {
 pub(crate) struct SideMdatQueue {
     pending: BTreeMap<PathBuf, (u64, SideMdatWork)>,
     next_generation: u64,
-    running: bool,
+    /// The job that writes the pending files, while there is one.
+    running: Option<JobId>,
 }
 
 impl std::fmt::Debug for SideMdatQueue {
@@ -890,7 +899,7 @@ impl SideMdatRunningGuard {
 
     fn stop(&mut self) {
         if self.armed {
-            lock(&self.queue).running = false;
+            lock(&self.queue).running = None;
             self.armed = false;
         }
     }
@@ -904,7 +913,7 @@ impl SideMdatRunningGuard {
         if replace {
             queue.pending.insert(destination, (generation, work));
         }
-        queue.running = false;
+        queue.running = None;
         self.armed = false;
     }
 }
@@ -925,14 +934,14 @@ fn write_side_mdat_queue(
         let next = {
             let mut pending = lock(&queue);
             if job.cancel().is_cancelled() {
-                pending.running = false;
+                pending.running = None;
                 running.armed = false;
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             match pending.pending.pop_first() {
                 Some((destination, (generation, work))) => Some((destination, generation, work)),
                 None => {
-                    pending.running = false;
+                    pending.running = None;
                     running.armed = false;
                     None
                 }

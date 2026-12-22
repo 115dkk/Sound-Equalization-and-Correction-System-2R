@@ -1843,3 +1843,48 @@ fn mdat_import_reads_the_file_once_before_taking_the_session_lock() {
     assert_eq!(info.positions, [1]);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A save that arrives while another one starts the side mdat job answers with
+/// that job, and the job list has it (audit #266 TD-324).
+#[test]
+fn a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324() {
+    #[derive(Debug)]
+    struct SaveOnStart {
+        service: Arc<Service>,
+        joined: Mutex<Option<(JobId, bool)>>,
+    }
+    fn save(service: &Service, events: Arc<dyn EventSink>) -> JobId {
+        let save = Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None });
+        call_ok(service, save, events)
+            .finite_job()
+            .expect("a save names its side mdat job")
+    }
+    impl EventSink for SaveOnStart {
+        fn send(&self, event: JobEvent) {
+            if let JobEvent::Started { .. } = event {
+                let job = save(&self.service, Arc::new(NoEvents));
+                let Response::Jobs(jobs) =
+                    call_ok(&self.service, Request::Jobs, Arc::new(NoEvents))
+                else {
+                    panic!("jobs request must return snapshots")
+                };
+                let listed = jobs.iter().any(|snapshot| snapshot.job == job);
+                *lock(&self.joined) = Some((job, listed));
+            }
+        }
+    }
+
+    let root = temp_root("side-mdat-join");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let service = Arc::new(deterministic_service());
+    open(&service, &path);
+    let events = Arc::new(SaveOnStart {
+        service: service.clone(),
+        joined: Mutex::default(),
+    });
+    let job = save(&service, events.clone());
+    assert_eq!(*lock(&events.joined), Some((job, true)));
+    assert!(service.shutdown(Duration::from_secs(30)));
+    fs::remove_dir_all(root).unwrap();
+}

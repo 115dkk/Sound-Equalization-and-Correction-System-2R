@@ -490,7 +490,7 @@ fn save_as_preserves_reopened_cached_results_and_export() {
     ) else {
         panic!("save as must succeed");
     };
-    assert_eq!(info.path, target.to_string_lossy());
+    assert_eq!(info.project.path, target.to_string_lossy());
     assert!(read_results(&service).calibration.is_some());
     export_and_wait(
         &service,
