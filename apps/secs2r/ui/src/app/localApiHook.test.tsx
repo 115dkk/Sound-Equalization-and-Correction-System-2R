@@ -144,6 +144,20 @@ it("shows its own failures in the dialog and not as a global notice too", async 
   } finally { hook.unmount(); mock.dispose(); }
 });
 
+it("leaves the notice of a read that failed after a save up when it reads the status itself", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  await session.stores.appSettings.load();
+  const hook = renderHook(() => useLocalApi(true), { wrapper: wrapper(session) });
+  try {
+    await waitFor(() => expect(hook.result.current.view.status).not.toBeNull());
+    mock.failNext("results", "project_io", "results failed");
+    await act(async () => { hook.result.current.actions.setPort(5000); await session.settled(); });
+    await waitFor(() => expect(hook.result.current.view).toMatchObject({ status: { port: 5000 }, pending: null, error: null }));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("results failed");
+  } finally { hook.unmount(); mock.dispose(); }
+});
+
 it("copies through the clipboard and house toast, and reports clipboard failure", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);

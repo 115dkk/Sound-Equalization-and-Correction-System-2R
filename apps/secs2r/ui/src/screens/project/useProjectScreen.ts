@@ -35,7 +35,8 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function remember(path: string) {
     if (!path) return;
     // Built on the latest settings when sent, so a pending edit is not undone (TD-68).
-    await session.writers.app.edit((latest) => ({ recent_projects: [path, ...latest.recent_projects.filter((p) => p !== path)].slice(0, RECENT_PROJECTS_MAX) }));
+    // It follows an open or a save by itself, and leaves the notice of a read that failed with it (audit #266 TD-315).
+    await session.writers.app.edit((latest) => ({ recent_projects: [path, ...latest.recent_projects.filter((p) => p !== path)].slice(0, RECENT_PROJECTS_MAX) }), { keepsErrors: true });
   }
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();

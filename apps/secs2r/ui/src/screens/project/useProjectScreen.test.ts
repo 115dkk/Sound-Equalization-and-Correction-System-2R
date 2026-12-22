@@ -215,3 +215,28 @@ it("project_dialog_failures_are_not_published_as_a_global_notice_td234", async (
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "engine_input" });
   } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });
+
+it.each(["openRecent", "createProject", "onSave"] as const)("keeps the notice of a read that failed on the way when %s then stores the recent projects (audit #266 TD-315)", async (action) => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  await session.start(); await session.settled();
+  await session.call({ method: "project_save", params: { path: "C:/room.secs" } });
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  // A save reads no target; its own follow-up read is the export folder.
+  const read = action === "onSave" ? "export_folder_get" : "target_get";
+  try {
+    mock.queueDialog("dialog_save_project", "C:/new.secs");
+    mock.failNext(read, "project_io", "read failed");
+    mock.calls.length = 0;
+    await act(async () => {
+      if (action === "openRecent") hook.result.current.actions.openRecent("C:/B.secs");
+      else if (action === "createProject") hook.result.current.actions.createProject({ preset: "2.0", subCount: 0, sample: false });
+      else hook.result.current.menu.onSave();
+      await session.settled();
+    });
+    await waitFor(() => expect(hook.result.current.view.busy).toBe(false));
+    const methods = mock.calls.map((call) => call.method);
+    expect(methods.lastIndexOf("app_settings_set")).toBeGreaterThan(methods.indexOf(read));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
+});

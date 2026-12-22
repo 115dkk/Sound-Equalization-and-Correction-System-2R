@@ -129,6 +129,8 @@ const STUB_STATUS: LocalApiStatus = {
 
 /** The popover row and the dialog show `view.error`, so these requests raise no global notice as well. */
 const HERE = { ownsFailure: true };
+/** The status is read by itself, on opening and after a save, so its success leaves another request's notice up. */
+const STATUS_READ = { ...HERE, keepsErrors: true };
 
 const NO_ACTIONS: LocalApiActions = { setEnabled: () => {}, setPort: () => {}, regenerateToken: () => {}, copy: () => {} };
 
@@ -159,7 +161,7 @@ export function useLocalApi(open: boolean): LocalApi {
       const ticket = ++generation.current;
       setView((prior) => ({ ...prior, error: null }));
       try {
-        const status = await session.call({ method: "local_api_status" }, { ...HERE, keepsErrors: true });
+        const status = await session.call({ method: "local_api_status" }, STATUS_READ);
         if (alive.current && ticket === generation.current) setView({ status, pending: null, error: null });
       } catch (error) {
         if (alive.current && ticket === generation.current) setView({ status: null, pending: null, error: typedError(error) });
@@ -199,7 +201,7 @@ export function useLocalApi(open: boolean): LocalApi {
         session.errors.set(null);
         throw new IpcFailure(failure.error);
       }
-      return session.call({ method: "local_api_status" }, HERE);
+      return session.call({ method: "local_api_status" }, STATUS_READ);
     };
     return {
       setEnabled: (enabled) => perform("toggle", () => save({ enabled })),

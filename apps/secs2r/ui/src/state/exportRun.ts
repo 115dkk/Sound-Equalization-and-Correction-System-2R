@@ -88,6 +88,6 @@ export const exportFinished: Rule = {
   },
   apply: async ({ source, call }) => {
     const result = localCompletion(source)?.result;
-    if (result) await call({ method: "open_folder", params: { path: result.folder } });
+    if (result) await call({ method: "open_folder", params: { path: result.folder } }, { keepsErrors: true });
   },
 };

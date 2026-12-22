@@ -195,7 +195,7 @@ export const RULES: readonly Rule[] = [
         return;
       }
       try {
-        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true });
       } catch (error) {
         if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
           onAutoRefreshGpuBlocked?.();

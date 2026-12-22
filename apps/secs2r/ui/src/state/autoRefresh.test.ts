@@ -251,6 +251,14 @@ describe("full correction routing", () => {
     await advance(3000); expect(starts()).toHaveLength(2);
   });
 
+  it("leaves the notice of a failed read up when the recommendation goes on to the calculation by itself", async () => {
+    await startCalibration(session);
+    mock.failNext("results", "project_io", "read failed");
+    mock.drain(); await session.settled();
+    expect(starts().map((request) => request.method)).toEqual(["recommend_xo", "calibrate"]);
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  });
+
   it("does not continue a failed recommendation from the dedicated XO button", async () => {
     mock.failJobs("recommend_xo", "engine_input", "position 2 L: missing SW1 for crossover scoring");
     await session.call({ method: "recommend_xo" });

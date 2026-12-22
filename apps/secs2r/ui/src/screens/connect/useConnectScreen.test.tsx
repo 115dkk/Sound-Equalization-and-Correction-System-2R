@@ -282,6 +282,28 @@ describe("useConnectScreen", () => {
     expect(mock.calls).toContainEqual({ method: "level_monitor_start", params: { role: null } });
   });
 
+  it.each(["leaving the screen", "a device change"] as const)("keeps the notice of a failed read when %s stops the level check (audit #266 TD-315)", async (cause) => {
+    await session.configure({ method: "mock" });
+    const { result, rerender } = renderHook(({ active }) => useConnectView(active), { wrapper, initialProps: { active: true } });
+    await perform(() => {});
+    mock.calls.length = 0;
+    mock.failNext("results", "project_io", "read failed");
+    if (cause === "leaving the screen") {
+      await perform(() => session.stores.results.load());
+      await perform(() => rerender({ active: false }));
+    } else {
+      await perform(() => result.current.actions.setInputChannel(2));
+      await perform(() => {});
+    }
+    const methods = mock.calls.map((call) => call.method);
+    expect(methods.lastIndexOf("level_stop")).toBeGreaterThan(methods.indexOf("results"));
+    expect(methods).toContain("level_monitor_stop");
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+    // 정지 is the user's own request: its success clears the notice.
+    await perform(result.current.actions.stopLevel);
+    expect(session.errors.getSnapshot()).toBeNull();
+  });
+
   it("loads REW details and handles typed launch failures without rejecting callbacks", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(result.current.actions.readRewSettings);

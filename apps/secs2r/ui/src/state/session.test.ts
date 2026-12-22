@@ -49,7 +49,7 @@ it.each(["results", "project_info"] as const)("keeps the notice of a failed %s r
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
-it("keeps the global notice while the level monitor starts and stops with the screens", async () => {
+it("keeps the global notice while the level monitor starts and stops", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
   try {
@@ -79,9 +79,40 @@ it("keeps the notice of a read that failed while a project opened or an external
     mock.failNext("results", "project_io", "external");
     emit("target_apply_preset"); await vi.advanceTimersByTimeAsync(25); await session.settled();
     expect(session.errors.getSnapshot()?.error.detail).toBe("external");
+    // The next external change reads every resource again, and the results answer.
     emit("project_save"); await vi.advanceTimersByTimeAsync(25); await session.settled();
-    expect(session.errors.getSnapshot()?.error.detail).toBe("external");
+    expect(session.errors.getSnapshot()).toBeNull();
   } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
+it("withdraws the notice of a failed read once the same read answers, and no other notice", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  const shown = () => session.errors.getSnapshot()?.error.detail ?? null;
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "results failed");
+    await session.stores.results.load();
+    expect(shown()).toBe("results failed");
+    await session.stores.target.load();
+    expect(shown()).toBe("results failed");
+    await session.stores.results.load();
+    expect(shown()).toBeNull();
+    mock.failNext("result_curves", "project_io", "curves failed");
+    await session.stores.resultCurves.load();
+    mock.failNext("target_get", "project_io", "target failed");
+    await session.stores.target.load();
+    // The curves answer again, but the newer notice is not theirs to take back.
+    await session.stores.resultCurves.load();
+    expect(shown()).toBe("target failed");
+    await session.stores.target.load();
+    expect(shown()).toBeNull();
+    mock.failNext("result_curves", "project_io", "curves failed");
+    await session.stores.resultCurves.load();
+    expect(shown()).toBe("curves failed");
+    await session.stores.resultCurves.load();
+    expect(shown()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
 it.each([false, true])("releases an edit barrier on replacement without waiting for the old edit (external=%s)", async (external) => {
