@@ -17,6 +17,24 @@ def http_error(code, headers=None):
     )
 
 
+class StrictJsonTests(unittest.TestCase):
+    def test_a_repeated_key_is_refused_at_any_depth(self):
+        for raw in (b'{"head": "a", "head": "b"}', b'{"files": [{"path": "a", "path": "b"}]}'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "Duplicate JSON key"):
+                http.strict_json(raw)
+
+    def test_nan_and_infinity_are_refused(self):
+        for raw in (b"NaN", b'{"line": Infinity}', b"[1, -Infinity]"):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "Non-finite JSON constant"):
+                http.strict_json(raw)
+
+    def test_ordinary_json_is_read_as_it_is(self):
+        raw = '{"name": "소리", "values": [1, -2.5, null, true], "nested": {"name": ""}}'
+        value = {"name": "소리", "values": [1, -2.5, None, True], "nested": {"name": ""}}
+        self.assertEqual(http.strict_json(raw.encode()), value)
+        self.assertEqual(http.strict_json(raw), value)
+
+
 class RetryDelayTests(unittest.TestCase):
     def test_spent_rate_limit_waits_for_its_reset(self):
         reset = str(int(time.time()) + 30)
