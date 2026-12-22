@@ -811,14 +811,24 @@ impl Service {
     }
 }
 
-/// Refuses a calibration setting that no longer exists. serde passes over keys it
-/// does not know, so the caller would be told `ok` while what it asked for, a
-/// low-end limit for example, is off (audit #266 TD-276).
+/// Refuses a calibration setting that no longer exists, and the edit of one.
+/// serde passes over keys it does not know, so the caller would be told `ok`
+/// while what it asked for, a low-end limit for example, is off (audit #266
+/// TD-276). An unknown edit fails anyway, but without the name of its successor.
 fn retired_setting(request: &serde_json::Value) -> Option<IpcError> {
-    let settings = request["params"]["settings"].as_object()?;
-    let (retired, replacement) = secs_types::calibration::RETIRED_SETTINGS
-        .into_iter()
-        .find(|(retired, _)| settings.contains_key(*retired))?;
+    use secs_types::calibration::{RETIRED_EDITS, RETIRED_SETTINGS};
+
+    let params = &request["params"];
+    let (retired, replacement) = if request["method"] == "calibration_settings_edit" {
+        RETIRED_EDITS
+            .into_iter()
+            .find(|(retired, _)| params["edit"]["kind"] == *retired)?
+    } else {
+        let settings = params["settings"].as_object()?;
+        RETIRED_SETTINGS
+            .into_iter()
+            .find(|(retired, _)| settings.contains_key(*retired))?
+    };
     let detail = format!("the setting {retired} was replaced by {replacement}");
     Some(IpcError::invalid(retired, detail).with_param("replacement", replacement))
 }

@@ -1156,6 +1156,26 @@ fn a_retired_calibration_setting_is_refused_with_its_replacement_td276() {
         }
     }
     send("calibration_settings_set", &settings).unwrap();
+
+    // Each had an edit of its own as well.
+    let edit = |edit: serde_json::Value| {
+        engine.call_json(serde_json::json!({
+            "method": "calibration_settings_edit", "params": {"edit": edit},
+        }))
+    };
+    for old in [
+        serde_json::json!({"kind": "rc_lo", "hz": 30.0}),
+        serde_json::json!({"kind": "low_protect", "on": true}),
+        serde_json::json!({"kind": "input_hp", "hz": 30.0}),
+    ] {
+        let Err(Error::Api(error)) = edit(old.clone()) else {
+            panic!("took the retired edit {old}")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], old["kind"].as_str().unwrap());
+        assert_eq!(error.params["replacement"], "low_limit");
+    }
+    edit(serde_json::json!({"kind": "lf_align", "on": true})).unwrap();
     drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }
