@@ -857,11 +857,6 @@ impl TransitionPlatform for RealTransitionPlatform<'_> {
         self.core.camilla.state = state;
     }
 
-    fn count_restart(&mut self) {
-        self.core.camilla.restarts_in_window =
-            self.core.camilla.restarts_in_window.saturating_add(1);
-    }
-
     fn clear_camilla_status(&mut self) {
         self.core.camilla = Default::default();
     }

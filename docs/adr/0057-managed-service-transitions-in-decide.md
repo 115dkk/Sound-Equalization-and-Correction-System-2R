@@ -104,3 +104,8 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 - `repair_error`와 `DriveOutcome`은 지웠습니다. repair는 작업 채널에서 비동기로 돌기 때문에 `SetManaged`의 답은 그 결과를 알 수 없습니다.
 - 재시작 정책은 호스트의 것 한 벌만 남깁니다. 호출자가 없던 `secs-apply::supervise`를 지웠고, `features.toml`의 `apply.supervise`는 호스트의 감독자 시험을 가리킵니다.
 - Session과 Console arm은 합치지 않았습니다. 다른 사용자의 로그오프는 그 세션이 자식이나 대기 중 작업을 가질 때만 멈추고, 콘솔 끊김은 늘 `NoSession`으로 투영하므로 동작이 다릅니다.
+
+## 보충: 1.0 감사에서 고친 규칙 (2026-12-22, 감사 #266)
+
+- **재시작 횟수(TD-379).** `CountRestart` 효과와 `count_restart`를 지웠습니다. 더하기만 하던 값이라 5분 창이 아니라 누적 횟수였습니다. `HostStatus.camilla.restarts_in_window`는 상태를 보고할 때 `State`의 종료 기록에서 최근 5분의 것만 셉니다. 사용자가 관리를 다시 시작해 새로 띄우면 종료 기록을 비우므로, 포기한 뒤 다시 시작해도 첫 종료는 1초 백오프입니다.
+- **인수와 예약된 재시작(TD-293).** 인수를 예약하면 `restart_due`를 지우고, `RestartTick`은 관리하는 자식이 없을 때만 인수를 예약합니다.

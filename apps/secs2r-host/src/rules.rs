@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use base64::Engine;
 use secs_types::ipc::{
@@ -317,7 +318,10 @@ impl Core {
         HostStatus {
             version: self.version.clone(),
             managed: transitions.managed.clone(),
-            camilla: self.camilla.clone(),
+            camilla: ManagedProcess {
+                restarts_in_window: transitions.restarts_in_window(Instant::now()),
+                ..self.camilla.clone()
+            },
             eqapo_include: transitions.eqapo_include,
             last_repair: transitions.last_repair.clone(),
         }
@@ -531,6 +535,21 @@ mod tests {
 
         assert_eq!(status.eqapo_include, IncludeState::Present);
         assert_eq!(status.last_repair.as_deref(), Some("2026-12-10T00:00:00Z"));
+    }
+
+    #[test]
+    fn status_reports_the_restarts_of_the_transition_state_td379() {
+        let core = Core::new("1", managed());
+        let (transitions, _) = crate::transitions::decide(
+            &TransitionState::new(managed(), Some(7)),
+            crate::transitions::Input::ChildExited {
+                pid: Some(42),
+                exit_code: 1,
+                now: Instant::now(),
+            },
+        );
+
+        assert_eq!(core.status(&transitions).camilla.restarts_in_window, 1);
     }
 
     #[test]

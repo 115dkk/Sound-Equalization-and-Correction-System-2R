@@ -29,6 +29,11 @@ struct Supervisor {
     failures: Vec<Instant>,
 }
 
+fn in_restart_window(failure: Instant, now: Instant) -> bool {
+    now.checked_duration_since(failure)
+        .is_none_or(|age| age < RESTART_WINDOW)
+}
+
 impl Supervisor {
     fn new() -> Self {
         Self {
@@ -36,11 +41,17 @@ impl Supervisor {
         }
     }
 
+    /// Exits inside the window at `now`.
+    fn count(&self, now: Instant) -> usize {
+        self.failures
+            .iter()
+            .filter(|failure| in_restart_window(**failure, now))
+            .count()
+    }
+
     fn on_exit(&mut self, now: Instant) -> RestartDecision {
-        self.failures.retain(|failure| {
-            now.checked_duration_since(*failure)
-                .is_none_or(|age| age < RESTART_WINDOW)
-        });
+        self.failures
+            .retain(|failure| in_restart_window(*failure, now));
         self.failures.push(now);
         if self.failures.len() >= MAX_RESTART_FAILURES {
             return RestartDecision::GiveUp;
@@ -135,7 +146,6 @@ pub enum Effect {
     },
     StopChild,
     SetCamillaState(ManagedProcessState),
-    CountRestart,
     ClearCamillaStatus,
     FinishCurrentTakeover,
     StopStartedChild,
@@ -215,6 +225,11 @@ impl State {
         }
     }
 
+    /// Exits inside the five-minute window that decides when to give up.
+    pub fn restarts_in_window(&self, now: Instant) -> u32 {
+        u32::try_from(self.restart.count(now)).unwrap_or(u32::MAX)
+    }
+
     fn clear_repair_retry(&mut self) {
         self.repair_retry_after = None;
         self.repair_retry_pending = false;
@@ -227,7 +242,6 @@ pub trait Platform {
     fn repair_eqapo(&mut self, session: u32) -> Result<(), IpcError>;
     fn stop_child(&mut self) -> Result<(), IpcError>;
     fn set_camilla_state(&mut self, state: ManagedProcessState);
-    fn count_restart(&mut self);
     fn clear_camilla_status(&mut self);
     fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError>;
     fn log(&mut self, line: &HostLogLine) -> Result<(), IpcError>;
@@ -295,7 +309,6 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
             effects.push(Effect::SetCamillaState(ManagedProcessState::BackingOff {
                 until,
             }));
-            effects.push(Effect::CountRestart);
             effects.push(Effect::Log(event_line(
                 "restart",
                 [("after_ms".into(), delay.as_millis().to_string())],
@@ -333,6 +346,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             effects.push(Effect::SaveState(next.managed.clone()));
             effects.push(Effect::ReplaceWatcher(next.managed.eqapo.clone()));
             if previous_camilla.is_some() && next.managed.camilla.is_none() {
+                next.restart.on_stable();
                 effects.push(Effect::ClearCamillaStatus);
             }
             if previous_eqapo.is_some() && next.managed.eqapo.is_none() {
@@ -354,6 +368,9 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 && (next.running_child_session.is_none()
                     || previous_camilla != next.managed.camilla)
             {
+                // The user looked at the cause and asked again: earlier exits
+                // must not make the first new one give up at once.
+                next.restart.on_stable();
                 schedule_takeover(&mut next, &mut effects, requester_session, target);
             } else if managing_session != Some(requester_session) {
                 next.pending_takeover = None;
@@ -362,6 +379,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         Input::StopManaging => {
             next.managed = HostManaged::default();
             next.restart_due = None;
+            next.restart.on_stable();
             next.eqapo_include = IncludeState::Absent;
             next.eqapo_error = None;
             next.pending_takeover = None;
@@ -680,7 +698,6 @@ pub fn drive(
             }
             Effect::RepairEqapo { session } => platform.repair_eqapo(session)?,
             Effect::SetCamillaState(state) => platform.set_camilla_state(state),
-            Effect::CountRestart => platform.count_restart(),
             Effect::StopChild => {
                 // The real adapter takes ownership of the child before stop can
                 // fail, so the transition must forget it on both outcomes.
@@ -720,7 +737,6 @@ mod tests {
         fail_watcher: bool,
         logs: Vec<HostLogLine>,
         camilla_states: Vec<ManagedProcessState>,
-        restart_counts: usize,
         camilla_status_clears: usize,
     }
 
@@ -755,10 +771,6 @@ mod tests {
 
         fn set_camilla_state(&mut self, state: ManagedProcessState) {
             self.camilla_states.push(state);
-        }
-
-        fn count_restart(&mut self) {
-            self.restart_counts += 1;
         }
 
         fn clear_camilla_status(&mut self) {
@@ -801,6 +813,14 @@ mod tests {
         }
     }
 
+    fn exited(now: Instant) -> Input {
+        Input::ChildExited {
+            pid: Some(42),
+            exit_code: 1,
+            now,
+        }
+    }
+
     fn launches(effects: &[Effect]) -> bool {
         effects
             .iter()
@@ -826,11 +846,7 @@ mod tests {
             effect,
             Effect::SetCamillaState(ManagedProcessState::BackingOff { .. })
         )));
-        assert!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::CountRestart))
-        );
+        assert_eq!(next.restarts_in_window(now), 1);
         assert!(effects.iter().any(|effect| matches!(
             effect,
             Effect::Log(line)
@@ -870,6 +886,59 @@ mod tests {
     }
 
     #[test]
+    fn starting_after_giving_up_begins_a_new_backoff_td379() {
+        let now = Instant::now();
+        let mut state = State::new(managed_camilla(), None);
+        for second in 0_u32..5 {
+            state.running_child_session = Some(7);
+            (state, _) = decide(&state, exited(now + Duration::from_secs(u64::from(second))));
+        }
+        assert_eq!(state.restart_due, None, "five exits must give up");
+
+        (state, _) = decide(
+            &state,
+            Input::SetManaged {
+                update: managed_camilla(),
+                requester_session: 7,
+                requester_sid: "sid-a".into(),
+                managing_session: Some(7),
+            },
+        );
+        state.running_child_session = Some(7);
+        let later = now + Duration::from_secs(10);
+        (state, _) = decide(&state, exited(later));
+
+        assert_eq!(state.restart_due, Some(later + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn restart_count_covers_the_last_five_minutes_only_td379() {
+        let now = Instant::now();
+        let mut state = State::new(managed_camilla(), Some(7));
+        (state, _) = decide(&state, exited(now));
+        assert_eq!(state.restarts_in_window(now), 1);
+
+        let later = now + Duration::from_secs(6 * 60);
+        assert_eq!(state.restarts_in_window(later), 0);
+        state.running_child_session = Some(7);
+        (state, _) = decide(&state, exited(later));
+        assert_eq!(state.restarts_in_window(later), 1);
+
+        let (stopped, _) = decide(&state, Input::StopManaging);
+        assert_eq!(stopped.restarts_in_window(later), 0);
+        let (other_owner, _) = decide(
+            &state,
+            Input::SetManaged {
+                update: HostManaged::default(),
+                requester_session: 8,
+                requester_sid: "sid-b".into(),
+                managing_session: Some(8),
+            },
+        );
+        assert_eq!(other_owner.restarts_in_window(later), 0);
+    }
+
+    #[test]
     fn exit_without_a_session_schedules_nothing() {
         let state = State::new(managed_camilla(), None);
 
@@ -883,9 +952,10 @@ mod tests {
         );
 
         assert_eq!(next.restart_due, None);
+        assert_eq!(next.restarts_in_window(Instant::now()), 0);
         assert!(!effects.iter().any(|effect| matches!(
             effect,
-            Effect::CountRestart | Effect::SetCamillaState(ManagedProcessState::BackingOff { .. })
+            Effect::SetCamillaState(ManagedProcessState::BackingOff { .. })
         )));
     }
 
