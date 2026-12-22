@@ -353,6 +353,7 @@ fn a_measurement_that_cannot_be_put_back_leaves_the_project_td352() {
     assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
     assert!(!wav.exists());
     assert_eq!(store.entry_for(1).unwrap(), without_l);
+    assert!(store.ir_of("L", 1).is_err());
 }
 
 #[test]
