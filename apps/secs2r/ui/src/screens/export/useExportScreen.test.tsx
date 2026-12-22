@@ -61,8 +61,9 @@ describe("useExportScreen", () => {
     if (field === "executable") expect(session.host.getSnapshot().applyExeDraft).toBe("C:/new/camilladsp.exe");
   });
   it("waits for settings and does no I/O for tutorial exports", async () => {
+    await act(async () => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
     const { result } = renderHook(useExportScreen, { wrapper });
-    await perform(() => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
+    await perform(() => {});
     for (const kind of EXPORT_KINDS) {
       await perform(() => result.current.actions.exportFiles(kind));
       expect(result.current.view?.runs[kind]).toEqual({ status: "tutorial" });
@@ -387,6 +388,7 @@ describe("useExportScreen 적용", () => {
   }
 
   it("reads no status before 내보내기 is shown while both targets write files, and writes the whole ApplySettings when a level changes", async () => {
+    session.host.set({ current: "calibrate" });
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => {});
     expect(statusReads()).toBe(0);
@@ -395,7 +397,9 @@ describe("useExportScreen 적용", () => {
     expect(applySets()).toEqual([{ camilla: { level: "apply", address: "127.0.0.1:1234" }, eqapo: { level: "files" } }]);
     expect(result.current.view?.apply.settings.camilla.level).toBe("apply");
     expect(session.stores.appSettings.getSnapshot()?.apply.camilla.level).toBe("apply");
-    // Turning to 적용 reads the status once.
+    // A target at 적용 has the status read once the screen is on show.
+    expect(statusReads()).toBe(0);
+    await perform(() => session.host.set({ current: "export" }));
     expect(statusReads()).toBe(1);
     expect(result.current.view?.apply.status).toEqual(fx.applyStatus);
     expect(result.current.view?.apply.checking).toBe(false);
@@ -440,9 +444,11 @@ describe("useExportScreen 적용", () => {
   });
 
   it("does not repeat a status read that failed", async () => {
+    session.host.set({ current: "calibrate" });
     const { result } = renderHook(useExportScreen, { wrapper });
-    mock.failNext("apply_status", "internal", "no answer");
     await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    mock.failNext("apply_status", "internal", "no answer");
+    await perform(() => session.host.set({ current: "export" }));
     expect(statusReads()).toBe(1);
     expect(result.current.view?.apply.status).toBeNull();
   });
