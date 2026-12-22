@@ -26,8 +26,9 @@ from urllib.parse import quote
 
 # Every workflow that runs this file checks out the whole repository, so the
 # shared helpers come from the same commit (main's, in trusted/, for a real
-# review). The retry's tests are in .github/scripts/test_http.py, which ci.yml
-# runs for every pull request.
+# review). A name or argument missing there stops this file before it can post
+# anything, so .github/scripts/test_http.py, which ci.yml runs for every pull
+# request, tests the helpers and also calls api() below.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from _http import header, retry, strict_json  # noqa: E402
 

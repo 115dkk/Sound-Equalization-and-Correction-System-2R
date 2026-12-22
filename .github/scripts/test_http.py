@@ -1,14 +1,19 @@
 """Unit tests for the shared HTTP retry helper."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import urllib.error
+import urllib.request
 
 import _http as http
+
+REVIEWER = Path(__file__).resolve().parents[1] / "astra-review" / "astra_review.py"
 
 
 def http_error(code, headers=None):
@@ -140,6 +145,37 @@ class FetchFileTests(unittest.TestCase):
             )
         self.assertEqual(calls, [1])
         self.assertEqual(sleeps, [])
+
+
+class ReviewerTests(unittest.TestCase):
+    """The ASTRA reviewer takes its JSON reading and retries from _http.py.
+
+    Its own tests live in its folder, and their workflow watches that folder.
+    ci.yml runs this file for every pull request, so a change here that the
+    reviewer cannot use fails before it reaches main, where the review would
+    stop without a word.
+    """
+
+    def test_the_reviewer_reads_the_github_api_through_this_helper(self):
+        spec = importlib.util.spec_from_file_location("astra_review", REVIEWER)
+        review = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(review)
+        answers = [http_error(403, {"Retry-After": "7"}), io.BytesIO(b'{"number": 7}')]
+        requests = []
+        sleeps = []
+
+        def urlopen(request, timeout):
+            requests.append(request.full_url)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with patch.dict("os.environ", {"GH_TOKEN": "token"}), patch.object(urllib.request, "urlopen", urlopen):
+            value = review.api("/repos/owner/name/pulls/7", sleeper=sleeps.append)
+        self.assertEqual(value, {"number": 7})
+        self.assertEqual(requests, ["https://api.github.com/repos/owner/name/pulls/7"] * 2)
+        self.assertEqual(sleeps, [7.0])
 
 
 if __name__ == "__main__":
