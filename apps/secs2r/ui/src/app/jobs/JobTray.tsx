@@ -182,7 +182,7 @@ function HistoryItem({ entry }: { entry: HistoryEntry }) {
   );
 }
 
-/** The tray wired to the session's ledger. */
+/** The tray wired to the session's ledger. It runs the one-second clock itself, so a running job renders the tray and not the whole window. */
 export function ConnectedJobTray({ defaultOpen }: { defaultOpen?: boolean | undefined }) {
   const api = useJobs();
   return <JobTray api={api} defaultOpen={defaultOpen} />;

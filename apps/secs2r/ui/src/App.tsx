@@ -1,9 +1,8 @@
 // Composition only: screens own their drawing, hooks own their service calls.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppFrame } from "./app/AppFrame";
-import { JobTray } from "./app/jobs/JobTray";
+import { ConnectedJobTray } from "./app/jobs/JobTray";
 import { errorText } from "./app/jobs/jobText";
-import { useJobs } from "./app/jobs/useJobs";
 import { PrefsScope, usePrefs, type Prefs } from "./app/prefs";
 import { SettingsFailed } from "./app/SettingsFailed";
 import { canLeave, type StepId } from "./app/model";
@@ -70,7 +69,6 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);
-  const jobs = useJobs();
   const [helpOpen, setHelpOpen] = useState(false);
   const [meterOpen, setMeterOpen] = useState(false);
   const [settingFocus, setSettingFocus] = useState<{ step: StepId; selector: string; fallback?: string | undefined } | null>(null);
@@ -203,7 +201,7 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   const body = <>
     <AppFrame model={model} onNavigate={navigate} primary={header.primary} headerStatus={header.status} recovery={recovery}
       projectActions={dialogs.menu} onHelp={() => setHelpOpen((open) => !open)}
-      version={info ? { version: info.version, prerelease: info.prerelease } : null} tray={<JobTray api={jobs} />} onRemeasure={remeasure} onOpenPatch={openPatch}
+      version={info ? { version: info.version, prerelease: info.prerelease } : null} tray={<ConnectedJobTray />} onRemeasure={remeasure} onOpenPatch={openPatch}
       aside={helpOpen || meterOpen ? <>
         {helpOpen && <HelpPanel view={{ step: host.current, tutorial: project?.tutorial ?? false }} actions={{ close: () => setHelpOpen(false), startTutorial: dialogs.offerTutorial }} />}
         {meterOpen && <FloatingMicMeter connect={connect.view} onClose={() => setMeterOpen(false)} />}

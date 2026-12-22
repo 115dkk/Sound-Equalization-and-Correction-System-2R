@@ -55,3 +55,27 @@ it.each(["connect", "calibrate"] as const)("a burst of meter readings on %s does
     if (step === "connect") expect(ui("connect.mic.meter")?.textContent).toContain("29.0");
   } finally { rendered.unmount(); await captured.session?.monitor(false).catch(() => {}); mock.dispose(); }
 });
+
+it("the tray's one-second clock while a job runs does not run the calibrate screen's hook again", async () => {
+  // The clock is stepped by hand; Testing Library's own waits keep the real timer.
+  const clock: (() => void)[] = [];
+  const real = window.setInterval.bind(window);
+  vi.spyOn(window, "setInterval").mockImplementation(((handler: () => void, ms?: number) => (ms === 1000 ? clock.push(handler) : real(handler, ms))) as typeof window.setInterval);
+  const mock = createMockService({ tickMs: 0 });
+  const { captured, runs } = capture();
+  const rendered = render(<App ipc={mock} />);
+  try {
+    await waitFor(() => expect(ui("frame.rail.calibrate")).not.toBeNull());
+    const session = captured.session!;
+    await act(async () => { await session.call({ method: "calibrate", params: { settings: null, subs_only: false } }); });
+    await waitFor(() => expect(ui("jobs.job.calibrate")).not.toBeNull());
+    await act(() => session.settled());
+    const shown = ui("jobs.job.calibrate")!.textContent;
+    const before = runs.calibrate;
+    const later = Date.now() + 5_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => clock.forEach((tick) => tick()));
+    expect(ui("jobs.job.calibrate")!.textContent).not.toBe(shown);
+    expect(runs.calibrate - before).toBe(0);
+  } finally { rendered.unmount(); mock.dispose(); }
+});
