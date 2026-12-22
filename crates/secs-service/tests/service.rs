@@ -577,8 +577,17 @@ fn a_new_tutorial_removes_folders_no_running_instance_holds_td402() {
     // The held folder and this session's, each with its lock.
     assert_eq!(names.len(), 4, "{names:?}");
 
-    // The app ends through `shutdown`, not by dropping the service.
+    // An update that could not be installed leaves the app running after
+    // `shutdown`, with the tutorial on the screen.
     assert!(service.shutdown(Duration::from_secs(5)));
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert!(info.tutorial);
+
+    // The app ends without dropping the service.
+    service.close_tutorial();
     let names = fs::read_dir(&base).unwrap().count();
     assert_eq!(names, 2, "the open tutorial outlived the app");
     drop(holder);
