@@ -121,6 +121,29 @@ it("reports status and token failures, retries on reopening and shows the return
   } finally { hook.unmount(); mock.dispose(); }
 });
 
+it("shows its own failures in the dialog and not as a global notice too", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  await session.stores.appSettings.load();
+  mock.failNext("local_api_status", "internal", "status failed");
+  const hook = renderHook(({ open }) => useLocalApi(open), { initialProps: { open: true }, wrapper: wrapper(session) });
+  const failed = (detail: string) => waitFor(() => expect(hook.result.current.view.error?.detail).toBe(detail));
+  try {
+    await failed("status failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+    hook.rerender({ open: false }); hook.rerender({ open: true });
+    await waitFor(() => expect(hook.result.current.view.status).not.toBeNull());
+    mock.failNext("local_api_token_regenerate", "project_io", "token failed");
+    await act(async () => { hook.result.current.actions.regenerateToken(); await session.settled(); });
+    await failed("token failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+    mock.failNext("app_settings_set", "project_io", "save failed");
+    await act(async () => { hook.result.current.actions.setPort(5000); await session.settled(); });
+    await failed("save failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+  } finally { hook.unmount(); mock.dispose(); }
+});
+
 it("copies through the clipboard and house toast, and reports clipboard failure", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);

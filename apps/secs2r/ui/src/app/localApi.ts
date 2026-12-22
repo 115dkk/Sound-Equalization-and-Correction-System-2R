@@ -127,6 +127,9 @@ const STUB_STATUS: LocalApiStatus = {
   token_path: "",
 };
 
+/** The popover row and the dialog show `view.error`, so these requests raise no global notice as well. */
+const HERE = { ownsFailure: true };
+
 const NO_ACTIONS: LocalApiActions = { setEnabled: () => {}, setPort: () => {}, regenerateToken: () => {}, copy: () => {} };
 
 /**
@@ -156,7 +159,7 @@ export function useLocalApi(open: boolean): LocalApi {
       const ticket = ++generation.current;
       setView((prior) => ({ ...prior, error: null }));
       try {
-        const status = await session.call({ method: "local_api_status" }, { keepsErrors: true });
+        const status = await session.call({ method: "local_api_status" }, { ...HERE, keepsErrors: true });
         if (alive.current && ticket === generation.current) setView({ status, pending: null, error: null });
       } catch (error) {
         if (alive.current && ticket === generation.current) setView({ status: null, pending: null, error: typedError(error) });
@@ -185,16 +188,23 @@ export function useLocalApi(open: boolean): LocalApi {
     };
     const save = async (patch: Partial<LocalApiSettings>) => {
       if (!session.stores.appSettings.getSnapshot()) {
-        session.stores.appSettings.set(await session.call({ method: "app_settings_get" }));
+        session.stores.appSettings.set(await session.call({ method: "app_settings_get" }, HERE));
       }
+      const before = session.errors.getSnapshot()?.id;
       const accepted = await session.writers.app.edit((latest) => ({ local_api: { ...latest.local_api, ...patch } }));
-      if (!accepted) throw new IpcFailure(session.errors.getSnapshot()?.error ?? typedError("App settings were not saved"));
-      return session.call({ method: "local_api_status" });
+      if (!accepted) {
+        // The settings writer reports globally and answers only false: the failure it just raised is shown here instead.
+        const failure = session.errors.getSnapshot();
+        if (!failure || failure.id === before) throw new IpcFailure(typedError("App settings were not saved"));
+        session.errors.set(null);
+        throw new IpcFailure(failure.error);
+      }
+      return session.call({ method: "local_api_status" }, HERE);
     };
     return {
       setEnabled: (enabled) => perform("toggle", () => save({ enabled })),
       setPort: (port) => perform("port", () => save({ port })),
-      regenerateToken: () => perform("token", () => session.call({ method: "local_api_token_regenerate" })),
+      regenerateToken: () => perform("token", () => session.call({ method: "local_api_token_regenerate" }, HERE)),
       copy: (text) => perform(null, async () => {
         await navigator.clipboard.writeText(text);
         if (alive.current) toast.show({ message: t("frame.local_api.copied"), tone: "neutral" });
