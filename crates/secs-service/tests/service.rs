@@ -719,9 +719,11 @@ fn other_requests_are_answered_while_save_as_copies_the_measurements_td409() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let answered = call_within(&service, Request::ProjectInfo, Duration::from_secs(5));
-    // The pipe was just written, so it is read again with the session locked.
-    pipe.release().join().unwrap();
-    pipe.release().join().unwrap();
+    // Opening it for writing returns once the copy has it open. It is gone
+    // before the copy ends, so the save does not look for it a second time.
+    let writer = fs::OpenOptions::new().write(true).open(&pipe.path).unwrap();
+    fs::remove_file(&pipe.path).unwrap();
+    drop(writer);
     let saved = saving.join().unwrap();
     assert!(
         matches!(answered, Some(Envelope::Ok(_))),
