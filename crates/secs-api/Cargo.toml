@@ -11,6 +11,10 @@ keywords = ["audio", "equalization", "room-correction", "dsp"]
 categories = ["multimedia::audio", "science"]
 include = ["Cargo.toml", "README.md", "LICENSE", "src/**"]
 
+# docs.rs builds the default features alone, which leaves the client out.
+[package.metadata.docs.rs]
+all-features = true
+
 [lints]
 workspace = true
 
