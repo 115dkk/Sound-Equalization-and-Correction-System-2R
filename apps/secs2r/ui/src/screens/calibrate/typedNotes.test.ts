@@ -93,8 +93,8 @@ describe.each(["ko", "en"] as const)("typed note text parity (%s)", (locale) => 
   it("names the crossover PEQ when only that filter has the bound", () => {
     expect(render(locale, [{ ...notes.low_protect, role: "Tfl", rolloff_hz: 76, hp_hz: null, xo_peq: true, reduced: 1, cuts: 0 }])).toEqual([
       locale === "ko"
-        ? "극저역 보호(Ltf 크로스오버 PEQ): 76 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 1개"
-        : "Low-end protection (Ltf Crossover PEQ): no boost below 76 Hz · Boost bands reduced: 1",
+        ? "저역 하한(Ltf 크로스오버 PEQ): 76 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 1개"
+        : "Low limit (Ltf Crossover PEQ): no boost below 76 Hz · Boost bands reduced: 1",
     ]);
   });
   it("joins phase-band evidence to the strength line in producer order", () => {
