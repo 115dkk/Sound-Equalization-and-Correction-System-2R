@@ -1909,6 +1909,7 @@ tests = [
   "sound-equalization-and-correction-system-rust-api::engine_builder_from_deps_keeps_every_field",
   "sound-equalization-and-correction-system-rust-api::untyped_calls_get_the_answer_of_another_app_version_unchanged_td271",
   "sound-equalization-and-correction-system-rust-api::an_error_code_of_another_app_version_arrives_as_sent_td271",
+  "sound-equalization-and-correction-system-rust-api::wait_job_takes_an_unknown_status_for_the_end_of_the_job_td271",
   "sound-equalization-and-correction-system-rust-api::events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271",
   "sound-equalization-and-correction-system-rust-api::a_refused_subscription_waits_for_the_rest_of_its_reason_td279",
   "sound-equalization-and-correction-system-rust-api::wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280",

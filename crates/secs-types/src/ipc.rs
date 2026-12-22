@@ -1687,6 +1687,10 @@ pub enum JobKind {
     StatusWatch,
 }
 /// The current lifecycle state of a job.
+///
+/// A status added to this list has to be an end. An installed client that waits
+/// for a job takes a status it does not know for the end: nothing would tell it
+/// that such a job is over, and it would wait for an event that is long gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

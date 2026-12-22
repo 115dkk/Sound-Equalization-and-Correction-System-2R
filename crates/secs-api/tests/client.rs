@@ -181,6 +181,20 @@ fn wait_job_reads_only_its_own_job_from_the_status_td271() {
     );
 }
 
+/// Its event is gone, so nothing would ever end the wait.
+#[test]
+fn wait_job_takes_an_unknown_status_for_the_end_of_the_job_td271() {
+    let ended = json!({"job": 7, "kind": "export", "status": "timed_out", "error": {"code": "x"}});
+    let client = app(Vec::new(), move |_, _| Some((200, status(json!([ended])))));
+    assert_eq!(
+        client.wait_job_json(JobId(7), Duration::from_secs(1), &|| true),
+        Ok(Some(
+            json!({"event": "finished", "job": 7, "status": "timed_out",
+                   "result": null, "error": {"code": "x"}})
+        ))
+    );
+}
+
 #[test]
 fn events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271() {
     let sent = [

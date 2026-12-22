@@ -1266,7 +1266,10 @@ mod client {
             let Some(snapshot) = snapshot else {
                 return Err(Error::JobNotFound { job });
             };
-            if JobStatus::deserialize(&snapshot["status"]).is_ok_and(JobStatus::is_terminal) {
+            // A status this crate does not know is an end ([`JobStatus`]).
+            let running = JobStatus::deserialize(&snapshot["status"])
+                .is_ok_and(|status| !status.is_terminal());
+            if !running {
                 return Ok(Some(json!({
                     "event": "finished",
                     "job": job,
