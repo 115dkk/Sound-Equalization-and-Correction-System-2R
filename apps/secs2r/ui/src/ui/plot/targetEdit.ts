@@ -1,11 +1,13 @@
 // Target-curve point editing, as pure functions (upstream
-// target_editor.py and step_calibration.py:1017-1109). Points live in
-// 10–24000 Hz and ±30 dB, stay sorted by frequency, and there are always at
-// least two. Dragging cannot pass a neighbour, so the dragged point keeps its
+// target_editor.py and step_calibration.py:1017-1109). Points stay inside
+// the service's limits and sorted by frequency, and there are always at least
+// two. Dragging cannot pass a neighbour, so the dragged point keeps its
 // index for the whole drag.
+import { TARGET_POINT_LIMITS } from "../../ipc/bindings/rules";
+
 export type TargetPoint = { hz: number; db: number };
 
-export const TARGET_LIMITS = { hzMin: 10, hzMax: 24000, dbMin: -30, dbMax: 30, minPoints: 2 } as const;
+const { hz: [HZ_MIN, HZ_MAX], db: [DB_MIN, DB_MAX], min_points: MIN_POINTS } = TARGET_POINT_LIMITS;
 
 /** Closest two neighbours may get (ratio in frequency), so they stay distinct. */
 const NEIGHBOUR_RATIO = 1.01;
@@ -18,8 +20,8 @@ const round = (value: number, digits: number) => {
 
 export function clampPoint(point: TargetPoint): TargetPoint {
   return {
-    hz: round(clamp(point.hz, TARGET_LIMITS.hzMin, TARGET_LIMITS.hzMax), 1),
-    db: round(clamp(point.db, TARGET_LIMITS.dbMin, TARGET_LIMITS.dbMax), 2),
+    hz: round(clamp(point.hz, HZ_MIN, HZ_MAX), 1),
+    db: round(clamp(point.db, DB_MIN, DB_MAX), 2),
   };
 }
 
@@ -33,8 +35,8 @@ export function movePoint(points: readonly TargetPoint[], index: number, to: Tar
   if (!current) return [...points];
   const prev = points[index - 1];
   const next = points[index + 1];
-  const lo = prev ? prev.hz * NEIGHBOUR_RATIO : TARGET_LIMITS.hzMin;
-  const hi = next ? next.hz / NEIGHBOUR_RATIO : TARGET_LIMITS.hzMax;
+  const lo = prev ? prev.hz * NEIGHBOUR_RATIO : HZ_MIN;
+  const hi = next ? next.hz / NEIGHBOUR_RATIO : HZ_MAX;
   const moved = clampPoint({ hz: clamp(to.hz, lo, hi), db: to.db });
   return points.map((point, i) => (i === index ? moved : point));
 }
@@ -53,11 +55,11 @@ export function addPoint(points: readonly TargetPoint[], point: TargetPoint): { 
 
 /** Removes point `index` unless that would leave fewer than two points. */
 export function removePoint(points: readonly TargetPoint[], index: number): TargetPoint[] {
-  if (points.length <= TARGET_LIMITS.minPoints || index < 0 || index >= points.length) return [...points];
+  if (points.length <= MIN_POINTS || index < 0 || index >= points.length) return [...points];
   return points.filter((_, i) => i !== index);
 }
 
-export const canRemove = (points: readonly TargetPoint[]) => points.length > TARGET_LIMITS.minPoints;
+export const canRemove = (points: readonly TargetPoint[]) => points.length > MIN_POINTS;
 
 /** Keyboard nudge: `octaves` along the axis (1/24 per arrow), `db` up or down. */
 export function nudgePoint(points: readonly TargetPoint[], index: number, octaves: number, db: number): TargetPoint[] {

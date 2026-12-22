@@ -201,6 +201,13 @@ impl From<RecordError> for ProjectError {
     }
 }
 
+/// The measurement a warning names. The screen's warning list reads the
+/// position and the role back out of this text (`projectWarnings.ts`), so a
+/// change here needs the same change there (audit #266 TD-426).
+fn measurement_entry(pos: impl std::fmt::Display, role: &str) -> String {
+    format!("position {pos}, role {role}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationWarning {
     pub code: &'static str,
@@ -676,7 +683,7 @@ impl MeasurementStore {
             },
         );
         if confined_ir_path(&self.path, &candidate).is_err() {
-            let entry = format!("position {pos}, role {role}");
+            let entry = measurement_entry(pos, role);
             if !self.warnings.iter().any(|warning| warning.entry == entry) {
                 self.warnings.push(MigrationWarning {
                     code: "measurement.ir_path.outside",
@@ -708,7 +715,7 @@ impl MeasurementStore {
         if bytes > MAX_SOURCE_BYTES as usize || !self.source_budget.spend(bytes) {
             self.warnings.push(MigrationWarning {
                 code: "measurement.source.budget",
-                entry: format!("position {}, role {}", key.0, key.1),
+                entry: measurement_entry(key.0, &key.1),
             });
             false
         } else {

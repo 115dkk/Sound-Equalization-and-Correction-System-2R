@@ -16,7 +16,7 @@ fn plus() -> String {
     "+".into()
 }
 
-pub const MAX_OUTPUT_NUMBER: i64 = 256;
+pub use secs_types::rules::MAX_OUTPUT_NUMBER;
 
 static BAND_SHAPE: Shape = Shape::Record {
     optional: &[],
@@ -140,6 +140,8 @@ impl SpeakerConfig {
                 used.insert(band.out);
                 warnings.push(crate::MigrationWarning {
                     code: "config.band.out.outside",
+                    // The screen reads the three values back out of this
+                    // text (`projectWarnings.ts`, audit #266 TD-426).
                     entry: format!(
                         "role {}, band {}, output {original}",
                         speaker.role, band.band

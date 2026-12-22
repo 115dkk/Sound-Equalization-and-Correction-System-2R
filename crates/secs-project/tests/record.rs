@@ -98,6 +98,8 @@ fn out_of_range_output_is_reset_with_a_migration_warning_td31() {
     assert_eq!(store.project().config.speakers[0].bands[0].out, 1);
     assert_eq!(store.warnings().len(), 1);
     assert_eq!(store.warnings()[0].code, "config.band.out.outside");
+    // The screen parses this text (apps/secs2r/ui/src/app/projectWarnings.ts,
+    // `bandOutput`): change both together.
     assert_eq!(
         store.warnings()[0].entry,
         "role L, band FULL, output 1000000000"
@@ -1411,6 +1413,7 @@ fn recorded_sources_past_the_budget_are_written_but_not_kept_and_release_on_remo
     assert!(source_path(&path.with_extension("irs").join("L_P2.wav")).is_file());
     assert!(store.source_of("L", 2).is_none());
     assert!(store.warnings().iter().any(|warning| {
+        // The screen parses this text (projectWarnings.ts, `warningTarget`).
         warning.code == "measurement.source.budget" && warning.entry == "position 2, role L"
     }));
 

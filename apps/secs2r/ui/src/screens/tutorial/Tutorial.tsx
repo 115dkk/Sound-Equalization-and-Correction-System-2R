@@ -60,7 +60,7 @@ export function TutorialLayer<V>({
   children,
 }: {
   quests: readonly Quest<V>[];
-  /** The app view the quests' predicates read (P33/P35). */
+  /** The app view the quests' predicates read. */
   view: V;
   /** The step the frame shows now. */
   step: StepId;

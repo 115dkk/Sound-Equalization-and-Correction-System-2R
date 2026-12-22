@@ -12,7 +12,7 @@ import "uplot/dist/uPlot.min.css";
 import { useNumber, useT } from "../../i18n/react";
 import { bandEdges, bandKey, bandLayout, shadeSpans, type PlotBand } from "./bands";
 import { readColor, readNumber, rgbaString, type Rgba } from "./color";
-import { DEFAULT_RULES, NO_SCOPE, afterglowIds, colorTokens, glows, lineStyle, traceSegments, type Curve, type Highlight, type LineRules, type ScopeRules } from "./series";
+import { DEFAULT_RULES, NO_SCOPE, afterglowIds, colorTokens, glows, isVisible, lineStyle, traceSegments, type Curve, type Highlight, type LineRules, type ScopeRules } from "./series";
 import { FREQ_RANGE, formatHz, freqTicksIn } from "./ticks";
 
 export type PlotScale = {
@@ -194,6 +194,7 @@ function niceRange(curves: readonly Curve[], hiddenRoles: ReadonlySet<string>, h
   let lo = Infinity;
   let hi = -Infinity;
   for (const curve of curves) {
+    // Not `isVisible`: the target has no position and reads as position 1, so hiding that position frees the automatic range from it.
     if (hiddenRoles.has(curve.role) || hiddenPositions.has(curve.position ?? 1)) continue;
     for (let i = 0; i < curve.values.length; i++) {
       const v = curve.values[i];
@@ -303,7 +304,7 @@ export function LogPlot({
           ...(style.dash ? { dash: style.dash } : {}),
           points: { show: false },
           spanGaps: false,
-          show: curve.kind === "target" || (!hiddenRoles.has(curve.role) && !hiddenPositions.has(curve.position ?? 1)),
+          show: isVisible(curve, hiddenRoles, hiddenPositions),
         } satisfies uPlot.Series;
       }),
     ];
@@ -460,7 +461,7 @@ export function LogPlot({
     if (!u) return;
     u.batch(() => {
       curves.forEach((curve, index) => {
-        const show = curve.kind === "target" || (!hiddenRoles.has(curve.role) && !hiddenPositions.has(curve.position ?? 1));
+        const show = isVisible(curve, hiddenRoles, hiddenPositions);
         if (u.series[index + 1]?.show !== show) u.setSeries(index + 1, { show });
       });
       if (!yRange) {
@@ -519,9 +520,7 @@ export function LogPlot({
     };
   }, [version, over]);
 
-  const visibleCount = curves.filter(
-    (curve) => curve.kind === "target" || (!hiddenRoles.has(curve.role) && !hiddenPositions.has(curve.position ?? 1)),
-  ).length;
+  const visibleCount = curves.filter((curve) => isVisible(curve, hiddenRoles, hiddenPositions)).length;
 
   return (
     <figure className={["plot", stale && "plot--stale"].filter(Boolean).join(" ")} data-ui={id} id={id} aria-label={label} aria-describedby={descriptionId}>

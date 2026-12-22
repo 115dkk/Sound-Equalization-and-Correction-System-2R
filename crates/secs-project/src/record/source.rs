@@ -171,7 +171,7 @@ pub(super) fn source_warning(skip: &SourceSkip) -> MigrationWarning {
         }
     };
     let entry = if skip.path.as_os_str().is_empty() {
-        format!("position {}, role {}", skip.pos, skip.role)
+        measurement_entry(skip.pos, &skip.role)
     } else {
         skip.path
             .components()

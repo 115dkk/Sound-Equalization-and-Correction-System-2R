@@ -1,9 +1,9 @@
 // Screenshots every gallery specimen (docs/DESIGN.md, the gallery) in each
 // theme, language, accent and skin, one PNG per data-gallery-id, and fails when
-// the gallery throws, logs an error, draws no specimen, or draws text under
-// the 13 px caption floor (CLAUDE.md, screen rules). ci.yml's gallery job
-// runs it on the output of `npm run build:gallery` and keeps the PNGs as a
-// run artifact.
+// the gallery throws, logs an error, draws no specimen, draws text under the
+// 13 px caption floor (CLAUDE.md, screen rules), or crowds or drops the compute
+// control (docs/perf/gpu-ui-review.md). ci.yml's gallery job runs it on the
+// output of `npm run build:gallery` and keeps the PNGs as a run artifact.
 //
 //   node scripts/gallery-shots.mjs [--dist dist] [--out gallery-shots]
 //
@@ -100,6 +100,27 @@ try {
       FLOOR_PX,
     );
     for (const line of small) problems.push(`${label}: text under ${FLOOR_PX} px in ${line}`);
+
+    // The compute control's hit areas are 40 px, taller than the kit's, and
+    // its texts wrap instead of widening the card. The setup help is measured
+    // unfolded: all at once, because every fold lays the whole gallery out
+    // again, and folded again before the screenshots.
+    const crowded = await page.$$eval(".calibrate-compute", (nodes) => {
+      if (nodes.length === 0) return ["no compute control to check"];
+      const folded = nodes.flatMap((node) => [...node.querySelectorAll("details:not([open])")]);
+      for (const details of folded) details.open = true;
+      const found = nodes.flatMap((node) => {
+        const owner = node.closest("[data-gallery-id]")?.getAttribute("data-gallery-id");
+        const low = [...node.querySelectorAll("select, button, summary")]
+          .map((control) => control.getBoundingClientRect().height)
+          .filter((height) => height > 0 && height < 40)
+          .map((height) => `a control ${height} px high in ${owner}`);
+        return node.scrollWidth > node.clientWidth ? [...low, `the compute control overflows in ${owner}`] : low;
+      });
+      for (const details of folded) details.open = false;
+      return found;
+    });
+    for (const line of crowded) problems.push(`${label}: ${line}`);
 
     for (const id of ids) {
       const specimen = page.locator(`[data-gallery-id="${id}"]`);

@@ -2,7 +2,7 @@
 // line, whether readings arrive (and why not, when the monitor job failed),
 // and a control that clears the peak. It sits
 // in the level check, and the frame can float it as a small panel (upstream
-// Ctrl+M; P33 wires the shortcut). The held peak is the highest Meter peak
+// Ctrl+M; App.tsx has the shortcut). The held peak is the highest Meter peak
 // since the panel appeared or since 피크 지우기. The floating panel is not
 // modal: it takes the focus when it opens (its close button, or its title),
 // Esc inside it closes it, and the focus goes back where it was.

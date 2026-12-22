@@ -1,23 +1,17 @@
 // @vitest-environment happy-dom
 // The settings row table (ADR 0055) against the generated edit table: each
 // row edits the field `SCALAR_EDITS` names for its kind, within the limits it
-// names, and Settings.tsx draws every row once beside the controls it keeps
-// by hand (the structured editors).
+// names. The reach table in CalibrateScreen.test.tsx draws every row.
 import { cleanup, fireEvent } from "@testing-library/react";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, SCALAR_EDITS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, RC_HI_FALLBACK_HZ, SCALAR_EDITS } from "../../ipc/bindings/rules";
 import { renderWith } from "../../test/render";
 import { SettingRow } from "./controls";
 import * as fx from "./fixtures";
 import { SETTING_ROWS, rowEdit } from "./settingRows";
 
 const rules = new Map<string, (typeof SCALAR_EDITS)[number]>(SCALAR_EDITS.map((rule) => [rule.kind, rule]));
-const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "Settings.tsx"), "utf8");
-const count = (pattern: RegExp) => [...source.matchAll(pattern)].length;
 
 describe("settingRows", () => {
   it.each(SETTING_ROWS.map((row) => [row.id, row] as const))("%s edits the field and limits SCALAR_EDITS names for its kind", (_id, row) => {
@@ -83,20 +77,20 @@ describe("settingRows", () => {
     }
   });
 
+  it.each([
+    ["ko", `배수를 곱하지 않고 ${RC_HI_FALLBACK_HZ} Hz까지`],
+    ["en", `the limit is ${RC_HI_FALLBACK_HZ} Hz.`],
+  ] as const)("names the engine's limit without a room volume in the transition help (%s)", (locale, expected) => {
+    renderWith(createElement(SettingRow, { id: "calibrate.range.transition", view: fx.rangeViews.strict, change: vi.fn(async () => true) }), { locale });
+    const button = document.querySelector<HTMLButtonElement>('[data-ui="calibrate.range.transition.help"]')!;
+    vi.spyOn(button, "matches").mockImplementation((selector) => selector === ":focus-visible");
+    fireEvent.focus(button);
+    expect(document.querySelector('[role="tooltip"]')!.textContent).toContain(expected);
+    cleanup();
+  });
+
   it("names every control once", () => {
     const ids = SETTING_ROWS.map((row) => row.id);
     expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it("is drawn once per row by Settings.tsx, which keeps the rest of its controls by hand", () => {
-    const drawn = [...source.matchAll(/<SettingRow id="([^"]+)"/g)].map((match) => match[1]);
-    expect([...drawn].sort()).toEqual(SETTING_ROWS.map((row) => row.id).sort());
-    const rows = (control: string) => SETTING_ROWS.filter((row) => row.control === control).length;
-    const table = { toggle: rows("toggle"), number: rows("number"), segmented: rows("segmented"), select: rows("select") };
-    const byHand = { toggle: count(/<Toggle\b/g), number: count(/<NumberField\b/g), segmented: count(/<Segmented\b/g), select: count(/<Select\b/g) };
-    expect(table).toEqual({ toggle: 9, number: 10, segmented: 3, select: 0 });
-    // The controls Settings.tsx drew before the table (ADR 0055: Toggle 13, NumberField 27, Segmented 8, Select 6), plus ADR 0061's toggle, less ADR 0064's removed input cut and low_protect toggle, plus ADR 0064's unified low-limit Segmented and ADR 0065's target presets (target_apply_preset, not a calibration setting).
-    expect({ toggle: table.toggle + byHand.toggle, number: table.number + byHand.number, segmented: table.segmented + byHand.segmented, select: table.select + byHand.select })
-      .toEqual({ toggle: 12, number: 26, segmented: 10, select: 6 });
   });
 });

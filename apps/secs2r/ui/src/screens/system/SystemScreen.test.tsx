@@ -7,7 +7,7 @@ import { translate } from "../../i18n";
 import { renderWith } from "../../test/render";
 import { autoRateView, configOf, invalidView, minidspView, newProjectView, sampleView, speaker } from "./fixtures";
 import { systemStepState } from "./state";
-import { OUTPUT_LIMIT, SystemScreen, systemHeader } from "./SystemScreen";
+import { SystemScreen, systemHeader } from "./SystemScreen";
 import type { SystemActions, SystemView } from "./types";
 
 /**
@@ -228,10 +228,9 @@ describe("SystemScreen", () => {
     // The device is not known: the patch lists up to the bound, the reference output upstream's 8.
     setup({ ...farView, outputChannels: null });
     fireEvent.click(must("system.timing.advanced"));
-    for (const id of ["system.patch.L.out", "system.patch.R.out", "system.timing.output"]) expect(values(id).length).toBeLessThanOrEqual(OUTPUT_LIMIT + 1);
-    expect(OUTPUT_LIMIT).toBe(256);
-    expect(values("system.patch.L.out")).toEqual(upTo(OUTPUT_LIMIT));
-    expect(values("system.patch.R.out")).toEqual([...upTo(OUTPUT_LIMIT), String(far)]);
+    for (const id of ["system.patch.L.out", "system.patch.R.out", "system.timing.output"]) expect(values(id).length).toBeLessThanOrEqual(256 + 1);
+    expect(values("system.patch.L.out")).toEqual(upTo(256));
+    expect(values("system.patch.R.out")).toEqual([...upTo(256), String(far)]);
     expect(labels("system.patch.R.out").at(-1)).toBe(translate("ko", "system.output.out_of_range", { output: farLabel }));
     expect((must("system.patch.R.out") as HTMLSelectElement).value).toBe(String(far));
     expect(values("system.timing.output")).toEqual([...upTo(8), String(far)]);

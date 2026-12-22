@@ -39,6 +39,8 @@ mod measurement_load;
 mod mic_calibration;
 mod monitor;
 mod project_edit;
+#[cfg(test)]
+mod recorded_answers;
 mod results;
 mod session;
 mod settings_edit;

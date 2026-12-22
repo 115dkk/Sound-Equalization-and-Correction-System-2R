@@ -165,9 +165,6 @@ export function traceSegments(
   return segments;
 }
 
-/** Curves to draw after the legend's toggles. */
-export function visibleCurves(curves: readonly Curve[], hiddenRoles: ReadonlySet<string>, hiddenPositions: ReadonlySet<number>): Curve[] {
-  return curves.filter(
-    (curve) => curve.kind === "target" || (!hiddenRoles.has(curve.role) && !hiddenPositions.has(curve.position ?? 1)),
-  );
-}
+/** Whether the legend's toggles leave the curve drawn; the target always is. */
+export const isVisible = (curve: Curve, hiddenRoles: ReadonlySet<string>, hiddenPositions: ReadonlySet<number>): boolean =>
+  curve.kind === "target" || (!hiddenRoles.has(curve.role) && !hiddenPositions.has(curve.position ?? 1));

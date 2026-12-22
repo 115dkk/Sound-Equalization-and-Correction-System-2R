@@ -107,7 +107,9 @@ impl std::fmt::Debug for ServerConfig {
 /// Failure to bind or own the server runtime.
 #[derive(Debug, thiserror::Error)]
 pub enum LocalApiError {
-    /// The requested loopback port is already occupied.
+    /// The requested loopback port is already occupied. The status carries
+    /// the failure as text only, and the app's settings read the port back
+    /// out of this sentence (`localApi.ts`, audit #266 TD-426).
     #[error("local API port {port} is busy")]
     PortBusy { port: u16 },
     /// A listener operation failed.

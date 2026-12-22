@@ -2,7 +2,7 @@
 // codes as sentences, sub modes and filter specs. The service sends codes
 // and numbers (ADR 0003); these helpers turn them into the current
 // language and never compute an engine value.
-import { isMessageKey, type MessageKey, type MessageParams } from "../../i18n";
+import type { MessageKey, MessageParams } from "../../i18n";
 import { plainNumber, signedNumber, type FormatNumber, type Translate } from "../../i18n/react";
 import type { ConfigResult } from "../../ipc/bindings/ConfigResult";
 import type { GuardCause } from "../../ipc/bindings/GuardCause";
@@ -12,7 +12,7 @@ import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { TargetResult } from "../../ipc/bindings/TargetResult";
-import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS, RC_HI_FALLBACK_HZ } from "../../ipc/bindings/rules";
 import { roleCode } from "../../ui/maps/geometry";
 import type { RangeRejection, RejectionPlace } from "./settingsView";
 import type { CalibrateJob } from "./types";
@@ -358,23 +358,21 @@ export function noteLines(t: Translate, number: FormatNumber, notes: readonly (N
     } else {
       flushPhase();
       flushCollection();
-      texts.push(noticeRecordText(t, number, note, [note]));
+      texts.push(serviceNoticeText(t, number, note));
     }
   }
   flushPhase();
   flushCollection();
   const lines = texts.map((line) => line ?? t("jobs.log.unknown"));
   // The hint names a setting the mode must allow: zero mode has no bass arrival alignment.
-  if (!lfAlign && lfAlignAvailable && notes.some((note) => note.code === "pair_phase" && ("params" in note || note.bands.length > 0))) lines.push(t("notice.pair_phase.hint"));
+  if (!lfAlign && lfAlignAvailable && notes.some((note) => !("params" in note) && note.code === "pair_phase" && note.bands.length > 0)) lines.push(t("notice.pair_phase.hint"));
   return lines;
 }
 
-/** Service notices remain scalar; engine notes and the RC ceiling read typed fields. */
-export function noticeText(t: Translate, number: FormatNumber, note: Notice | Note | RcCeiling, run: readonly (Notice | Note)[] = []): string | null {
+/** One service notice, engine note or RC ceiling as a sentence; null for a code the catalog has none for. An engine note of several lines gives its first. */
+export function noticeText(t: Translate, number: FormatNumber, note: Notice | Note | RcCeiling): string | null {
   if ("kind" in note) return note.kind === "note" ? noteTexts(t, number, note.note)[0] ?? null : rcCeilingText(t, number, note);
-  if (!("params" in note)) return noteTexts(t, number, note)[0] ?? null;
-  const records = run.filter((value): value is Notice => "params" in value);
-  return noticeRecordText(t, number, note, records.length === 0 ? [note] : records);
+  return "params" in note ? serviceNoticeText(t, number, note) : noteTexts(t, number, note)[0] ?? null;
 }
 
 /** Basis evidence is present only on a typed rc_limit note; legacy ceilings keep their catalog keys. */
@@ -396,248 +394,52 @@ function rcCeilingText(t: Translate, number: FormatNumber, limit: Extract<Note, 
   return limit.schroeder_hz === null ? t("notice.rc_limit.auto", params) : t("notice.rc_limit.schroeder", { ...params, schroeder_hz: number(limit.schroeder_hz) });
 }
 
-function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, run: readonly Notice[]): string | null {
-  const p = notice.params;
+/** The notices the service itself sends (`Notice`: a code and scalar string parameters); the engine's diagnostics are typed notes (ADR 0042). */
+function serviceNoticeText(t: Translate, number: FormatNumber, { code, params: p }: Notice): string | null {
   const f = (key: string, digits = 0) => {
     const value = num(p[key]);
     return Number.isFinite(value) ? number(value, digits) : (p[key] ?? "");
   };
-  const signed = (key: string, digits = 1) => {
-    const value = num(p[key]);
-    return Number.isFinite(value) ? signedNumber(number, value, digits) : (p[key] ?? "");
-  };
-  const code = (key = "role") => roleCode(p[key] ?? "");
-  const hz = (value: string | undefined) => `${number(num(value))} Hz`;
-  const params: MessageParams = {};
-  let key: string = `notice.${notice.code}`;
-  /** A phrase that follows the note's own after a comma (lf_align's pull limit). */
-  let after: MessageKey | null = null;
-  switch (notice.code) {
-    case "mimo_guard_reduced":
-    case "mimo_guard_disabled": {
-      // Each guard names the position it judged (ADR 0036): the band and the tail can differ.
-      const at = (key: string) => (p[key] !== undefined ? t("notice.mimo_guard.position", { position: f(key) }) : "");
-      const causes: string[] = [];
-      if (p.band_lo_hz !== undefined && p.band_hi_hz !== undefined && p.band_db !== undefined) {
-        causes.push(at("band_position") + t("notice.mimo_guard.band", { lo: f("band_lo_hz"), hi: f("band_hi_hz"), db: signed("band_db") }));
-      }
-      if (p.mode_hz !== undefined && p.tail_db !== undefined) {
-        causes.push(at("tail_position") + t("notice.mimo_guard.tail", { hz: f("mode_hz"), db: signed("tail_db") }));
-      }
-      const action = notice.code === "mimo_guard_reduced"
-        ? t("notice.mimo_guard_reduced", { code: code(), gain_db: signed("gain_db") })
-        : p.support !== undefined
-          ? t("notice.mimo_guard_disabled_support", { code: code(), support: code("support") })
-          : t("notice.mimo_guard_disabled", { code: code() });
-      return [...causes, action].join(" · ");
-    }
+  const role = () => roleCode(p.role ?? "");
+  switch (code) {
     case "measurement_resampled":
-      if (num(p.count) === 1) key = "notice.measurement_resampled.one";
-      Object.assign(params, { count: f("count"), target_hz: f("target_hz") });
-      break;
-    case "rc_limit":
-      key = rcLimit(p, params, f);
-      break;
+      return t(num(p.count) === 1 ? "notice.measurement_resampled.one" : "notice.measurement_resampled", { count: f("count"), target_hz: f("target_hz") });
     case "compute_fallback":
-      params.count = f("count");
-      break;
-    case "rc_room_volume":
-      params.volume_m3 = f("volume_m3");
-      break;
-    case "rc_auto_cap":
-      params.hz = f("hz");
-      break;
-    case "rc_bands":
-      // The merged correction band set after the calculation (ADR 0024), one record per band: every band of it, the primary's included.
-      params.bands = run.map((band) => t("notice.rc_bands.band", { lo: number(num(band.params.lo_hz)), hi: number(num(band.params.hi_hz)) })).join(", ");
-      break;
-    case "lf_align": {
-      // One per main (ADR 0025): the phase correction strength (0–1) as a percentage, the bass arrival left
-      // against the treble when the engine could measure it (positive is later), and the pull limit when it cut the correction.
-      const strength = num(p.strength);
-      Object.assign(params, { role: code(), strength: Number.isFinite(strength) ? t("calibrate.unit.percent", { value: number(strength * 100) }) : (p.strength ?? "") });
-      if (p.arrival_ms !== undefined) params.arrival = signed("arrival_ms", 1);
-      else key = "notice.lf_align.no_arrival";
-      if (p.limited === "true") after = "notice.lf_align.limited";
-      break;
-    }
-    case "mode_decay": {
-      // One per cut mode (ADR 0025). The depth reads as a size: the sentence says it is a cut.
-      const depth = num(p.depth_db);
-      Object.assign(params, {
-        role: code(),
-        hz: f("hz"),
-        t60_s: f("t60_s", 2),
-        target_s: f("target_s", 2),
-        depth_db: Number.isFinite(depth) ? number(Math.abs(depth), 1) : (p.depth_db ?? ""),
-      });
-      break;
-    }
-    case "mode_decay_none":
-      Object.assign(params, { role: code(), target_s: f("target_s", 2) });
-      break;
-    case "hf_phase":
-      // One per channel with a FIR (ADR 0030): the constant rotation above the band that was unwound, and the delay limit when it kept part of it.
-      Object.assign(params, { role: code(), rotation: signed("rotation_deg", 0) });
-      if (p.limited === "true") after = "notice.hf_phase.limited";
-      break;
-    case "hf_phase_none":
-      params.role = code();
-      break;
-    case "dip_limit":
-      // One record per limited dip; a channel with none sends no record.
-      params.code = code();
-      params.dips = run.map((dip) => t("notice.dip_limit.dip", {
-        hz: number(num(dip.params.hz)), depth: number(num(dip.params.depth_db), 1), fill: number(num(dip.params.fill_db), 1),
-      })).join(", ");
-      break;
-    case "pair_phase": {
-      // One record per band. Adjacent bands share a span; its phase and loss both come from the band with the worst cancellation (ADR 0035).
-      const spans: { lo: number; hi: number; phase: number; loss: number }[] = [];
-      for (const band of run) {
-        const [lo, hi, phase, loss] = [band.params.lo_hz, band.params.hi_hz, band.params.phase_deg, band.params.loss_db].map(num) as [number, number, number, number];
-        const previous = spans.at(-1);
-        if (previous && Math.abs(previous.hi - lo) <= 1) {
-          previous.hi = hi;
-          if (loss < previous.loss) {
-            previous.phase = phase;
-            previous.loss = loss;
-          }
-        } else spans.push({ lo, hi, phase, loss });
-      }
-      Object.assign(params, {
-        a: code("a"), b: code("b"),
-        spans: spans.map(({ lo, hi, phase, loss }) => t("notice.pair_phase.span", {
-          lo: number(lo), hi: number(hi), phase: number(phase), loss: number(loss),
-        })).join(", "),
-      });
-      break;
-    }
+      return t("notice.compute_fallback", { count: f("count") });
+    case "cache_save_failed":
+      return t("notice.cache_save_failed");
+    case "calibration_curve_invalid":
+      // A curve attached to a measurement's source that could not be read; the calculation left it out.
+      return t("notice.calibration_curve_invalid", { code: role(), position: f("position") });
     case "calibration_roles_unmeasured": {
       // Configured speakers with no measurement at the reference position: the engine and the exports leave them out (DEVIATIONS D60).
       const roles = (p.roles ?? "").split(",").filter(Boolean);
-      if (roles.length === 1) key = "notice.calibration_roles_unmeasured.one";
-      params.roles = roles.map(roleCode).join("·");
-      break;
+      return t(roles.length === 1 ? "notice.calibration_roles_unmeasured.one" : "notice.calibration_roles_unmeasured", { roles: roles.map(roleCode).join("·") });
     }
-    case "calibration_curve_invalid":
-      // A curve attached to a measurement's source that could not be read; the calculation left it out.
-      Object.assign(params, { code: code(), position: f("position") });
-      break;
-    case "mimo_iir_seed_fallback":
-      // The support fit for one input kept its starting filters (secs-engine mimo/iir.rs, status -1).
-      params.code = code("input");
-      break;
-    case "polarity_reversed":
-      Object.assign(params, { code: code(), compared: f("compared"), opposite: f("opposite"), confidence: f("confidence", 2) });
-      break;
-    case "polarity_split":
-      Object.assign(params, {
-        a: (p.a ?? "").split(",").map(roleCode).join("·"),
-        b: (p.b ?? "").split(",").map(roleCode).join("·"),
-        confidence: f("confidence", 2),
-      });
-      break;
+    case "rc_room_volume":
+      return t("notice.rc_room_volume", { volume_m3: f("volume_m3") });
+    case "rc_no_room_volume":
+      return t("notice.rc_no_room_volume", { hz: number(RC_HI_FALLBACK_HZ) });
+    case "rc_auto_cap":
+      return t("notice.rc_auto_cap", { hz: f("hz") });
     case "sub_narrow_band":
-      Object.assign(params, { code: code(), hp_hz: f("hp_hz"), lp_hz: f("lp_hz") });
-      break;
-    case "sub_high_gain":
-      Object.assign(params, { code: code(), gain_db: signed("gain_db") });
-      break;
-    case "lift_capped":
-      Object.assign(params, { from_ms: f("from_ms", 1), taps: f("taps"), lift_ms: f("lift_ms", 1) });
-      break;
-    case "latency":
-      Object.assign(params, { latency_ms: f("latency_ms", 1), lift_ms: f("lift_ms", 1), main_extra_ms: f("main_extra_ms", 1) });
-      break;
-    case "phase_strength":
-    case "phase_band": {
-      // Per main, in the order the records name them: its strength, or 끔 where the band record says there is none.
-      key = "notice.phase_strength";
-      const roles = [...new Set(run.map((n) => n.params.role ?? ""))];
-      params.values = roles
-        .map((role) => {
-          const strength = run.find((n) => n.code === "phase_strength" && n.params.role === role);
-          const band = run.find((n) => n.code === "phase_band" && n.params.role === role);
-          const off = band?.params.enabled === "false";
-          const value = strength ? strength.params.strength : band?.params.hz;
-          return `${roleCode(role)} ${off ? t("notice.phase_strength.off") : number(num(value), 2)}`;
-        })
-        .join(", ");
-      break;
+      return t("notice.sub_narrow_band", { code: role(), hp_hz: f("hp_hz"), lp_hz: f("lp_hz") });
+    case "sub_high_gain": {
+      const gain = num(p.gain_db);
+      return t("notice.sub_high_gain", { code: role(), gain_db: Number.isFinite(gain) ? signedNumber(number, gain, 1) : (p.gain_db ?? "") });
     }
-    case "long_mode_boost":
-      Object.assign(params, { cap_db: f("cap_db", 1), modes: run.map((n) => hz(n.params.hz)).join(", "), count: run.length });
-      break;
-    case "gd_cuts":
-      Object.assign(params, { code: code(), count: run.length });
-      break;
-    case "two_way":
-      Object.assign(params, { roles: run.map((n) => roleCode(n.params.role ?? "")).join("·"), gain_db: signed("gain_db"), xo_hz: f("xo_hz") });
-      break;
-    case "sub_filters":
-    case "sub_filter_peq": {
-      // One line per sub: its HP and LP, then each fixed PEQ (or their count when the PEQ records are not at hand).
-      key = "notice.sub_filters";
-      const peq = run
-        .filter((n) => n.code === "sub_filter_peq")
-        .map((n) => [num(n.params.hz), num(n.params.q), num(n.params.gain_db)] as const);
-      const high: [number, string] = notice.code === "sub_filters" ? [num(p.hp_hz), p.hp_type ?? ""] : [0, ""];
-      const low: [number, string] = notice.code === "sub_filters" ? [num(p.lp_hz), p.lp_type ?? ""] : [0, ""];
-      const parts = [filterSpec(t, number, high, low, peq)].filter(Boolean);
-      const count = num(p.peq_count);
-      if (peq.length === 0 && count > 0) parts.push(t("calibrate.filters.peq", { count: number(count) }));
-      Object.assign(params, { code: code(), filters: parts.join(" · ") });
-      break;
-    }
-    case "ba_cost":
-      params.value = f("value", 2);
-      break;
-    case "ba_bus_pass": {
-      // Upstream prints the cost it ends with: the second pass's when it is lower, the first's when that is kept.
-      const kept = p.kept_first === "true";
-      if (kept) key = "notice.ba_bus_pass.kept_first";
-      Object.assign(params, { first: f("first", 2), second: kept ? f("first", 2) : f("second", 2) });
-      break;
-    }
-    case "bus_gain_anchored":
-      params.value = signed("value");
-      break;
-    case "layout_fallback":
-    case "layout":
-      params.value = p.value ?? "";
-      break;
-    case "low_protect":
-      // A sub bus or group note names its subs joined by ' + ' (secs-engine ba.rs).
-      Object.assign(params, { code: (p.role ?? "").split(" + ").map(roleCode).join(" + "), rolloff_hz: f("rolloff_hz") });
-      if (p.limited === "false") key = "notice.low_protect.limited";
-      else if (p.hp_hz !== undefined) {
-        params.hp_hz = f("hp_hz");
-        if (p.hp_from !== undefined) params.from = roleCode(p.hp_from);
-        key = p.rolloff_hz === undefined
-          ? (p.hp_from !== undefined ? "notice.low_protect.hp_inherited" : "notice.low_protect.hp_only")
-          : (p.hp_from !== undefined ? "notice.low_protect.hp_from" : "notice.low_protect.hp");
-      } else key = "notice.low_protect";
-      break;
+    default:
+      return null;
   }
-  if (!isMessageKey(key)) return null;
-  let text = t(key, params);
-  if (notice.code === "low_protect") {
-    const changes: string[] = [];
-    if (num(p.reduced) > 0) changes.push(t("notice.low_protect.reduced", { count: f("reduced") }));
-    if (num(p.cuts) > 0) changes.push(t("notice.low_protect.cuts", { count: f("cuts") }));
-    if (changes.length > 0) text = `${text} · ${changes.join(" · ")}`;
-  }
-  return after ? `${text}, ${t(after)}` : text;
 }
 
 /**
  * Protection notes whose realized response still exceeds the bound after
- * the bounded guard (ADR 0022, `limited` "false"): a warning with what to do,
+ * the bounded guard (ADR 0022, `limited` false): a warning with what to do,
  * never a calculation note.
  */
-export function lowProtectFailures(notes: readonly (Notice | Note)[]): (Notice | Note)[] {
-  return notes.filter((note) => note.code === "low_protect" && ("params" in note ? note.params.limited === "false" : !note.limited));
+export function lowProtectFailures(notes: readonly Note[]): Note[] {
+  return notes.filter((note) => note.code === "low_protect" && !note.limited);
 }
 
 /** The warning's next step for `lowProtectFailures`. */
@@ -645,20 +447,19 @@ export const LOW_PROTECT_NEXT: MessageKey = "notice.low_protect.limited.next";
 
 /** The polarity notice codes (ADR 0033): one main against the majority, or two groups with no majority. */
 export type PolarityCode = "polarity_reversed" | "polarity_split";
+type PolarityNote = Extract<Note, { code: PolarityCode }>;
 
 /**
  * Polarity verdicts (ADR 0033): a warning with a fix, never a calculation
  * note. `polarity_reversed` names one main; `polarity_split` names two groups.
  */
-export function polarityWarnings(notes: readonly (Notice | Note)[]): (Notice | Note)[] {
+export function polarityWarnings(notes: readonly Note[]): PolarityNote[] {
   return notes.filter((note) => note.code === "polarity_reversed" || note.code === "polarity_split");
 }
 
 /** The role a polarity warning's action opens or flips. */
-export function polarityRole(note: Notice | Note): string {
-  if ("params" in note) return note.code === "polarity_reversed" ? (note.params.role ?? "") : ((note.params.a ?? "").split(",")[0] ?? "");
-  if (note.code === "polarity_reversed") return note.role;
-  return note.code === "polarity_split" ? (note.groups.a[0] ?? "") : "";
+export function polarityRole(note: PolarityNote): string {
+  return note.code === "polarity_reversed" ? note.role : (note.groups.a[0] ?? "");
 }
 
 /** The warning's next step for each polarity code. */
@@ -666,50 +467,6 @@ export const POLARITY_NEXT: Record<PolarityCode, MessageKey> = {
   polarity_reversed: "notice.polarity_reversed.next",
   polarity_split: "notice.polarity_split.next",
 };
-
-/** The RC lines about the room volume that follow an automatic upper limit (secs-service `result_lines().rc`). */
-const VOLUME_LINES: ReadonlySet<string> = new Set(["rc_room_volume", "rc_no_room_volume", "rc_auto_cap"]);
-
-/**
- * The range card's RC lines. The agreement basis uses no room volume, so the
- * volume lines that follow an automatic limit do not apply to it.
- */
-export function rangeNotices(rc: readonly Notice[], limit: RcCeiling | null): (Notice | RcCeiling)[] {
-  const note = limit?.kind === "note" ? limit.note : null;
-  const agreement = note?.code === "rc_limit" && note.auto && note.basis === "agreement";
-  return [...(limit ? [limit] : []), ...(agreement ? rc.filter((n) => !VOLUME_LINES.has(n.code)) : rc)];
-}
-
-/**
- * The RC upper limit with what set it (ADR 0021): the basis and its evidence
- * from the note's `basis`, `factor`, `schroeder_hz`, `band_hz`, `band_t60_s`
- * and `positions`. The lenient basis never goes below the strict value, so
- * its line names the band only where the band set the limit. A Schroeder
- * basis without a room volume, a manual limit and a note from before the
- * bases (no `basis`) keep their earlier lines.
- */
-function rcLimit(p: Notice["params"], params: MessageParams, f: (key: string, digits?: number) => string): string {
-  params.hz = f("hz");
-  if (p.auto !== "true") return "notice.rc_limit.manual";
-  const factor = num(p.factor);
-  const times = Number.isFinite(factor) && factor > 1;
-  if (times) params.factor = f("factor");
-  const strict = num(p.schroeder_hz);
-  const band = num(p.band_hz);
-  if (p.basis === "agreement" && p.positions !== undefined) {
-    params.positions = f("positions");
-    return "notice.rc_limit.agreement";
-  }
-  if (p.basis === "lenient" && Number.isFinite(band) && !(band < strict)) {
-    Object.assign(params, { band_hz: f("band_hz"), t60: f("band_t60_s", 2) });
-    return times ? "notice.rc_limit.lenient.factor" : "notice.rc_limit.lenient";
-  }
-  if (!Number.isFinite(strict)) return "notice.rc_limit.auto";
-  params.schroeder_hz = f("schroeder_hz");
-  if (p.basis === "lenient") return times ? "notice.rc_limit.lenient_strict.factor" : "notice.rc_limit.lenient_strict";
-  if (p.basis === "strict") return times ? "notice.rc_limit.strict.factor" : "notice.rc_limit.strict";
-  return "notice.rc_limit.schroeder";
-}
 
 /* ── Range edits the service refused (ADR 0024) ─────────────────────────── */
 

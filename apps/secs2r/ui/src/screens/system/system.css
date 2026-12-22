@@ -376,10 +376,6 @@ button.system-choice:active:not([aria-pressed="true"]) {
   overflow-wrap: anywhere;
 }
 
-.system-speaker__note {
-  color: var(--text-muted);
-}
-
 /* ── 측정 배치 ─────────────────────────────────────────────────────────── */
 .system-arrangements {
   display: grid;
@@ -459,11 +455,6 @@ button.system-choice:active:not([aria-pressed="true"]) {
 
 .system-dsp .ui-select__native {
   min-width: 0;
-}
-
-.system-dsp__use {
-  color: var(--text-muted);
-  text-wrap: pretty;
 }
 
 .system-dsp__fields {

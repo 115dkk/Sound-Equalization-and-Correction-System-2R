@@ -94,7 +94,7 @@ export type ExportRun =
   | { status: "done"; files: string[]; folder: string; rate: number; notes: Notice[] }
   /** The job's `IpcError` (export_failed, stale_inputs, cancelled, …). */
   | { status: "failed"; error: IpcError }
-  /** In the tutorial nothing is written (upstream `trial`): P33 records this instead of calling `export`. */
+  /** In the tutorial nothing is written (upstream `trial`): `exportRun.ts` records this instead of calling `export`. */
   | { status: "tutorial" };
 
 export type ExportView = {
@@ -122,7 +122,7 @@ export type ExportView = {
   recalibrating: boolean;
   /** The kind of the running `export` job, or null. Export jobs run one at a time. */
   exporting: ExportKind | null;
-  /** The last export of each kind for the current result. P33 keeps it for the session and clears it when a new result arrives. */
+  /** The last export of each kind for the current result (session host): `state/exportRun.ts` records it, and the `export.invalidate` rule in `state/effects.ts` clears it when a new result arrives. */
   runs: Partial<Record<ExportKind, ExportRun>>;
   /** Tutorial mode (the demo project): exports write nothing. */
   tutorial: boolean;
@@ -411,9 +411,9 @@ export type ExportActions = {
    * `export { kind, folder: "" }` (job; the service picks the subfolder). The
    * REW mdat adds `mdat_scope: mdatScopeFor(results.calibration, mdatScope)`;
    * the convolution IR adds `extra_rates` when any other rate is chosen.
-   * In the tutorial P33 records `{ status: "tutorial" }` instead. Upstream
-   * opened the written folder after a successful export: P33 follows with
-   * `open_folder { path: run.folder }`.
+   * In the tutorial `{ status: "tutorial" }` is recorded instead. As
+   * upstream, the written folder opens after a successful export
+   * (`open_folder`, `exportRun.ts`).
    */
   exportFiles: (kind: ExportKind) => void;
   /** Host: what the REW mdat carries. */
@@ -531,11 +531,6 @@ const EDGE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
 const CONTROL = /\p{Cc}/u;
 
 /**
- * What is wrong with the design name field's text, or null when it can
- * name a folder. An empty field is no problem: it means no name, and the
- * filter exports go to timestamped folders as before.
- */
-/**
  * The problem the service named when it refused a design name
  * (`invalid_request` with `params.reason` `design_name_<problem>`), so the
  * row can say what the field says; null for any other error.
@@ -547,6 +542,11 @@ export function designNameRejection(error: IpcError): DesignNameProblem | null {
   return (["length", "control", "character", "trailing", "reserved"] as const).find((value) => value === problem) ?? null;
 }
 
+/**
+ * What is wrong with the design name field's text, or null when it can
+ * name a folder. An empty field is no problem: it means no name, and the
+ * filter exports go to timestamped folders as before.
+ */
 export function designNameProblem(name: string): DesignNameProblem | null {
   if (name === "") return null;
   const value = name.replace(EDGE_SPACE, "");

@@ -1,6 +1,7 @@
 // 연결·점검: choose how to measure, then check every channel's level
 // (upstream steps 1 and 3). The screen draws `ConnectView` and reports what
-// the user did through `ConnectActions`; P33 wires both to the service.
+// the user did through `ConnectActions`; useConnectScreen.ts wires both to
+// the service.
 import type { ConfigResult } from "../../ipc/bindings/ConfigResult";
 import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { JobEvent } from "../../ipc/bindings/JobEvent";

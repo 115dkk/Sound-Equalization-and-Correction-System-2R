@@ -2,6 +2,7 @@ import type { MessageKey } from "../../i18n";
 import { useT } from "../../i18n/react";
 import type { ComputeReason } from "../../ipc/bindings/ComputeReason";
 import { Button, ErrorNotice, Select } from "../../ui";
+import { gpuBlocked } from "./settingsView";
 import type { CalibrateActions, CalibrateView } from "./types";
 
 const REASONS: Record<ComputeReason, MessageKey> = {
@@ -18,9 +19,9 @@ export function gpuDeviceFailed(view: Pick<CalibrateView, "compute">): boolean {
   return view.compute.status?.reason === "device_failure";
 }
 
-/** Whether an explicit GPU preference is blocked because FIR MIMO cannot use an unavailable or failed GPU. */
+/** `gpuBlocked` for what the card shows: its buttons are off and it says why. */
 export function requestedGpuBlocked(view: Pick<CalibrateView, "compute" | "settings">): boolean {
-  return view.settings.mimo_fir && view.compute.preference === "gpu" && (view.compute.status?.gpu_available === false || gpuDeviceFailed(view));
+  return gpuBlocked(view.settings.mimo_fir, view.compute.preference, view.compute.status);
 }
 
 /** Availability describes the next run; runtime GPU failures disable GPU until the app restarts. */
@@ -28,7 +29,7 @@ export function ComputeControl({ view, actions }: { view: CalibrateView; actions
   const t = useT();
   const { preference, status, loading, saving, error, locked } = view.compute;
   const gpuFailed = gpuDeviceFailed(view);
-  const gpuDisabled = status?.gpu_available === false || gpuFailed;
+  const gpuDisabled = status?.gpu_available === false;
   const requestedGpuUnavailable = requestedGpuBlocked(view);
   const busy = locked || view.running !== null || view.measuring;
   const disabled = busy || loading || saving || error !== null || status === null;
