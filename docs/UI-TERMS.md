@@ -47,7 +47,7 @@
 | 인프라 서브, 인프라 XO | infra sub, infra XO | 가장 낮은 대역만 맡는 서브 |
 | 서브 합, 서브 합 평탄도, 좌석 편차 | sub sum, sub sum flatness, seat spread | BA 결과, 판정 |
 | GD, GD 폭 | group delay (GD), GD spread | GD 탭, 판정, 성적표. 화면에 '군지연'을 쓰지 않습니다(업스트림 10-10 '군지연 → GD') |
-| 타겟, 타겟 곡선 | target, target curve | 프리셋은 플랫 · 하만 · 시네마(Flat · Harman · Cinema) |
+| 타겟, 타겟 곡선 | target, target curve | 프리셋은 기본 · 플랫 · 하만 · 시네마(Default · Flat · Harman · Cinema) |
 | 판정, 채널별 성적표 | verdict, channel scorecard | 보정 결과 |
 | 보정 전 · 보정 후 · 보정 전후 | before · after · before and after | 그래프, 내보내기 |
 | MIMO, 서포트 | MIMO, support | MIMO 절, 내보내기 |

@@ -6,7 +6,7 @@ import type { Notice } from "../../ipc/bindings/Notice";
 import { ipcError } from "../../ipc/mock";
 import { baseSettings, lfNoteCases, lowProtectNotes, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
 import { rejectionPlace, type RangeRejection } from "./settingsView";
-import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeNotices, rangeRejectionText, type FormatNumber } from "./text";
+import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeNotices, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
 
 // The calculation notes as secs-service sends them (calibration.rs `notices`:
 // one record per role, filter or mode, scalar string params), turned into the
@@ -26,6 +26,16 @@ const n = (code: string, params: Record<string, string>): Notice => ({ code, par
 const dips = (role: string, values: [number, number, number][]): Note[] => [{ code: "dip_limit", role, dips: values.map(([hz, depth_db, fill_db]) => ({ hz, depth_db, fill_db })) }];
 const pair = (a: string, b: string, bands: [string, string, string, string][]): Note[] =>
   [{ code: "pair_phase", a, b, bands: bands.map(([lo, hi, phase, loss]) => ({ lo_hz: Number(lo), hi_hz: Number(hi), phase_deg: Number(phase), loss_db: Number(loss) })) }];
+
+describe("target levels", () => {
+  it("reads the lowest and highest points in any order, to a tenth, without a signed zero", () => {
+    const { t, number } = words("ko");
+    const levels = (preset: string | null, points: [number, number][]) => targetLevels(t, number, { preset, points, presets: [] });
+    expect(levels("harman", [[16000, -3], [1000, 0], [25, 6]])).toBe("저음(25 Hz) +6 dB, 고음(16,000 Hz) −3 dB");
+    expect(levels(null, [[31.5, 6.46], [18000, -0.04]])).toBe("점 2개 · 저음(32 Hz) +6.5 dB, 고음(18,000 Hz) 0.0 dB");
+    expect(levels(null, [])).toBeNull();
+  });
+});
 
 describe("calculation notes", () => {
   it.each(["mimo_guard_reduced", "mimo_guard_disabled"])("formats %s with and without a position in both locales", (code) => {

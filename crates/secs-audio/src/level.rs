@@ -15,6 +15,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
 
 pub const TARGET_WINDOW: (f64, f64) = (-30.0, -15.0);
+/// The bands of REW's Speaker Calibration and Subwoofer Calibration signals.
+/// Each is a band its speaker plays whole, so a main and a sub of equal gain
+/// read alike (#260).
+const MAIN_BAND_HZ: std::ops::RangeInclusive<f64> = 500.0..=2_000.0;
 const SUB_BAND_HZ: std::ops::RangeInclusive<f64> = 30.0..=80.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +27,9 @@ pub enum LevelSignal {
     SubSine {
         frequency: f64,
     },
+    /// Pink noise from 500 Hz to 2 kHz for a main, whose bass and top end vary
+    /// too much between speakers and rooms to compare with a sub's level.
+    MainNoise,
     /// Pink noise from 30 to 80 Hz to reduce sensitivity to individual room modes.
     SubNoise,
 }
@@ -78,11 +85,11 @@ pub fn level_signal(
                 .map(|i| (2.0 * PI * frequency * i as f64 / f64::from(sample_rate)).sin())
                 .collect::<Vec<_>>()
         }
-        LevelSignal::Pink | LevelSignal::SubNoise => {
-            let band = if matches!(signal, LevelSignal::SubNoise) {
-                SUB_BAND_HZ
-            } else {
-                20.0..=20_000.0_f64.min(f64::from(sample_rate) * 0.45)
+        LevelSignal::Pink | LevelSignal::MainNoise | LevelSignal::SubNoise => {
+            let band = match signal {
+                LevelSignal::MainNoise => MAIN_BAND_HZ,
+                LevelSignal::SubNoise => SUB_BAND_HZ,
+                _ => 20.0..=20_000.0_f64.min(f64::from(sample_rate) * 0.45),
             };
             let mut rng = Noise::new(0x53454353);
             let mut spectrum = vec![fft::Complex64::default(); n / 2 + 1];

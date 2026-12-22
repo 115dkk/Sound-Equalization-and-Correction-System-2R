@@ -1,10 +1,12 @@
 import { HelpTip } from "../../ui/HelpTip";
 import { useProjectIdentity } from "../../state/react";
-// The settings that change the correction, in five sections grouped by what
-// they change: 모드, 보정 범위, 크로스오버, 서브 정렬 (BA), MIMO. Every change
-// goes through `changeSetting` (calibration_settings_edit) and only marks the
-// result stale. Experiments, resource budgets and secondary options sit under
-// 고급 (ADR 0038), with an inline summary on the folded 고급 row naming any
+// The settings that change the correction, in six sections grouped by what
+// they change: 타겟 곡선, 모드, 보정 범위, 크로스오버, 서브 정렬 (BA), MIMO.
+// The target comes first: the others say how the correction reaches it
+// (ADR 0065). Every other change goes through `changeSetting`
+// (calibration_settings_edit); all of them only mark the result stale.
+// Experiments, resource budgets and secondary options sit under 고급
+// (ADR 0038), with an inline summary on the folded 고급 row naming any
 // non-default option; every correction mode stays in the mode selector. MIMO
 // is chosen beside 보정 계산 too (MIMO 함께 계산, P142); its card keeps the
 // details and MIMO만 계산. So is XO 추천 포함 (ADR 0028); the crossover card
@@ -52,10 +54,10 @@ import {
   type RejectionPlace,
   type UpperChoice,
 } from "./settingsView";
-import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeRejectionText, subRoles, xoGroups } from "./text";
+import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeRejectionText, subRoles, targetEffect, targetLevels, targetName, targetPresets, xoGroups } from "./text";
 import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/outputRate";
 import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
-import { SettingRow } from "./controls";
+import { SettingRow, TargetShape, scrollToTop } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
 import { rowShown, type SettingRowId } from "./settingRows";
 
@@ -109,8 +111,7 @@ function SampleRateSettings({ view, actions, request }: Props & { request: numbe
     if (request === 0) return;
     const choice = root.current?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]');
     choice?.focus({ preventScroll: true });
-    const content = root.current?.closest<HTMLElement>(".app-content");
-    if (root.current && content) content.scrollTop = Math.max(0, root.current.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop - 16);
+    if (root.current) scrollToTop(root.current);
   }, [request]);
   return (
     <div ref={root} data-ui="calibrate.settings.input">
@@ -118,6 +119,58 @@ function SampleRateSettings({ view, actions, request }: Props & { request: numbe
         <SettingRow id="calibrate.sample_rate_policy" view={view} change={actions.changeSetting} />
       </Advanced>
     </div>
+  );
+}
+
+/* ── 타겟 곡선 ──────────────────────────────────────────────────────────── */
+
+/** The choice shown while the target is none of the presets. No service name: `preset` is null then. */
+const CUSTOM_TARGET = "custom";
+
+/** The target card (exported for the gallery's card specimens). `onShowGraph` brings the SPL graph, where the points are dragged, into view. */
+export function TargetSection({ view, actions, onShowGraph }: Props & { onShowGraph: () => void }) {
+  const t = useT();
+  const number = useNumber();
+  const { target } = view;
+  const current = target.preset ?? CUSTOM_TARGET;
+  const options: Option<string>[] = targetPresets(t, target).map(({ name, label }) => ({ value: name, label }));
+  // A state, not a command: the target becomes 사용자 지정 by editing or loading it, so it is listed only then.
+  if (target.preset === null) options.push({ value: CUSTOM_TARGET, label: targetName(t, null) });
+  return (
+    <SettingsCard id="target" title={t("calibrate.target.title")} help={t("calibrate.target.description")}>
+      <Segmented
+        id="calibrate.target.choice"
+        label={t("calibrate.target.choice")}
+        value={current}
+        options={options}
+        hint={
+          <span className="calibrate-target">
+            <TargetShape points={target.points} />
+            <span className="calibrate-target__text">
+              <span data-ui="calibrate.target.effect">{targetEffect(t, target.preset)}</span>
+              <span className="calibrate-target__levels tabular" data-ui="calibrate.target.levels">{targetLevels(t, number, target)}</span>
+            </span>
+          </span>
+        }
+        onChange={(name) => {
+          if (name !== current) actions.applyTargetPreset(name);
+        }}
+      />
+      <div className="calibrate-actions">
+        <p className="calibrate-line" data-ui="calibrate.target.adjust">{t("calibrate.target.adjust")}</p>
+        <Button data-ui="calibrate.target.adjust.open" onClick={onShowGraph}>
+          {t("calibrate.target.adjust.open")}
+        </Button>
+      </div>
+      <div className="calibrate-actions calibrate-target-files">
+        <Button variant="quiet" icon="save" data-ui="calibrate.settings.target.save" onClick={actions.saveTarget}>
+          {t("calibrate.target.save")}
+        </Button>
+        <Button variant="quiet" icon="folder" data-ui="calibrate.settings.target.load" onClick={actions.loadTarget}>
+          {t("calibrate.target.load")}
+        </Button>
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -1486,6 +1539,7 @@ export function Settings({
   mimoAdvanced,
   sampleRateRequest,
   onSampleRateSettings,
+  onShowGraph,
 }: FailureProps & {
   editSub?: string | undefined;
   modeAdvanced?: boolean | undefined;
@@ -1494,6 +1548,7 @@ export function Settings({
   baAdvanced?: boolean | undefined;
   mimoAdvanced?: boolean | undefined;
   sampleRateRequest: number;
+  onShowGraph: () => void;
 }) {
   const t = useT();
   return (
@@ -1505,6 +1560,7 @@ export function Settings({
         </div>
       </header>
       <SampleRateSettings view={view} actions={actions} request={sampleRateRequest} />
+      <TargetSection view={view} actions={actions} onShowGraph={onShowGraph} />
       <ModeSection view={view} actions={actions} advancedOpen={modeAdvanced} />
       <RangeSection view={view} actions={actions} advancedOpen={rangeAdvanced} />
       <XoSection view={view} actions={actions} onSampleRateSettings={onSampleRateSettings} advancedOpen={xoAdvanced} />

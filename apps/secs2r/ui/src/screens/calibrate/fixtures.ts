@@ -61,10 +61,18 @@ const HARMAN: [number, number][] = [
   [1000, 0],
   [16000, -3],
 ];
+const NEW_PROJECT_TARGET: [number, number][] = [
+  [25, 2],
+  [80, 2],
+  [200, 0],
+  [1000, 0],
+  [16000, -2],
+];
 const sampleTarget: TargetResult = {
   points: HARMAN,
   preset: "harman",
   presets: [
+    ["default", NEW_PROJECT_TARGET],
     [
       "flat",
       [
@@ -337,6 +345,21 @@ export const emptyView: CalibrateView = {
   xoRecommendation: null,
   resultMode: null,
 };
+
+/** The target card's states: each preset (a new project has `default`), and points edited away from every one of them. */
+export const targetViews: Record<"default" | "flat" | "harman" | "cinema" | "custom", CalibrateView> = (() => {
+  const chosen = (preset: string): CalibrateView => ({
+    ...emptyView,
+    target: { ...sampleTarget, preset, points: sampleTarget.presets.find(([name]) => name === preset)![1] },
+  });
+  return {
+    default: chosen("default"),
+    flat: chosen("flat"),
+    harman: chosen("harman"),
+    cinema: chosen("cinema"),
+    custom: { ...emptyView, target: { ...sampleTarget, preset: null, points: [[20, 8.5], [60, 6.5], [105, 3.25], [200, 0], [1000, 0], [16000, -2.5]] } },
+  };
+})();
 
 /** Main alignment delay off before calculation; no unrecorded result is invented. */
 export const mainDelayOffViews = {

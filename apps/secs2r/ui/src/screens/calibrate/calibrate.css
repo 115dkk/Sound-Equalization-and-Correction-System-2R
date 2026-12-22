@@ -857,11 +857,61 @@ button.calibrate-xo-rec__cell--best:active:not(:disabled) {
   max-width: 100%;
 }
 
-/* Narrow range cards wrap multi-option segmented controls cleanly. */
+/* Narrow cards wrap multi-option segmented controls cleanly. */
+.calibrate-settings__card [data-ui="calibrate.target.choice"],
 .calibrate-settings__card [data-ui="calibrate.range.low_limit"],
 .calibrate-settings__card [data-ui="calibrate.range.basis"] {
   flex-wrap: wrap;
   max-width: 100%;
+}
+
+/* The chosen target (ADR 0065): its shape on the graph's own ground and in
+   its line, then what it does and its bass and treble levels. */
+.calibrate-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-1-5);
+}
+
+.calibrate-target__shape {
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: var(--plot-bg);
+  box-shadow: inset 0 0 0 var(--border-w) var(--border-subtle);
+}
+
+.calibrate-target__shape path {
+  fill: none;
+}
+
+.calibrate-target__zero {
+  stroke: var(--plot-axis);
+}
+
+.calibrate-target__curve {
+  stroke: var(--plot-target);
+  stroke-width: var(--plot-w-target);
+  stroke-dasharray: var(--plot-dash-target);
+}
+
+/* Beside the shape while it has room for the levels on one line, else under it. */
+.calibrate-target__text {
+  display: flex;
+  flex: 1 1 40ch;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-width: 72ch;
+}
+
+.calibrate-target__levels {
+  color: var(--text);
+}
+
+/* The icons of these quiet buttons line up with the card's text; the padding hangs outside. */
+.calibrate-target-files {
+  margin-inline-start: calc(-1 * (var(--space-4) - 2px));
 }
 
 /* Unified low-limit control (ADR 0064): compact vertical stack of the 3-way

@@ -710,6 +710,27 @@ describe("useCalibrateScreen", () => {
     await perform(() => {});
   });
 
+  it("shows a new project's target as 기본, applies 하만 from the card, and lists 사용자 지정 once the points are edited", async () => {
+    installFakeCanvas();
+    await perform(() => session.call({ method: "project_new", params: { path: "/new.secs", preset: "2.0", sub_count: 0, sample: true, tutorial: false } }));
+    let edit!: (points: [number, number][]) => Promise<boolean>;
+    function Live() {
+      const { view, actions } = useCalibrateScreen();
+      edit = actions.setTargetPoints;
+      return view ? <CalibrateScreen view={view} actions={actions} /> : null;
+    }
+    renderWith(<Live />, { session });
+    await perform(() => {});
+    const chosen = () => [...document.querySelectorAll('[data-ui="calibrate.target.choice"] [role="radio"]')].filter((choice) => choice.getAttribute("aria-checked") === "true").map((choice) => choice.textContent);
+    expect(chosen()).toEqual(["기본"]);
+    await perform(() => fireEvent.click(document.querySelector('[data-ui="calibrate.target.choice.harman"]')!));
+    expect(mock.calls).toContainEqual({ method: "target_apply_preset", params: { preset: "harman" } });
+    expect(chosen()).toEqual(["하만"]);
+    expect(document.querySelector('[data-ui="calibrate.target.choice.custom"]')).toBeNull();
+    await perform(() => edit([[25, 7.5], [16000, -3]]));
+    expect(chosen()).toEqual(["사용자 지정"]);
+  });
+
   it("edits target points and preset, and honors both file dialog cancellations", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;

@@ -11,6 +11,7 @@ import type { ModeSpecResult } from "../../ipc/bindings/ModeSpecResult";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
+import type { TargetResult } from "../../ipc/bindings/TargetResult";
 import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
 import { roleCode } from "../../ui/maps/geometry";
 import type { RangeRejection, RejectionPlace } from "./settingsView";
@@ -58,6 +59,53 @@ export function modeName(t: Translate, number: FormatNumber, mode: Mode, ultraMs
 export function modeSpecText(t: Translate, number: FormatNumber, spec: ModeSpecResult): string {
   if (spec.fir_taps <= 0) return t("calibrate.mode.spec.iir");
   return t("calibrate.mode.spec.fir", { taps: number(spec.fir_taps) });
+}
+
+/* ── Target curve ───────────────────────────────────────────────────────── */
+
+/** The service's preset names (`TargetResult.presets`) in words: the name, and what the curve does to the sound. */
+const TARGET_PRESET: Readonly<Record<string, { name: MessageKey; effect: MessageKey }>> = {
+  default: { name: "calibrate.target.preset.default", effect: "calibrate.target.effect.default" },
+  flat: { name: "calibrate.target.preset.flat", effect: "calibrate.target.effect.flat" },
+  harman: { name: "calibrate.target.preset.harman", effect: "calibrate.target.effect.harman" },
+  cinema: { name: "calibrate.target.preset.cinema", effect: "calibrate.target.effect.cinema" },
+};
+
+/** A target's name; null (edited or loaded points) is 사용자 지정. */
+export function targetName(t: Translate, preset: string | null): string {
+  if (preset === null) return t("calibrate.target.custom");
+  const text = TARGET_PRESET[preset];
+  return text ? t(text.name) : preset;
+}
+
+/** The presets to choose from, in the service's order: the 타겟 곡선 card and the graph's target menu both list these. */
+export function targetPresets(t: Translate, target: TargetResult): { name: string; label: string }[] {
+  return target.presets.map(([name]) => ({ name, label: targetName(t, name) }));
+}
+
+/** What the target does to the sound, in a sentence or two; null for a preset this screen has no words for. */
+export function targetEffect(t: Translate, preset: string | null): string | null {
+  if (preset === null) return t("calibrate.target.effect.custom");
+  const text = TARGET_PRESET[preset];
+  return text ? t(text.effect) : null;
+}
+
+/** The bass and the treble of the target: its lowest and highest points. 사용자 지정 counts its points too. Null without points. */
+export function targetLevels(t: Translate, number: FormatNumber, { points, preset }: TargetResult): string | null {
+  const sorted = [...points].sort(([a], [b]) => a - b);
+  const bass = sorted[0];
+  const treble = sorted[sorted.length - 1];
+  if (!bass || !treble) return null;
+  // Dragged points have two decimals; one is enough here, and whole levels (every preset) need none.
+  const tenths = [bass[1], treble[1]].map((db) => Math.round(db * 10) / 10 || 0);
+  const digits = tenths.every(Number.isInteger) ? 0 : 1;
+  const levels = t("calibrate.target.levels", {
+    bass_hz: number(bass[0]),
+    bass: signedNumber(number, tenths[0]!, digits),
+    treble_hz: number(treble[0]),
+    treble: signedNumber(number, tenths[1]!, digits),
+  });
+  return preset === null ? `${t("calibrate.target.points", { count: number(points.length) })} · ${levels}` : levels;
 }
 
 /* ── Speaker groups ─────────────────────────────────────────────────────── */

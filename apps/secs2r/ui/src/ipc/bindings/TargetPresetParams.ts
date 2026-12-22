@@ -5,6 +5,6 @@
  */
 export type TargetPresetParams = { 
 /**
- * Target preset: `flat`, `harman` or `cinema`.
+ * Target preset: `default`, `flat`, `harman` or `cinema`.
  */
 preset: string, };

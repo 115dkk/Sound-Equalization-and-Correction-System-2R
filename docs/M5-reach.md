@@ -83,7 +83,7 @@
 | 항목 | id | 편차 | 작업서 |
 |---|---|---|---|
 | 채널 줄(`ordered_speakers` 순서): 재생/멈춤, 역할, 이름, 미터, 값; 저장된 값 미리 채움 | `connect.level`, `connect.level.row.<role>`, `connect.level.meter.<role>` | 없음 | P30 |
-| 재생(핑크 노이즈, 서브는 자체·모의 측정에서 30~80 Hz 대역의 핑크 노이즈, REW 연동에서 50 Hz 사인파), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 서브 점검 신호 변경(#236) | P30, P249 |
+| 재생(자체·모의 측정에서 서브는 30~80 Hz, 나머지는 500 Hz~2 kHz 대역의 핑크 노이즈, REW 연동에서 50 Hz 사인파와 핑크 노이즈), 다른 재생 단추 잠금, 2.5초 뒤 멈춤 | `connect.level.play.<role>` | 점검 신호 변경(#236, #260) | P30, P249 |
 | 레벨 기록(`extra['levels']`, `extra['spl']`), 단계가 보이는 동안 모니터 | `connect.level.meter.<role>`, `connect.mic.state` | 없음 | P30 |
 | 마스터 출력 −40…0 dBFS, 0.5 단계, 기본 −20; "재생 중 · 코드" 알약 | `connect.level.master`, `connect.level.playing` | 없음 | P30 |
 | [전 채널 자동 순차 재생] | `connect.level.play_all`, `connect.level.stop` | 없음 | P30 |
@@ -159,7 +159,7 @@
 | [계산](첫 계산에서 XO 추천이 없으면 추천부터, 서비스가 정함; FIR MIMO를 함께 계산할 때 직접 고른 GPU를 쓸 수 없으면 비활성화하고 이유·해결 안내 표시) | `calibrate.compute`, `calibrate.compute.gpu_blocked` | 없음 | P31b, ADR 0063 |
 | [취소](결과를 버림)와 XO·MIMO 카드의 취소 | `jobs.cancel.calibrate`, `jobs.cancel.recommend_xo`, `jobs.cancel.mimo` | U8 | P31b |
 | 상태 줄: 계산 중, XO 추천 중, 실패, 취소, 대기, 측정 없음, 측정 바뀜, 설정 바뀜, 완료 | `calibrate.running`, `calibrate.verdict.failed`, `calibrate.verdict.stale`, `calibrate.stale`, `calibrate.verdict.plan`, `jobs.history` | U8 | P31b |
-| 타겟 메뉴의 프리셋 플랫, 하만, 시네마 | `calibrate.target.preset.flat`, `calibrate.target.preset.harman`, `calibrate.target.preset.cinema` | 없음 | P31b |
+| 타겟 프리셋 플랫, 하만, 시네마(보정 설정의 타겟 곡선 카드와 그래프의 타겟 메뉴) | `calibrate.settings.target`, `calibrate.target.choice`, `calibrate.target.preset.flat`, `calibrate.target.preset.harman`, `calibrate.target.preset.cinema`, `calibrate.target.preset.default` | U21 | P31b, P252 |
 | '사용자 지정' 표시 | `calibrate.target.custom` | 없음 | P31b |
 | 타겟 JSON 저장·불러오기 | `calibrate.target.save`, `calibrate.target.load` | 없음 | P31b |
 | 타겟 점 한계(10–24000 Hz, ±30 dB, 두 점 이상), 고치면 프리셋이 '사용자 지정'으로 바뀜 | `calibrate.target.point.<n>`, `calibrate.target.custom` | 없음 | P31b |

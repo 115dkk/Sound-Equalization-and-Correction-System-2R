@@ -1,9 +1,11 @@
 // Small compositions of kit parts the 보정 screen needs: a stat of the
-// verdict (label, value, unit), and one row of the settings table.
+// verdict (label, value, unit), the shape of a target curve, one row of the
+// settings table, and the scroll to a part of the screen.
 import type { ReactNode } from "react";
 import { useNumber, useT } from "../../i18n/react";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import { NumberField, Segmented, Toggle } from "../../ui";
+import { targetAt } from "../../ui/plot/targetEdit";
 import { rowEdit, rowValue, settingRow, type SettingRowId } from "./settingRows";
 import type { CalibrateActions, CalibrateView } from "./types";
 
@@ -21,6 +23,38 @@ export function Stat({ id, label, detail, children, lead }: { id: string; label:
       </dt>
       <dd className="calibrate-stat__value tabular">{children}</dd>
     </div>
+  );
+}
+
+/** Scrolls the frame's content so `element` sits near its top. Not scrollIntoView: that also moves the frame's overflow-hidden boxes (App.tsx). */
+export function scrollToTop(element: HTMLElement) {
+  const content = element.closest<HTMLElement>(".app-content");
+  if (content) content.scrollTop = Math.max(0, element.getBoundingClientRect().top - content.getBoundingClientRect().top + content.scrollTop - 16);
+}
+
+const SHAPE = { width: 160, height: 56, inset: 6, hz: [20, 20000], db: 8 } as const;
+
+/**
+ * The target's shape beside its words: the graph's dashed line, small, with
+ * the 0 dB line. Every preset is drawn on ±8 dB so they compare; a curve that
+ * goes further widens the scale. The words beside it give the levels.
+ */
+export function TargetShape({ points }: { points: readonly (readonly [number, number])[] }) {
+  const { width, height, inset } = SHAPE;
+  const [lo, hi] = SHAPE.hz;
+  const sorted = points.map(([hz, db]) => ({ hz, db })).sort((a, b) => a.hz - b.hz);
+  const range = Math.max(SHAPE.db, ...sorted.map((point) => Math.abs(point.db)));
+  const y = (db: number) => (height / 2 - (db / range) * (height / 2 - inset)).toFixed(1);
+  const steps = 48;
+  const path = Array.from({ length: steps + 1 }, (_, i) => {
+    const at = i / steps;
+    return `${i === 0 ? "M" : "L"}${(inset + at * (width - 2 * inset)).toFixed(1)},${y(targetAt(sorted, lo * (hi / lo) ** at))}`;
+  }).join("");
+  return (
+    <svg className="calibrate-target__shape" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <path className="calibrate-target__zero" d={`M${inset},${y(0)}H${width - inset}`} />
+      <path className="calibrate-target__curve" d={path} />
+    </svg>
   );
 }
 

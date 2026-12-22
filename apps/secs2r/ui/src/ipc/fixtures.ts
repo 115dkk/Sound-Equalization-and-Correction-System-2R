@@ -383,6 +383,8 @@ export const layout: LayoutResult = {
 };
 /** The sample room's target: the harman preset as `target_apply_preset` answers it (recorded). */
 export const target: TargetResult = recorded("target_apply_preset", (params) => params.preset === "harman")!;
+/** A new project's target: the curve the service calls `default` (recorded). */
+export const newProjectTarget: TargetResult = recorded("target_apply_preset", (params) => params.preset === "default")!;
 /** A new project's calibration settings (recorded `calibration_settings_get`). */
 export const newProjectSettings: CalibrationSettings = recorded("calibration_settings_get")!;
 /** The sample room's settings: a new project's, with the room, crossovers and MIMO filter the sample sets. */

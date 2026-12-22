@@ -15,7 +15,7 @@ import { Icon } from "../../ui/Icon";
 import { roleCode } from "../../ui/maps/geometry";
 import { bandLayout, type PlotBand } from "../../ui/plot/bands";
 import { colorTokens } from "../../ui/plot/series";
-import { filterSpec, groupName, groupOf, noticeText, signedNumber, subModeText, subRoles, type FormatNumber } from "./text";
+import { filterSpec, groupName, groupOf, noticeText, signedNumber, subModeText, subRoles, targetName, targetPresets, type FormatNumber } from "./text";
 import type { CalibrateActions, CalibrateView } from "./types";
 
 const PLOT_HEIGHT = 300;
@@ -169,25 +169,13 @@ function ResultLegend({ items }: { items: readonly LegendItem[] }) {
 
 /* ── Target menu ────────────────────────────────────────────────────────── */
 
-const PRESET_TEXT: Readonly<Record<string, "calibrate.target.preset.flat" | "calibrate.target.preset.harman" | "calibrate.target.preset.cinema">> = {
-  flat: "calibrate.target.preset.flat",
-  harman: "calibrate.target.preset.harman",
-  cinema: "calibrate.target.preset.cinema",
-};
-
-function presetName(t: Translate, preset: string | null): string {
-  if (preset === null) return t("calibrate.target.custom");
-  const key = PRESET_TEXT[preset];
-  return key ? t(key) : preset;
-}
-
 /** Presets to choose, 사용자 지정 checked when the points were edited (upstream `target_menu`), then save and load. */
 function targetMenuItems(t: Translate, view: Pick<CalibrateView, "target">, actions: Pick<CalibrateActions, "applyTargetPreset" | "saveTarget" | "loadTarget">): MenuItem[] {
   const current = view.target.preset;
   return [
-    ...view.target.presets.map(([name]) => ({
+    ...targetPresets(t, view.target).map(({ name, label }) => ({
       id: `calibrate.target.preset.${name}`,
-      label: presetName(t, name),
+      label,
       checked: current === name,
       onSelect: () => actions.applyTargetPreset(name),
     })),
@@ -471,7 +459,7 @@ export function ResultGraph({ view, actions, menuOpen = false }: { view: Calibra
       {tab === "spl" && (
         <Button
           ref={buttonRef}
-          variant="quiet"
+          variant="secondary"
           size="sm"
           iconEnd="chevronDown"
           data-ui="calibrate.target.menu"
@@ -479,7 +467,7 @@ export function ResultGraph({ view, actions, menuOpen = false }: { view: Calibra
           aria-expanded={menu !== null}
           onClick={() => setMenu((m) => (m ? null : "button"))}
         >
-          {t("calibrate.target.button", { name: presetName(t, view.target.preset) })}
+          {t("calibrate.target.button", { name: targetName(t, view.target.preset) })}
         </Button>
       )}
       <AxisRangeButton

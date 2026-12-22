@@ -501,11 +501,11 @@ export function createMockService(options: MockOptions = {}): MockService {
     project = { ...needProject(), positions: records.filter((r) => r.roles.length).map((r) => r.position) };
     dirty("measurements");
   };
-  /** A created project starts from a new project's recorded settings, an opened one from the sample room's. */
+  /** A created project starts from a new project's recorded settings and target, an opened one from the sample room's. */
   const reset = (info: ProjectInfo, created = false) => {
     project = clone(info);
     config = fx.configPreset(info.preset, info.sub_count);
-    dsp = clone(fx.dsp); layout = clone(fx.layout); target = clone(fx.target);
+    dsp = clone(fx.dsp); layout = clone(fx.layout); target = clone(created ? fx.newProjectTarget : fx.target);
     settings = clone(created ? fx.newProjectSettings : fx.calibrationSettings);
     measureConfig = clone(fx.measureConfig); levels = { levels: {}, spl: {} };
     results = clone(fx.noResults); exportFolder = { folder: "C:/Users/demo/Documents/SECS_export", stored: false };

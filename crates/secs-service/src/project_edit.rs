@@ -280,6 +280,20 @@ fn set_extra(project: &mut Project, key: &str, value: PyJson) {
     }
 }
 
+/// The presets the screen offers, in its order: the curve a new project starts
+/// on, then upstream's three (`target_editor.TARGET_PRESETS`). Upstream has no
+/// name for the first, so its untouched project reads as 사용자 지정 (U21).
+fn target_presets() -> Vec<(&'static str, TargetCurve)> {
+    let mut upstream = TargetCurve::presets();
+    std::iter::once(("default", TargetCurve::default()))
+        .chain(
+            ["flat", "harman", "cinema"]
+                .into_iter()
+                .filter_map(|key| upstream.remove(key).map(|target| (key, target))),
+        )
+        .collect()
+}
+
 /// The preset whose points the target has, `None` for 사용자 지정 (upstream
 /// `target_editor.preset_of`). Upstream's menu never reads the stored
 /// `bc.target_preset`: a new project keeps `"flat"` there beside non-flat
@@ -290,7 +304,7 @@ fn preset_of(target: &TargetCurve) -> Option<String> {
         points
     }
     let points = sorted(target.points.clone());
-    TargetCurve::presets()
+    target_presets()
         .into_iter()
         .find(|(_, preset)| sorted(preset.points.clone()) == points)
         .map(|(key, _)| key.to_owned())
@@ -315,7 +329,7 @@ fn target_result(project: &Project) -> TargetResult {
     TargetResult {
         points: project.target.points.clone(),
         preset: preset_of(&project.target),
-        presets: TargetCurve::presets()
+        presets: target_presets()
             .into_iter()
             .map(|(key, target)| (key.into(), target.points))
             .collect(),
@@ -678,9 +692,9 @@ impl Service {
         &self,
         params: TargetPresetParams,
     ) -> Result<TargetResult, IpcError> {
-        let mut presets = TargetCurve::presets();
-        let target = presets
-            .remove(params.preset.as_str())
+        let (_, target) = target_presets()
+            .into_iter()
+            .find(|(key, _)| *key == params.preset)
             .ok_or_else(|| invalid("preset", "unknown target preset"))?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
