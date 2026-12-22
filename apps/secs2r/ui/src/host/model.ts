@@ -97,8 +97,9 @@ export function managedTargets(host: HostState | null): { camilla: boolean; eqap
   return { camilla: !!host?.managed.camilla, eqapo: !!host?.managed.eqapo };
 }
 
-/** 관리 끄기's one sentence: what stops, for what the service manages (both targets go at once). */
-export function stopBody(host: HostState | null): MessageKey {
+/** 관리 끄기's one sentence: what stops, for what the service manages (both targets go at once), or for `only` one of them. */
+export function stopBody(host: HostState | null, only?: "camilla" | "eqapo"): MessageKey {
+  if (only) return `host.stop.body.${only}`;
   const managed = managedTargets(host);
   if (managed.camilla && managed.eqapo) return "host.stop.body.both";
   return managed.camilla ? "host.stop.body.camilla" : "host.stop.body.eqapo";

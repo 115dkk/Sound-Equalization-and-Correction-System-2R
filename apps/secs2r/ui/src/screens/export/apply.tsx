@@ -159,12 +159,14 @@ export function ApplyBlock({ target, view, actions, initialConfirm = false }: { 
   const level = applyLevel(view, target);
   // A 관리 stored off Windows keeps its choice in sight, off with the reason; the service block needs Windows.
   const managed = level === "manage" && view.apply.windows;
+  // A service that manages the target says so at every level: one from before 1.0 went on after the level had changed.
+  const stillManaged = managedTargets(view.apply.host.status)[target];
   return (
     <div className="export-apply" data-ui={`export.apply.${target}.panel`}>
       <LevelField target={target} view={view} actions={actions} />
       {level !== "files" && target === "camilla" && <CamillaApply view={view} actions={actions} managed={managed} />}
       {level !== "files" && target === "eqapo" && <EqApoApply view={view} actions={actions} initialConfirm={initialConfirm} />}
-      {managed && <ManageFacts target={target} view={view} actions={actions} />}
+      {(managed || stillManaged) && <ManageFacts target={target} view={view} actions={actions} />}
     </div>
   );
 }
@@ -175,6 +177,13 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
   // 관리 runs a Windows service: off Windows CamillaDSP keeps 적용 and says why 관리 is off.
   const windows = view.apply.windows;
   const hint = windows ? undefined : t(target === "eqapo" ? "export.apply.eqapo.windows_only" : "export.apply.manage.windows_only");
+  // Leaving 관리 has the service let go of the target first, which ends a CamillaDSP it runs: asked once.
+  const [leaving, setLeaving] = useState<ScreenApplyLevel | null>(null);
+  const managed = applyLevel(view, target) === "manage" && managedTargets(view.apply.host.status)[target];
+  const choose = (level: ScreenApplyLevel) => {
+    if (managed && level !== "manage") setLeaving(level);
+    else actions.setApplyLevel(target, level);
+  };
   return (
     <div className="export-apply__level">
       <Segmented<ScreenApplyLevel>
@@ -183,9 +192,17 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
         size="sm"
         value={applyLevel(view, target)}
         options={APPLY_LEVELS.map((value) => ({ value, label: t(LEVEL_TEXT[value]), disabled: !windows && (value === "manage" || (value === "apply" && target === "eqapo")) }))}
-        onChange={(level) => actions.setApplyLevel(target, level)}
+        onChange={choose}
         hint={hint}
         help={t(target === "camilla" ? "export.apply.camilla.help" : "export.apply.eqapo.help")}
+      />
+      <StopManagingConfirm
+        id={`export.apply.${target}.level.confirm`}
+        open={leaving !== null}
+        host={view.apply.host.status}
+        only={target}
+        onClose={() => setLeaving(null)}
+        onConfirm={() => leaving && actions.setApplyLevel(target, leaving)}
       />
     </div>
   );

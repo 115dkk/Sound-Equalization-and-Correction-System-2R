@@ -2967,3 +2967,232 @@ fn revert_asks_a_silent_service_only_when_the_line_was_put_under_management_td29
     assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -3 dB\n");
     fs::remove_dir_all(root).unwrap();
 }
+
+fn managed_levels() -> ApplySettings {
+    ApplySettings {
+        camilla: CamillaApply {
+            level: ApplyLevel::Manage,
+            address: "127.0.0.1:1234".into(),
+            exe_path: Some("camilladsp.exe".into()),
+        },
+        eqapo: EqApoApply {
+            level: ApplyLevel::Manage,
+        },
+    }
+}
+
+fn stored_apply(service: &Service) -> ApplySettings {
+    let Response::AppSettingsGet(settings) = ok(service, Request::AppSettingsGet) else {
+        panic!()
+    };
+    settings.apply
+}
+
+#[test]
+fn leaving_the_manage_level_releases_that_target_first_td291() {
+    let host = Arc::new(ManagingHost::new("unused".into()));
+    let service = Service::new(Deps {
+        managed_host: host.clone(),
+        ..Deps::default()
+    });
+    let mut settings = managed_levels();
+    ok(&service, Request::ApplySettingsSet(settings.clone()));
+    assert_eq!(host.managed(), (true, true));
+
+    settings.camilla.address = "127.0.0.1:4321".into();
+    ok(&service, Request::ApplySettingsSet(settings.clone()));
+    assert_eq!(host.managed(), (true, true), "the level did not change");
+
+    settings.camilla.level = ApplyLevel::Apply;
+    ok(&service, Request::ApplySettingsSet(settings.clone()));
+    assert_eq!(host.managed(), (false, true));
+    assert_eq!(stored_apply(&service), settings);
+
+    // The same levels arrive with the whole app settings too.
+    let Response::AppSettingsGet(mut app) = ok(&service, Request::AppSettingsGet) else {
+        panic!()
+    };
+    app.apply.eqapo.level = ApplyLevel::Files;
+    ok(
+        &service,
+        Request::AppSettingsSet(AppSettingsParams {
+            settings: app.clone(),
+        }),
+    );
+    assert_eq!(host.managed(), (false, false));
+    assert_eq!(stored_apply(&service), app.apply);
+}
+
+/// The CLI keeps no settings: every `apply` starts at the default level and
+/// loads its design into the CamillaDSP that the service is running.
+#[test]
+fn choosing_a_level_from_anywhere_but_manage_ends_no_management_td291() {
+    let host = Arc::new(ManagingHost::new("unused".into()));
+    let service = Service::new(Deps {
+        managed_host: host.clone(),
+        ..Deps::default()
+    });
+    let mut settings = ApplySettings::default();
+    settings.camilla.level = ApplyLevel::Apply;
+    ok(&service, Request::ApplySettingsSet(settings));
+    assert_eq!(host.managed(), (true, true));
+}
+
+#[test]
+fn the_level_stays_when_the_service_does_not_let_go_td291() {
+    let mut outdated = ManagingHost::new("unused".into());
+    outdated.status.get_mut().unwrap().protocol = 0;
+    let cases = [
+        (
+            "host_release",
+            ManagingHost {
+                refuse_release: true,
+                ..ManagingHost::new("unused".into())
+            },
+        ),
+        ("host_outdated", outdated),
+        (
+            "host_unreachable",
+            ManagingHost {
+                state: ServiceState::Stopped,
+                ..ManagingHost::new("unused".into())
+            },
+        ),
+    ];
+    for (reason, host) in cases {
+        let host = Arc::new(host);
+        let service = Service::new(Deps {
+            managed_host: host.clone(),
+            ..Deps::default()
+        });
+        let settings = managed_levels();
+        ok(&service, Request::ApplySettingsSet(settings.clone()));
+
+        let mut lowered = settings.clone();
+        lowered.camilla.level = ApplyLevel::Files;
+        let error = refused(&service, Request::ApplySettingsSet(lowered));
+
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some(reason),
+            "{error:?}"
+        );
+        assert_eq!(stored_apply(&service), settings, "{reason}");
+        assert_eq!(host.managed(), (true, true), "{reason}");
+    }
+}
+
+/// Applies `times` designs to a CamillaDSP that reports the one before, and
+/// returns their folders. The service manages the first from then on.
+fn apply_while_the_first_stays_managed(
+    name: &str,
+    after_first: ServiceState,
+) -> (PathBuf, Vec<PathBuf>) {
+    let root = root(name);
+    let host = Arc::new(Mutex::new(ManagingHost::new("unused".into())));
+    {
+        let mut host = lock(&host);
+        host.state = ServiceState::NotInstalled;
+    }
+    let service = calibrated_service(
+        &root,
+        Deps {
+            managed_host: Arc::new(SharedHost(host.clone())),
+            ..Deps::default()
+        },
+    );
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for _ in 0..3 {
+        let previous = folders.last().map_or_else(
+            || "before.yml".into(),
+            |folder: &PathBuf| folder.join("configs/secs_mixed.yml"),
+        );
+        let (address, server) = ws_server(vec![
+            reply("ValidateConfig", serde_json::json!("validated")),
+            reply(
+                "GetConfigFilePath",
+                serde_json::json!(previous.to_string_lossy()),
+            ),
+            reply_ok("SetConfigFilePath"),
+            reply_ok("Reload"),
+        ]);
+        set_apply(
+            &service,
+            CamillaApply {
+                level: ApplyLevel::Apply,
+                address,
+                exe_path: None,
+            },
+            EqApoApply::default(),
+        );
+        let events = Arc::new(Events::default());
+        let job = apply_camilla(&service, events.clone());
+        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+            panic!("apply result is absent")
+        };
+        server.join().unwrap();
+        folders.push(PathBuf::from(&result.folder));
+        let mut host = lock(&host);
+        host.state = after_first;
+        host.status
+            .get_mut()
+            .unwrap()
+            .managed
+            .camilla
+            .as_mut()
+            .unwrap()
+            .config_path = folders[0]
+            .join("configs/secs_mixed.yml")
+            .to_string_lossy()
+            .into_owned();
+    }
+    (root, folders)
+}
+
+/// Lets a test change the service between two requests.
+#[derive(Debug)]
+struct SharedHost(Arc<Mutex<ManagingHost>>);
+
+impl ManagedHostAdapter for SharedHost {
+    fn service_state(&self) -> ServiceState {
+        lock(&self.0).service_state()
+    }
+
+    fn call(&self, request: &HostRequest) -> Result<HostResponse, IpcError> {
+        lock(&self.0).call(request)
+    }
+
+    fn install(&self) -> Result<(), IpcError> {
+        Ok(())
+    }
+
+    fn uninstall(&self) -> Result<(), IpcError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn applying_keeps_the_files_the_service_would_restart_with_td291() {
+    // A service from before 1.0 can still manage a design the app no longer does.
+    let (root, folders) =
+        apply_while_the_first_stays_managed("managed-generation", ServiceState::Running);
+    assert!(folders.iter().all(|folder| folder.is_dir()), "{folders:?}");
+    fs::remove_dir_all(root).unwrap();
+
+    // Its files are unknown while it cannot be asked: none are removed.
+    let (root, folders) =
+        apply_while_the_first_stays_managed("silent-generation", ServiceState::Stopped);
+    assert!(folders.iter().all(|folder| folder.is_dir()), "{folders:?}");
+    fs::remove_dir_all(root).unwrap();
+
+    let (root, folders) =
+        apply_while_the_first_stays_managed("no-service", ServiceState::NotInstalled);
+    assert_eq!(
+        folders
+            .iter()
+            .map(|folder| folder.is_dir())
+            .collect::<Vec<_>>(),
+        [false, true, true]
+    );
+    fs::remove_dir_all(root).unwrap();
+}

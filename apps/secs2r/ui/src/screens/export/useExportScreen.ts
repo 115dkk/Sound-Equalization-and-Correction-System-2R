@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { ApplySettings } from "../../ipc/bindings/ApplySettings";
 import { IpcFailure } from "../../ipc/client";
+import { managedTargets } from "../../host/model";
 import { useHost, useResource, useSession } from "../../state/react";
 import { useJobLedger } from "../../state/useJobLedger";
 import { isActiveJob } from "../../state/jobRetention";
@@ -40,7 +41,8 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   // new result (CamillaDSP may now run this design or another). The effect
   // reads scalars, not the results object, which is read again on every edit.
   const statusWanted = applyWanted({ tutorial, apply: { settings: applySettings, windows } });
-  const managing = statusWanted && (applySettings.camilla.level === "manage" || applySettings.eqapo.level === "manage");
+  const stillManaged = managedTargets(applyStatus?.host_status ?? null);
+  const managing = statusWanted && (applySettings.camilla.level === "manage" || applySettings.eqapo.level === "manage" || stillManaged.camilla || stillManaged.eqapo);
   const stale = results?.calibration?.stale ?? null;
   const lastResult = ledger.jobs.reduce((last, job) => (job.kind === "calibrate" || job.kind === "mimo") && job.status === "succeeded" ? Math.max(last, job.job) : last, 0);
   const visible = host.current === "export";
@@ -48,7 +50,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
     if (statusWanted && (!managing || (document.visibilityState === "visible" && !session.host.getSnapshot().applyChecking))) void session.stores.applyStatus.load();
   }, [session, statusWanted, managing, applySettings.camilla.address, stale, lastResult]);
   useEffect(() => {
-    // 관리 is polled only while 내보내기 is the screen on show.
+    // 관리, chosen or still in force, is polled only while 내보내기 is the screen on show.
     if (!managing || !visible) return;
     let timer: ReturnType<typeof setInterval> | undefined;
     const refresh = () => {
@@ -137,7 +139,10 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       goToSystem: () => session.navigate("system"),
       recalibrate: () => session.run(() => startCalibration(session)),
       setApplyLevel: (target, level) => {
-        void editApply((latest) => (target === "camilla" ? { camilla: { ...latest.camilla, level } } : { eqapo: { ...latest.eqapo, level } }));
+        const managed = managedTargets(session.stores.applyStatus.getSnapshot()?.host_status ?? null)[target];
+        const saved = editApply((latest) => (target === "camilla" ? { camilla: { ...latest.camilla, level } } : { eqapo: { ...latest.eqapo, level } }));
+        // The service let go of the target before the level was stored; the row must not go on showing it managed.
+        if (managed && level !== "manage") void saved.then(() => session.stores.applyStatus.load());
       },
       setCamillaAddress: (text) => session.host.set({ applyAddressDraft: text === storedAddress() ? null : text }),
       saveCamillaAddress: () => void saveAddress(),

@@ -627,6 +627,16 @@ describe("useExportScreen 관리 갱신", () => {
     expect(reads()).toBe(initial);
   });
 
+  it("polls while the service still manages a target at another level (TD-291)", async () => {
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    expect(result.current.view?.apply.host.status?.managed.eqapo).toBeDefined();
+    const initial = reads();
+    await tick();
+    expect(reads()).toBe(initial + 1);
+  });
+
   it("skips ticks and visibility refreshes while another status request is in flight", async () => {
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
@@ -745,5 +755,14 @@ describe("useExportScreen 관리", () => {
     await perform(() => result.current.actions.stopManaging("eqapo"));
     expect(result.current.view?.apply.host.failure).toMatchObject({ action: "stop", target: "eqapo" });
     expect(session.errors.getSnapshot()).toBeNull();
+  });
+
+  it("reads the status again once a target left 관리, so the row stops showing it managed (TD-291)", async () => {
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
+    expect(result.current.view?.apply.host.status?.managed.camilla).toBeDefined();
+    await perform(() => result.current.actions.setApplyLevel("camilla", "files"));
+    expect(result.current.view?.apply.host.status?.managed).toEqual({ eqapo: fx.managedEqapo });
   });
 });

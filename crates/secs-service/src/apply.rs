@@ -200,6 +200,7 @@ impl Service {
                         ),
                     );
                 }
+                let managing = managed_exe.is_some();
                 if let Some(exe_path) = managed_exe
                     && let Err(error) = managed_host
                         .call(&HostRequest::SetManaged(HostManaged {
@@ -227,7 +228,23 @@ impl Service {
                 if let Some(previous) = reported_generation.as_deref() {
                     keep.push(previous);
                 }
-                retire_after_success(&final_for_job, &keep, reported_generation.is_some(), &log);
+                // The service starts its own design again whenever CamillaDSP
+                // ends. Handed this one just now, it holds no other.
+                let managed = if managing {
+                    Ok(None)
+                } else {
+                    reach_host(managed_host.as_ref())
+                };
+                let known = reported_generation.is_some() && managed.is_ok();
+                let managed = managed
+                    .ok()
+                    .flatten()
+                    .and_then(|status| status.managed.camilla)
+                    .and_then(|camilla| {
+                        applied_generation(&final_for_job, Path::new(&camilla.config_path))
+                    });
+                keep.extend(managed.as_deref());
+                retire_after_success(&final_for_job, &keep, known, &log);
             }
             Ok(JobResult::Apply(ApplyResult {
                 outcome,
@@ -377,6 +394,7 @@ impl Service {
     ) -> Result<ApplySettings, IpcError> {
         validate_address(&settings.camilla.address)?;
         let mut app = self.app_settings.get();
+        self.release_lowered(&app.apply, &settings)?;
         app.apply = settings.clone();
         self.app_settings.set(app)?;
         Ok(settings)
@@ -387,20 +405,12 @@ impl Service {
     /// tells whether the target was put under management.
     fn release_managed(&self, target: HostTarget, level: ApplyLevel) -> Result<(), IpcError> {
         let host = self.deps.managed_host.as_ref();
-        let status = match host.service_state() {
-            ServiceState::NotInstalled => return Ok(()),
-            ServiceState::Running => host_status(host),
-            state @ (ServiceState::Stopped | ServiceState::Unreachable) => Err(IpcError::new(
-                ErrorCode::ApplyFailed,
-                format!("the managed service is {state:?}"),
-            )),
-        };
-        let status = match status {
-            Ok(status) => status,
+        let status = match reach_host(host) {
+            Ok(Some(status)) => status,
             Err(error) if level == ApplyLevel::Manage => {
                 return Err(release_error("host_unreachable", target, &error.detail));
             }
-            Err(_) => return Ok(()),
+            Ok(None) | Err(_) => return Ok(()),
         };
         let managed = match target {
             HostTarget::Camilla => status.managed.camilla.is_some(),
@@ -419,6 +429,29 @@ impl Service {
         host.call(&HostRequest::ReleaseTarget { target })
             .and_then(expect_host_ok)
             .map_err(|error| release_error("host_release", target, &error.detail))
+    }
+
+    /// Ends management of each target whose level leaves `manage`. Otherwise
+    /// the service would go on with a design the screen no longer shows, and
+    /// start it again after the next logon.
+    pub(crate) fn release_lowered(
+        &self,
+        stored: &ApplySettings,
+        next: &ApplySettings,
+    ) -> Result<(), IpcError> {
+        for (target, from, to) in [
+            (
+                HostTarget::Camilla,
+                stored.camilla.level,
+                next.camilla.level,
+            ),
+            (HostTarget::Eqapo, stored.eqapo.level, next.eqapo.level),
+        ] {
+            if from == ApplyLevel::Manage && to != ApplyLevel::Manage {
+                self.release_managed(target, from)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn host_install(&self) -> Result<(), IpcError> {
@@ -546,6 +579,19 @@ fn host_status(host: &dyn ManagedHostAdapter) -> Result<Box<HostStatus>, IpcErro
         HostResponse::Ok | HostResponse::Log(_) => Err(IpcError::new(
             ErrorCode::ApplyFailed,
             "managed host returned the wrong response",
+        )),
+    }
+}
+
+/// The managed service's status, `None` without a service. `Err` when one is
+/// installed but does not say.
+fn reach_host(host: &dyn ManagedHostAdapter) -> Result<Option<Box<HostStatus>>, IpcError> {
+    match host.service_state() {
+        ServiceState::NotInstalled => Ok(None),
+        ServiceState::Running => host_status(host).map(Some),
+        state @ (ServiceState::Stopped | ServiceState::Unreachable) => Err(IpcError::new(
+            ErrorCode::ApplyFailed,
+            format!("the managed service is {state:?}"),
         )),
     }
 }
@@ -728,8 +774,10 @@ fn remember_retained(root: &Path, names: &[&str], log: &LogSink) {
     }
 }
 
-fn retire_after_success(root: &Path, keep: &[&str], has_previous: bool, log: &LogSink) {
-    if !has_previous {
+/// Removes every generation outside `keep`, once all that may still be read
+/// are `known` to be in it.
+fn retire_after_success(root: &Path, keep: &[&str], known: bool, log: &LogSink) {
+    if !known {
         return;
     }
     let retained = match read_retained(root) {

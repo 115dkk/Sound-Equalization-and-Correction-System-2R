@@ -385,6 +385,12 @@ describe("P33 mock wiring", () => {
     await mock.request({ method: "revert_eqapo" });
     expect(await status()).toMatchObject({ eqapo: { include: "absent" }, host_status: { managed: { camilla: { exe_path: fx.CAMILLA_EXE } }, eqapo_include: "absent" } });
     expect((await status()).host_status?.managed.eqapo).toBeUndefined();
+    // Leaving 관리 releases that target too (TD-291).
+    await mock.request({ method: "apply_settings_set", params: { camilla: { level: "apply", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
+    expect((await status()).host_status).toMatchObject({ managed: {}, camilla: { state: { kind: "stopped" } } });
+    await mock.request({ method: "apply_settings_set", params: { camilla: { level: "manage", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
+    await mock.request({ method: "apply_camilla", params: {} });
+    mock.drain();
     // 관리 끄기 lets go of both targets; the service keeps running.
     expect(await mock.request({ method: "host_stop_managing" })).toBeNull();
     expect(await status()).toMatchObject({ host: "running", host_status: { managed: {}, camilla: { state: { kind: "stopped" }, pid: null } } });

@@ -245,6 +245,43 @@ describe("관리", () => {
     expect(eqapo.stopManaging.mock.calls).toEqual([["eqapo"]]);
   });
 
+  it("asks before the level leaves 관리 while the service manages the target, and says what stops for that target only (TD-291)", () => {
+    for (const [view, tab, target, body] of [
+      [manageCamillaRunning, "camilla_dsp", "camilla", "host.stop.body.camilla"],
+      [manageEqapoRepaired, "equalizer_apo", "eqapo", "host.stop.body.eqapo"],
+    ] as const) {
+      document.body.innerHTML = "";
+      const act = actions();
+      const { unmount } = renderWith(<Mounted view={{ ...view, tab }} act={act} />);
+      const level = (name: string) => fireEvent.click(within(ui(`export.apply.${target}.level`)!).getByRole("radio", { name }));
+      level("적용");
+      expect(act.setApplyLevel).not.toHaveBeenCalled();
+      expect(ui(`export.apply.${target}.level.confirm`)?.querySelector(".ui-dialog__body")?.textContent).toBe(t(body));
+      fireEvent.click(ui(`export.apply.${target}.level.confirm.cancel`)!);
+      expect(act.setApplyLevel).not.toHaveBeenCalled();
+      level("파일만");
+      fireEvent.click(ui(`export.apply.${target}.level.confirm.confirm`)!);
+      expect(act.setApplyLevel.mock.calls).toEqual([[target, "files"]]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      unmount();
+    }
+    // Nothing is managed yet: nothing stops, so nothing is asked.
+    const act = actions();
+    renderWith(<Mounted view={{ ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, host: { ...manageCamillaRunning.apply.host, status: hostIdle } } }} act={act} />);
+    fireEvent.click(within(ui("export.apply.camilla.level")!).getByRole("radio", { name: "적용" }));
+    expect(act.setApplyLevel.mock.calls).toEqual([["camilla", "apply"]]);
+  });
+
+  it("keeps 관리 끄기 in sight for a target the service still manages at another level (TD-291)", () => {
+    const stays: ExportView = { ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, settings: { ...manageCamillaRunning.apply.settings, camilla: { ...manageCamillaRunning.apply.settings.camilla, level: "apply" } } } };
+    const act = actions();
+    renderWith(<Mounted view={stays} act={act} />);
+    expect(ui("export.manage.camilla.state")?.textContent).toContain(t("host.camilla.running"));
+    fireEvent.click(button("export.manage.camilla.stop"));
+    fireEvent.click(ui("export.manage.camilla.stop.confirm.confirm")!);
+    expect(act.stopManaging.mock.calls).toEqual([["camilla"]]);
+  });
+
   it("says before 빼기 that the service's line repair ends too, only while the service manages it (TD-290)", () => {
     for (const [view, body] of [
       [manageEqapoRepaired, "export.apply.eqapo.revert.body.managed"],
