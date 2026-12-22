@@ -358,6 +358,19 @@ pub trait Secs {
     ) -> Result<Option<serde_json::Value>>;
     /// Subscribes to events emitted after this call.
     fn subscribe(&self) -> Result<Subscription>;
+    /// The library version of the side that handles the requests: this crate's
+    /// own for an embedded engine, the running app's for a client.
+    fn library_version(&self) -> Result<String>;
+}
+
+/// The error for an answer or event that does not fit this crate's types. The
+/// other side has another version then, so the message names both.
+fn unreadable(what: &str, error: &serde_json::Error, other: Result<String>) -> Error {
+    Error::Protocol(format!(
+        "{what}: {error} (the app has library version {}, this client {})",
+        other.as_deref().unwrap_or("unknown"),
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 #[cfg(feature = "engine")]
@@ -800,6 +813,10 @@ mod engine {
         fn subscribe(&self) -> Result<Subscription> {
             Engine::subscribe(self)
         }
+
+        fn library_version(&self) -> Result<String> {
+            Ok(env!("CARGO_PKG_VERSION").into())
+        }
     }
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -949,7 +966,9 @@ mod client {
     use tungstenite::stream::MaybeTlsStream;
 
     use crate::queue::{self, Queued, WAIT_SLICE};
-    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError};
+    use crate::{
+        Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError, unreadable,
+    };
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
     const BODY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -1068,16 +1087,6 @@ mod client {
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
         }
 
-        /// The error for an answer of the running app that does not fit this
-        /// crate's types.
-        fn unreadable(&self, what: &str, error: &serde_json::Error) -> Error {
-            unreadable(
-                what,
-                error,
-                self.status_json().ok().as_ref().and_then(library_version),
-            )
-        }
-
         /// Opens a blocking iterator over local-API WebSocket events. Connecting
         /// and the upgrade together take at most `limit`.
         fn open_events(&self, limit: Duration) -> Result<RawEvents> {
@@ -1156,13 +1165,18 @@ mod client {
 
         /// Waits for a terminal event, or reports an unknown job or timeout.
         ///
+        /// The event of a job that ended before this call has no `result`: the
+        /// app's job list keeps none. For the result, subscribe before sending
+        /// the request, or let [`call_and_wait`](crate::call_and_wait) do both.
+        ///
         /// Looking the job up in the app may take up to half a second, even
         /// with a shorter `timeout`.
         pub fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
             let event = self
                 .wait_job_json(job, timeout, &|| true)?
                 .ok_or(Error::Timeout { job })?;
-            JobEvent::deserialize(&event).map_err(|error| self.unreadable("job event", &error))
+            JobEvent::deserialize(&event)
+                .map_err(|error| unreadable("job event", &error, self.library_version()))
         }
 
         /// Waits like [`Client::wait_job`] and returns the event as JSON, with
@@ -1227,18 +1241,16 @@ mod client {
                 }
                 let slice = remaining.min(WAIT_SLICE);
                 match subscription.receiver.recv_json_timeout(slice) {
-                    Ok(mut event) => {
-                        let found = &mut event["event"];
-                        if found["event"] == "finished" && found["job"] == job.0 {
-                            return Ok(Some(found.take()));
-                        }
-                        if event["kind"] == "closed" {
-                            return Err(Error::Transport(format!(
-                                "event stream closed: {}",
-                                event["event"]["reason"].as_str().unwrap_or_default()
-                            )));
-                        }
+                    Ok(mut event) if queue::ends(&event, job) => {
+                        return Ok(Some(event["event"].take()));
                     }
+                    Ok(event) if event["kind"] == "closed" => {
+                        return Err(Error::Transport(format!(
+                            "event stream closed: {}",
+                            event["event"]["reason"].as_str().unwrap_or_default()
+                        )));
+                    }
+                    Ok(_) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         return Err(Error::Transport("event stream closed".into()));
@@ -1321,7 +1333,8 @@ mod client {
             let value = serde_json::to_value(request)
                 .map_err(|error| Error::Protocol(format!("request value: {error}")))?;
             let answer = self.call_json(value)?;
-            Response::deserialize(&answer).map_err(|error| self.unreadable("call response", &error))
+            Response::deserialize(&answer)
+                .map_err(|error| unreadable("call response", &error, self.library_version()))
         }
 
         fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
@@ -1339,6 +1352,10 @@ mod client {
 
         fn subscribe(&self) -> Result<Subscription> {
             Client::subscribe(self)
+        }
+
+        fn library_version(&self) -> Result<String> {
+            library_version(&self.status_json()?)
         }
     }
 
@@ -1578,18 +1595,9 @@ mod client {
         )))
     }
 
-    fn library_version(status: &Value) -> Option<&str> {
-        status["library_version"].as_str()
-    }
-
-    /// Two versions that do not fit are told apart by their numbers, so the
-    /// error has both.
-    fn unreadable(what: &str, error: &serde_json::Error, app: Option<&str>) -> Error {
-        Error::Protocol(format!(
-            "{what}: {error} (the app has library version {}, this client {})",
-            app.unwrap_or("unknown"),
-            env!("CARGO_PKG_VERSION")
-        ))
+    fn library_version(status: &Value) -> Result<String> {
+        let version = status["library_version"].as_str().map(str::to_owned);
+        version.ok_or_else(|| Error::Protocol("status response has no library_version".into()))
     }
 
     #[cfg(target_os = "windows")]

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{DroppedEventCount, Event, JobEvent, Subscription, SubscriptionCloser};
+use crate::{DroppedEventCount, Event, JobEvent, JobId, Subscription, SubscriptionCloser};
 
 pub(crate) const CAPACITY: usize = 1024;
 /// How long a wait for a job goes on before it asks its caller again.
@@ -63,6 +63,11 @@ impl Queued {
             Self::Json(event) => event,
         }
     }
+}
+
+/// Whether an event, in the shape an [`Event`] serializes to, is the end of `job`.
+pub(crate) fn ends(event: &Value, job: JobId) -> bool {
+    event["event"]["event"] == "finished" && event["event"]["job"] == job.0
 }
 
 #[derive(Debug, Default)]

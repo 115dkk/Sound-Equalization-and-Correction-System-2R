@@ -53,6 +53,8 @@ print(status["app_name"], status["app_version"])
 
 You may pass `token` directly or use `token_path` for another token file. Like `Engine`, `Client` provides `wait_job(job_id, timeout)` with the timeout in seconds. It returns the terminal job event or raises `SecsError` with code `timeout` or `job_not_found`; a timeout does not cancel the job.
 
+The application keeps no results of finished jobs. When a job ended before `Client.wait_job` was called, `result` is `None` in the returned event, and a short export or crossover recommendation can end that soon. For the result, open `events()` before sending the request and read until the job's `finished` event. `Engine.wait_job` returns the result either way.
+
 The application updates itself and this package does not, so the two are often of different versions. `call`, `status`, `wait_job`, and `events` return the application's JSON unchanged, including fields, codes, and event kinds that are newer than this package. Skip the ones your program does not know.
 
 ## Errors

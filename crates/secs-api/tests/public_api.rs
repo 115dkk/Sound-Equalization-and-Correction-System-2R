@@ -921,3 +921,76 @@ fn untyped_calls_share_the_secs_trait_and_wire_error() {
     server.stop();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The job list keeps no results, so the result of a job that ends before its
+/// number is known is only in an event sent by then (audit #266 TD-277).
+#[cfg(all(feature = "engine", feature = "client"))]
+#[test]
+fn call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277() {
+    use secs_local_api::{EventHub, ServerConfig};
+    use secs_service::{Deps, Service};
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        ExportKind, ExportParams, JobResult, MdatScope,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        Client, JobEvent, Request, call_and_wait,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let root = temp_root("fast-job");
+    std::fs::create_dir_all(&root).unwrap();
+    let hub = EventHub::default();
+    let service = Arc::new(Service::new(Deps {
+        observer: Arc::new(hub.clone()),
+        app_data_path: root.clone(),
+        ..Deps::default()
+    }));
+    let jobs = service.clone();
+    let server = secs_local_api::start(ServerConfig {
+        port: 0,
+        token: "token".into(),
+        service,
+        hub,
+        // The server calls this before it answers.
+        on_change: Arc::new(move |_| {
+            while jobs
+                .status()
+                .jobs
+                .iter()
+                .any(|job| !job.status.is_terminal())
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }),
+    })
+    .unwrap();
+    let client = Client::new(server.port(), "token");
+    start_sample_job(&client, &root);
+    let completed = call_and_wait(
+        &client,
+        Request::Export(ExportParams {
+            kind: ExportKind::BeforeAfterMdat,
+            folder: root.to_string_lossy().into_owned(),
+            mdat_scope: Some(MdatScope::Measurements),
+            design_name: None,
+            camilla_devices: None,
+            extra_rates: Vec::new(),
+        }),
+        Duration::from_secs(120),
+    )
+    .unwrap();
+    let Some(JobEvent::Finished {
+        job, result, error, ..
+    }) = completed.finished
+    else {
+        panic!("an export is a finite job")
+    };
+    assert_eq!(completed.response.finite_job(), Some(job));
+    let Some(JobResult::Export(export)) = result.as_deref() else {
+        panic!("the export's files are missing: {result:?} {error:?}")
+    };
+    assert_eq!(export.files.len(), 1);
+    server.stop();
+    std::fs::remove_dir_all(root).unwrap();
+}

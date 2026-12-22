@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sound_equalization_and_correction_system_rust_api::{
-    Client, Error, Event, JobId, Request, Secs, WireError,
+    Client, Error, Event, JobId, Request, Secs, WireError, call_and_wait,
 };
 
 /// An HTTP status with its body, or `None` to never answer.
@@ -169,6 +169,7 @@ fn wait_job_reads_only_its_own_job_from_the_status_td271() {
     assert_eq!(waited, Ok(Some(finished)));
     names_both_versions(&client.wait_job(JobId(7), Duration::MAX).unwrap_err());
     names_both_versions(&client.status().unwrap_err());
+    assert_eq!(client.library_version().unwrap(), "9.8.7");
     assert_eq!(
         client.status_json().unwrap()["results"]["calibration"]["mode"],
         "psychic"
@@ -318,4 +319,24 @@ fn a_wait_ends_when_its_caller_says_so_td278() {
             started.elapsed()
         );
     }
+}
+
+#[test]
+fn call_and_wait_reports_an_unreadable_result_instead_of_dropping_it_td277() {
+    let finished = json!({"event": "finished", "job": 7, "status": "succeeded",
+                          "result": {"kind": "hologram", "data": {}}, "error": null});
+    let client = app(
+        vec![json!({"kind": "job", "event": finished}).to_string()],
+        |path, _| {
+            Some(match path {
+                "/v1/status" => (200, status(json!([running(7)]))),
+                _ => (
+                    200,
+                    json!({"ok": true, "data": {"method": "mimo", "data": running(7)}}),
+                ),
+            })
+        },
+    );
+    let request = Request::Mimo(Default::default());
+    names_both_versions(&call_and_wait(&client, request, WAIT).unwrap_err());
 }
