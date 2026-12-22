@@ -46,7 +46,8 @@ export const SAMPLE_SUBS = SAMPLE_ROLES.filter((role) => role.startsWith("SW"));
 export const bootstrapInfo: BootstrapInfo = {
   app_name: "SECS 2R",
   version: __BUILD_INFO__.version,
-  prerelease: true,
+  // The service's rule: 0.x releases are pre-releases (ADR 0006).
+  prerelease: __BUILD_INFO__.version.startsWith("0."),
   upstream: { ...__BUILD_INFO__.upstream, repository: "https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2" },
   platform: { os: "windows", arch: "x86_64" },
 };

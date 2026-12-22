@@ -373,7 +373,7 @@ describe("update settings", () => {
     fireEvent.click(need("update.check"));
     expect(actions.check).toHaveBeenCalledTimes(1);
     expect(need("settings.updates.state").textContent).toBe("새 판 1.2.0 있음");
-    expect(need("settings.updates.meta").textContent).toMatch(/^현재 판 0\.\d+\.\d+.* · 마지막 확인 /);
+    expect(need("settings.updates.meta").textContent).toMatch(/^현재 판 \d+\.\d+\.\d+.* · 마지막 확인 /);
   });
 
   it("offers 받아서 설치 only when a version is available, and keeps a failure's reason behind 자세히", () => {
