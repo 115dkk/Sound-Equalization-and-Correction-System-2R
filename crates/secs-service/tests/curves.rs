@@ -343,6 +343,43 @@ fn measurement_curves_share_the_configured_reference() {
 }
 
 #[test]
+fn a_measurement_listed_twice_is_drawn_once_td411() {
+    let root = root("measurement-listed-twice");
+    let path = root.join("room.secs");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut store = secs_project::MeasurementStore::new(
+        &path,
+        secs_project::Project::from_preset("2.0").unwrap(),
+    );
+    for role in ["L", "R"] {
+        record_ir(&mut store, role, 1, vec![1.0, 0.5, 0.25]);
+    }
+    let secs_project::PyJson::Array(entries) = &mut store.project_mut().measurements else {
+        panic!("measurements are an array")
+    };
+    entries.push(entries[0].clone());
+    store.save().unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+
+    // The second request reads the curves the first one cached.
+    for _ in 0..2 {
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        let drawn = result
+            .curves
+            .iter()
+            .map(|curve| (curve.position, curve.role.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(drawn, [(1, "L"), (1, "R")]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn measurement_curves_use_the_corrected_ir() {
     let root = root("measurement-calibration");
     let _ = std::fs::remove_dir_all(&root);

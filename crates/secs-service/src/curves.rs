@@ -421,7 +421,7 @@ impl Service {
         &self,
         params: MeasurementCurvesParams,
     ) -> Result<MeasurementCurvesResult, IpcError> {
-        let (snapshot, entries, reference) = {
+        let (snapshot, mut entries, reference) = {
             let session = lock(&self.session);
             let ticket = session.ticket()?;
             let open = session.require().map_err(IpcError::from)?;
@@ -459,10 +459,9 @@ impl Service {
             )
         };
 
-        let active = entries
-            .iter()
-            .map(|(key, _, _)| key.clone())
-            .collect::<HashSet<_>>();
+        // A project file can list one measurement twice; it is one curve.
+        let mut active = HashSet::new();
+        entries.retain(|(key, _, _)| active.insert(key.clone()));
         let mut values = HashMap::new();
         {
             let mut cache = lock(&self.curves_cache);
