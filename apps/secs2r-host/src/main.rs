@@ -30,6 +30,8 @@ use secs_types::ipc::{
     ErrorCode, HostManaged, HostRequest, HostResponse, IncludeState, IpcError, ManagedProcessState,
 };
 #[cfg(windows)]
+use secs_types::rules::HostLogEvent;
+#[cfg(windows)]
 use transitions::{
     ConsoleEvent as TransitionConsoleEvent, Input as TransitionInput,
     Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent, SessionUser,
@@ -195,7 +197,7 @@ fn run(cli: Cli) -> Result<(), IpcError> {
                 if let Err(error) = &result {
                     eprintln!("secs2r-host service: {}", error.detail);
                     let line = rules::log_line(
-                        "service_error",
+                        HostLogEvent::ServiceError,
                         [("detail".to_owned(), error.detail.clone())],
                     );
                     append_log_nonfatal(&paths.log, &line);
@@ -248,7 +250,7 @@ fn finish_update() -> Result<(), IpcError> {
             break;
         }
         if Instant::now() >= deadline {
-            let line = rules::log_line("update_timeout", [version()]);
+            let line = rules::log_line(HostLogEvent::UpdateTimeout, [version()]);
             append_log_nonfatal(&paths.log, &line);
             if secs_sys::host::service_state() == secs_types::ipc::ServiceState::Stopped {
                 secs_sys::host::start_service()?;
@@ -266,7 +268,10 @@ fn finish_update() -> Result<(), IpcError> {
             )
         });
     if let Err(error) = secs_sys::host::set_service_recovery() {
-        let line = rules::log_line("recovery_failed", [("detail".to_owned(), error.detail)]);
+        let line = rules::log_line(
+            HostLogEvent::RecoveryFailed,
+            [("detail".to_owned(), error.detail)],
+        );
         append_log_nonfatal(&paths.log, &line);
     }
     let result = match replace_result {
@@ -278,12 +283,12 @@ fn finish_update() -> Result<(), IpcError> {
     };
     match &result {
         Ok(()) => {
-            let line = rules::log_line("update_done", [version()]);
+            let line = rules::log_line(HostLogEvent::UpdateDone, [version()]);
             append_log_nonfatal(&paths.log, &line);
         }
         Err(error) => {
             let line = rules::log_line(
-                "update_failed",
+                HostLogEvent::UpdateFailed,
                 [version(), ("reason".to_owned(), error.detail.clone())],
             );
             append_log_nonfatal(&paths.log, &line);
@@ -397,7 +402,7 @@ fn remove_old_host_copy(paths: &Paths) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             let line = rules::log_line(
-                "old_cleanup_failed",
+                HostLogEvent::OldCleanupFailed,
                 [
                     ("path".to_owned(), old.to_string_lossy().into_owned()),
                     ("reason".to_owned(), error.to_string()),
@@ -446,7 +451,7 @@ fn service_loop(
         Ok(managed) => managed,
         Err(error) => {
             let line = rules::log_line(
-                "state_corrupt",
+                HostLogEvent::StateCorrupt,
                 [("detail".to_owned(), error.detail.clone())],
             );
             append_log_nonfatal(&paths.log, &line);
@@ -715,7 +720,10 @@ fn service_loop(
                     record(
                         &mut core,
                         paths,
-                        rules::log_line("wait_failed", [("detail".to_owned(), error.detail)]),
+                        rules::log_line(
+                            HostLogEvent::WaitFailed,
+                            [("detail".to_owned(), error.detail)],
+                        ),
                     )?;
                     Some(None)
                 }
@@ -776,7 +784,7 @@ fn service_loop(
                         &mut core,
                         paths,
                         rules::log_line(
-                            "pipe_create_failed",
+                            HostLogEvent::PipeCreateFailed,
                             [("detail".to_owned(), error.detail)],
                         ),
                     )?;
@@ -812,7 +820,10 @@ fn service_loop(
         // One client's failure (it left before the answer, a broken frame)
         // must not stop the service; the retained instance serves the next client.
         if let Err(error) = served {
-            let line = rules::log_line("pipe_error", [("detail".to_owned(), error.detail)]);
+            let line = rules::log_line(
+                HostLogEvent::PipeError,
+                [("detail".to_owned(), error.detail)],
+            );
             append_log_nonfatal(&paths.log, &line);
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1065,7 +1076,10 @@ fn handle_request(
                 record_update_rejection(core, paths, &rejection);
                 return Ok(HostResponse::Error(update_rejection_error(&rejection)));
             }
-            let line = rules::log_line("update_staged", [("version".to_owned(), manifest.version)]);
+            let line = rules::log_line(
+                HostLogEvent::UpdateStaged,
+                [("version".to_owned(), manifest.version)],
+            );
             let _ = record(core, paths, line);
             *stop_after_response = true;
             Ok(HostResponse::Ok)
@@ -1114,7 +1128,7 @@ fn update_rejection_error(rejection: &rules::UpdateReject) -> IpcError {
 #[cfg(windows)]
 fn record_update_rejection(core: &mut Core, paths: &Paths, rejection: &rules::UpdateReject) {
     let line = rules::log_line(
-        "update_rejected",
+        HostLogEvent::UpdateRejected,
         [
             ("reason".to_owned(), rejection.log_reason().to_owned()),
             ("detail".to_owned(), rejection.detail()),
@@ -1187,7 +1201,7 @@ fn managing_session_or_none(core: &mut Core, paths: &Paths) -> Option<u32> {
                 core,
                 paths,
                 rules::log_line(
-                    "session_lookup_failed",
+                    HostLogEvent::SessionLookupFailed,
                     [("detail".to_owned(), error.detail)],
                 ),
             );
@@ -1442,7 +1456,7 @@ fn finish_takeover_work(
                     core,
                     paths,
                     rules::log_line(
-                        "takeover",
+                        HostLogEvent::Takeover,
                         [("port".to_owned(), pending.target.port.to_string())],
                     ),
                 )?,
@@ -1450,7 +1464,7 @@ fn finish_takeover_work(
                     core,
                     paths,
                     rules::log_line(
-                        "takeover_terminated",
+                        HostLogEvent::TakeoverTerminated,
                         [
                             ("port".to_owned(), pending.target.port.to_string()),
                             ("pid".to_owned(), terminated_pid.to_string()),
@@ -1484,7 +1498,7 @@ fn finish_takeover_work(
                 core,
                 paths,
                 rules::log_line(
-                    "launch",
+                    HostLogEvent::Launch,
                     [
                         ("pid".to_owned(), pid.to_string()),
                         ("design_id".to_owned(), pending.target.design_id),

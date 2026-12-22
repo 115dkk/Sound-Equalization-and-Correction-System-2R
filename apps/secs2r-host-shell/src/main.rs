@@ -12,6 +12,7 @@ use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
     ServiceState, UpdatePolicy,
 };
+use secs_types::rules::HostLogEvent;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -175,18 +176,17 @@ impl<P: HostPlatform> HostShell<P> {
                 unexpected_response("host self-update", &other).detail,
             ),
         };
-        let line = HostLogLine {
-            timestamp: rfc3339_now(),
-            event: "update_self_answer".into(),
-            fields: [
+        let line = HostLogLine::new(
+            rfc3339_now(),
+            HostLogEvent::UpdateSelfAnswer,
+            [
                 ("version".into(), offered.to_owned()),
                 ("result".into(), result.into()),
                 ("detail".into(), detail),
             ]
             .into_iter()
-            .filter(|(_, value)| !value.is_empty())
-            .collect(),
-        };
+            .filter(|(_, value)| !value.is_empty()),
+        );
         self.local_logs
             .lock()
             .unwrap_or_else(|error| error.into_inner())

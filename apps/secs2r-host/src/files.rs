@@ -344,6 +344,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use secs_types::ipc::{ManagedCamilla, ManagedEqApo};
+    use secs_types::rules::HostLogEvent;
 
     use super::*;
     use crate::rules::{
@@ -664,10 +665,14 @@ mod tests {
         let root = root("log");
         let path = root.join("host.log");
         fs::write(&path, vec![b'x'; 64]).unwrap();
-        append_log(&path, &log_line("launch", []), 64).unwrap();
+        let line = log_line(
+            HostLogEvent::SessionLogon,
+            [("session".to_owned(), "7".to_owned())],
+        );
+        append_log(&path, &line, 64).unwrap();
         assert!(root.join("host.log.1").is_file());
         assert!(path.is_file());
-        append_log(&path, &log_line("exit", []), 64).unwrap();
+        append_log(&path, &line, 64).unwrap();
         assert!(root.join("host.log.1").is_file());
         fs::remove_dir_all(root).unwrap();
     }

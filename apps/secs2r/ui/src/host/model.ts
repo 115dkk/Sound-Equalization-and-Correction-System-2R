@@ -7,6 +7,7 @@ import type { Translate } from "../i18n/react";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import type { HostStatus as HostState } from "../ipc/bindings/HostStatus";
 import type { ServiceState } from "../ipc/bindings/ServiceState";
+import type { HOST_LOG_EVENTS } from "../ipc/bindings/rules";
 
 /** The generated service status, under the existing screen-facing name. */
 export type { HostStatus as HostState } from "../ipc/bindings/HostStatus";
@@ -128,29 +129,59 @@ export function clockText(iso: string, now: number, locale: Locale): string {
   return format.format(at);
 }
 
+type Sentence = { key: MessageKey; fields: readonly string[] };
+
 /**
- * The service's log events (`secs2r-host` `log_line`) and the fields each
- * sentence needs. An event not listed here, or one missing a field, reads
- * as an unknown entry; its raw line stays behind 자세히.
+ * A sentence for every event the service and its shell write (`HostLogEvent`,
+ * secs-types; the type check fails for one without), and the fields it needs.
+ * An event not listed here (a newer service's), or a line missing a field (an
+ * older one's), reads as an unknown entry; its raw line stays behind 자세히.
  */
-const LOG_TEXT: Record<string, { key: MessageKey; fields: readonly string[] }> = {
+const LOG_TEXT: Record<(typeof HOST_LOG_EVENTS)[number]["name"], Sentence> = {
   launch: { key: "host.log.launch", fields: ["pid"] },
   exit: { key: "host.log.exit", fields: ["code"] },
   restart: { key: "host.log.restart", fields: ["after_ms"] },
-  repair: { key: "host.log.repair", fields: [] },
-  takeover: { key: "host.log.takeover", fields: ["port"] },
-  port_busy: { key: "host.log.port_busy", fields: ["port"] },
   given_up: { key: "host.log.given_up", fields: [] },
-  other_user: { key: "host.log.other_user", fields: [] },
+  launch_failed: { key: "host.log.launch_failed", fields: [] },
+  port_busy: { key: "host.log.port_busy", fields: ["port"] },
+  takeover: { key: "host.log.takeover", fields: ["port"] },
+  takeover_terminated: { key: "host.log.takeover_terminated", fields: ["port"] },
+  stop_failed: { key: "host.log.stop_failed", fields: [] },
+  wait_failed: { key: "host.log.wait_failed", fields: [] },
+  repair: { key: "host.log.repair", fields: [] },
+  repair_failed: { key: "host.log.repair_failed", fields: ["attempt"] },
+  watcher_failed: { key: "host.log.watcher_failed", fields: [] },
   session_logon: { key: "host.log.session_logon", fields: [] },
   session_logoff: { key: "host.log.session_logoff", fields: [] },
+  console_connect: { key: "host.log.console_connect", fields: [] },
+  console_disconnect: { key: "host.log.console_disconnect", fields: [] },
+  other_user: { key: "host.log.other_user", fields: [] },
+  session_lookup_failed: { key: "host.log.session_lookup_failed", fields: [] },
   state_corrupt: { key: "host.log.state_corrupt", fields: [] },
+  state_save_failed: { key: "host.log.state_save_failed", fields: [] },
+  pipe_create_failed: { key: "host.log.pipe_create_failed", fields: [] },
+  pipe_error: { key: "host.log.pipe_error", fields: [] },
   service_error: { key: "host.log.service_error", fields: [] },
+  recovery_failed: { key: "host.log.recovery_failed", fields: [] },
+  update_staged: { key: "host.log.update_staged", fields: ["version"] },
+  update_done: { key: "host.log.update_done", fields: ["version"] },
+  update_failed: { key: "host.log.update_failed", fields: ["version"] },
+  update_rejected: { key: "host.log.update_rejected", fields: [] },
+  update_timeout: { key: "host.log.update_timeout", fields: ["version"] },
+  old_cleanup_failed: { key: "host.log.old_cleanup_failed", fields: [] },
+  update_self_answer: { key: "host.log.update_self_answer", fields: ["version"] },
 };
+
+/** The line's sentence; two events say something else when a field holds a word instead of a value. */
+function sentenceOf(line: HostLogLine): Sentence | undefined {
+  if (line.event === "exit" && line.fields?.code === "unknown") return { key: "host.log.exit.unknown", fields: [] };
+  if (line.event === "update_self_answer" && line.fields?.result !== "ok") return { key: "host.log.update_self_answer.failed", fields: ["version"] };
+  return Object.hasOwn(LOG_TEXT, line.event) ? LOG_TEXT[line.event as keyof typeof LOG_TEXT] : undefined;
+}
 
 /** One log line as a sentence: its catalog key and parameters, or the unknown entry. */
 export function logSentence(line: HostLogLine, number: (value: number, digits?: number) => string): { key: MessageKey; params: MessageParams; known: boolean } {
-  const text = Object.hasOwn(LOG_TEXT, line.event) ? LOG_TEXT[line.event] : undefined;
+  const text = sentenceOf(line);
   const fields = line.fields ?? {};
   if (!text || !text.fields.every((field) => (fields[field] ?? "").trim() !== "")) return { key: "host.log.unknown", params: {}, known: false };
   if (line.event === "restart") {

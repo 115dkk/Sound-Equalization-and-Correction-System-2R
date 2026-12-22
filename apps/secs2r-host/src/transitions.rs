@@ -1,10 +1,13 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
 
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostManaged, HostTarget, IncludeState, IpcError, ManagedCamilla,
     ManagedEqApo, ManagedProcessState,
 };
+use secs_types::rules::HostLogEvent;
+
+use crate::rules::log_line;
 
 const MAX_REPAIR_ATTEMPTS: u8 = 3;
 
@@ -383,14 +386,6 @@ fn finish_repair(
     }
 }
 
-fn event_line(event: &str, fields: impl IntoIterator<Item = (String, String)>) -> HostLogLine {
-    HostLogLine {
-        timestamp: secs_service::utc_rfc3339(SystemTime::now()),
-        event: event.into(),
-        fields: fields.into_iter().collect(),
-    }
-}
-
 fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) {
     match state.restart.on_exit(now) {
         RestartDecision::RestartAfter(delay) => {
@@ -403,8 +398,8 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
             effects.push(Effect::SetCamillaState(ManagedProcessState::BackingOff {
                 until,
             }));
-            effects.push(Effect::Log(event_line(
-                "restart",
+            effects.push(Effect::Log(log_line(
+                HostLogEvent::Restart,
                 [("after_ms".into(), delay.as_millis().to_string())],
             )));
         }
@@ -413,8 +408,8 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
             effects.push(Effect::SetCamillaState(ManagedProcessState::GivenUp {
                 reason: GIVE_UP_REASON.into(),
             }));
-            effects.push(Effect::Log(event_line(
-                "given_up",
+            effects.push(Effect::Log(log_line(
+                HostLogEvent::GivenUp,
                 [("reason".into(), GIVE_UP_REASON.into())],
             )));
         }
@@ -481,8 +476,8 @@ fn resume_for_owner(state: &mut State, effects: &mut Vec<Effect>, session_id: u3
 fn yield_to_other_user(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
     if !state.other_user {
         state.other_user = true;
-        effects.push(Effect::Log(event_line(
-            "other_user",
+        effects.push(Effect::Log(log_line(
+            HostLogEvent::OtherUser,
             [("session".into(), session_id.to_string())],
         )));
     }
@@ -563,15 +558,13 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             session_id,
             owner_matches,
         } => {
-            effects.push(Effect::Log(HostLogLine {
-                timestamp: secs_service::utc_rfc3339(SystemTime::now()),
-                event: match event {
-                    SessionEvent::Logon => "session_logon",
-                    SessionEvent::Logoff => "session_logoff",
-                }
-                .into(),
-                fields: BTreeMap::from([("session".into(), session_id.to_string())]),
-            }));
+            effects.push(Effect::Log(log_line(
+                match event {
+                    SessionEvent::Logon => HostLogEvent::SessionLogon,
+                    SessionEvent::Logoff => HostLogEvent::SessionLogoff,
+                },
+                [("session".into(), session_id.to_string())],
+            )));
             match event {
                 SessionEvent::Logon if owner_matches => {
                     resume_for_owner(&mut next, &mut effects, session_id);
@@ -609,10 +602,10 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             session_id,
             user,
         } => {
-            effects.push(Effect::Log(event_line(
+            effects.push(Effect::Log(log_line(
                 match event {
-                    ConsoleEvent::Connect => "console_connect",
-                    ConsoleEvent::Disconnect => "console_disconnect",
+                    ConsoleEvent::Connect => HostLogEvent::ConsoleConnect,
+                    ConsoleEvent::Disconnect => HostLogEvent::ConsoleDisconnect,
                 },
                 [("session".into(), session_id.to_string())],
             )));
@@ -659,8 +652,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         } => {
             let had_session = next.running_child_session.take().is_some();
             next.pending_takeover = None;
-            effects.push(Effect::Log(event_line(
-                "exit",
+            effects.push(Effect::Log(log_line(
+                HostLogEvent::Exit,
                 [
                     (
                         "pid".into(),
@@ -682,8 +675,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             now,
         } => {
             if let Some(camilla) = &next.managed.camilla {
-                effects.push(Effect::Log(event_line(
-                    "port_busy",
+                effects.push(Effect::Log(log_line(
+                    HostLogEvent::PortBusy,
                     [
                         ("port".into(), camilla.port.to_string()),
                         ("reason".into(), reason.into()),
@@ -695,8 +688,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         }
         Input::LaunchFailed { detail, now } => {
             next.pending_takeover = None;
-            effects.push(Effect::Log(event_line(
-                "launch_failed",
+            effects.push(Effect::Log(log_line(
+                HostLogEvent::LaunchFailed,
                 [("detail".into(), detail)],
             )));
             if next.managed.camilla.is_some() {
@@ -743,11 +736,10 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         Input::WatcherFailed { detail } => {
             next.eqapo_include = IncludeState::Damaged;
             next.watcher_error = Some(detail.clone());
-            effects.push(Effect::Log(HostLogLine {
-                timestamp: secs_service::utc_rfc3339(SystemTime::now()),
-                event: "watcher_failed".into(),
-                fields: BTreeMap::from([("detail".into(), detail)]),
-            }));
+            effects.push(Effect::Log(log_line(
+                HostLogEvent::WatcherFailed,
+                [("detail".into(), detail)],
+            )));
         }
         Input::RestartTick { owner_session } => {
             next.restart_due = None;
@@ -767,32 +759,30 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
     (next, effects)
 }
 
-fn failure_line(event: &str, error: &IpcError) -> HostLogLine {
-    event_line(event, [("detail".into(), error.detail.clone())])
+fn failure_line(event: HostLogEvent, error: &IpcError) -> HostLogLine {
+    log_line(event, [("detail".into(), error.detail.clone())])
 }
 
 fn repair_succeeded_line(repaired: RepairRecord) -> HostLogLine {
-    HostLogLine {
-        timestamp: secs_service::utc_rfc3339(SystemTime::now()),
-        event: "repair".into(),
-        fields: BTreeMap::from([
+    log_line(
+        HostLogEvent::Repair,
+        [
             ("path".into(), repaired.path),
             ("design_id".into(), repaired.design_id),
             ("timestamp".into(), repaired.timestamp),
             ("helper_pid".into(), repaired.helper_pid.to_string()),
-        ]),
-    }
+        ],
+    )
 }
 
 fn repair_failed_line(error: &IpcError, attempt: u8) -> HostLogLine {
-    HostLogLine {
-        timestamp: secs_service::utc_rfc3339(SystemTime::now()),
-        event: "repair_failed".into(),
-        fields: BTreeMap::from([
+    log_line(
+        HostLogEvent::RepairFailed,
+        [
             ("attempt".into(), attempt.to_string()),
             ("detail".into(), error.detail.clone()),
-        ]),
-    }
+        ],
+    )
 }
 
 /// Runs every effect in order. A failed one is logged and the ones after it
@@ -815,13 +805,13 @@ pub fn drive(
             }
         };
         let result = match effect {
-            Effect::SaveState(managed) => platform
-                .save_state(&managed)
-                .inspect_err(|error| platform.log(&failure_line("state_save_failed", error))),
+            Effect::SaveState(managed) => platform.save_state(&managed).inspect_err(|error| {
+                platform.log(&failure_line(HostLogEvent::StateSaveFailed, error))
+            }),
             Effect::SaveRelease { managed, previous } => {
                 if let Err(error) = platform.save_state(&managed) {
                     *state = *previous;
-                    platform.log(&failure_line("state_save_failed", &error));
+                    platform.log(&failure_line(HostLogEvent::StateSaveFailed, &error));
                     return Err(error);
                 }
                 Ok(())
@@ -852,9 +842,9 @@ pub fn drive(
                 // The real adapter takes ownership of the child before stop can
                 // fail, so the transition must forget it on both outcomes.
                 state.running_child_session = None;
-                platform
-                    .stop_child()
-                    .inspect_err(|error| platform.log(&failure_line("stop_failed", error)))
+                platform.stop_child().inspect_err(|error| {
+                    platform.log(&failure_line(HostLogEvent::StopFailed, error))
+                })
             }
             Effect::ClearCamillaStatus => {
                 platform.clear_camilla_status();
@@ -885,6 +875,8 @@ pub fn drive(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use secs_types::ipc::{ErrorCode, HostResponse, ManagedCamilla, ManagedEqApo};
 
     use super::*;

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -7,6 +6,8 @@ use secs_types::ipc::{
     ErrorCode, HOST_PROTOCOL, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus,
     IpcError, ManagedProcess,
 };
+
+use secs_types::rules::HostLogEvent;
 
 use crate::transitions::State as TransitionState;
 use serde::Deserialize;
@@ -407,12 +408,12 @@ pub fn after_exit_decision(still_answering: bool) -> TakeoverDecision {
     }
 }
 
-pub fn log_line(event: &str, fields: impl IntoIterator<Item = (String, String)>) -> HostLogLine {
-    HostLogLine {
-        timestamp: secs_service::utc_rfc3339(std::time::SystemTime::now()),
-        event: event.to_owned(),
-        fields: fields.into_iter().collect::<BTreeMap<_, _>>(),
-    }
+pub fn log_line(
+    event: HostLogEvent,
+    fields: impl IntoIterator<Item = (String, String)>,
+) -> HostLogLine {
+    let now = secs_service::utc_rfc3339(std::time::SystemTime::now());
+    HostLogLine::new(now, event, fields)
 }
 
 #[cfg(test)]
@@ -436,6 +437,14 @@ mod tests {
             }),
             owner_session_id: Some(7),
             owner_user_sid: Some("sid-a".into()),
+        }
+    }
+
+    fn line(event: &str, detail: &str) -> HostLogLine {
+        HostLogLine {
+            timestamp: String::new(),
+            event: event.to_owned(),
+            fields: [("detail".to_owned(), detail.to_owned())].into(),
         }
     }
 
@@ -644,7 +653,7 @@ mod tests {
         let mut core = Core::new("1", HostManaged::default());
         let transitions = transition_state(HostManaged::default());
         for index in 0..1_005 {
-            core.record(log_line(&index.to_string(), []));
+            core.record(line(&index.to_string(), ""));
         }
         let HostResponse::Log(lines) = core.handle(HostRequest::Log { lines: 2_000 }, &transitions)
         else {
@@ -656,10 +665,7 @@ mod tests {
 
         let large = "x".repeat(2_000);
         for index in 0..1_000 {
-            core.record(log_line(
-                &index.to_string(),
-                [("detail".to_owned(), large.clone())],
-            ));
+            core.record(line(&index.to_string(), &large));
         }
         let response = core.handle(HostRequest::Log { lines: 2_000 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();
@@ -674,10 +680,7 @@ mod tests {
     fn oversized_latest_log_is_truncated_instead_of_omitted() {
         let mut core = Core::new("1", HostManaged::default());
         let transitions = transition_state(HostManaged::default());
-        core.record(log_line(
-            "latest",
-            [("detail".to_owned(), "🙂".repeat(524_289))],
-        ));
+        core.record(line("latest", &"🙂".repeat(524_289)));
 
         let response = core.handle(HostRequest::Log { lines: 1 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();

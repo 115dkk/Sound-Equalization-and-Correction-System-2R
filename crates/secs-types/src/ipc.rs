@@ -18,6 +18,7 @@ use crate::calibration::{CalibrationSettings, Mode};
 use crate::compute::{ComputePreference, ComputeReport, ComputeStatus};
 use crate::local_api::MethodAccess;
 use crate::notes::Note;
+use crate::rules::HostLogEvent;
 pub use crate::settings_edit::CalibrationSettingsEditParams;
 
 /// A call from the screen.
@@ -3320,6 +3321,30 @@ pub struct HostLogLine {
     /// Event-specific string values such as a PID, path, or reason.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+}
+
+impl HostLogLine {
+    #[must_use]
+    pub fn new(
+        timestamp: String,
+        event: HostLogEvent,
+        fields: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let fields: BTreeMap<_, _> = fields.into_iter().collect();
+        debug_assert!(
+            event
+                .fields()
+                .iter()
+                .all(|field| fields.contains_key(*field)),
+            "{event:?} without one of {:?}: {fields:?}",
+            event.fields()
+        );
+        Self {
+            timestamp,
+            event: event.name().to_owned(),
+            fields,
+        }
+    }
 }
 
 /// Why a managed CamillaDSP process is not simply running.

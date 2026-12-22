@@ -218,6 +218,76 @@ job_stages! {
     CANCELLED => ("cancelled", Percent, true),
 }
 
+macro_rules! host_log_events {
+    ($($(#[$doc:meta])* $variant:ident => ($name:literal, [$($field:literal),*])),+ $(,)?) => {
+        /// Every line the managed host and its shell write to the host log.
+        ///
+        /// They can only write lines from this list, and the screen must have a
+        /// sentence for each of them (audit #266 TD-374).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum HostLogEvent {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl HostLogEvent {
+            pub const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            /// The stable name in the log file.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// The fields every line of this event carries.
+            #[must_use]
+            pub const fn fields(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($field),*],)+
+                }
+            }
+        }
+    };
+}
+
+host_log_events! {
+    Launch => ("launch", ["pid", "design_id"]),
+    /// `code` is `unknown` when Windows did not give it.
+    Exit => ("exit", ["pid", "code"]),
+    Restart => ("restart", ["after_ms"]),
+    GivenUp => ("given_up", ["reason"]),
+    LaunchFailed => ("launch_failed", ["detail"]),
+    PortBusy => ("port_busy", ["port", "reason", "detail"]),
+    Takeover => ("takeover", ["port"]),
+    TakeoverTerminated => ("takeover_terminated", ["port", "pid"]),
+    StopFailed => ("stop_failed", ["detail"]),
+    WaitFailed => ("wait_failed", ["detail"]),
+    Repair => ("repair", ["path", "design_id", "timestamp", "helper_pid"]),
+    RepairFailed => ("repair_failed", ["attempt", "detail"]),
+    WatcherFailed => ("watcher_failed", ["detail"]),
+    SessionLogon => ("session_logon", ["session"]),
+    SessionLogoff => ("session_logoff", ["session"]),
+    ConsoleConnect => ("console_connect", ["session"]),
+    ConsoleDisconnect => ("console_disconnect", ["session"]),
+    OtherUser => ("other_user", ["session"]),
+    SessionLookupFailed => ("session_lookup_failed", ["detail"]),
+    StateCorrupt => ("state_corrupt", ["detail"]),
+    StateSaveFailed => ("state_save_failed", ["detail"]),
+    PipeCreateFailed => ("pipe_create_failed", ["detail"]),
+    PipeError => ("pipe_error", ["detail"]),
+    ServiceError => ("service_error", ["detail"]),
+    RecoveryFailed => ("recovery_failed", ["detail"]),
+    UpdateStaged => ("update_staged", ["version"]),
+    UpdateDone => ("update_done", ["version"]),
+    UpdateFailed => ("update_failed", ["version", "reason"]),
+    UpdateRejected => ("update_rejected", ["reason", "detail"]),
+    UpdateTimeout => ("update_timeout", ["version"]),
+    OldCleanupFailed => ("old_cleanup_failed", ["path", "reason"]),
+    /// The shell's own line; `result` is `ok` or `error`.
+    UpdateSelfAnswer => ("update_self_answer", ["version", "result"]),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScalarEditValue {
@@ -385,6 +455,14 @@ mod typescript {
                     .map(|(name, id)| ((*name).to_owned(), Value::String((*id).to_owned())))
                     .collect::<serde_json::Map<_, _>>(),
             ),
+            constant(
+                "HOST_LOG_EVENTS",
+                None,
+                &HostLogEvent::ALL
+                    .iter()
+                    .map(|event| serde_json::json!({ "name": event.name(), "fields": event.fields() }))
+                    .collect::<Vec<_>>(),
+            ),
             constant("SCALAR_EDITS", None, &SCALAR_EDITS),
             constant("KNOWN_KEYS", None, &KNOWN_KEYS),
             constant("EXPORT_FOLDER_TAGS", None, &EXPORT_FOLDER_TAGS),
@@ -476,6 +554,7 @@ mod tests {
             "JOB_GROUPS",
             "JOB_STAGES",
             "STAGE",
+            "HOST_LOG_EVENTS",
             "SCALAR_EDITS",
             "KNOWN_KEYS",
             "EXPORT_FOLDER_TAGS",
