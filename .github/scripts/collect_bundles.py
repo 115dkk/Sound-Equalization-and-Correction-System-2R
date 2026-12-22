@@ -23,7 +23,9 @@ On Windows the release exe and host shell must be GUI-subsystem executables
 (no console window behind either app), while the CLI and host service use the
 console subsystem; the check reads the PE headers. The portable zip and the
 installer carry all three companions next to the app (release.yml adds them to
-the installer's resources). Every CLI archive is checked by running the binary
+the installer's resources). Every archive holds the licence and the
+third-party notices (third_party_notices.py); the installers take both from
+tauri.conf.json. Every CLI archive is checked by running the binary
 it holds: `--version` must name this version.
 
 The pure functions are unit-tested in ``test_collect_bundles.py``.
@@ -59,7 +61,8 @@ command-line tool is secs2r-cli.exe in the same
 folder (secs2r-cli.exe --help). Installing managed mode uses secs2r-host.exe
 and secs2r-host-shell.exe.
 
-License: GPL-3.0-only (LICENSE.txt). Source:
+License: GPL-3.0-only (LICENSE.txt); third-party packages in
+THIRD-PARTY-NOTICES.txt. Source:
 https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R
 """
 
@@ -72,7 +75,8 @@ The command-line tool that runs SECS 2R's calculation and exports without a
 window. It uses the same engine as the app of the same version. Run
 secs2r-cli --help for its commands.
 
-License: GPL-3.0-only (LICENSE.txt). Source:
+License: GPL-3.0-only (LICENSE.txt); third-party packages in
+THIRD-PARTY-NOTICES.txt. Source:
 https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R
 """
 
@@ -126,8 +130,8 @@ def expected_cli_version(version: str) -> str:
 
 
 def write_portable_zip(path: Path, exe: Path, cli: Path, host: Path,
-                       shell: Path, license_file: Path, host_manifest: Path,
-                       host_manifest_signature: Path) -> None:
+                       shell: Path, license_file: Path, notices: Path,
+                       host_manifest: Path, host_manifest_signature: Path) -> None:
     """Write the portable app with every Windows companion and update file."""
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(exe, "SECS 2R/SECS 2R.exe")
@@ -137,19 +141,21 @@ def write_portable_zip(path: Path, exe: Path, cli: Path, host: Path,
         zf.write(host_manifest_signature, "SECS 2R/secs2r-host.json.sig")
         zf.write(shell, "SECS 2R/secs2r-host-shell.exe")
         zf.write(license_file, "SECS 2R/LICENSE.txt")
+        zf.write(notices, "SECS 2R/THIRD-PARTY-NOTICES.txt")
         zf.writestr("SECS 2R/portable", b"")
         zf.writestr("SECS 2R/README.txt", PORTABLE_README)
 
 
-def write_cli_zip(path: Path, exe: Path, license_file: Path) -> None:
-    """The Windows CLI archive: one folder with the exe, the licence and a readme."""
+def write_cli_zip(path: Path, exe: Path, license_file: Path, notices: Path) -> None:
+    """The Windows CLI archive: one folder with the exe, the licences and a readme."""
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(exe, "secs2r-cli/secs2r-cli.exe")
         zf.write(license_file, "secs2r-cli/LICENSE.txt")
+        zf.write(notices, "secs2r-cli/THIRD-PARTY-NOTICES.txt")
         zf.writestr("secs2r-cli/README.txt", CLI_README)
 
 
-def write_cli_tar(path: Path, binary: Path, license_file: Path) -> None:
+def write_cli_tar(path: Path, binary: Path, license_file: Path, notices: Path) -> None:
     """The macOS and Linux CLI archive; the binary keeps its executable bit."""
 
     def add_bytes(tf: tarfile.TarFile, name: str, data: bytes, mode: int) -> None:
@@ -161,6 +167,7 @@ def write_cli_tar(path: Path, binary: Path, license_file: Path) -> None:
     with tarfile.open(path, "w:gz") as tf:
         add_bytes(tf, "secs2r-cli/secs2r-cli", binary.read_bytes(), 0o755)
         add_bytes(tf, "secs2r-cli/LICENSE.txt", license_file.read_bytes(), 0o644)
+        add_bytes(tf, "secs2r-cli/THIRD-PARTY-NOTICES.txt", notices.read_bytes(), 0o644)
         add_bytes(tf, "secs2r-cli/README.txt", CLI_README.encode("utf-8"), 0o644)
 
 
@@ -187,6 +194,7 @@ def collect(name: str, target: str, version: str, out: Path, repo: Path,
     release = repo / "target" / target / "release" if target else repo / "target" / "release"
     bundle = release / "bundle"
     license_file = repo / "LICENSE"
+    notices = repo / "apps/secs2r/THIRD-PARTY-NOTICES.txt"
     out.mkdir(parents=True, exist_ok=True)
     made: list[Path] = []
 
@@ -211,11 +219,11 @@ def collect(name: str, target: str, version: str, out: Path, repo: Path,
             if not required.is_file():
                 raise SystemExit(f"required Windows host update file is missing: {required}")
         portable = out / asset_name(version, "portable")
-        write_portable_zip(portable, exe, cli, host, shell, license_file,
+        write_portable_zip(portable, exe, cli, host, shell, license_file, notices,
                            host_manifest, host_manifest_signature)
         made.append(portable)
         cli_zip = out / asset_name(version, "cli-windows")
-        write_cli_zip(cli_zip, cli, license_file)
+        write_cli_zip(cli_zip, cli, license_file, notices)
         made.append(cli_zip)
     elif name == "macos":
         dmg = out / asset_name(version, "dmg")
@@ -228,7 +236,7 @@ def collect(name: str, target: str, version: str, out: Path, repo: Path,
         cli = release / "secs2r-cli"
         check_cli(cli, cli_version)
         cli_tar = out / asset_name(version, "cli-macos")
-        write_cli_tar(cli_tar, cli, license_file)
+        write_cli_tar(cli_tar, cli, license_file, notices)
         made.append(cli_tar)
     elif name == "linux":
         appimage = out / asset_name(version, "appimage")
@@ -244,7 +252,7 @@ def collect(name: str, target: str, version: str, out: Path, repo: Path,
         cli = release / "secs2r-cli"
         check_cli(cli, cli_version)
         cli_tar = out / asset_name(version, "cli-linux")
-        write_cli_tar(cli_tar, cli, license_file)
+        write_cli_tar(cli_tar, cli, license_file, notices)
         made.append(cli_tar)
     else:
         raise SystemExit(f"unknown bundle set {name}")

@@ -48,7 +48,15 @@ SOFTWARE.
 
 ## 실행 파일에 묶여 나가는 의존성
 
-`cargo deny check licenses`가 러스트 의존성에 GPL-3.0과 호환되는 라이선스만 허용합니다(`deny.toml`). 설치본에 들어가는 라이선스 문서는 지금 SECS 2R의 `LICENSE` 하나이고, 러스트 크레이트와 npm 패키지의 고지 목록은 아직 함께 넣지 않습니다.
+`cargo deny check licenses`가 러스트 의존성에 GPL-3.0과 호환되는 라이선스만 허용합니다(`deny.toml`). 배포물에는 SECS 2R의 `LICENSE`와 함께 서드파티 고지 `THIRD-PARTY-NOTICES.txt`가 들어 있습니다. 러스트 크레이트, 화면의 npm 패키지, 글꼴, 옮겨 온 소스 코드의 저작권 고지와 라이선스 전문입니다.
+
+| 파일 | 들어가는 배포물 |
+|---|---|
+| `apps/secs2r/THIRD-PARTY-NOTICES.txt` | 설치본, 포터블 zip, CLI 압축 파일 |
+| `bindings/python/THIRD-PARTY-NOTICES.txt` | Python 휠과 sdist |
+| `bindings/dotnet/THIRD-PARTY-NOTICES.txt` | NuGet 패키지 |
+
+세 파일은 `.github/scripts/third_party_notices.py`로 생성한 뒤 커밋해 둔 것입니다. 의존성을 바꾸면 `cargo fetch --locked`와 화면 폴더의 `npm ci`를 마친 뒤 이 스크립트를 다시 실행하십시오. CI의 화면 검사 잡이 커밋한 파일과 의존성이 맞는지 확인합니다. conda-forge 레시피는 빌드 중에 `cargo-bundle-licenses`로 고지를 모으지만(ADR 0039), 여기서는 npm 패키지와 글꼴까지 한 파일에 담아야 하고 릴리스 잡에서 도구를 새로 받지 않으려고 자체 스크립트를 씁니다.
 
 업스트림의 `THIRD_PARTY_NOTICES.md`는 SECS 2(PyQt6 등)의 고지이고 SECS 2R의 실행 파일과는 관계가 없습니다. 업스트림 파일이라 고치지 않고 그대로 둡니다.
 

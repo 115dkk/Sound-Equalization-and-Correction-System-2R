@@ -78,6 +78,7 @@ class PortableArchiveTest(unittest.TestCase):
                 "secs2r-host.json",
                 "secs2r-host.json.sig",
                 "LICENSE",
+                "NOTICES",
             ]:
                 files[filename] = root / filename
                 files[filename].write_bytes(filename.encode())
@@ -89,6 +90,7 @@ class PortableArchiveTest(unittest.TestCase):
                 files["secs2r-host.exe"],
                 files["secs2r-host-shell.exe"],
                 files["LICENSE"],
+                files["NOTICES"],
                 files["secs2r-host.json"],
                 files["secs2r-host.json.sig"],
             )
@@ -97,6 +99,7 @@ class PortableArchiveTest(unittest.TestCase):
                     "SECS 2R/LICENSE.txt",
                     "SECS 2R/README.txt",
                     "SECS 2R/SECS 2R.exe",
+                    "SECS 2R/THIRD-PARTY-NOTICES.txt",
                     "SECS 2R/portable",
                     "SECS 2R/secs2r-cli.exe",
                     "SECS 2R/secs2r-host-shell.exe",
@@ -119,26 +122,31 @@ class CliArchiveTest(unittest.TestCase):
         self.binary.write_bytes(b"binary")
         self.license = self.root / "LICENSE"
         self.license.write_bytes(b"GPL")
+        self.notices = self.root / "NOTICES"
+        self.notices.write_bytes(b"MIT")
 
     def tearDown(self):
         self.dir.cleanup()
 
     def test_zip_holds_exe_licence_and_readme(self):
         path = self.root / "cli.zip"
-        c.write_cli_zip(path, self.binary, self.license)
+        c.write_cli_zip(path, self.binary, self.license, self.notices)
         with zipfile.ZipFile(path) as zf:
             self.assertEqual(sorted(zf.namelist()), [
-                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt", "secs2r-cli/secs2r-cli.exe"])
+                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt",
+                "secs2r-cli/THIRD-PARTY-NOTICES.txt", "secs2r-cli/secs2r-cli.exe"])
             self.assertEqual(zf.read("secs2r-cli/secs2r-cli.exe"), b"binary")
             self.assertIn("secs2r-cli --help", zf.read("secs2r-cli/README.txt").decode("utf-8"))
 
     def test_tar_keeps_the_executable_bit(self):
         path = self.root / "cli.tar.gz"
-        c.write_cli_tar(path, self.binary, self.license)
+        c.write_cli_tar(path, self.binary, self.license, self.notices)
         with tarfile.open(path) as tf:
             members = {member.name: member for member in tf.getmembers()}
             self.assertEqual(sorted(members), [
-                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt", "secs2r-cli/secs2r-cli"])
+                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt",
+                "secs2r-cli/THIRD-PARTY-NOTICES.txt", "secs2r-cli/secs2r-cli"])
+            self.assertEqual(tf.extractfile("secs2r-cli/THIRD-PARTY-NOTICES.txt").read(), b"MIT")
             self.assertEqual(members["secs2r-cli/secs2r-cli"].mode, 0o755)
             self.assertEqual(members["secs2r-cli/LICENSE.txt"].mode, 0o644)
             self.assertEqual(tf.extractfile("secs2r-cli/secs2r-cli").read(), b"binary")
@@ -153,6 +161,9 @@ class CollectTest(unittest.TestCase):
         self.out = self.repo / "dist"
         self.release.mkdir(parents=True)
         (self.repo / "LICENSE").write_bytes(b"GPL")
+        notices = self.repo / "apps/secs2r/THIRD-PARTY-NOTICES.txt"
+        notices.parent.mkdir(parents=True)
+        notices.write_bytes(b"MIT")
 
     def tearDown(self):
         self.dir.cleanup()

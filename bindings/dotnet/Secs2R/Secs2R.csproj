@@ -31,6 +31,7 @@
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="README.md" />
     <None Include="../LICENSE" Pack="true" PackagePath="" />
+    <None Include="../THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="" />
 
     <Secs2RExpectedNative Include="$(Secs2RNativeDir)/win-x64/secs2r_native.dll" />
     <Secs2RExpectedNative Include="$(Secs2RNativeDir)/linux-x64/libsecs2r_native.so" />

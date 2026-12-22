@@ -9,7 +9,7 @@ description = "Python bindings for the SECS 2R room-correction engine and local 
 readme = "README.md"
 requires-python = ">=3.9"
 license = "AGPL-3.0-only"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.txt"]
 authors = [{ name = "SECS 2R contributors" }]
 classifiers = [
   "Development Status :: 3 - Alpha",

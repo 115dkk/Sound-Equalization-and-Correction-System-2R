@@ -10,6 +10,7 @@ import check_sdist as c
 GOOD_INFO = (
     "Metadata-Version: 2.4\nName: secs2r\nVersion: 0.9.0\n"
     "License-Expression: AGPL-3.0-only\nLicense-File: LICENSE\n"
+    "License-File: THIRD-PARTY-NOTICES.txt\n"
 )
 
 
@@ -27,7 +28,8 @@ def sdist(directory, files):
 class CheckSdistTest(unittest.TestCase):
     def test_a_licensed_sdist_passes(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = sdist(directory, {"PKG-INFO": GOOD_INFO, "LICENSE": "AGPL", "pyproject.toml": ""})
+            path = sdist(directory, {"PKG-INFO": GOOD_INFO, "LICENSE": "AGPL",
+                                     "THIRD-PARTY-NOTICES.txt": "MIT", "pyproject.toml": ""})
             self.assertEqual(c.problems(path), [])
             self.assertEqual(c.main([path]), 0)
 
@@ -36,6 +38,7 @@ class CheckSdistTest(unittest.TestCase):
             path = sdist(directory, {"PKG-INFO": "Name: secs2r\nLicense-Expression: GPL-3.0-only\n"})
             found = c.problems(path)
             self.assertIn("secs2r-0.9.0/LICENSE is missing", found)
+            self.assertIn("secs2r-0.9.0/THIRD-PARTY-NOTICES.txt is missing", found)
             self.assertTrue(any("License-Expression: AGPL-3.0-only" in p for p in found))
             self.assertTrue(any("License-File: LICENSE" in p for p in found))
             self.assertEqual(c.main([path]), 1)
