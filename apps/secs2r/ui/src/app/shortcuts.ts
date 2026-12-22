@@ -1,6 +1,7 @@
-// The one keyboard shortcut registry (upstream window.py:333-348). Menus
-// and tooltips read their hints from here, and one listener dispatches
-// them. Mod is Ctrl on Windows and Linux, ⌘ on macOS.
+// The frame's keyboard shortcuts (upstream window.py:333-348). Menus and
+// tooltips read their hints from here, and one listener dispatches them. Mod
+// is Ctrl on Windows and Linux, ⌘ on macOS. The floating mic meter's Ctrl+M
+// is not among them: no menu shows it, and App.tsx listens for it itself.
 import { useEffect, useRef } from "react";
 import type { MessageKey } from "../i18n";
 

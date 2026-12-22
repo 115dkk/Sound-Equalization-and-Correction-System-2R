@@ -741,8 +741,7 @@ function ExtraBands({ settings, primaryHi, rejection, rejectionToken, change }: 
   );
 }
 
-/** `advancedOpen`: gallery and tests start with 고급 open or folded. */
-/** The range card (exported for the gallery's card specimens). */
+/** The range card (exported for the gallery's card specimens). `advancedOpen`: gallery and tests start with 고급 open or folded. */
 export function RangeSection({ view, actions, advancedOpen }: Props & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();

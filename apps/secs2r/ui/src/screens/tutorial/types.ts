@@ -39,7 +39,7 @@ export type GlossaryTerm = (typeof GLOSSARY_TERMS)[number];
 /**
  * One quest. `look` quests point at a place and move on with 계속; `act`
  * quests wait for the user to do something (`done`), and the second 계속
- * runs `auto` instead. `V` is the app view P33 hands the engine.
+ * runs `auto` instead. `V` is the app view App.tsx hands the engine.
  */
 export type Quest<V> = {
   id: string;

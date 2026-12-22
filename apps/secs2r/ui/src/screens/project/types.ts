@@ -30,7 +30,7 @@ export type ProjectDialogsView = {
 };
 
 export type ProjectDialogsActions = {
-  /** `dialog_save_project { suggested }`, then `project_new { path, preset, sub_count, sample }`; P33 adds the path to `recent_projects` (`app_settings_set`). */
+  /** `dialog_save_project { suggested }`, then `project_new { path, preset, sub_count, sample }`; useProjectScreen.ts then adds the path to `recent_projects`. */
   createProject: (input: { preset: NewProjectPreset; subCount: number; sample: boolean }) => void;
   /** `project_save { path: null }` (`dialog_save_project` first when the project has no path), then the waiting action. */
   saveAndContinue: () => void;

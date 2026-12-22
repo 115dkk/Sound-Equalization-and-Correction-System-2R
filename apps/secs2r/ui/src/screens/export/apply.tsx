@@ -94,8 +94,11 @@ const EQAPO_DESIGN_TEXT: Record<EqApoDesign, { text: MessageKey; glyph: Glyph }>
 
 type Glyph = "on" | "off" | "busy" | "warning" | "danger";
 
-/** A state in words with a glyph before it: a filled dot (success, dimmed, danger), a spinner, or the warning sign. */
-/** `state` and `pid` mirror the shown state as attributes, for checks that must not read the catalog text. */
+/**
+ * A state in words with a glyph before it: a filled dot (success, dimmed,
+ * danger), a spinner, or the warning sign. `state` and `pid` mirror the shown
+ * state as attributes, for checks that must not read the catalog text.
+ */
 function State({ glyph, id, live, state, pid, children }: { glyph: Glyph; id: string; live?: boolean; state?: string; pid?: number | null; children: ReactNode }) {
   return (
     <span className={`export-apply-state export-apply-state--${glyph}`} id={id} data-ui={id} data-state={state} data-pid={pid ?? undefined} role={live ? "status" : undefined}>

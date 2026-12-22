@@ -1,5 +1,5 @@
-// What the frame shows, as plain data. The screens (P30–P32) and the IPC
-// wiring (P33) compute it from the service; the frame only draws it.
+// What the frame shows, as plain data. useFrameModel.ts computes it from the
+// screens' views; the frame only draws it.
 import type { MessageKey } from "../i18n";
 import type { Notice } from "../ipc/bindings/Notice";
 

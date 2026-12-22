@@ -1,7 +1,7 @@
 // Per-user display settings: language, theme, skin, logo, and the
 // tutorial accent. The app applies them to <html>; the gallery applies them
-// to a subtree so light and dark specimens sit side by side. Persistence
-// goes through the service's app settings (P26/P33); here they are state.
+// to a subtree so light and dark specimens sit side by side. Here they are
+// state; App.tsx reads and stores them through the service's app settings.
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Locale } from "../i18n";
 import type { AppIcon } from "../ipc/bindings/AppIcon";

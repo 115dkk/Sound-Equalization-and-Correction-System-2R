@@ -108,7 +108,7 @@ function useClearingChange(view: SystemView, actions: SystemActions) {
       return token;
     },
     undo: actions.undo,
-    // Failures reach the user through P33's error path; a change that cleared nothing has no undo.
+    // Failures reach the user as the session's notice (`session.call` reports them); a change that cleared nothing has no undo.
     onError: () => {},
   });
   const ask = (next: SystemChange) => {

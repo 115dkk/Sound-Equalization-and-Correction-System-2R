@@ -1,7 +1,7 @@
 // Pushed job events (ADR 0003): the service sends Started, Progress, Log and
 // Finished over the Tauri channel that came with the job's request. The
 // screen collects them on one bus; the job tray and the screens listen to
-// it. P33 connects the Tauri channel to `emit`; the mock emits directly.
+// it. tauri.ts connects the Tauri channel to `emit`; the mock emits directly.
 import type { JobEvent } from "./bindings/JobEvent";
 
 type JobEventListener = (event: JobEvent) => void;
