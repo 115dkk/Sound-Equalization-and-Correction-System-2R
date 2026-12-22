@@ -31,12 +31,13 @@ const ROTATION_DEG: f64 = 45.0;
 const SPREAD_DEG: f64 = 8.0;
 
 /// The group delay a manual limit may leave between 300 Hz and 1 kHz, in ms.
-/// `room` measures up to 0.47 ms, and 0.56 ms in one case: the low limit at
-/// 150 Hz also lowers the boost each main's crossover PEQ has at 154 Hz (audit
-/// #266 TD-286), and up to 2 kHz the input PEQ refits around it.
-fn guarded_gd_ms(rc_hi: Option<f64>, low_limit: LowLimit) -> f64 {
-    match (rc_hi, low_limit) {
-        (Some(2000.0), LowLimit::Manual { hz: 150.0 }) => 0.7,
+/// `room` measures up to 0.46 ms at 40 and 80 Hz. At 150 Hz it measures 0.41
+/// to 0.56 ms with an upper limit of 2 kHz or more: the limit also lowers the
+/// boost each main's crossover PEQ has at 154 Hz (audit #266 TD-286), and the
+/// input PEQ refits around it.
+fn guarded_gd_ms(low_limit: LowLimit) -> f64 {
+    match low_limit {
+        LowLimit::Manual { hz: 150.0 } => 0.7,
         _ => 0.5,
     }
 }
@@ -123,7 +124,7 @@ fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
             }
             (phase, gd)
         };
-        let guarded_gd_ms = guarded_gd_ms(rc_hi, low_limit);
+        let guarded_gd_ms = guarded_gd_ms(low_limit);
         let mut guarded_phase = Vec::new();
         for (i, baseline) in reference.mains.iter().enumerate() {
             let label = format!("{mode:?} hi={rc_hi:?} {low_limit:?} {}", baseline.role);

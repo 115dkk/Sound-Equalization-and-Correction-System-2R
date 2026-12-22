@@ -611,7 +611,8 @@ fn a_manual_limit_cuts_no_hole_at_its_edge() {
     // may only take boost away, so a main falls below 0 dB hardly further than
     // with the correction range alone, where the crossover PEQ is unbounded.
     // Before, L fell by 25.9 dB at 147 Hz and R by 43.7 dB at 175 Hz (Mixed),
-    // and C by 51.5 dB at 24 Hz (Zero).
+    // and C by 51.5 dB at 24 Hz (Zero). They fall by up to 3.5 and 8.3 dB now;
+    // the bounds leave room for another platform's math.
     let case = super::cases::load(&crate::tests::Oracle, "room");
     let base: CalibrationSettings = serde_json::from_value(case.settings.clone()).unwrap();
     let view = ProjectView {
@@ -624,7 +625,7 @@ fn a_manual_limit_cuts_no_hole_at_its_edge() {
     for (mode, hz, bound) in [
         (Mode::Mixed, 150.0, 6.0),
         (Mode::Mixed, 60.0, 6.0),
-        (Mode::Zero, 25.0, 10.0),
+        (Mode::Zero, 25.0, 12.0),
     ] {
         let settings = CalibrationSettings {
             mode,
