@@ -58,42 +58,62 @@ oracle/                   골든 내보내기 스크립트와 골든 (oracle/REA
 
 ## 3. 의존 방향
 
-의존은 아래로만 흐릅니다. `secs-sys`는 앱만 의존하고, 앱이 그 어댑터를 seam에 주입합니다. 그림은 각 `Cargo.toml`의 `[dependencies]`와 같습니다(감사 #92 TD-95).
+의존은 아래로만 흐릅니다. `secs-sys`는 앱만 의존합니다. 운영체제 어댑터와 `Deps`의 기본 조립은 `secs-sys`에 있고, 앱은 그 위에 자기 몫만 얹습니다(ADR 0053). 그림은 큰 방향만 보이고, 크레이트마다의 의존은 그 아래 목록에 모두 있습니다.
 
 ```text
-ui ──IPC──> secs2r ─┬─> secs-service ─┬─> secs-engine ─┬─> secs-dsp
-                    │                 │                ├─> secs-compute
-                    │                 │                ├─> secs-graph (출력 규약)
-                    │                 │                └─> secs-types
-                    │                 ├─> secs-project ──> secs-mdat (출처 정보), secs-types
-                    │                 ├─> secs-rew
-                    │                 ├─> secs-audio ────> secs-dsp
-                    │                 ├─> secs-mdat ─────> secs-jos, secs-dsp
-                    │                 ├─> secs-dirac
-                    │                 ├─> secs-export ───> secs-engine, secs-mdat, secs-graph,
-                    │                 │                    secs-dsp, secs-types
-                    │                 ├─> secs-camilla ──> secs-graph, secs-dsp, secs-types
-                    │                 ├─> secs-filters ──> secs-graph, secs-dsp, secs-types
-                    │                 ├─> secs-graph
-                    │                 └─> secs-compute, secs-dsp, secs-types
-                    ├─> secs-gpu ─────> secs-engine (RidgeBackend seam), secs-compute, secs-types
+ui ──IPC──> secs2r ─┬─> secs-service ─┬─> secs-engine ───> secs-dsp, secs-compute
+                    │                 ├─> secs-project ──> secs-mdat (출처 정보)
+                    │                 ├─> secs-rew, secs-audio, secs-dirac
+                    │                 ├─> secs-mdat ─────> secs-jos
+                    │                 ├─> secs-export ───> secs-engine, secs-mdat, secs-graph
+                    │                 └─> secs-camilla, secs-filters ──> secs-graph
+                    ├─> secs-gpu ─────> secs-engine (RidgeBackend seam)
                     │        └───────> secs-cuda-sys (선택적 네이티브 라이브러리)
                     ├─> secs-sys ─────> wasapi, cpal, OS 조회 크레이트
-                    │        └───────> secs-apply, secs-audio, secs-rew, secs-compute, secs-service, secs-types (adapter와 Deps 조립)
-                    ├─> secs-local-api ─> secs-service, secs-types, axum, tokio
-                    └─> secs-rew, secs-types
-secs2r-cli ─────────> secs-api, secs-service, secs-sys, secs-gpu, secs-compute, secs-types
-secs-api ───────────> secs-types; engine 기능: secs-service, secs-audio, secs-rew, secs-compute, secs-engine;
-                      client 기능: ureq, tungstenite
-secs-graph ─────────> secs-dsp, secs-types (작성기를 의존하지 않음)
-secs-apply ─────────> tungstenite (서비스는 시험에서만 의존)
-secs2r-host ────────> secs-sys, secs-apply, secs-types
-secs2r-host-shell ──> secs-sys, secs-types, tauri
-bindings/python ────> secs-api (engine, client 기능), pyo3
-bindings/dotnet ────> secs-api (engine, client 기능); csbindgen은 빌드 때만
-secs-policy ────────> (파일 시스템만 읽음; 테스트가 IPC 메서드 목록 때문에 secs-types)
-secs-engine-testkit ─> secs-engine, secs-oracle (테스트와 예제만 의존; 출하하지 않음)
+                    │        └───────> secs-service, secs-apply, secs-audio, secs-rew (어댑터와 Deps 조립)
+                    └─> secs-local-api ─> secs-service, axum, tokio
 ```
+
+목록은 작업 공간의 모든 크레이트를 패키지 이름으로 적습니다. 값은 각 `Cargo.toml`의 `[dependencies]`에 있는 작업 공간 크레이트이고, 운영체제별 의존과 선택 의존도 들어갑니다. 테스트와 빌드에만 쓰는 의존, 바깥 크레이트는 적지 않습니다. `secs-policy`의 `architecture_dependency_list_matches_the_manifests`가 매니페스트와 비교하므로, 의존을 바꾸면 이 목록도 함께 고쳐야 합니다(감사 #266 TD-395).
+
+```deps
+secs2r: secs-gpu, secs-local-api, secs-service, secs-sys, secs-types
+secs2r-cli: secs-compute, secs-gpu, secs-service, secs-sys, secs-types, sound-equalization-and-correction-system-rust-api
+secs2r-host: secs-apply, secs-service, secs-sys, secs-types
+secs2r-host-shell: secs-sys, secs-types
+secs-py: sound-equalization-and-correction-system-rust-api
+secs-dotnet-sys: sound-equalization-and-correction-system-rust-api
+sound-equalization-and-correction-system-rust-api: secs-audio, secs-compute, secs-engine, secs-rew, secs-service, secs-types
+secs-local-api: secs-service, secs-types
+secs-sys: secs-apply, secs-audio, secs-compute, secs-rew, secs-service, secs-types
+secs-gpu: secs-compute, secs-cuda-sys, secs-engine, secs-types
+secs-cuda-sys:
+secs-service: secs-audio, secs-camilla, secs-compute, secs-dirac, secs-dsp, secs-engine, secs-export, secs-filters, secs-graph, secs-mdat, secs-project, secs-rew, secs-types
+secs-export: secs-compute, secs-dsp, secs-engine, secs-graph, secs-mdat, secs-types
+secs-camilla: secs-compute, secs-dsp, secs-graph, secs-types
+secs-filters: secs-compute, secs-dsp, secs-graph, secs-types
+secs-engine: secs-compute, secs-dsp, secs-graph, secs-types
+secs-graph: secs-compute, secs-dsp, secs-types
+secs-project: secs-mdat, secs-types
+secs-mdat: secs-compute, secs-dsp, secs-jos
+secs-audio: secs-dsp, secs-types
+secs-apply:
+secs-rew:
+secs-dirac:
+secs-jos:
+secs-dsp:
+secs-compute:
+secs-types:
+secs-engine-testkit: secs-compute, secs-engine, secs-oracle
+secs-oracle:
+secs-policy:
+```
+
+- 공개 크레이트(`crates/secs-api`)의 `secs-types` 말고 나머지는 `engine` 기능을 켤 때만 들어갑니다. `client` 기능은 바깥 크레이트 `ureq`와 `tungstenite`를 더합니다. `secs-py`는 `bindings/python`, `secs-dotnet-sys`는 `bindings/dotnet/native`입니다.
+- `secs2r-host`의 의존은 Windows에서만, `secs-engine`의 `secs-graph`는 `test-support` 기능을 켤 때만 들어갑니다.
+- `secs-graph`는 작성기를 의존하지 않고, 작성기끼리는 시험에서만 의존합니다(ADR 0045).
+- `secs-service`는 `secs-sys`와 `secs-apply`를 의존하지 않습니다. 둘은 앱이 seam으로 넣고, `secs-apply`는 시험에서만 씁니다.
+- `secs-engine-testkit`과 `secs-oracle`은 테스트와 예제만 의존하고 출하하지 않습니다. `secs-policy`는 파일 시스템만 읽고, 테스트가 IPC 메서드 목록 때문에 `secs-types`를 씁니다.
 
 crates.io에 올리는 크레이트는 `secs-api`와 `secs-types`, `secs-dsp`, `secs-compute`, `secs-engine`, `secs-jos`, `secs-mdat`, `secs-project`, `secs-dirac`, `secs-export`, `secs-graph`, `secs-camilla`, `secs-filters`, `secs-rew`, `secs-audio`, `secs-service`의 16개입니다. 이들은 앱과 따로 한 판을 쓰고 서로 정확한 판(`=X.Y.Z`)으로 의존하며, 게시하지 않는 크레이트를 의존하지 않습니다(ADR 0016, `secs-policy` publishing 게이트).
 

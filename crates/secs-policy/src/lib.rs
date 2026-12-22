@@ -4,4 +4,5 @@
 //! repository tree directly: `#![forbid(unsafe_code)]` on every crate root,
 //! `unsafe` only within `unsafe-budget.toml`, OS-facing dependencies only in
 //! `secs-sys`, the `features.toml` registry, the subprocess allowlist, the
-//! registration of every IPC method, and what `docs/DEVIATIONS.md` cites.
+//! registration of every IPC method, what `docs/DEVIATIONS.md` cites and the
+//! dependency list of `docs/ARCHITECTURE.md`.

@@ -414,8 +414,9 @@ status = "implemented"
 tests = [
   "secs-policy::deviation_ledger_names_existing_tests_and_defined_statuses",
   "secs-policy::ledger_violations_read_groups_paths_and_statuses",
+  "secs-policy::architecture_dependency_list_matches_the_manifests",
 ]
-note = "docs/DEVIATIONS.md names only tests that exist and uses only the five statuses it defines (audit #266 TD-307)"
+note = "docs/DEVIATIONS.md names only tests that exist and uses only the five statuses it defines (audit #266 TD-307); the dependency list of docs/ARCHITECTURE.md equals the manifests (TD-395)"
 
 # ---- App shell and IPC (M0) ----
 

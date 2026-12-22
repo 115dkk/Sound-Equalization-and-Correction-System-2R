@@ -962,6 +962,85 @@ fn check_dependency_table(
     }
 }
 
+/// The workspace crates each crate builds against: `[dependencies]` on every
+/// platform and with every feature, without dev and build dependencies.
+fn first_party_dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    let workspace_packages = workspace_dependency_packages();
+    let crates = first_party_crates();
+    let names: BTreeSet<_> = crates.iter().map(|krate| krate.name.as_str()).collect();
+    crates
+        .iter()
+        .map(|krate| {
+            let manifest = read_toml(&krate.manifest);
+            let targets = manifest
+                .get("target")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(toml::Table::values);
+            let dependencies = std::iter::once(&manifest)
+                .chain(targets)
+                .filter_map(|section| section.get("dependencies")?.as_table())
+                .flatten()
+                .map(|(alias, specification)| {
+                    dependency_package(alias, specification, &workspace_packages)
+                })
+                .filter(|package| names.contains(package.as_str()))
+                .collect();
+            (krate.name.clone(), dependencies)
+        })
+        .collect()
+}
+
+#[test]
+fn architecture_dependency_list_matches_the_manifests() {
+    let document = fs::read_to_string(repo_root().join("docs/ARCHITECTURE.md")).unwrap();
+    let documented: BTreeMap<String, BTreeSet<String>> = document
+        .lines()
+        .skip_while(|line| line.trim_end() != "```deps")
+        .skip(1)
+        .take_while(|line| line.trim_end() != "```")
+        .map(|line| {
+            let (name, dependencies) = line
+                .split_once(':')
+                .unwrap_or_else(|| panic!("the deps list needs `crate: dependency, ...`: {line}"));
+            let dependencies = dependencies
+                .split(',')
+                .map(str::trim)
+                .filter(|dependency| !dependency.is_empty())
+                .map(str::to_owned)
+                .collect();
+            (name.trim().to_owned(), dependencies)
+        })
+        .collect();
+    let line = |name: &str, dependencies: Option<&BTreeSet<String>>| {
+        dependencies.map(|dependencies| {
+            let dependencies: Vec<_> = dependencies.iter().map(String::as_str).collect();
+            format!("{name}: {}", dependencies.join(", "))
+        })
+    };
+    let actual = first_party_dependencies();
+    let mut differences = Vec::new();
+    for name in documented
+        .keys()
+        .chain(actual.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let (listed, built) = (documented.get(name), actual.get(name));
+        if listed != built {
+            differences.push(format!(
+                "listed   {}\nmanifest {}",
+                line(name, listed).unwrap_or_else(|| "nothing".to_owned()),
+                line(name, built).unwrap_or_else(|| "nothing".to_owned()),
+            ));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "the ```deps list of docs/ARCHITECTURE.md differs from the manifests:\n{}",
+        differences.join("\n")
+    );
+}
+
 #[test]
 fn gpu_native_dependencies_stay_in_isolation() {
     let packages = BTreeMap::new();
