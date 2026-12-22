@@ -37,8 +37,8 @@ USER_AGENT = "secs2r-release (https://github.com/115dkk/Sound-Equalization-and-C
 # this script published a moment ago are younger than the minimum publish age
 # of .cargo/config.toml. `--locked` keeps every other dependency at Cargo.lock.
 # `--no-verify` skips the compile, which would run every dependency's build
-# script and proc-macro with the publishing token in the environment; ci.yml's
-# publishing dry run compiled the packages in the pull request.
+# script and proc-macro with the publishing token in the environment;
+# release.yml's crates-check job built the same commit's packages without it.
 PUBLISH_ENV = {**os.environ, "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE": "allow"}
 
 

@@ -27,7 +27,8 @@ name: Release
 #            CHANGELOG.md, and the release itself (assets replaced when the
 #            tag exists); then latest.json on the fixed `updater` release
 #   crates   when the gate says so, the crates.io crates (docs/adr/0016) in
-#            dependency order through trusted publishing (a short-lived token
+#            dependency order, once crates-check has built the packages of
+#            release_sha, through trusted publishing (a short-lived token
 #            from GitHub's OIDC; the repository keeps no crates.io token),
 #            then the api-v<version> tag on release_sha
 #   pypi     after crates, build the abi3 wheels and sdist for secs2r and
@@ -465,9 +466,36 @@ jobs:
           fi
           gh release view updater --json assets -q '[.assets[].name]'
 
+  # Builds what the crates job uploads, without its environment and token: a
+  # build runs every dependency's build script and proc-macro. The pull
+  # requests' dry runs did not see this commit: merged together they can still
+  # break a package, and crates.io never lets a version be replaced.
+  crates-check:
+    name: Verify the crates.io packages
+    needs: gate
+    if: needs.gate.outputs.should_release == 'true' && needs.gate.outputs.api_publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.release_sha }}
+          persist-credentials: false
+
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      # The -dryrun version lets a half published release be verified again:
+      # Cargo refuses a package whose version crates.io already has.
+      - name: crates.io packages build (cargo publish --dry-run)
+        run: |
+          python3 .github/scripts/api_dry_run.py
+          cargo publish --workspace --dry-run --locked --allow-dirty
+
   crates:
     name: Publish the crates.io crates
-    needs: [gate, build]
+    needs: [gate, build, crates-check]
     if: needs.gate.outputs.should_release == 'true' && needs.gate.outputs.api_publish == 'true'
     runs-on: ubuntu-24.04
     # crates.io accepts this job's OIDC token only from this workflow file and
@@ -502,8 +530,8 @@ jobs:
       # One crate at a time in dependency order; a version crates.io already
       # has is skipped, so a run that stopped half way can be re-run. Nothing
       # is compiled here (publish_crates.py passes --no-verify): a build would
-      # run every dependency's build script beside this token. ci.yml's
-      # publishing dry run compiled the same packages in the pull request.
+      # run every dependency's build script beside this token. crates-check
+      # built the packages of this commit.
       - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
