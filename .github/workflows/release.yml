@@ -477,6 +477,7 @@ jobs:
       contents: write
       id-token: write
     env:
+      TAG: ${{ needs.gate.outputs.tag }}
       API_VERSION: ${{ needs.gate.outputs.api_version }}
       API_TAG: ${{ needs.gate.outputs.api_tag }}
       RELEASE_SHA: ${{ needs.gate.outputs.release_sha }}
@@ -484,7 +485,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.release_sha }}
+          fetch-depth: 0
           persist-credentials: false
+
+      # The publish job checks the same for the installers; this job does not
+      # wait for it. PyPI and NuGet need this job, so they stop here too.
+      - name: Check that no newer release took these crates over
+        run: python3 .github/scripts/publish_guard.py --crates --tag "$TAG" --sha "$RELEASE_SHA"
 
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
