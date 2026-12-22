@@ -771,6 +771,8 @@ const LEDGER_STATUSES: [&str; 5] = ["계획", "적용", "보류", "닫힘", "철
 
 /// A row's evidence is a code span: `crate::test`, `crate::{one,other}` or
 /// `crate::module::test`. A span whose last segment is a type names no test.
+/// A test named without its crate, or under a crate that does not exist,
+/// would leave the check unnoticed, so both are violations.
 fn ledger_violations(ledger: &str, tests: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
     let mut violations = Vec::new();
     for line in ledger.lines() {
@@ -787,9 +789,15 @@ fn ledger_violations(ledger: &str, tests: &BTreeMap<String, BTreeSet<String>>) -
         }
         for span in line.split('`').skip(1).step_by(2) {
             let Some((name, path)) = span.split_once("::") else {
+                if tests.values().any(|known| known.contains(span)) {
+                    violations.push(format!("{id}: test {span} is named without its crate"));
+                }
                 continue;
             };
             let Some(known) = tests.get(name) else {
+                if name.starts_with("secs-") || name.starts_with("secs2r") {
+                    violations.push(format!("{id}: no crate {name}"));
+                }
                 continue;
             };
             let group = path
@@ -835,6 +843,7 @@ fn ledger_violations_read_groups_paths_and_statuses() {
 | D1 | `a::b` | `secs-x::{one,gone}` | `a.py:1` | 적용 |
 | F2 | | `secs-x::inner::two`, `secs-x::inner::lost` | | 계획 |
 | U3 | | `secs-x::inner::Type`, `other::missing` | | 구현(P1) |
+| U4 | | `secs-y::one`, `secs2r-y::one`, `two`, `three` | | 적용 |
 ";
     assert_eq!(
         ledger_violations(ledger, &tests),
@@ -842,6 +851,9 @@ fn ledger_violations_read_groups_paths_and_statuses() {
             "D1: no test secs-x::gone",
             "F2: no test secs-x::lost",
             "U3: status '구현(P1)' is not one of the five",
+            "U4: no crate secs-y",
+            "U4: no crate secs2r-y",
+            "U4: test two is named without its crate",
         ]
     );
 }
