@@ -447,12 +447,15 @@ impl CallbackState {
             );
         }
     }
-    /// Starts counting silence. Called once the stream runs: opening and
-    /// starting one can take longer than [`STALL`] (a Bluetooth output). Kept
-    /// apart from `last_callback_ns`, whose 0 tells `render` that no callback
-    /// has given it a period yet.
-    fn arm(&self) {
+    /// Starts the stream and counts silence from there: opening and starting
+    /// one can take longer than [`STALL`] (a Bluetooth output). Both sessions
+    /// start their stream here, so neither can leave the count out. Kept apart
+    /// from `last_callback_ns`, whose 0 tells `render` that no callback has
+    /// given it a period yet.
+    fn start(&self, play: impl FnOnce() -> Result<(), cpal::Error>) -> Result<(), AudioError> {
+        play().map_err(backend_error)?;
         self.armed_ns.store(self.now_ns(), Ordering::Release);
+        Ok(())
     }
     fn check(&self, cancel: &CancelToken) -> Result<(), AudioError> {
         if cancel.is_cancelled() {
@@ -629,8 +632,7 @@ impl OutputSession for CpalOutputSession {
             state.clone(),
             self.spec
         )?;
-        stream.play().map_err(backend_error)?;
-        state.arm();
+        state.start(|| stream.play())?;
         let result = (|| {
             loop {
                 state.check(cancel)?;
@@ -797,12 +799,11 @@ struct CpalInputSession {
 impl InputSession for CpalInputSession {
     fn start(&mut self) -> Result<(), AudioError> {
         if !self.started {
-            self.stream
+            let stream = self
+                .stream
                 .as_ref()
-                .ok_or_else(|| backend_error("input already stopped"))?
-                .play()
-                .map_err(backend_error)?;
-            self.state.arm();
+                .ok_or_else(|| backend_error("input already stopped"))?;
+            self.state.start(|| stream.play())?;
             self.started = true;
         }
         Ok(())
@@ -1259,7 +1260,14 @@ mod tests {
     fn time_spent_opening_a_stream_is_not_a_stall_td387() {
         let mut state = CallbackState::new();
         state.epoch -= STALL + POLL;
-        state.arm();
+        let played = std::cell::Cell::new(false);
+        state
+            .start(|| {
+                played.set(true);
+                Ok(())
+            })
+            .unwrap();
+        assert!(played.get());
         state.check(&CancelToken::new()).unwrap();
 
         // From there on, silence counts.
@@ -1270,7 +1278,7 @@ mod tests {
     #[test]
     fn a_late_first_callback_does_not_lengthen_the_drain_wait_td387() {
         let mut state = CallbackState::new();
-        state.arm();
+        state.start(|| Ok(())).unwrap();
         state.epoch -= STALL;
         let mut dst = [0.0_f32; 3];
         render(&mut dst, &[0.25], &state, stream_spec(1000, 1), 1, None);
