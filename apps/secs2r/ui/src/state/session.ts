@@ -126,7 +126,7 @@ export function createSession(ipc: Ipc) {
     camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
-    rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
+    rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, sideMdatKept: null, opened: 0,
   });
   const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null });
   const errors = createStore<Failure | null>(null);
@@ -654,14 +654,16 @@ export function createSession(ipc: Ipc) {
     jobs.event(event);
     if (event.event !== "log") return;
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
-    if (!job || job.epoch !== jobs.epoch || !isActiveJob(job.status)) return;
+    if (!job || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
+    const current = () => job.epoch === jobs.epoch;
+    const rules = current() ? effects.rules : effects.rules.filter((rule) => rule.outlivesProject);
     const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
     run(async () => {
-      for (const rule of effects.rules) rule.beforeReload?.(ctx);
-      await reload(effects.reload);
-      if (job.epoch !== jobs.epoch) return;
-      for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
+      for (const rule of rules) rule.beforeReload?.(ctx);
+      if (current()) await reload(effects.reload);
+      if (!current()) return;
+      for (const rule of rules) if (rule.apply) await rule.apply(ctx);
     });
   }
   function completeJob(job: LedgerJob, event: FinishedJob, request: JobRequestContext | null) {

@@ -25,8 +25,6 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   rewExecutableError: IpcError | null;
   /** Monotonic event id of the last live MIMO GPU fallback in this project; reset on project replacement. */
   gpuFallbackEventId: number | null;
-  /** The file a save left alone because it is not this project's side mdat (DEVIATIONS F25), as the last save named it. */
-  sideMdatKept: string | null;
   /** Projects opened or created in this window; screens reset what they hid for the previous one when it changes. */
   opened: number;
 };
@@ -48,6 +46,8 @@ export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
   rewLaunch: "idle" | "checking" | "launching";
   rewProblem: RewProblem | null; rewProblemDetail: string | null; readingRew: boolean;
   switchingRewDriver: boolean;
+  /** The file the last save left alone because it is not its project's side mdat (DEVIATIONS F25). The notice names the file, and the save's job can end after its project was replaced. */
+  sideMdatKept: string | null;
 };
 
 export type HostState = ProjectHostState & AppHostState;
@@ -66,7 +66,7 @@ export function projectHostDefaults() {
     ...initialExportRun(), applyRuns: {},
     failure: null, rangeRejection: null,
     micCalBusy: null, micCalError: null, rewExecutableError: null,
-    gpuFallbackEventId: null, sideMdatKept: null,
+    gpuFallbackEventId: null,
   } satisfies Omit<ProjectHostState, "opened">;
 }
 export const PROJECT_HOST_DEFAULTS = projectHostDefaults();
