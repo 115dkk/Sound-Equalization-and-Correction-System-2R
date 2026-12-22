@@ -1595,8 +1595,6 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 let rc_pieces = secs_export::rc_pieces(&export_run);
                 let label = settings.label();
                 let filter_run = secs_filters::FilterRun {
-                    chain: direct.design.signal_chain(),
-                    mimo: None,
                     mode: &export_mode(&settings),
                     note: &secs_camilla::note::eqapo_note(
                         &export_mode(&settings),

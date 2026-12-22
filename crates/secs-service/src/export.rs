@@ -1113,7 +1113,7 @@ impl Service {
                     let graph = export_graph
                         .as_ref()
                         .expect("a filter export has one validated graph");
-                    let run = description.filters(graph.chain(), graph.mimo());
+                    let run = description.filters();
                     let options = secs_filters::Options {
                         output_rate,
                         extra_rates,

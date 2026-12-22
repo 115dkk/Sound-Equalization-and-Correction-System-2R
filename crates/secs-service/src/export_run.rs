@@ -4,7 +4,7 @@ use secs_export::{ExportRun, MimoKind, MimoResponses};
 use secs_filters::FilterRun;
 use secs_project::Project;
 use secs_types::calibration::{CalibrationSettings, Mode, RcBand, mode_label, mode_tag};
-use secs_types::chain::{MimoPaths, SignalChain};
+use secs_types::chain::MimoPaths;
 use secs_types::ipc::{ErrorCode, IpcError};
 
 use crate::LocalTime;
@@ -215,14 +215,8 @@ impl ExportDescription {
         }
     }
 
-    pub(crate) fn filters<'a>(
-        &'a self,
-        chain: &'a SignalChain,
-        mimo: Option<&'a MimoPaths>,
-    ) -> FilterRun<'a> {
+    pub(crate) fn filters(&self) -> FilterRun<'_> {
         FilterRun {
-            chain,
-            mimo,
             mode: &self.mode_name,
             note: &self.filter_note,
             label: &self.label,

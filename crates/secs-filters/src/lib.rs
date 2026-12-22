@@ -166,13 +166,10 @@ impl Default for Options {
     }
 }
 
-/// Values read by upstream's calibration-level filter export wrappers.
+/// The names and numbers upstream's calibration-level filter export wrappers
+/// write beside the filters. The design itself is the [`ExportGraph`].
 #[derive(Debug, Clone, Copy)]
 pub struct FilterRun<'a> {
-    /// Designed signal chain.
-    pub chain: &'a SignalChain,
-    /// MIMO paths only when the run includes MIMO.
-    pub mimo: Option<&'a MimoPaths>,
     /// Mode name (`secs_graph::emit::note::mode_name`).
     pub mode: &'a str,
     /// Equalizer APO's ASCII header note (`secs_graph::emit::note::eqapo_note`).
@@ -2378,8 +2375,6 @@ mod device_channel_tests {
         ));
         let chain = two_two_chain();
         let run = FilterRun {
-            chain: &chain,
-            mimo: None,
             mode: "mixed",
             note: "test",
             label: "test",
