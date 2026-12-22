@@ -27,6 +27,7 @@ fn main() {
             settings.mode,
             case.design.latency_ms(),
             case.design.rc_hi(),
+            &settings.rc_bands,
             None,
         ),
         latency_ms: case.design.latency_ms(),

@@ -2154,7 +2154,7 @@ fn extra_rc_bands_keep_every_eqapo_header_line_a_comment() {
     let run_value = &fixture.inputs()["run"];
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let mode = export_mode(run_value);
-    let note = secs_graph::emit::note::eqapo_note_with_bands(
+    let note = secs_graph::emit::note::eqapo_note(
         &mode,
         number(&run_value["latency_ms"]),
         number(&run_value["rc_hi_hz"]),
@@ -2211,7 +2211,7 @@ fn export_mode(value: &Value) -> String {
 
 fn export_note(mode: &str, latency: f64, rc_hi: f64, mimo: Option<&MimoPaths>) -> String {
     let mimo = mimo.and_then(|paths| secs_graph::emit::note::MimoNote::for_paths(paths, 0));
-    secs_graph::emit::note::eqapo_note(mode, latency, rc_hi, mimo.as_ref())
+    secs_graph::emit::note::eqapo_note(mode, latency, rc_hi, &[], mimo.as_ref())
 }
 
 /// Issue #106: with Dirac ART on a Denon receiver in Stereo mode, the

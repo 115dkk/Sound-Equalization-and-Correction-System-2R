@@ -222,7 +222,7 @@ pub fn sub_values_text(run: &ExportRun<'_>) -> String {
 }
 
 pub fn rc_pieces(run: &ExportRun<'_>) -> Vec<String> {
-    let mut pieces = rc_pieces_from_values_with_bands(
+    let mut pieces = rc_pieces_from_values(
         run.design.rc_hi(),
         run.design.rc_auto,
         run.design.schroeder_hz,
@@ -234,25 +234,9 @@ pub fn rc_pieces(run: &ExportRun<'_>) -> Vec<String> {
     pieces
 }
 
-/// Builds the upstream RC note fragments from cached scalar values.
+/// Builds the upstream RC note fragments from cached scalar values, and one
+/// for the extra correction bands (ADR 0024) when there are any.
 pub fn rc_pieces_from_values(
-    rc_hi: f64,
-    rc_auto: bool,
-    schroeder_hz: Option<f64>,
-    room_volume_m3: Option<f64>,
-    legacy_fallback: bool,
-) -> Vec<String> {
-    rc_pieces_from_values_with_bands(
-        rc_hi,
-        rc_auto,
-        schroeder_hz,
-        room_volume_m3,
-        legacy_fallback,
-        &[],
-    )
-}
-
-pub fn rc_pieces_from_values_with_bands(
     rc_hi: f64,
     rc_auto: bool,
     schroeder_hz: Option<f64>,
@@ -843,19 +827,19 @@ mod tests {
     #[test]
     fn rc_pieces_from_values_preserves_live_and_legacy_wording() {
         assert_eq!(
-            rc_pieces_from_values(300.0, true, None, None, false),
+            rc_pieces_from_values(300.0, true, None, None, false, &[]),
             ["RC 상한 300 Hz (기본값)", "자동: 룸 볼륨 없음"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, true, None, None, true),
+            rc_pieces_from_values(300.0, true, None, None, true, &[]),
             ["RC 상한 300 Hz (자동)", "자동: 룸 볼륨 없음"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, false, None, Some(80.0), true),
+            rc_pieces_from_values(300.0, false, None, Some(80.0), true, &[]),
             ["RC 상한 300 Hz (수동)"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, true, Some(420.0), Some(80.0), false),
+            rc_pieces_from_values(300.0, true, Some(420.0), Some(80.0), false, &[]),
             [
                 "RC 상한 300 Hz (슈뢰더 420 Hz)",
                 "자동: 룸 볼륨 80 m³",
@@ -863,7 +847,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            rc_pieces_from_values_with_bands(
+            rc_pieces_from_values(
                 300.0,
                 false,
                 None,

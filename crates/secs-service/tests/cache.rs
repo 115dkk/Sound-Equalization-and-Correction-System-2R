@@ -302,13 +302,14 @@ fn filter_text_export_matches_direct_and_reopened_bytes_without_redesign() {
         *schroeder_hz,
         settings.room_volume_m3,
         false,
+        &[],
     );
     let label = settings.label();
     let direct_run = secs_filters::FilterRun {
         chain: &chain,
         mimo: None,
         mode: "mixed",
-        note: &secs_camilla::note::eqapo_note("mixed", summary.latency_ms, *rc_hi_hz, None),
+        note: &secs_camilla::note::eqapo_note("mixed", summary.latency_ms, *rc_hi_hz, &[], None),
         label: &label,
         latency_ms: summary.latency_ms,
         rc_pieces: &rc_pieces,

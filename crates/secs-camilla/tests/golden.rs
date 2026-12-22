@@ -411,6 +411,7 @@ fn labels_with_cap(fixture: &Fixture, max_supports: usize) -> RunLabels {
             mode,
             number(&values["latency_ms"]),
             number(&values["rc_hi_hz"]),
+            &[],
             mimo.as_ref(),
         ),
         latency_ms: number(&values["latency_ms"]),
@@ -1102,7 +1103,7 @@ fn extra_rc_bands_stay_on_the_note_comment_line() {
         .expect("camilla export fixture");
     let values = &fixture.inputs()["labels"];
     let mut labels = labels(&fixture);
-    labels.note = note::camilla_note_with_bands(
+    labels.note = note::camilla_note(
         serde_json::from_value(values["mode"].clone()).unwrap(),
         number(&values["latency_ms"]),
         number(&values["rc_hi_hz"]),
