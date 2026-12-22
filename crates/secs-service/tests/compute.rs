@@ -70,6 +70,23 @@ fn fake_gpu(preference: ComputePreference) -> AccelerationSelection {
     }
 }
 
+/// A service whose GPU fails at the first system it factors.
+fn service_with_failing_gpu() -> Service {
+    Service::new(Deps {
+        acceleration: Arc::new(|preference| {
+            let mut selection = fake_gpu(preference);
+            if selection.backend.is_some() {
+                selection.backend = Some(Arc::new(support::FakeRidge {
+                    fail: true,
+                    cpu: CpuRidgeBackend,
+                }));
+            }
+            selection
+        }),
+        ..Default::default()
+    })
+}
+
 #[test]
 fn supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload() {
     let root = std::env::temp_dir().join(format!("secs-compute-settings-{}", std::process::id()));
@@ -197,6 +214,54 @@ fn explicit_gpu_without_a_gpu_refuses_fir_supports_only() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A fallback is reported once its result is stored (audit #266 TD-330): the
+/// run below falls back and is then refused at the commit, so nothing says it.
+#[test]
+fn a_fallen_back_mimo_run_refused_at_the_commit_reports_no_fallback() {
+    let root = support::temp_root("gpu-failure-refused");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = support::write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = true;
+    settings.mimo_max_supports = 1;
+    let service = service_with_failing_gpu();
+    support::open(&service, &path);
+    let calibration = Arc::new(support::Events::default());
+    let id = support::start_calibration(&service, calibration.clone(), settings.clone());
+    support::finished_result(calibration.wait(id, std::time::Duration::from_secs(120)));
+    // Only the run below reaches the GPU.
+    assert_eq!(status(&service).selected, ComputeBackend::Cuda);
+
+    let events = Arc::new(support::PausedProgress::default());
+    let Response::Mimo(started) = support::call_ok(
+        &service,
+        Request::Mimo(MimoParams {
+            settings: Some(settings),
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    events.wait_until_paused();
+    let other = root.join("other.secs");
+    support::MeasurementStore::new(&other, support::Project::default())
+        .save()
+        .unwrap();
+    support::open(&service, &other);
+    events.release();
+    let finished = events
+        .events
+        .wait(started.job, std::time::Duration::from_secs(120));
+    assert!(
+        matches!(finished, JobEvent::Finished { status: JobStatus::Failed, error: Some(ref error), .. } if error.code == ErrorCode::StaleInputs),
+        "{finished:?}"
+    );
+    assert_eq!(status(&service).reason, ComputeReason::DeviceFailure);
+    assert!(fallback_logs(&events.events, started.job).is_empty());
+    drop(service);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn calibration_gpu_failure_survives_project_and_preference_changes() {
     let root = support::temp_root("gpu-failure");
@@ -205,19 +270,7 @@ fn calibration_gpu_failure_survives_project_and_preference_changes() {
     settings.mimo_on = true;
     settings.mimo_fir = true;
     settings.mimo_max_supports = 1;
-    let service = Service::new(Deps {
-        acceleration: Arc::new(|preference| {
-            let mut selection = fake_gpu(preference);
-            if selection.backend.is_some() {
-                selection.backend = Some(Arc::new(support::FakeRidge {
-                    fail: true,
-                    cpu: CpuRidgeBackend,
-                }));
-            }
-            selection
-        }),
-        ..Default::default()
-    });
+    let service = service_with_failing_gpu();
     support::open(&service, &path);
     let events = Arc::new(support::Events::default());
     let Response::Calibrate(started) = support::call_ok(
