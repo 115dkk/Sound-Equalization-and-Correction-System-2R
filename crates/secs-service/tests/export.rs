@@ -404,6 +404,12 @@ fn a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274(
     let (_, result) = save_side_mdat(&service);
     assert!(fs::read(&moved).unwrap() == bytes, "R_P1 was lost");
     assert_eq!(result.notes[0].code, "side_mdat_kept");
+    // Opened again, the project still knows where its measurement came from.
+    let service = self::service();
+    open(&service, &path);
+    let (_, result) = save_side_mdat(&service);
+    assert!(fs::read(&moved).unwrap() == bytes, "R_P1 was lost");
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
 
     import_mdat(&service, &moved, usize::MAX);
     let (_, result) = save_side_mdat(&service);

@@ -72,7 +72,8 @@ pub(crate) fn must_keep(
 /// save puts the imported notes after SECS's own, so a file this project wrote
 /// holds none of its imports as they were, wherever they came from. The date
 /// is compared because SECS gives every measurement of a position the same
-/// notes.
+/// notes. An import whose sidecar is gone or was over the source budget is not
+/// recognised, and the file is then rewritten like any other side mdat.
 fn is_source(label: &MeasurementLabel, source: &SourceInfo) -> bool {
     source.notes.as_ref() == Some(&label.notes)
         && source.date.map(SourceDate::value) == label.date_ms.map(|date| date as f64)
