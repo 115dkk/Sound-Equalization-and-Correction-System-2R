@@ -14,14 +14,13 @@ exports[`typed note text parity (en) > joins phase-band evidence to the strength
 
 exports[`typed note text parity (en) > keeps MIMO excluded_supports text 1`] = `
 [
-  "Unknown notice",
-  "Unknown notice",
+  "Subs not used as MIMO supports: Rrs·Ltf",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO fir_budget text 1`] = `
 [
-  "Unknown notice",
+  "FIR supports: 2, 16,000 taps in total at 48,000 Hz",
 ]
 `;
 
@@ -45,20 +44,20 @@ exports[`typed note text parity (en) > keeps MIMO iir_seed_fallback text 1`] = `
 
 exports[`typed note text parity (en) > keeps MIMO insufficient_positions text 1`] = `
 [
-  "Unknown notice",
+  "MIMO was not calculated. Measured positions: 2, required: 3 or more.",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO support_limit text 1`] = `
 [
-  "Unknown notice",
+  "Supports per input limited to 4.",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO support_ranges text 1`] = `
 [
-  "Unknown notice",
-  "Unknown notice",
+  "MIMO support bands: Rrs 25–150 Hz",
+  "Speakers without a usable support band: Ltf",
 ]
 `;
 
@@ -261,14 +260,13 @@ exports[`typed note text parity (ko) > joins phase-band evidence to the strength
 
 exports[`typed note text parity (ko) > keeps MIMO excluded_supports text 1`] = `
 [
-  "알 수 없는 알림",
-  "알 수 없는 알림",
+  "MIMO 서포트로 쓰지 않은 서브: Rrs·Ltf",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO fir_budget text 1`] = `
 [
-  "알 수 없는 알림",
+  "FIR 서포트 2개, 모두 16,000탭(48,000 Hz 기준)",
 ]
 `;
 
@@ -292,20 +290,20 @@ exports[`typed note text parity (ko) > keeps MIMO iir_seed_fallback text 1`] = `
 
 exports[`typed note text parity (ko) > keeps MIMO insufficient_positions text 1`] = `
 [
-  "알 수 없는 알림",
+  "측정 위치가 2곳이라 MIMO를 계산하지 않았습니다. 3곳 이상 필요합니다.",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO support_limit text 1`] = `
 [
-  "알 수 없는 알림",
+  "입력마다 서포트를 4개까지만 사용했습니다.",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO support_ranges text 1`] = `
 [
-  "알 수 없는 알림",
-  "알 수 없는 알림",
+  "MIMO 서포트 대역: Rrs 25~150 Hz",
+  "서포트로 쓸 저역이 없는 스피커: Ltf",
 ]
 `;
 

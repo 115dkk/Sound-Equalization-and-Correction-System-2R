@@ -247,6 +247,7 @@ const MIMO_SHARE = [4, -10, 6];
 // Synthetic MIMO: no service recording has MIMO results yet.
 const mimoSummary: MimoSummary = {
   ...fx.mimoSummary,
+  notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: null }),
   input_count: MAINS.length,
   scorecard: RECORDED_SUMMARY.scorecard.map((score, k) => ({
     role: score.role,
@@ -865,6 +866,7 @@ function defaultSub() {
 // Synthetic FIR MIMO: no recording covers FIR supports or their tap budget.
 const firMimoSummary: MimoSummary = {
   ...mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 16000, fir_taps_by_rate: recordedFirTaps(8000, 2),
+  notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: { supports: 2, taps: 16000 } }),
   input_count: 1,
 };
 
@@ -878,7 +880,8 @@ const firMimoSummary: MimoSummary = {
 export const minidspView: CalibrateView = {
   ...mimoView,
   settings: { ...mimoView.settings, mimo_fir: true },
-  results: resultFixture({ ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, fir_taps_by_rate: recordedFirTaps(1536, 2), input_count: 1 } }),
+  results: resultFixture({ ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, fir_taps_by_rate: recordedFirTaps(1536, 2), input_count: 1,
+    notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: { supports: 2, taps: 3072 } }) } }),
   firBudget: 4096,
   firTaps: 2048,
   outputRate: 96000,

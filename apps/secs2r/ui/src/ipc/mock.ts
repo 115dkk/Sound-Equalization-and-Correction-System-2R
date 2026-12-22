@@ -774,7 +774,9 @@ export function createMockService(options: MockOptions = {}): MockService {
     if (compute.fallbacks > 0 && compute.reason === "device_failure") gpuFailed = true;
     const fallbackNotice = fallbackReason !== null ? { code: "compute_fallback", params: { count: String(compute.fallbacks), reason: fallbackReason } } : null;
     mimoRun = { mimoKey: mimoKey(s), identity: identityOfStatus(selectedAtStart), calibrationGeneration, baseStale: false };
-    results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, notices: fallbackNotice ? [fallbackNotice] : [], fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
+    results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, notices: fallbackNotice ? [fallbackNotice] : [],
+      notes: fx.mimoNotes(config.speakers.map((speaker) => speaker.role), { fsiso: s.fsiso, maxSupports: s.mimo_max_supports, fir: s.mimo_fir ? { supports: supportCount, taps: 3 * supportCount } : null }),
+      fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
       fir_taps_by_rate: s.mimo_fir ? recordedFirTaps(3, supportCount) : [],
       support_count: supportCount, fir_taps_total: s.mimo_fir ? 3 * supportCount : 0, input_count: supports > 0 ? inputs : 0,
       scorecard: results.calibration?.scorecard.map((score) => ({ role: score.role, after_mimo: supports > 0

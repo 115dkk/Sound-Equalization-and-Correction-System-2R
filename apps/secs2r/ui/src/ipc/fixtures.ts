@@ -27,6 +27,7 @@ import type { ChannelScore } from "./bindings/ChannelScore";
 import type { MeasureConfigResult } from "./bindings/MeasureConfigResult";
 import type { MeasureMethodsResult } from "./bindings/MeasureMethodsResult";
 import type { MetricsSummary } from "./bindings/MetricsSummary";
+import type { MimoNote } from "./bindings/MimoNote";
 import type { MimoSummary } from "./bindings/MimoSummary";
 import type { ProjectInfo } from "./bindings/ProjectInfo";
 import type { ResultsSummary } from "./bindings/ResultsSummary";
@@ -241,6 +242,22 @@ export const cpuComputeReport: import("./bindings/ComputeReport").ComputeReport 
   requested: "auto", backend: "cpu", device: null, stage: null, accelerated_systems: 0, cpu_systems: 11, fallbacks: 0, reason: "no_device",
 };
 
+/**
+ * The notes a MIMO run leaves in this order (secs-engine mimo/design.rs, mimo/run.rs): the support band of every
+ * main and sub (the heights here have no bass to give), the limit per input when there is one, and the FIR budget.
+ */
+export function mimoNotes(roles: readonly string[], run: { fsiso: number; maxSupports: number; fir: { supports: number; taps: number } | null }): MimoSummary["notes"] {
+  const lowest = (role: string) => (role.startsWith("SW") ? 22 : 60);
+  const notes: MimoNote[] = [{
+    code: "support_ranges",
+    ranges: [...roles.filter((role) => !role.startsWith("SW")), ...roles.filter((role) => role.startsWith("SW"))]
+      .map((role) => ({ role, value: role.startsWith("T") ? null : { lo_hz: lowest(role), hi_hz: run.fsiso } })),
+  }];
+  if (run.maxSupports > 0) notes.push({ code: "support_limit", max_supports: run.maxSupports });
+  if (run.fir) notes.push({ code: "fir_budget", support_count: run.fir.supports, taps_total: run.fir.taps });
+  return notes.map((note) => ({ code: "mimo", note }));
+}
+
 // Synthetic MIMO: no service recording has this room's MIMO scores and supports.
 export const mimoSummary: MimoSummary = {
   compute: cpuComputeReport,
@@ -250,7 +267,7 @@ export const mimoSummary: MimoSummary = {
   support_count: 24,
   fir_taps_total: 0,
   fir_taps_by_rate: [],
-  notes: [],
+  notes: mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: null }),
   notices: [],
   input_count: SAMPLE_MAINS.length,
   scorecard: scorecard.map((score) => ({ role: score.role,
