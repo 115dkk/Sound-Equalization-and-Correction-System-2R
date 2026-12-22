@@ -902,8 +902,8 @@ fn levels_stage(
     });
     // An upper limit given by hand is refused here instead (`check_config`).
     // An automatic one is the room's, so the design goes on and says why the
-    // mains keep almost none of their magnitude correction.
-    if rc_auto && setup.rc_lo >= setup.rc_hi {
+    // mains lost their magnitude correction, unless enough of it is left.
+    if rc_auto && rc::crossed_range_peak(setup).is_some_and(|peak| peak < 0.5) {
         notes.push(Note::RcRangeCrossed {
             lo_hz: setup.rc_lo,
             hi_hz: setup.rc_hi,

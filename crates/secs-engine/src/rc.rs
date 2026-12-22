@@ -331,6 +331,24 @@ pub(crate) fn magnitude_mask(f: f64, bands: &[(f64, f64)]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The largest [`magnitude_mask`] from the upper limit up to the low limit,
+/// or `None` while the two are the right way round. Crossed limits leave only
+/// what their ramps share: all of it when they are equal, a third at 200 over
+/// 150 Hz, nothing an octave apart. An extra band may still cover the range.
+pub(crate) fn crossed_range_peak(setup: &Setup) -> Option<f64> {
+    let (lo, hi) = (setup.rc_lo, setup.rc_hi);
+    let bands = band_set(lo, hi, &setup.rc_bands);
+    (lo >= hi).then(|| {
+        design_freqs()
+            .iter()
+            .copied()
+            .filter(|f| (hi..=lo).contains(f))
+            .chain([(lo * hi).sqrt()])
+            .map(|f| magnitude_mask(f, &bands))
+            .fold(0.0, f64::max)
+    })
+}
+
 pub(crate) fn phase_fade(f: f64, setup: &Setup, bands: &[(f64, f64)]) -> f64 {
     let fade_hz = setup.rc_hi * 2_f64.sqrt();
     let primary = if f < 15.0 {

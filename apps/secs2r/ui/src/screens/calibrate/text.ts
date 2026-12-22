@@ -640,7 +640,7 @@ export function lowProtectFailures(notes: readonly (Notice | Note)[]): (Notice |
 /** The warning's next step for `lowProtectFailures`. */
 export const LOW_PROTECT_NEXT: MessageKey = "notice.low_protect.limited.next";
 
-/** An automatic RC upper limit at or below the low limit (ADR 0064): a warning with what to do, never a calculation note. */
+/** An automatic RC upper limit far below the low limit (ADR 0064): a warning with what to do, never a calculation note. */
 export function rangeWarnings(notes: readonly (Notice | Note)[]): (Notice | Note)[] {
   return notes.filter((note) => note.code === "rc_range_crossed");
 }

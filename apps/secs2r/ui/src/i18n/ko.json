@@ -1364,7 +1364,7 @@
   "notice.rc_auto_cap": "자동 상한은 최대 {hz} Hz입니다.",
   "notice.rc_bands": "RC 보정 구간 {bands}",
   "notice.rc_bands.band": "{lo}~{hi} Hz",
-  "notice.rc_range_crossed": "자동 RC 상한({hi_hz} Hz)이 저역 하한({lo_hz} Hz)보다 높지 않아 메인의 크기 보정이 거의 들어가지 않았습니다.",
+  "notice.rc_range_crossed": "자동 RC 상한({hi_hz} Hz)이 저역 하한({lo_hz} Hz)보다 낮아, 하한과 상한으로 정한 범위에서는 메인의 크기 보정이 절반도 들어가지 않았습니다.",
   "notice.rc_range_crossed.next": "저역 하한을 낮추거나 상한 기준을 바꾼 뒤 '다시 보정하기'를 누르십시오.",
   "notice.lf_align": "저음 도착 맞추기({role}): 위상 보정 강도 {strength}, 고음과의 도착 시간 차이 {arrival} ms (+는 저음이 늦게 도착)",
   "notice.lf_align.no_arrival": "저음 도착 맞추기({role}): 위상 보정 강도 {strength}",

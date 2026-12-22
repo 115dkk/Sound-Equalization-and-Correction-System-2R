@@ -236,7 +236,7 @@ exports[`typed note text parity (en) > keeps rc_limit text 1`] = `
 
 exports[`typed note text parity (en) > keeps rc_range_crossed text 1`] = `
 [
-  "The automatic RC upper limit (149 Hz) is not above the low limit (200 Hz), so the mains got almost no magnitude correction.",
+  "The automatic RC upper limit (149 Hz) is below the low limit (200 Hz), so the mains got less than half of their magnitude correction in the range these two limits set.",
 ]
 `;
 
@@ -489,7 +489,7 @@ exports[`typed note text parity (ko) > keeps rc_limit text 1`] = `
 
 exports[`typed note text parity (ko) > keeps rc_range_crossed text 1`] = `
 [
-  "자동 RC 상한(149 Hz)이 저역 하한(200 Hz)보다 높지 않아 메인의 크기 보정이 거의 들어가지 않았습니다.",
+  "자동 RC 상한(149 Hz)이 저역 하한(200 Hz)보다 낮아, 하한과 상한으로 정한 범위에서는 메인의 크기 보정이 절반도 들어가지 않았습니다.",
 ]
 `;
 

@@ -349,8 +349,9 @@ pub enum Note {
     RcBands {
         bands: Vec<Band>,
     },
-    /// The automatic upper limit came out at or below a manual low limit, so
-    /// the mains get almost no magnitude correction (ADR 0064).
+    /// The automatic upper limit came out so far below a manual low limit that
+    /// less than half of the magnitude correction is left between the two
+    /// (ADR 0064).
     RcRangeCrossed {
         #[serde(with = "finite")]
         #[ts(type = "number")]

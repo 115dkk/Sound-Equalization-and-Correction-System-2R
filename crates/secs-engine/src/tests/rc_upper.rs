@@ -416,15 +416,17 @@ fn rc_schroeder_design_applies_basis_factor_and_evidence() {
 }
 
 #[test]
-fn an_automatic_limit_at_or_below_the_low_limit_is_a_warning() {
+fn an_automatic_limit_far_below_the_low_limit_is_a_warning() {
     // audit #266 TD-340: the short decay of a treated room pulls the strict
     // limit below what a manual low limit may ask for (200 Hz).
     let set = room(0.8, 0.12, 1);
     let mut config = config(&set);
+    config.room_volume_m3 = Some(90.0);
     let hi = levels::schroeder_hz(&set, &config).unwrap();
-    assert!((150.0..180.0).contains(&hi), "{hi}");
-    let mut crossed = |lo: f64| {
+    assert!((125.0..145.0).contains(&hi), "{hi}");
+    let mut crossed = |lo: f64, extra: &[(f64, f64)]| {
         config.rc_range.0 = lo;
+        config.rc_bands = extra.to_vec();
         let design = crate::design(
             &DesignRequest {
                 measurements: &set,
@@ -447,7 +449,15 @@ fn an_automatic_limit_at_or_below_the_low_limit_is_a_warning() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(crossed(200.0), [(200.0, hi)]);
-    assert_eq!(crossed(hi), [(hi, hi)]);
-    assert_eq!(crossed(100.0), []);
+    // The ramps share (1 + log2(hi/lo))^2 of the correction: half of it is
+    // left at lo = 1.225 hi.
+    let far = 200.0;
+    assert_eq!(crossed(far, &[]), [(far, hi)]);
+    assert_eq!(crossed(1.15 * hi, &[]), []);
+    assert_eq!(crossed(hi, &[]), []);
+    assert_eq!(crossed(100.0, &[]), []);
+    // An extra band that starts at the low limit corrects the mains there. One
+    // far above leaves the hole.
+    assert_eq!(crossed(far, &[(far, 2000.0)]), []);
+    assert_eq!(crossed(far, &[(5000.0, 8000.0)]), [(far, hi)]);
 }

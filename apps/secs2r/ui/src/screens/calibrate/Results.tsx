@@ -270,7 +270,7 @@ export function Verdict({
   const unprotected = lowProtectFailures(allNotes);
   // A main whose direct sound is opposite to the others is a warning with a one-click fix (ADR 0033), not a note.
   const polarity = polarityWarnings(allNotes);
-  // An automatic upper limit below the low limit leaves the mains nearly uncorrected (ADR 0064).
+  // An automatic upper limit far below the low limit leaves the mains nearly uncorrected (ADR 0064).
   const crossed = rangeWarnings(allNotes);
   // The engine notes as sentences, for everyone, as upstream shows them; rc_limit is the RC card's line.
   const notes = noteLines(t, number, allNotes.filter((note) => note.code !== "rc_limit" && !unprotected.includes(note) && !crossed.includes(note) && !polarity.includes(note)), view.settings.lf_align, view.settings.mode !== "zero");
