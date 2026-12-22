@@ -26,6 +26,7 @@ import {
   manageCamillaRestarting,
   manageCamillaRunning,
   manageCamillaStopped,
+  manageEqapoFailed,
   manageEqapoRepaired,
   manageNotWindows,
 } from "./fixtures";
@@ -43,6 +44,7 @@ const STATES: Record<string, ExportView> = {
   manageCamillaRestarting,
   manageCamillaRunning,
   manageCamillaStopped,
+  manageEqapoFailed,
   manageEqapoRepaired,
   manageNotWindows,
 };
@@ -240,6 +242,15 @@ describe("관리", () => {
     expect(screen.getByRole("dialog").querySelector(".ui-dialog__body")?.textContent).toBe(t("host.stop.body.eqapo"));
     fireEvent.click(ui("export.manage.eqapo.stop.confirm.confirm")!);
     expect(eqapo.stopManaging.mock.calls).toEqual([["eqapo"]]);
+  });
+
+  it("says that the service cannot keep Equalizer APO's line, with its reason behind a disclosure (TD-380)", () => {
+    renderWith(<Mounted view={manageEqapoFailed} act={actions()} />);
+    expect(ui("export.manage.eqapo.reason")?.textContent).toBe(t("host.eqapo.error"));
+    expect(screen.getByText(manageEqapoFailed.apply.host.status!.eqapo_error!).closest("details")?.open).toBe(false);
+    document.body.innerHTML = "";
+    renderWith(<Mounted view={manageEqapoRepaired} act={actions()} />);
+    expect(ui("export.manage.eqapo.reason")).toBeNull();
   });
 
   it("starts Equalizer APO's 관리 from its panel and reads its line repair and the last repair time", () => {

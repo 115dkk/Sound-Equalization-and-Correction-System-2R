@@ -267,7 +267,6 @@ impl State {
     }
 
     /// Why the Equalizer APO lines are not looked after now.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn eqapo_error(&self) -> Option<&str> {
         self.repair_error
             .as_deref()

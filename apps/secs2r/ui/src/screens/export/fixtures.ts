@@ -11,7 +11,7 @@ import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { ApplyStatus } from "../../ipc/bindings/ApplyStatus";
 import type { CamillaApplyStatus } from "../../ipc/bindings/CamillaApplyStatus";
 import type { ServiceState } from "../../ipc/bindings/ServiceState";
-import { HOST_NOW, hostEqapoRepaired, hostGivenUp, hostOtherUser, hostRestarting } from "../../host/fixtures";
+import { HOST_NOW, hostEqapoFailed, hostEqapoRepaired, hostGivenUp, hostOtherUser, hostRestarting } from "../../host/fixtures";
 import type { HostState } from "../../host/model";
 import {
   CAMILLA_EXE,
@@ -600,6 +600,16 @@ export const manageEqapoRepaired: ExportView = {
     settings: { ...DEFAULT_APPLY, eqapo: { level: "manage" } },
     status: status(camillaUnreachable, { ...eqapoXt, include: "present", applied_design_id: MOCK_DESIGN_ID }, MOCK_DESIGN_ID, "running"),
     host: hostView("running", hostEqapoRepaired),
+  },
+};
+
+/** The service cannot read or repair Equalizer APO's config.txt. */
+export const manageEqapoFailed: ExportView = {
+  ...manageEqapoRepaired,
+  apply: {
+    ...manageEqapoRepaired.apply,
+    status: status(camillaUnreachable, { ...eqapoXt, include: "damaged", applied_design_id: MOCK_DESIGN_ID }, MOCK_DESIGN_ID, "running"),
+    host: hostView("running", hostEqapoFailed),
   },
 };
 

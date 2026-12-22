@@ -611,6 +611,14 @@ function EqApoManagedEntries({ status, view, actions }: { status: HostState; vie
           </State>
           {managed && <StopManaging target="eqapo" view={view} actions={actions} />}
         </span>
+        {managed && status.eqapo_error && (
+          <>
+            <p className="export-apply__reason" data-ui="export.manage.eqapo.reason">
+              {t("host.eqapo.error")}
+            </p>
+            <RawDetails text={status.eqapo_error} />
+          </>
+        )}
       </Entry>
       {managed && (
         <Entry label={t("host.eqapo.repair")}>

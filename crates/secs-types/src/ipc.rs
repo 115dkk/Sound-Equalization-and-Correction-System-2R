@@ -3343,6 +3343,11 @@ pub struct HostStatus {
     pub camilla: ManagedProcess,
     pub eqapo_include: IncludeState,
     pub last_repair: Option<String>,
+    /// Why the service cannot look after Equalizer APO's lines now: the last
+    /// repair failed, or `config.txt` is not being watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub eqapo_error: Option<String>,
 }
 
 /// One response returned over the local managed-host pipe.

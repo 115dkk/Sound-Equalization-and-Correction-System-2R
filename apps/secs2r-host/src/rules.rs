@@ -324,6 +324,7 @@ impl Core {
             },
             eqapo_include: transitions.eqapo_include,
             last_repair: transitions.last_repair.clone(),
+            eqapo_error: transitions.eqapo_error().map(str::to_owned),
         }
     }
 
@@ -535,6 +536,26 @@ mod tests {
 
         assert_eq!(status.eqapo_include, IncludeState::Present);
         assert_eq!(status.last_repair.as_deref(), Some("2026-12-10T00:00:00Z"));
+    }
+
+    #[test]
+    fn status_says_why_the_equalizer_apo_lines_are_not_kept_td380() {
+        let core = Core::new("1", managed());
+        let (transitions, _) = crate::transitions::decide(
+            &transition_state(managed()),
+            crate::transitions::Input::RepairFinished {
+                target: managed().eqapo,
+                result: Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "config.txt is UTF-16",
+                )),
+            },
+        );
+
+        let status = core.status(&transitions);
+
+        assert_eq!(status.eqapo_include, IncludeState::Damaged);
+        assert_eq!(status.eqapo_error.as_deref(), Some("config.txt is UTF-16"));
     }
 
     #[test]

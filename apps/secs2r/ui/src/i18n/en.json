@@ -1677,6 +1677,7 @@
   "host.eqapo": "Line repair",
   "host.eqapo.on": "On",
   "host.eqapo.off": "Off",
+  "host.eqapo.error": "The service could not check or repair SECS 2R's line in config.txt. If this does not clear up, see the error under Details.",
   "host.eqapo.repair": "Last repair",
   "host.eqapo.repair.none": "None",
   "host.stop": "Stop managing",

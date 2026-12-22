@@ -729,6 +729,7 @@ mod tests {
             camilla: ManagedProcess::default(),
             eqapo_include: IncludeState::Absent,
             last_repair: None,
+            eqapo_error: None,
         }
     }
 

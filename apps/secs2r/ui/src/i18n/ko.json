@@ -1677,6 +1677,7 @@
   "host.eqapo": "줄 복구",
   "host.eqapo.on": "켜짐",
   "host.eqapo.off": "꺼짐",
+  "host.eqapo.error": "서비스가 config.txt의 SECS 2R 줄을 확인하거나 고치지 못했습니다. 계속 같으면 '자세히'의 오류를 확인하십시오.",
   "host.eqapo.repair": "마지막 복구",
   "host.eqapo.repair.none": "없음",
   "host.stop": "관리 끄기",
