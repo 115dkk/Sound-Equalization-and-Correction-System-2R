@@ -855,9 +855,6 @@ impl Service {
                 None => None,
             };
             let includes_mimo = mimo.is_some() && facts.is_filter;
-            let export_chain = source
-                .chain()
-                .expect("a design export has a live or cached chain");
             if let Some(block) = open.results.export_block(project, compute_key, params.kind) {
                 return Err(IpcError::new(
                     ErrorCode::ExportScope,
@@ -874,14 +871,9 @@ impl Service {
                 .then(|| crate::design_export::created_utc(now_ms).map_err(export_error))
                 .transpose()?;
             let design_id = facts.writes_manifest
-                .then(|| {
-                    crate::design_export::design_id(
-                        export_chain,
-                        mimo.as_ref().map(|selection| selection.paths.as_ref()),
-                    )
-                    .map_err(export_error)
-                })
-                .transpose()?;
+                .then(|| open.results.design_id(project, compute_key).map_err(export_error))
+                .transpose()?
+                .flatten();
             let explicit =
                 (!params.folder.is_empty()).then(|| Path::new(&params.folder).to_path_buf());
             let explicit_unnamed = explicit.is_some() && requested_design_name.is_none();

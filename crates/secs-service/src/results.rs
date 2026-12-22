@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use secs_engine::Design;
@@ -5,6 +6,7 @@ use secs_project::{
     Project, calibration_from_project, measured_positions, measurement_signature, target_key,
 };
 use secs_types::calibration::CalibrationSettings;
+use secs_types::chain::{MimoPaths, SignalChain};
 use secs_types::ipc::{
     CalibrationSummary, ExportAvailability, ExportBlock, ExportKind, ExportWarning, MdatFileName,
     MdatScope, MimoExportDecision, MimoSummary, Notice, RateTaps, ResultsSummary,
@@ -121,7 +123,7 @@ pub(crate) struct CalibrationRun {
 enum CalibrationDesign {
     Computed(Arc<Design>),
     #[cfg(test)]
-    MetadataOnly(Box<secs_types::chain::SignalChain>),
+    MetadataOnly(Box<SignalChain>),
 }
 
 impl CalibrationRun {
@@ -154,7 +156,7 @@ impl CalibrationRun {
         }
     }
 
-    fn signal_chain(&self) -> &secs_types::chain::SignalChain {
+    fn signal_chain(&self) -> &SignalChain {
         match &self.design {
             CalibrationDesign::Computed(design) => design.signal_chain(),
             #[cfg(test)]
@@ -212,6 +214,17 @@ pub(crate) struct ResultBook {
     subs: Option<CalibrationRun>,
     mimo: Option<MimoResult>,
     cached: Option<CachedResults>,
+    design_ids: DesignIds,
+}
+
+/// The ID of the design these results export, without and with MIMO. One ID
+/// serializes and hashes every FIR of the design, and the export screen asks
+/// for it every few seconds. Which of the two holds follows the project's
+/// settings; the designs themselves change only when a result is replaced.
+#[derive(Debug, Default)]
+struct DesignIds {
+    calibration: OnceCell<String>,
+    with_mimo: OnceCell<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -292,7 +305,7 @@ impl<'a> MimoVerdict<'a> {
 }
 
 /// Sum after rounding each FIR path, just as the export writers materialize it.
-pub(crate) fn mimo_taps_by_rate(paths: &secs_types::chain::MimoPaths, fir: bool) -> Vec<RateTaps> {
+pub(crate) fn mimo_taps_by_rate(paths: &MimoPaths, fir: bool) -> Vec<RateTaps> {
     if !fir {
         return Vec::new();
     }
@@ -434,6 +447,34 @@ impl ResultBook {
         )
     }
 
+    /// The ID of the design a filter export writes now; `None` without a
+    /// calibration.
+    pub(crate) fn design_id(
+        &self,
+        project: &Project,
+        compute: &ComputeIdentity,
+    ) -> Result<Option<String>, serde_json::Error> {
+        let chain = match (&self.calibration, &self.cached) {
+            (Some(run), _) => run.signal_chain(),
+            (None, Some(cache)) => &cache.calibration_chain,
+            (None, None) => return Ok(None),
+        };
+        let mimo = match self.mimo(project, compute).exported() {
+            Some(MimoView::Live(result)) => Some(&result.run.paths),
+            Some(MimoView::Cached(cache)) => cache.mimo_paths.as_ref(),
+            None => None,
+        };
+        let known = if mimo.is_some() {
+            &self.design_ids.with_mimo
+        } else {
+            &self.design_ids.calibration
+        };
+        if known.get().is_none() {
+            let _ = known.set(crate::design_export::design_id(chain, mimo)?);
+        }
+        Ok(known.get().cloned())
+    }
+
     /// The run an export or graph uses: live when there is one, otherwise the
     /// cached one, with its staleness reason.
     pub(crate) fn calibration(&self, project: &Project) -> Option<RunView<'_>> {
@@ -519,6 +560,7 @@ impl ResultBook {
     }
 
     pub(crate) fn commit_calibration(&mut self, run: CalibrationRun, subs_only: bool) {
+        self.design_ids = DesignIds::default();
         if subs_only {
             self.subs = Some(run);
         } else {
@@ -528,6 +570,7 @@ impl ResultBook {
     }
 
     pub(crate) fn commit_mimo(&mut self, result: MimoResult) {
+        self.design_ids = DesignIds::default();
         self.mimo = Some(result);
     }
 
@@ -595,6 +638,7 @@ impl ResultBook {
     }
 
     pub(crate) fn replace_cache(&mut self, cached: CachedResults) {
+        self.design_ids = DesignIds::default();
         self.cached = Some(cached);
     }
 

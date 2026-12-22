@@ -6,7 +6,7 @@ use std::time::Duration;
 use secs_types::ipc::*;
 
 use crate::export_plan::ExportPurpose;
-use crate::{ApplyAdapter, EventSink, LogLevel, LogSink, Service, results::MimoView};
+use crate::{ApplyAdapter, EventSink, LogLevel, LogSink, Service};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const EQAPO_FOLDER: &str = "SECS2R";
@@ -411,17 +411,7 @@ impl Service {
     fn current_design_identity(&self) -> Option<secs_camilla::DesignLabels> {
         self.read_open(|open, compute| {
             let project = open.project();
-            let chain = open
-                .results
-                .live_calibration()
-                .map(|run| run.design().signal_chain())
-                .or_else(|| open.results.cached().map(|cache| &cache.calibration_chain))?;
-            let mimo = match open.results.mimo(project, compute).exported() {
-                Some(MimoView::Live(result)) => Some(&result.run.paths),
-                Some(MimoView::Cached(cache)) => cache.mimo_paths.as_ref(),
-                None => None,
-            };
-            let design_id = crate::design_export::design_id(chain, mimo).ok()?;
+            let design_id = open.results.design_id(project, compute).ok()??;
             let description =
                 crate::export_run::describe(&open.results, project, compute, (self.deps.clock)())
                     .ok()?;

@@ -44,16 +44,6 @@ pub(crate) enum DesignSource {
     },
 }
 
-impl DesignSource {
-    pub(crate) fn chain(&self) -> Option<&SignalChain> {
-        match self {
-            Self::Live { design, .. } => Some(design.signal_chain()),
-            Self::Cached { chain } | Self::Replay { chain, .. } => Some(chain),
-            Self::Measurements { .. } => None,
-        }
-    }
-}
-
 type AppliedMimo = Vec<(String, Vec<secs_engine::C>)>;
 
 #[derive(Debug)]
