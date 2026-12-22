@@ -1,5 +1,6 @@
 """Unit tests for collect_bundles.py (python -m unittest, no dependencies)."""
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -218,8 +219,9 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(made[1].read_bytes(), b"updater")
         self.assertEqual(made[2].read_bytes(), b"updater-signature")
 
+    @mock.patch.object(c, "check_deb_licences")
     @mock.patch.object(c, "check_cli")
-    def test_linux_collects_both_updater_signatures(self, _check_cli):
+    def test_linux_collects_both_updater_signatures(self, _check_cli, check_deb):
         self.put("secs2r-cli", b"cli")
         self.put("bundle/appimage/SECS.AppImage", b"appimage")
         self.put("bundle/appimage/SECS.AppImage.sig", b"appimage-signature")
@@ -237,6 +239,7 @@ class CollectTest(unittest.TestCase):
         ])
         self.assertEqual(made[1].read_bytes(), b"appimage-signature")
         self.assertEqual(made[3].read_bytes(), b"deb-signature")
+        check_deb.assert_called_once_with(made[2])
 
     @mock.patch.object(c, "check_cli")
     def test_missing_signature_is_an_error(self, _check_cli):
@@ -260,6 +263,21 @@ class CollectTest(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             c.collect("windows", "", "0.1.0", self.out, self.repo)
+
+
+class DebLicencesTest(unittest.TestCase):
+    def check(self, *files):
+        listing = "".join(f"-rw-r--r-- 0/0 16 2026-12-22 11:04 {file}\n" for file in files)
+        done = subprocess.CompletedProcess([], 0, stdout=listing)
+        with mock.patch.object(c.subprocess, "run", return_value=done):
+            c.check_deb_licences(Path("SECS.deb"))
+
+    def test_the_deb_must_install_both_texts(self):
+        self.check("usr/lib/SECS 2R/LICENSE.txt", "usr/lib/SECS 2R/THIRD-PARTY-NOTICES.txt")
+        with self.assertRaisesRegex(SystemExit, "THIRD-PARTY-NOTICES.txt"):
+            self.check("usr/lib/SECS 2R/LICENSE.txt", "usr/bin/secs2r")
+        with self.assertRaisesRegex(SystemExit, "LICENSE.txt"):
+            self.check("usr/lib/SECS 2R/THIRD-PARTY-NOTICES.txt", "usr/lib/SECS 2R/OTHER-LICENSE.txt")
 
 
 class CheckCliTest(unittest.TestCase):

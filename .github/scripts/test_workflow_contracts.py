@@ -4,7 +4,8 @@ The pairs below are the steps that are the same text in both files today
 (audit 2026-12 A59): CI's bundle job builds the installers with the release
 build's matrix and steps, its test job sets up Linux as the release build does
 before it tests, its wheel job builds the Python packages as pypi-build does,
-and its update test installs the update check's tauri-driver. A step changed in
+its update test installs the update check's tauri-driver, and its lint job
+verifies the crates.io packages as crates-check does. A step changed in
 one file only fails here: change both, or take the pair out of the list on
 purpose. Comments and blank lines are not compared, since each file explains
 its steps in its own words. The companion binaries are built by one local
@@ -31,6 +32,7 @@ STEP_PAIRS = (
     ("python-wheels", "pypi-build", "- name: Build the source distribution"),
     ("python-wheels", "pypi-build", "command: build"),
     ("update-e2e", "update-check", "- name: Install tauri-driver"),
+    ("lint", "crates-check", "- name: crates.io packages build"),
 )
 # (ci.yml job, release.yml job) whose matrices must list the same builds.
 MATRIX_PAIRS = (("bundle", "build"),)

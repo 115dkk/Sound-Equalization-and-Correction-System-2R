@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether release.yml's publish job may still publish its build.
+"""Decide whether release.yml's publish and crates jobs may still publish their build.
 
 "Re-run failed jobs" keeps the gate's decision of an old run. Meanwhile a
 newer push may have released the same version from its own commit, because a
@@ -14,6 +14,11 @@ It fails when the tag already names a commit after this build's, and otherwise
 prints ``newest=true`` or ``newest=false`` for GITHUB_OUTPUT: only the newest
 version takes "latest" and the ``updater`` release. A run that finishes the
 crates of a tagged release builds a descendant of the tag, which passes.
+
+The crates job adds ``--crates``: a version on crates.io can never be replaced,
+and a library version this run left half published belongs to the newer app
+release, whose run publishes the crates still missing. So it also fails when a
+higher app version has a tag.
 
 The pure functions are unit-tested in ``test_publish_guard.py``.
 """
@@ -50,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--crates", action="store_true",
+                        help="also refuse when a higher version was released")
     args = parser.parse_args(argv)
 
     # The checkout is from when the run started; the tags may be newer.
@@ -62,10 +69,14 @@ def main(argv: list[str] | None = None) -> int:
         ancestor = _git("merge-base", "--is-ancestor", args.sha, tagged,
                         check=False).returncode == 0
     problem = refusal(args.tag, args.sha, tagged, ancestor)
+    newest = is_newest(args.tag, tags)
+    if problem is None and args.crates and not newest:
+        problem = (f"{latest_tag(tags)} was released after {args.tag}; its run publishes the "
+                   "crates that are missing, from the newer commit")
     if problem:
         print(f"::error::{problem}")
         return 1
-    line = f"newest={'true' if is_newest(args.tag, tags) else 'false'}"
+    line = f"newest={'true' if newest else 'false'}"
     print(line)
     output = os.environ.get("GITHUB_OUTPUT")
     if output:

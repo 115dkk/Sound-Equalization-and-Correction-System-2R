@@ -28,10 +28,11 @@ Decision policy:
 
 The last rule makes "Re-run all jobs" of an old run harmless (it never mints a
 second version for the same change). A failed release is retried with
-"Re-run failed jobs", which keeps the gate's decision; once a newer push has
-released that version, publish_guard.py refuses the old build. If main moves while the
-gate pushes its bump, the push is rejected and the gate releases nothing for
-the same reason, instead of rebasing later commits into this release.
+"Re-run failed jobs", which keeps the gate's decision. Once a newer push has
+released that version, publish_guard.py refuses the old build in both jobs that
+publish, installers and crates. If main moves while the gate pushes its bump,
+the push is rejected and the gate releases nothing for the same reason, instead
+of rebasing later commits into this release.
 
 The crates.io crates (docs/adr/0016), the ``secs2r`` Python package
 (docs/adr/0019) and the ``Secs2R`` NuGet package (docs/adr/0032) carry a shared
@@ -108,6 +109,18 @@ NOT_SHIPPED = (
     "apps/secs2r/ui/gallery.html",
     "apps/secs2r/ui/src/gallery/*",
     "apps/secs2r/ui/scripts/*",
+    # What only the gallery and the tests import: the specimens, their
+    # fixtures and the mock service with its recorded answers.
+    # test_release_gate.py follows the pages' imports to keep it so.
+    "specimens.ts",
+    "specimens.tsx",
+    "fixtures.ts",
+    "apps/secs2r/ui/src/ipc/mock.ts",
+    "apps/secs2r/ui/src/ipc/recorded.ts",
+    "apps/secs2r/ui/src/ipc/recorded/*",
+    "apps/secs2r/ui/src/host/mockApi.ts",
+    "apps/secs2r/ui/src/test/*",
+    "*.snap",
     # Makes the icons next to it; the icons ship, the script does not.
     "apps/secs2r/icons/*.py",
 )
