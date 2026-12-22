@@ -591,7 +591,7 @@ struct TrayMenu {
     quit: MenuItem<tauri::Wry>,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 async fn tray_labels(
     open: String,
     open_app: String,
@@ -1120,6 +1120,39 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].event, "app_update_failed");
         assert_eq!(shell.platform.actions(), [""; 0], "nothing asks the pipe");
+    }
+
+    /// Tauri expects camelCase keys unless a command says otherwise, and the
+    /// page hides a refused call behind the menu's English defaults.
+    #[test]
+    fn the_tray_menu_takes_the_labels_as_the_page_sends_them() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![tray_labels])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let answer = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "tray_labels".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: webview.url().unwrap(),
+                body: serde_json::json!({
+                    "open": "창 열기", "open_app": "SECS 2R 열기", "quit": "끝내기"
+                })
+                .into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        );
+        // All three labels were read; the test app has no tray menu to put
+        // them in.
+        let refused = answer.unwrap_err();
+        let refused = refused.as_str().unwrap();
+        assert!(refused.contains("state not managed"), "{refused}");
     }
 
     #[test]
