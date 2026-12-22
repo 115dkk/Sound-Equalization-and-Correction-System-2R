@@ -142,6 +142,8 @@ pub enum Input {
         session: Option<u32>,
     },
     RepairFinished {
+        /// What the repair looked after; the target may have changed since.
+        target: Option<ManagedEqApo>,
         result: Result<RepairWork, IpcError>,
     },
     WatcherFailed {
@@ -212,6 +214,10 @@ pub struct State {
     pub eqapo_error: Option<String>,
     pub pending_takeover: Option<PendingTakeover>,
     pub other_user: bool,
+    /// One repair runs at a time: saving `config.txt` raises several events.
+    repair_running: bool,
+    /// The session of a check that came up while a repair ran.
+    repair_again: Option<u32>,
     repair_attempts: u8,
     repair_retry_after: Option<Duration>,
     repair_retry_pending: bool,
@@ -229,6 +235,8 @@ impl State {
             eqapo_error: None,
             pending_takeover: None,
             other_user: false,
+            repair_running: false,
+            repair_again: None,
             repair_attempts: 0,
             repair_retry_after: None,
             repair_retry_pending: false,
@@ -314,6 +322,52 @@ fn schedule_takeover(
     }
 }
 
+fn schedule_repair(state: &mut State, effects: &mut Vec<Effect>, session: u32) {
+    if state.managed.eqapo.is_none() {
+        return;
+    }
+    if state.repair_running {
+        state.repair_again = Some(session);
+    } else {
+        state.repair_running = true;
+        effects.push(Effect::RepairEqapo { session });
+    }
+}
+
+fn finish_repair(
+    state: &mut State,
+    effects: &mut Vec<Effect>,
+    result: Result<RepairWork, IpcError>,
+) {
+    match result {
+        Ok(work) => {
+            state.eqapo_include = work.include_state;
+            state.eqapo_error = None;
+            state.repair_attempts = 0;
+            state.clear_repair_retry();
+            if let Some(repaired) = work.repaired {
+                state.last_repair = Some(repaired.timestamp.clone());
+                effects.push(Effect::Log(repair_succeeded_line(repaired)));
+            }
+        }
+        Err(error) => {
+            state.repair_attempts = state.repair_attempts.saturating_add(1);
+            state.eqapo_include = IncludeState::Damaged;
+            state.eqapo_error = Some(error.detail.clone());
+            state.repair_retry_after = if state.repair_attempts < MAX_REPAIR_ATTEMPTS {
+                Some(REPAIR_DELAYS[usize::from(state.repair_attempts - 1)])
+            } else {
+                None
+            };
+            state.repair_retry_pending = state.repair_retry_after.is_some();
+            effects.push(Effect::Log(repair_failed_line(
+                &error,
+                state.repair_attempts,
+            )));
+        }
+    }
+}
+
 fn event_line(event: &str, fields: impl IntoIterator<Item = (String, String)>) -> HostLogLine {
     HostLogLine {
         timestamp: secs_service::utc_rfc3339(SystemTime::now()),
@@ -394,10 +448,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             if previous_eqapo.is_some() && next.managed.eqapo.is_none() {
                 next.eqapo_include = IncludeState::Absent;
             }
-            if managing_session == Some(requester_session) && next.managed.eqapo.is_some() {
-                effects.push(Effect::RepairEqapo {
-                    session: requester_session,
-                });
+            if managing_session == Some(requester_session) {
+                schedule_repair(&mut next, &mut effects, requester_session);
             }
             if previous_camilla != next.managed.camilla
                 && (next.running_child_session.is_some() || next.pending_takeover.is_some())
@@ -465,11 +517,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                     {
                         schedule_takeover(&mut next, &mut effects, session_id, target);
                     }
-                    if next.managed.eqapo.is_some() {
-                        effects.push(Effect::RepairEqapo {
-                            session: session_id,
-                        });
-                    }
+                    schedule_repair(&mut next, &mut effects, session_id);
                 }
                 SessionEvent::Logon => yield_to_other_user(&mut next, &mut effects, session_id),
                 SessionEvent::Logoff if owner_matches => {
@@ -524,11 +572,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                     {
                         schedule_takeover(&mut next, &mut effects, session_id, target);
                     }
-                    if next.managed.eqapo.is_some() {
-                        effects.push(Effect::RepairEqapo {
-                            session: session_id,
-                        });
-                    }
+                    schedule_repair(&mut next, &mut effects, session_id);
                 }
                 (ConsoleEvent::Connect, SessionUser::Other) => {
                     yield_to_other_user(&mut next, &mut effects, session_id);
@@ -635,39 +679,21 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         Input::ConfigChanged { owner_session } => {
             next.repair_attempts = 0;
             next.clear_repair_retry();
-            if next.managed.eqapo.is_some()
-                && let Some(session) = owner_session
-            {
-                effects.push(Effect::RepairEqapo { session });
+            if let Some(session) = owner_session {
+                schedule_repair(&mut next, &mut effects, session);
             }
         }
-        Input::RepairFinished { result } => match result {
-            Ok(work) => {
-                next.eqapo_include = work.include_state;
-                next.eqapo_error = None;
-                next.repair_attempts = 0;
+        Input::RepairFinished { target, result } => {
+            next.repair_running = false;
+            // A target replaced or released meanwhile: only its turn is over.
+            if target == next.managed.eqapo {
+                finish_repair(&mut next, &mut effects, result);
+            }
+            if let Some(session) = next.repair_again.take() {
                 next.clear_repair_retry();
-                if let Some(repaired) = work.repaired {
-                    next.last_repair = Some(repaired.timestamp.clone());
-                    effects.push(Effect::Log(repair_succeeded_line(repaired)));
-                }
+                schedule_repair(&mut next, &mut effects, session);
             }
-            Err(error) => {
-                next.repair_attempts = next.repair_attempts.saturating_add(1);
-                next.eqapo_include = IncludeState::Damaged;
-                next.eqapo_error = Some(error.detail.clone());
-                next.repair_retry_after = if next.repair_attempts < MAX_REPAIR_ATTEMPTS {
-                    Some(REPAIR_DELAYS[usize::from(next.repair_attempts - 1)])
-                } else {
-                    None
-                };
-                next.repair_retry_pending = next.repair_retry_after.is_some();
-                effects.push(Effect::Log(repair_failed_line(
-                    &error,
-                    next.repair_attempts,
-                )));
-            }
-        },
+        }
         Input::WatcherFailed { detail } => {
             next.eqapo_include = IncludeState::Damaged;
             next.eqapo_error = Some(detail.clone());
@@ -687,10 +713,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         }
         Input::RepairRetry { managing_session } => {
             next.clear_repair_retry();
-            if next.managed.eqapo.is_some()
-                && let Some(session) = managing_session
-            {
-                effects.push(Effect::RepairEqapo { session });
+            if let Some(session) = managing_session {
+                schedule_repair(&mut next, &mut effects, session);
             }
         }
     }
@@ -765,8 +789,9 @@ pub fn drive(
             }
             Effect::RepairEqapo { session } => {
                 if let Err(error) = platform.repair_eqapo(session) {
+                    let target = state.managed.eqapo.clone();
                     let result = Err(error);
-                    follow_up(state, Input::RepairFinished { result });
+                    follow_up(state, Input::RepairFinished { target, result });
                 }
                 Ok(())
             }
@@ -1937,6 +1962,7 @@ mod tests {
         let (failed, _) = decide(
             &state,
             Input::RepairFinished {
+                target: None,
                 result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
             },
         );
@@ -1950,6 +1976,7 @@ mod tests {
         let (next, effects) = decide(
             &failed,
             Input::RepairFinished {
+                target: None,
                 result: Ok(RepairWork {
                     include_state: IncludeState::Present,
                     repaired: Some(repaired.clone()),
@@ -1980,6 +2007,7 @@ mod tests {
         let (next, effects) = decide(
             &state,
             Input::RepairFinished {
+                target: None,
                 result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
             },
         );
@@ -2071,6 +2099,7 @@ mod tests {
             let (next, effects) = decide(
                 &state,
                 Input::RepairFinished {
+                    target: Some(eqapo()),
                     result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
                 },
             );
@@ -2095,6 +2124,93 @@ mod tests {
         assert_eq!(state.eqapo_error.as_deref(), Some("repair failed"));
         assert_eq!(platform.repair_calls, 3);
         assert_eq!(platform.stops, 0);
+    }
+
+    fn managed_eqapo() -> HostManaged {
+        HostManaged {
+            eqapo: Some(eqapo()),
+            owner_session_id: Some(7),
+            owner_user_sid: Some("sid-a".into()),
+            ..HostManaged::default()
+        }
+    }
+
+    fn repairs(effects: &[Effect]) -> usize {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::RepairEqapo { .. }))
+            .count()
+    }
+
+    fn unchanged() -> Result<RepairWork, IpcError> {
+        Ok(RepairWork {
+            include_state: IncludeState::Present,
+            repaired: None,
+        })
+    }
+
+    #[test]
+    fn changes_during_a_repair_are_checked_once_after_it_td381() {
+        let changed = Input::ConfigChanged {
+            owner_session: Some(7),
+        };
+        let finished = Input::RepairFinished {
+            target: Some(eqapo()),
+            result: unchanged(),
+        };
+        let (state, effects) = decide(&State::new(managed_eqapo(), None), changed.clone());
+        assert_eq!(repairs(&effects), 1);
+
+        let (state, effects) = decide(&state, changed.clone());
+        assert_eq!(repairs(&effects), 0, "a repair is already running");
+        let (state, effects) = decide(&state, changed);
+        assert_eq!(repairs(&effects), 0);
+
+        let (state, effects) = decide(&state, finished.clone());
+        assert_eq!(repairs(&effects), 1, "the later change was never checked");
+        let (_, effects) = decide(&state, finished);
+        assert_eq!(repairs(&effects), 0);
+    }
+
+    #[test]
+    fn a_repair_of_a_replaced_target_only_makes_way_for_the_new_one_td381() {
+        let (state, _) = decide(
+            &State::new(managed_eqapo(), None),
+            Input::ConfigChanged {
+                owner_session: Some(7),
+            },
+        );
+        let newer = ManagedEqApo {
+            config_path: "other-apo".into(),
+            design_id: "apo-design".into(),
+        };
+        let (state, effects) = decide(
+            &state,
+            Input::SetManaged {
+                update: HostManaged {
+                    eqapo: Some(newer),
+                    ..HostManaged::default()
+                },
+                requester_session: 7,
+                requester_sid: "sid-a".into(),
+                managing_session: Some(7),
+            },
+        );
+        assert_eq!(repairs(&effects), 0);
+
+        let (state, effects) = decide(
+            &state,
+            Input::RepairFinished {
+                target: Some(eqapo()),
+                result: Err(IpcError::new(ErrorCode::ApplyFailed, "old folder")),
+            },
+        );
+
+        assert_eq!(
+            state.eqapo_error, None,
+            "an old target's failure is not news"
+        );
+        assert_eq!(repairs(&effects), 1);
     }
 
     #[test]
@@ -2170,6 +2286,7 @@ mod tests {
         let (next, _effects) = decide(
             &state,
             Input::RepairFinished {
+                target: Some(eqapo()),
                 result: Err(IpcError::new(ErrorCode::ApplyFailed, "repair failed")),
             },
         );

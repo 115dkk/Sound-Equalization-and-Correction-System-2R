@@ -653,7 +653,8 @@ fn service_loop(
             )?;
         }
 
-        while config_events.try_recv().is_ok() {
+        // One save raises several events; one check covers them all.
+        if config_events.try_iter().count() > 0 {
             let owner_session = managing_session_or_none(&mut core, paths);
             let (next, effects) = transitions::decide(
                 &transition_state,
@@ -1548,11 +1549,10 @@ fn finish_host_work(
             paths,
         ),
         HostWorkResult::Repair { target, result } => {
-            if transition_state.managed.eqapo != target {
-                return Ok(());
-            }
-            let (next, effects) =
-                transitions::decide(transition_state, TransitionInput::RepairFinished { result });
+            let (next, effects) = transitions::decide(
+                transition_state,
+                TransitionInput::RepairFinished { target, result },
+            );
             *transition_state = next;
             drive_transition(
                 transition_state,
