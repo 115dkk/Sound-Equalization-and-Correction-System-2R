@@ -25,8 +25,6 @@ pub(crate) struct ExportKindFacts {
     pub(crate) needs_design_name: bool,
     /// Whether this kind writes `secs-design.json`.
     pub(crate) writes_manifest: bool,
-    /// Whether this kind uses the shared filter-text/EqAPO/convolution run.
-    pub(crate) uses_filter_run: bool,
     /// Whether this kind writes REW mdat at the design rate.
     pub(crate) is_mdat: bool,
     /// Whether `mdat_scope` is a valid request parameter.
@@ -47,7 +45,6 @@ const CAMILLA_DSP: ExportKindFacts = ExportKindFacts {
     is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: false,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: true,
@@ -61,7 +58,6 @@ const STAGED_MDAT: ExportKindFacts = ExportKindFacts {
     is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
@@ -75,7 +71,6 @@ const BEFORE_AFTER_MDAT: ExportKindFacts = ExportKindFacts {
     is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: true,
     accepts_camilla_devices: false,
@@ -89,7 +84,6 @@ const FILTER_TEXT: ExportKindFacts = ExportKindFacts {
     is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
@@ -103,7 +97,6 @@ const EQUALIZER_APO: ExportKindFacts = ExportKindFacts {
     is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
@@ -117,7 +110,6 @@ const CONVOLUTION: ExportKindFacts = ExportKindFacts {
     is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
@@ -381,7 +373,18 @@ mod tests {
                 true,
             ),
         ];
-        assert_eq!(EXPORT_KINDS.len(), expected.len());
+        // A variant left out of `EXPORT_KINDS` would be missing from the results
+        // summary and the CLI without an error. serde names every variant when
+        // it meets one it does not know.
+        let unknown = serde_json::from_str::<ExportKind>("\"\"")
+            .unwrap_err()
+            .to_string();
+        let variants = unknown.split('`').skip(3).step_by(2).collect::<Vec<_>>();
+        assert_eq!(
+            EXPORT_KINDS.map(|kind| kind_facts(kind).kind_name)[..],
+            variants
+        );
+        assert_eq!(EXPORT_KINDS, expected.map(|(kind, ..)| kind));
         for (kind, kind_name, cli_name, is_filter, writes_manifest) in expected {
             let facts = kind_facts(kind);
             assert_eq!(facts.kind_name, kind_name);

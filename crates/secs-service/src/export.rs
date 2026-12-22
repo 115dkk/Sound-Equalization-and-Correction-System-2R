@@ -1183,7 +1183,6 @@ impl Service {
                     written
                 }
                 ExportKind::FilterText | ExportKind::EqualizerApo | ExportKind::Convolution => {
-                    debug_assert!(facts.uses_filter_run);
                     let graph = export_graph
                         .as_ref()
                         .expect("a filter export has one validated graph");

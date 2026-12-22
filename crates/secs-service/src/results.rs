@@ -386,25 +386,18 @@ impl ResultBook {
             .live_calibration()
             .map_or(&settings, |run| &run.settings)
             .label();
-        let exports = [
-            ExportKind::CamillaDsp,
-            ExportKind::StagedMdat,
-            ExportKind::BeforeAfterMdat,
-            ExportKind::FilterText,
-            ExportKind::EqualizerApo,
-            ExportKind::Convolution,
-        ]
-        .into_iter()
-        .map(|kind| {
-            let block = self.export_block(project, compute, kind);
-            ExportAvailability {
-                kind,
-                block,
-                warning: (block.is_none() && verdict.decision == MimoExportDecision::NoSupports)
-                    .then_some(ExportWarning::MimoWithoutSupports),
-            }
-        })
-        .collect();
+        let exports = crate::export_folder::export_kinds()
+            .map(|(kind, _)| {
+                let block = self.export_block(project, compute, kind);
+                ExportAvailability {
+                    kind,
+                    block,
+                    warning: (block.is_none()
+                        && verdict.decision == MimoExportDecision::NoSupports)
+                        .then_some(ExportWarning::MimoWithoutSupports),
+                }
+            })
+            .collect();
         let mdat_file_names = [MdatScope::All, MdatScope::Measurements, MdatScope::Results]
             .into_iter()
             .map(|scope| MdatFileName {
