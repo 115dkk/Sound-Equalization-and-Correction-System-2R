@@ -6,6 +6,8 @@
 // (`calibration_settings_edit`), which applies upstream's rules.
 import type { BandType } from "../../ipc/bindings/BandType";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
+import type { ComputePreference } from "../../ipc/bindings/ComputePreference";
+import type { ComputeStatus } from "../../ipc/bindings/ComputeStatus";
 import type { IpcError } from "../../ipc/bindings/IpcError";
 import type { LowLimit } from "../../ipc/bindings/LowLimit";
 import type { RcBand } from "../../ipc/bindings/RcBand";
@@ -33,6 +35,14 @@ const SUB_BUNDLES = ["A", "B"] as const;
  * request otherwise, so the screen never asks for it then.
  */
 export const mimoIncluded = (settings: Pick<CalibrationSettings, "mimo_on">, positions: number) => settings.mimo_on && positions >= MIMO_MIN_POSITIONS;
+
+/**
+ * Whether an explicit GPU cannot run the FIR supports: the service refuses
+ * the run then (`require_acceleration`). A failed GPU is unavailable too, so
+ * its reason needs no check of its own; an unread status blocks nothing.
+ */
+export const gpuBlocked = (mimoFir: boolean, preference: ComputePreference | undefined, status: Pick<ComputeStatus, "gpu_available"> | null | undefined) =>
+  mimoFir && preference === "gpu" && status?.gpu_available === false;
 
 /** 'XO 추천 포함' (ADR 0028) as the switches show it: a missing value means on. */
 export const xoRecInclude = (settings: Pick<CalibrationSettings, "xo_rec_include">) => settings.xo_rec_include !== false;
