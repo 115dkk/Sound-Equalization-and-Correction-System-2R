@@ -202,8 +202,8 @@ IPC의 기본 동작은 바꾸지 않습니다.
 | 담당 | 맡는 일 |
 |---|---|
 | Claude | 설계, ADR, 작업서, `secs-types`의 시그니처, 게이트, CI 설계, 디프 검토, 게이트 재실행, 커밋과 PR |
-| ASTRA (`gpt-6-astra`) | 수치와 외부 규격이 드는 구현: `secs-dsp`, `secs-engine`, `secs-gpu`, `secs-jos`, `secs-mdat`, `secs-dirac`, `secs-rew`; 화면 연결(호출 코드와 상태), 번역 카탈로그, 감사와 성능 감사 |
-| Daybreak Blue (`gpt-daybreak-blue`) | `secs-project`, `secs-camilla`, `secs-filters`, `secs-compute`, `secs-service`, `secs2r-cli`, `secs-sys`, 오라클 내보내기 스크립트, CI 보조 스크립트 |
+| ASTRA (`gpt-6.3-astra`) | 백엔드 구현 전부(모든 크레이트, 서비스, CLI, 관리 서비스, 바인딩, 오라클 내보내기 스크립트, CI 보조 스크립트)와 그 테스트, 화면 연결(호출 코드와 상태), 번역 카탈로그, 감사와 성능 감사 |
+| Daybreak Blue (`gpt-daybreak-blue`) | 폴백: ASTRA가 해내지 못한 작업서 |
 | Opus 5.5 | 화면 전부: 디자인 토큰, 뷰, 컴포넌트, 레이아웃, 튜토리얼 화면 |
 
-작업서는 `docs/packets/`에 둡니다. 워커의 자기 보고는 게이트가 아니며, 모든 결과는 Claude가 포맷·린트·테스트를 다시 돌린 뒤 커밋합니다.
+이 분담은 2026-12-12부터입니다. 그 전에는 ASTRA와 Daybreak Blue가 크레이트를 나눠 맡았고, 옛 작업서와 ADR에는 그 분담이 적혀 있습니다. 작업서는 `docs/packets/`에 둡니다. 워커의 자기 보고는 게이트가 아니며, 모든 결과는 Claude가 포맷·린트·테스트를 다시 돌린 뒤 커밋합니다.
