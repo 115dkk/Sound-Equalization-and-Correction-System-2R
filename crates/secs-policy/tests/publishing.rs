@@ -422,9 +422,13 @@ fn published_packages_carry_required_metadata_and_files() {
         }
         for item in includes.iter().filter_map(toml::Value::as_str) {
             let lower = item.to_ascii_lowercase();
-            if ["tests", "examples", "benches"]
-                .iter()
-                .any(|forbidden| lower.split('/').any(|part| part == *forbidden))
+            // One file that a source under `src` names travels with it
+            // (tests/gates.rs demands that); a folder of tests does not.
+            let one_file = !item.contains('*') && dir.join(item).is_file();
+            if !one_file
+                && ["tests", "examples", "benches"]
+                    .iter()
+                    .any(|forbidden| lower.split('/').any(|part| part == *forbidden))
             {
                 violations.push(format!("{name}: forbidden package include {item}"));
             }

@@ -395,22 +395,16 @@ mod direct_tests {
             ("sub".into(), vec!["SW1".into()]),
         ];
         let target = TargetCurve::default();
-        for (fixture, positions) in [
+        for (case, positions) in [
             (
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../oracle/goldens/calibration/adapter_biamp.json"
-                )),
+                "adapter_biamp",
                 vec![(
                     1,
                     vec![("L".into(), measurement()), ("L:LF".into(), measurement())],
                 )],
             ),
             (
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../oracle/goldens/calibration/adapter_non_reference_only.json"
-                )),
+                "adapter_non_reference_only",
                 vec![
                     (1, vec![("L".into(), measurement())]),
                     (
@@ -424,8 +418,8 @@ mod direct_tests {
                 ],
             ),
         ] {
-            let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
-            let expected = &expected["outputs"];
+            let fixture = secs_oracle::Fixture::load("calibration", case);
+            let expected = fixture.outputs();
             let out = engine_inputs(
                 &ProjectView {
                     groups: &groups,

@@ -889,6 +889,124 @@ fn gpu_native_dependencies_stay_in_isolation() {
     }
 }
 
+/// `CARGO_MANIFEST_DIR` in a path that [`included_paths`] returns.
+const CRATE_DIR: &str = "$CARGO_MANIFEST_DIR";
+
+/// Reads the path expression at the start of `text`: a string literal,
+/// `env!("CARGO_MANIFEST_DIR")`, or a `concat!` of these. Returns the path and
+/// what follows it, or `None` for anything else.
+fn path_expression(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start();
+    if let Some(rest) = text.strip_prefix('"') {
+        let (literal, rest) = rest.split_once('"')?;
+        return (!literal.contains('\\')).then(|| (literal.to_owned(), rest));
+    }
+    if let Some(rest) = text.strip_prefix("env!(") {
+        let (name, rest) = path_expression(rest)?;
+        let rest = rest.trim_start().strip_prefix(')')?;
+        return (name == "CARGO_MANIFEST_DIR").then(|| (CRATE_DIR.to_owned(), rest));
+    }
+    let mut rest = text.strip_prefix("concat!(")?;
+    let mut path = String::new();
+    loop {
+        rest = rest.trim_start();
+        if let Some(rest) = rest.strip_prefix(')') {
+            return Some((path, rest));
+        }
+        let (part, tail) = path_expression(rest)?;
+        path.push_str(&part);
+        let tail = tail.trim_start();
+        rest = tail.strip_prefix(',').unwrap_or(tail);
+    }
+}
+
+/// Every file a source names to the compiler, as (line, path). The path is
+/// `None` when the gate cannot read the expression, which is a violation too:
+/// skipping it once hid four reads outside the crate (audit #266 TD-287).
+fn included_paths(source: &str) -> Vec<(usize, Option<String>)> {
+    let mut found = Vec::new();
+    for opening in ["include_str!", "include_bytes!", "include!", "#[path"] {
+        for (at, _) in source.match_indices(opening) {
+            let line_start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+            let commented = source[line_start..at].trim_start().starts_with("//");
+            let inside_a_name = source[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if commented || inside_a_name {
+                continue;
+            }
+            let argument = source[at + opening.len()..].trim_start();
+            let argument = if opening == "#[path" {
+                argument.strip_prefix('=')
+            } else {
+                argument.strip_prefix(['(', '[', '{'])
+            };
+            let path = argument.and_then(path_expression).and_then(|(path, rest)| {
+                let rest = rest.trim_start();
+                let rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+                rest.starts_with([')', ']', '}']).then_some(path)
+            });
+            found.push((source[..at].matches('\n').count() + 1, path));
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Whether the manifest's `include` list packages `path`. The published crates
+/// use exact names and `folder/**`; another pattern needs a rule here first.
+fn packaged(include: &[String], path: &str) -> bool {
+    include.iter().any(|pattern| {
+        let folder = pattern.strip_suffix("**");
+        assert!(
+            !folder.unwrap_or(pattern).contains(['*', '?', '[', '!']),
+            "include pattern {pattern:?} is not understood by this gate"
+        );
+        folder.map_or(pattern == path, |folder| path.starts_with(folder))
+    })
+}
+
+#[test]
+fn included_paths_reads_every_form_and_reports_what_it_cannot() {
+    let source = r##"
+const A: &str = include_str!("data/a.txt");
+const B: &[u8] = include_bytes!(
+    "../b.bin",
+);
+let c = serde_json::from_str(include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../oracle/c.json"
+)));
+include!(concat!(env!("OUT_DIR"), "/d.rs"));
+#[path = "tests/e.rs"]
+mod e;
+// include_str!("comment.txt")
+let f = my_include!("not/the/macro");
+let g = include_str!(PATH);
+"##;
+    let path = |path: &str| Some(path.to_owned());
+    assert_eq!(
+        included_paths(source),
+        [
+            (2, path("data/a.txt")),
+            (3, path("../b.bin")),
+            (6, path("$CARGO_MANIFEST_DIR/../../oracle/c.json")),
+            (10, None),
+            (11, path("tests/e.rs")),
+            (15, None),
+        ]
+    );
+}
+
+#[test]
+fn packaged_follows_the_include_list_not_the_crate_folder() {
+    let include = ["Cargo.toml", "src/**"].map(str::to_owned);
+    assert!(packaged(&include, "Cargo.toml"));
+    assert!(packaged(&include, "src/tests/data.bin"));
+    assert!(!packaged(&include, "tests/data/minimal.liveproject"));
+}
+
 #[test]
 fn published_crate_sources_read_nothing_outside_the_crate() {
     let mut violations = Vec::new();
@@ -899,6 +1017,12 @@ fn published_crate_sources_read_nothing_outside_the_crate() {
         if !common::publishes(&manifest, &workspace) {
             continue;
         }
+        let include: Vec<_> = manifest["package"]["include"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}: package.include", krate.name))
+            .iter()
+            .map(|pattern| pattern.as_str().expect("include pattern").to_owned())
+            .collect();
 
         let crate_dir = krate
             .dir
@@ -907,40 +1031,28 @@ fn published_crate_sources_read_nothing_outside_the_crate() {
         for source in rust_files(&krate.dir.join("src")) {
             let code = fs::read_to_string(&source)
                 .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
-            for (index, line) in code.lines().enumerate() {
-                for include in ["include_bytes!(", "include_str!("] {
-                    let Some(start) = line.find(include) else {
-                        continue;
-                    };
-                    let tail = line[start + include.len()..].trim_start();
-                    let Some(literal) = tail
-                        .strip_prefix('"')
-                        .and_then(|tail| tail.split('"').next())
-                    else {
-                        continue;
-                    };
-                    if !literal.contains("../") {
-                        continue;
+            for (line, path) in included_paths(&code) {
+                let problem = match &path {
+                    None => Some("a path this gate cannot read".to_owned()),
+                    Some(path) => {
+                        let full = path.strip_prefix(CRATE_DIR).map_or_else(
+                            || source.parent().expect("source folder").join(path),
+                            |rest| krate.dir.join(rest.trim_start_matches('/')),
+                        );
+                        match full.canonicalize() {
+                            Err(error) => Some(format!("{path}: {error}")),
+                            Ok(full) => {
+                                let inside = full.strip_prefix(&crate_dir).is_ok_and(|inside| {
+                                    let inside = inside.to_string_lossy().replace('\\', "/");
+                                    packaged(&include, &inside)
+                                });
+                                (!inside).then(|| format!("{path} is not in the package"))
+                            }
+                        }
                     }
-                    let included = source
-                        .parent()
-                        .expect("Rust source must have a parent")
-                        .join(literal)
-                        .canonicalize()
-                        .unwrap_or_else(|error| {
-                            panic!(
-                                "{}:{}: cannot resolve {literal}: {error}",
-                                source.display(),
-                                index + 1
-                            )
-                        });
-                    if !included.starts_with(&crate_dir) {
-                        violations.push(format!(
-                            "{}:{}: published source reads outside its crate with {include}",
-                            relative_path(&source),
-                            index + 1
-                        ));
-                    }
+                };
+                if let Some(problem) = problem {
+                    violations.push(format!("{}:{line}: {problem}", relative_path(&source)));
                 }
             }
         }
@@ -948,7 +1060,7 @@ fn published_crate_sources_read_nothing_outside_the_crate() {
 
     assert!(
         violations.is_empty(),
-        "published crate sources must not read outside their crate:\n{}",
+        "published crate sources may read only files their package holds:\n{}",
         violations.join("\n")
     );
 }
