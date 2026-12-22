@@ -557,7 +557,7 @@ mod tests {
     /// gets everything the app says as it was sent (audit #266 TD-271).
     #[test]
     fn client_answers_of_another_app_version_pass_unchanged_td271() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
 
         let status = json!({"library_version": "9.8.7", "jobs": [{"kind": "telepathy"}], "new": 1});
         let error =
@@ -568,7 +568,22 @@ mod tests {
         let app = std::thread::spawn(move || {
             for answer in answers {
                 let (mut stream, _) = listener.accept().unwrap();
-                let _ = stream.read(&mut [0; 4096]).unwrap();
+                // The whole request, which comes in more than one piece: Windows
+                // resets a connection that is closed with data left to read, and
+                // the client then loses the answer.
+                let mut request = BufReader::new(&stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    request.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
                 let body = answer.to_string();
                 write!(
                     stream,
