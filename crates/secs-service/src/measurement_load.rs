@@ -201,13 +201,13 @@ fn load_measurements_progress(
         return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
     }
     positions.sort_by_key(|(position, _)| *position);
-    // The engine calibrates only the roles it was given and the exports carry
-    // only those, so a configured speaker with no measurement anywhere would
-    // drop out without a word (docs/DEVIATIONS.md D60).
-    if !positions.is_empty() {
-        let measured = positions
+    // The engine calibrates, and the exports carry, only the roles measured at
+    // the reference position, the lowest one (`secs_engine::calibrate`). A
+    // configured speaker missing there would drop out without a word, even
+    // when other positions have it (docs/DEVIATIONS.md D60).
+    if let Some((_, reference)) = positions.first() {
+        let measured = reference
             .iter()
-            .flat_map(|(_, roles)| roles.iter())
             .map(|(role, _)| role.split(':').next().unwrap_or(role))
             .collect::<std::collections::BTreeSet<_>>();
         let missing = store
@@ -504,13 +504,15 @@ mod tests {
             .unwrap();
         let notices = unmeasured(&mut store);
         assert_eq!(
-            notices[0].params["roles"], "SW2",
-            "a role measured at any position counts"
+            notices[0].params["roles"], "SW1,SW2",
+            "the engine takes only the roles measured at the reference position (TD-289)"
         );
 
-        store
-            .record(stored_result("SW2", 1, impulse, None), None)
-            .unwrap();
+        for role in ["SW1", "SW2"] {
+            store
+                .record(stored_result(role, 1, impulse.clone(), None), None)
+                .unwrap();
+        }
         assert!(unmeasured(&mut store).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
