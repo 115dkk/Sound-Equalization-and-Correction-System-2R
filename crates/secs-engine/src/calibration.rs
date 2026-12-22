@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use secs_types::{
     calibration::{CalibrationSettings, LowLimit, SubEntry, mode_params, valid_rc_bands},
     chain::BandType,
-    rules::CALIBRATION_LIMITS,
     target::TargetCurve,
 };
 
@@ -115,11 +114,8 @@ pub(crate) fn prepare_inputs(
 
 fn low_limit_inputs(limit: LowLimit) -> (f64, LowGuard) {
     let guard = match limit {
-        LowLimit::Off => LowGuard::Off,
         LowLimit::Auto => LowGuard::Measured,
-        // D48: the old RC band may start below the bus and bundle fit floor.
-        LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => LowGuard::Off,
-        LowLimit::Manual { hz } => LowGuard::Fixed(hz),
+        limit => limit.guard_hz().map_or(LowGuard::Off, LowGuard::Fixed),
     };
     (limit.rc_start_hz(), guard)
 }

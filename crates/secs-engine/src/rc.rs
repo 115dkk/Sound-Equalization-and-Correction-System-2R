@@ -19,6 +19,7 @@ use secs_dsp::{
     response::{self, magnitude},
     smooth::{self, Fraction},
 };
+use secs_types::calibration::LowLimit;
 use std::{f64::consts::PI, sync::Arc};
 
 pub struct RcInput<'a> {
@@ -1318,7 +1319,9 @@ fn phase_ladder<'a>(
 }
 
 pub(crate) fn needs_phase_reference(setup: &Setup, config: &EngineConfig) -> bool {
-    setup.lift_ms > 0.0 && (setup.rc_lo != 20.0 || config.low_guard != crate::input::LowGuard::Off)
+    setup.lift_ms > 0.0
+        && (setup.rc_lo != LowLimit::Off.rc_start_hz()
+            || config.low_guard != crate::input::LowGuard::Off)
 }
 
 /// D64: compare like phase resolutions. Only the ladder strengths survive
@@ -1333,7 +1336,7 @@ fn reference_strengths(
         return Ok(Vec::new());
     }
     let mut setup = input.setup.clone();
-    setup.rc_lo = 20.0;
+    setup.rc_lo = LowLimit::Off.rc_start_hz();
     let mut config = input.config.clone();
     config.rc_range.0 = setup.rc_lo;
     config.low_guard = crate::input::LowGuard::Off;

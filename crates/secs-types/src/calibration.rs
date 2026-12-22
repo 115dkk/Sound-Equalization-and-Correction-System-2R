@@ -100,6 +100,16 @@ impl LowLimit {
         }
     }
 
+    /// The frequency below which a manual limit bounds the boost (ADR 0064).
+    /// A limit under the edit floor, which only a file saved before that floor
+    /// holds, moves the RC edge and guards nothing (D48).
+    pub fn guard_hz(self) -> Option<f64> {
+        match self {
+            Self::Manual { hz } if hz >= CALIBRATION_LIMITS.low_limit.0 => Some(hz),
+            _ => None,
+        }
+    }
+
     fn checked(self) -> Result<Self, SettingsRefusal> {
         if let Self::Manual { hz } = self {
             refuse_value(
@@ -278,12 +288,10 @@ macro_rules! write_engine_key_part {
         $out.push_str(&number($settings.$field.rc_start_hz()));
     };
     ($out:ident, $settings:ident, $field:ident, guard) => {
-        match $settings.$field {
-            LowLimit::Off => (),
-            LowLimit::Auto => $out.push_str("|low_protect"),
-            // Pre-ADR 0064 files below the edit floor still use unguarded RC.
-            LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => (),
-            LowLimit::Manual { .. } => $out.push_str("|low_limit=manual"),
+        if $settings.$field == LowLimit::Auto {
+            $out.push_str("|low_protect");
+        } else if $settings.$field.guard_hz().is_some() {
+            $out.push_str("|low_limit=manual");
         }
     };
     ($out:ident, $settings:ident, $field:ident, mode) => {
