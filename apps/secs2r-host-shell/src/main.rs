@@ -618,7 +618,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    use secs_types::ipc::{HostManaged, IncludeState, ManagedProcess};
+    use secs_types::ipc::{HOST_PROTOCOL, HostManaged, IncludeState, ManagedProcess};
 
     use super::*;
 
@@ -725,6 +725,7 @@ mod tests {
     fn host_status_value() -> HostStatus {
         HostStatus {
             version: "1".into(),
+            protocol: HOST_PROTOCOL,
             managed: HostManaged::default(),
             camilla: ManagedProcess::default(),
             eqapo_include: IncludeState::Absent,

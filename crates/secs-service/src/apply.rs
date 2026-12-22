@@ -6,13 +6,17 @@ use std::time::Duration;
 use secs_types::ipc::*;
 
 use crate::export_plan::ExportPurpose;
-use crate::{ApplyAdapter, EventSink, LogLevel, LogSink, Service, results::MimoView};
+use crate::{
+    ApplyAdapter, EventSink, LogLevel, LogSink, ManagedHostAdapter, Service, results::MimoView,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const EQAPO_FOLDER: &str = "SECS2R";
 const EQAPO_BACKUP: &str = "config.txt.secs2r-backup";
 const CAMILLA_CURRENT: &str = "camilladsp-current.txt";
 const RETAINED_GENERATIONS: &str = "secs-retained-generations.txt";
+/// The [`HOST_PROTOCOL`] that brought [`HostRequest::ReleaseTarget`].
+const RELEASE_PROTOCOL: u32 = 1;
 
 impl Service {
     pub(crate) fn apply_status(&self) -> Result<ApplyStatus, IpcError> {
@@ -49,12 +53,8 @@ impl Service {
         };
         let host = self.deps.managed_host.service_state();
         let host_status = (host == ServiceState::Running)
-            .then(|| self.deps.managed_host.call(&HostRequest::Status).ok())
-            .flatten()
-            .and_then(|response| match response {
-                HostResponse::Status(status) => Some(status),
-                HostResponse::Ok | HostResponse::Log(_) | HostResponse::Error(_) => None,
-            });
+            .then(|| host_status(self.deps.managed_host.as_ref()).ok())
+            .flatten();
         Ok(ApplyStatus {
             camilla,
             eqapo: self.eqapo_status()?,
@@ -363,6 +363,8 @@ impl Service {
         })?;
         let path = eqapo_config_root(&install.config_path)?.join("config.txt");
         let text = read_eqapo_config(&path)?;
+        // A service that watches config.txt puts the lines back within seconds.
+        self.release_managed(HostTarget::Eqapo, self.app_settings.apply().eqapo.level)?;
         if let Some(updated) = self.deps.apply.eqapo_without_include(&text)? {
             write_changed(&path, updated.as_bytes())?;
         }
@@ -378,6 +380,45 @@ impl Service {
         app.apply = settings.clone();
         self.app_settings.set(app)?;
         Ok(settings)
+    }
+
+    /// Has the managed service let go of `target`, and only of it. `level` is
+    /// the stored control level: when the service cannot be asked, it is what
+    /// tells whether the target was put under management.
+    fn release_managed(&self, target: HostTarget, level: ApplyLevel) -> Result<(), IpcError> {
+        let host = self.deps.managed_host.as_ref();
+        let status = match host.service_state() {
+            ServiceState::NotInstalled => return Ok(()),
+            ServiceState::Running => host_status(host),
+            state @ (ServiceState::Stopped | ServiceState::Unreachable) => Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                format!("the managed service is {state:?}"),
+            )),
+        };
+        let status = match status {
+            Ok(status) => status,
+            Err(error) if level == ApplyLevel::Manage => {
+                return Err(release_error("host_unreachable", target, &error.detail));
+            }
+            Err(_) => return Ok(()),
+        };
+        let managed = match target {
+            HostTarget::Camilla => status.managed.camilla.is_some(),
+            HostTarget::Eqapo => status.managed.eqapo.is_some(),
+        };
+        if !managed {
+            return Ok(());
+        }
+        if status.protocol < RELEASE_PROTOCOL {
+            return Err(release_error(
+                "host_outdated",
+                target,
+                &format!("version {} cannot release one target", status.version),
+            ));
+        }
+        host.call(&HostRequest::ReleaseTarget { target })
+            .and_then(expect_host_ok)
+            .map_err(|error| release_error("host_release", target, &error.detail))
     }
 
     pub(crate) fn host_install(&self) -> Result<(), IpcError> {
@@ -496,6 +537,25 @@ fn port_from_address(address: &str) -> Result<u16, IpcError> {
             )
             .with_param("field", "camilla.address")
         })
+}
+
+fn host_status(host: &dyn ManagedHostAdapter) -> Result<Box<HostStatus>, IpcError> {
+    match host.call(&HostRequest::Status)? {
+        HostResponse::Status(status) => Ok(status),
+        HostResponse::Error(error) => Err(error),
+        HostResponse::Ok | HostResponse::Log(_) => Err(IpcError::new(
+            ErrorCode::ApplyFailed,
+            "managed host returned the wrong response",
+        )),
+    }
+}
+
+fn release_error(reason: &str, target: HostTarget, detail: &str) -> IpcError {
+    IpcError::new(
+        ErrorCode::ApplyFailed,
+        format!("the managed service still manages {target:?}: {detail}"),
+    )
+    .with_param("reason", reason)
 }
 
 fn expect_host_ok(response: HostResponse) -> Result<(), IpcError> {

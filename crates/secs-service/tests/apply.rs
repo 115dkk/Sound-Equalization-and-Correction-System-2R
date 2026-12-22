@@ -450,6 +450,7 @@ impl ManagedHostAdapter for RecordingManagedHost {
             HostRequest::Status => Ok(HostResponse::Status(Box::new(self.status.clone()))),
             HostRequest::SetManaged(_)
             | HostRequest::StopManaging
+            | HostRequest::ReleaseTarget { .. }
             | HostRequest::UpdateSelf { .. } => Ok(HostResponse::Ok),
             HostRequest::Log { .. } => Ok(HostResponse::Log(Vec::new())),
         }
@@ -482,8 +483,99 @@ impl ManagedHostAdapter for RejectingManagedHost {
                 "injected SetManaged failure",
             )),
             HostRequest::Status => Ok(HostResponse::Status(Box::new(host_status()))),
-            HostRequest::StopManaging | HostRequest::UpdateSelf { .. } => Ok(HostResponse::Ok),
+            HostRequest::StopManaging
+            | HostRequest::ReleaseTarget { .. }
+            | HostRequest::UpdateSelf { .. } => Ok(HostResponse::Ok),
             HostRequest::Log { .. } => Ok(HostResponse::Log(Vec::new())),
+        }
+    }
+
+    fn install(&self) -> Result<(), IpcError> {
+        Ok(())
+    }
+
+    fn uninstall(&self) -> Result<(), IpcError> {
+        Ok(())
+    }
+}
+
+/// A service that keeps what it was told, as the real one does.
+#[derive(Debug)]
+struct ManagingHost {
+    state: ServiceState,
+    status: Mutex<HostStatus>,
+    refuse_release: bool,
+    /// `config.txt` as it was when Equalizer APO was released.
+    config: PathBuf,
+    config_at_release: Mutex<Option<String>>,
+}
+
+impl ManagingHost {
+    fn new(config: PathBuf) -> Self {
+        Self {
+            state: ServiceState::Running,
+            status: Mutex::new(HostStatus {
+                managed: HostManaged {
+                    camilla: Some(ManagedCamilla {
+                        exe_path: r"C:\CamillaDSP\camilladsp.exe".into(),
+                        config_path: "managed.yml".into(),
+                        port: 1234,
+                        design_id: "managed".into(),
+                    }),
+                    eqapo: Some(ManagedEqApo {
+                        config_path: "apo".into(),
+                        design_id: "managed".into(),
+                    }),
+                    ..HostManaged::default()
+                },
+                ..host_status()
+            }),
+            refuse_release: false,
+            config,
+            config_at_release: Mutex::new(None),
+        }
+    }
+
+    fn managed(&self) -> (bool, bool) {
+        let status = lock(&self.status);
+        (
+            status.managed.camilla.is_some(),
+            status.managed.eqapo.is_some(),
+        )
+    }
+}
+
+impl ManagedHostAdapter for ManagingHost {
+    fn service_state(&self) -> ServiceState {
+        self.state
+    }
+
+    fn call(&self, request: &HostRequest) -> Result<HostResponse, IpcError> {
+        assert_eq!(self.state, ServiceState::Running, "{request:?}");
+        let mut status = lock(&self.status);
+        match request {
+            HostRequest::Status => Ok(HostResponse::Status(Box::new(status.clone()))),
+            HostRequest::ReleaseTarget { .. } if status.protocol == 0 => {
+                // What the pipe client reports after retrying for five seconds.
+                Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "read managed-host response: the pipe has been ended",
+                ))
+            }
+            HostRequest::ReleaseTarget { .. } if self.refuse_release => Ok(HostResponse::Error(
+                IpcError::new(ErrorCode::ApplyFailed, "write host.json: disk full"),
+            )),
+            HostRequest::ReleaseTarget { target } => {
+                match target {
+                    HostTarget::Camilla => status.managed.camilla = None,
+                    HostTarget::Eqapo => {
+                        *lock(&self.config_at_release) = fs::read_to_string(&self.config).ok();
+                        status.managed.eqapo = None;
+                    }
+                }
+                Ok(HostResponse::Ok)
+            }
+            request => panic!("unexpected {request:?}"),
         }
     }
 
@@ -499,6 +591,7 @@ impl ManagedHostAdapter for RejectingManagedHost {
 fn host_status() -> HostStatus {
     HostStatus {
         version: "test".into(),
+        protocol: HOST_PROTOCOL,
         managed: HostManaged::default(),
         camilla: ManagedProcess::default(),
         eqapo_include: IncludeState::Absent,
@@ -2745,5 +2838,132 @@ fn revert_eqapo_removes_only_the_managed_pair_and_keeps_bundle() {
         "Preamp: -3 dB\n"
     );
     assert_eq!(fs::read(root.join("SECS2R/keep.txt")).unwrap(), b"keep");
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// An installed Equalizer APO whose `config.txt` carries SECS 2R's lines.
+fn eqapo_with_lines(root: &Path) -> (PathBuf, String, EqApoInstall) {
+    let config = root.join("config.txt");
+    let text = format!(
+        "Preamp: -3 dB\n{}\n{}\n",
+        secs_apply::eqapo::MARKER,
+        secs_apply::eqapo::INCLUDE
+    );
+    fs::write(&config, &text).unwrap();
+    let install = EqApoInstall {
+        config_path: root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    (config, text, install)
+}
+
+fn service_with_host(install: EqApoInstall, host: &Arc<ManagingHost>) -> Service {
+    Service::new(Deps {
+        eqapo_install: Arc::new(move || Some(install.clone())),
+        apply: Arc::new(NativeApply),
+        managed_host: host.clone(),
+        ..Deps::default()
+    })
+}
+
+fn refused(service: &Service, request: Request) -> IpcError {
+    let Envelope::Err(error) = service.call(request.clone(), Arc::new(NoEvents)) else {
+        panic!("{request:?} must be refused")
+    };
+    error
+}
+
+#[test]
+fn revert_releases_equalizer_apo_before_it_takes_the_line_out_td290() {
+    let root = root("revert-managed");
+    let (config, text, install) = eqapo_with_lines(&root);
+    let host = Arc::new(ManagingHost::new(config.clone()));
+    let service = service_with_host(install, &host);
+
+    ok(&service, Request::RevertEqapo);
+
+    assert_eq!(host.managed(), (true, false), "CamillaDSP stays managed");
+    assert_eq!(
+        lock(&host.config_at_release).as_deref(),
+        Some(text.as_str()),
+        "a service still watching config.txt would put the line back"
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -3 dB\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn revert_leaves_config_txt_alone_when_management_cannot_end_td290() {
+    let root = root("revert-refused");
+    let (config, text, install) = eqapo_with_lines(&root);
+    let cases = [
+        (
+            "host_release",
+            ManagingHost {
+                refuse_release: true,
+                ..ManagingHost::new(config.clone())
+            },
+        ),
+        ("host_outdated", {
+            let host = ManagingHost::new(config.clone());
+            lock(&host.status).protocol = 0;
+            host
+        }),
+    ];
+    for (reason, host) in cases {
+        let host = Arc::new(host);
+        let service = service_with_host(install.clone(), &host);
+
+        let error = refused(&service, Request::RevertEqapo);
+
+        assert_eq!(error.code, ErrorCode::ApplyFailed, "{reason}");
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some(reason),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), text, "{reason}");
+        assert_eq!(host.managed(), (true, true), "{reason}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn revert_asks_a_silent_service_only_when_the_line_was_put_under_management_td290() {
+    let root = root("revert-silent");
+    let (config, text, install) = eqapo_with_lines(&root);
+    let host = Arc::new(ManagingHost {
+        state: ServiceState::Stopped,
+        ..ManagingHost::new(config.clone())
+    });
+    let service = service_with_host(install, &host);
+    set_apply(
+        &service,
+        CamillaApply::default(),
+        EqApoApply {
+            level: ApplyLevel::Manage,
+        },
+    );
+    let error = refused(&service, Request::RevertEqapo);
+    assert_eq!(
+        error.params.get("reason").map(String::as_str),
+        Some("host_unreachable")
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), text);
+
+    let root_applied = root.join("applied");
+    fs::create_dir_all(&root_applied).unwrap();
+    let (config, _, install) = eqapo_with_lines(&root_applied);
+    let service = service_with_host(install, &host);
+    set_apply(
+        &service,
+        CamillaApply::default(),
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    ok(&service, Request::RevertEqapo);
+    assert_eq!(fs::read_to_string(&config).unwrap(), "Preamp: -3 dB\n");
     fs::remove_dir_all(root).unwrap();
 }

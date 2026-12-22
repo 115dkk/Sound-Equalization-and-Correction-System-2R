@@ -14,7 +14,7 @@
 // the target now, and the quiet 관리 끄기 with its one confirm sentence).
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
-import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, serviceView, type HostState, type ServiceView } from "../../host/model";
+import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, type HostState, type ServiceView } from "../../host/model";
 import { StopManagingConfirm } from "../../host/parts";
 import type { MessageKey } from "../../i18n";
 import { useLocale, useNumber, useT, type Translate } from "../../i18n/react";
@@ -491,13 +491,13 @@ function Revert({ view, actions, initialConfirm }: { view: ExportView; actions: 
       >
         {t("export.apply.eqapo.revert")}
       </Button>
-      <RevertConfirm open={confirming} onClose={() => setConfirming(false)} onConfirm={actions.revertEqapo} />
+      <RevertConfirm open={confirming} managed={managedTargets(view.apply.host.status).eqapo} onClose={() => setConfirming(false)} onConfirm={actions.revertEqapo} />
     </>
   );
 }
 
-/** The confirm for 빼기: the action named in the title and on its button, the consequence in one sentence. */
-export function RevertConfirm({ open, onClose, onConfirm, inline }: { open: boolean; onClose: () => void; onConfirm: () => void; inline?: boolean }) {
+/** The confirm for 빼기: the action named in the title and on its button, and the consequence, which for a managed line starts with the service's repair ending. */
+export function RevertConfirm({ open, managed = false, onClose, onConfirm, inline }: { open: boolean; managed?: boolean; onClose: () => void; onConfirm: () => void; inline?: boolean }) {
   const t = useT();
   return (
     <ConfirmDialog
@@ -505,7 +505,7 @@ export function RevertConfirm({ open, onClose, onConfirm, inline }: { open: bool
       inline={inline}
       id="export.apply.eqapo.revert.confirm"
       title={t("export.apply.eqapo.revert.title")}
-      body={t("export.apply.eqapo.revert.body")}
+      body={t(managed ? "export.apply.eqapo.revert.body.managed" : "export.apply.eqapo.revert.body")}
       confirmLabel={t("export.apply.eqapo.revert")}
       onClose={onClose}
       onConfirm={onConfirm}

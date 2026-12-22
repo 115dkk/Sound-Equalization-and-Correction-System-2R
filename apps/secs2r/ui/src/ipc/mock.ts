@@ -23,6 +23,7 @@ import type { ComputeStatus } from "./bindings/ComputeStatus";
 import type { UpdateStatus } from "./bindings/UpdateStatus";
 import type { HostManaged } from "./bindings/HostManaged";
 import type { HostStatus } from "./bindings/HostStatus";
+import type { HostTarget } from "./bindings/HostTarget";
 import type { ErrorCode } from "./bindings/ErrorCode";
 import type { IpcError } from "./bindings/IpcError";
 import type { JobId } from "./bindings/JobId";
@@ -413,6 +414,16 @@ export function createMockService(options: MockOptions = {}): MockService {
         ...(update.camilla ? { camilla: { state: { kind: "running" as const }, pid: 4812, restarts_in_window: 0 } } : {}),
         ...(update.eqapo ? { eqapo_include: "present" as const } : {}),
       },
+    };
+  };
+  /** `HostRequest::ReleaseTarget`: the service lets go of one target and keeps the other. */
+  const release = (target: HostTarget) => {
+    const host = applyStatus.host_status;
+    if (applyStatus.host !== "running" || !host?.managed[target]) return;
+    const { [target]: _released, ...managed } = host.managed;
+    applyStatus = {
+      ...applyStatus,
+      host_status: { ...host, managed, ...(target === "camilla" ? { camilla: clone(fx.hostIdle.camilla) } : { eqapo_include: "absent" as const }) },
     };
   };
   let inputRevision = 0;
@@ -1301,6 +1312,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       case "revert_eqapo":
         if (!applyStatus.eqapo.installed) throw new MockError(ipcError("unsupported", "Equalizer APO is not installed", { target: "equalizer_apo" }));
+        release("eqapo");
         // Only the two marked lines go; the SECS2R folder and its secs-design.json stay.
         applyStatus = { ...applyStatus, eqapo: { ...applyStatus.eqapo, include: "absent" } };
         return { method: req.method, data: null };

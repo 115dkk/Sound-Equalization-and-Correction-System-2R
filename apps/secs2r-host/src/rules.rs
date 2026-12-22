@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use base64::Engine;
 use secs_types::ipc::{
-    ErrorCode, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus, IpcError,
-    ManagedProcess,
+    ErrorCode, HOST_PROTOCOL, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus,
+    IpcError, ManagedProcess,
 };
 
 use crate::transitions::State as TransitionState;
@@ -317,6 +317,7 @@ impl Core {
     pub fn status(&self, transitions: &TransitionState) -> HostStatus {
         HostStatus {
             version: self.version.clone(),
+            protocol: HOST_PROTOCOL,
             managed: transitions.managed.clone(),
             camilla: ManagedProcess {
                 restarts_in_window: transitions.restarts_in_window(Instant::now()),
@@ -331,12 +332,12 @@ impl Core {
     pub fn handle(&mut self, request: HostRequest, transitions: &TransitionState) -> HostResponse {
         match request {
             HostRequest::Status => HostResponse::Status(Box::new(self.status(transitions))),
-            HostRequest::SetManaged(_) | HostRequest::StopManaging => {
-                HostResponse::Error(IpcError::new(
-                    ErrorCode::Unsupported,
-                    "managed mutations require transition context",
-                ))
-            }
+            HostRequest::SetManaged(_)
+            | HostRequest::StopManaging
+            | HostRequest::ReleaseTarget { .. } => HostResponse::Error(IpcError::new(
+                ErrorCode::Unsupported,
+                "managed mutations require transition context",
+            )),
             HostRequest::Log { lines } => {
                 let keep = usize::try_from(lines).unwrap_or(usize::MAX);
                 let start = self.logs.len().saturating_sub(keep);
@@ -414,7 +415,7 @@ pub fn log_line(event: &str, fields: impl IntoIterator<Item = (String, String)>)
 #[cfg(test)]
 mod tests {
 
-    use secs_types::ipc::{IncludeState, ManagedCamilla, ManagedEqApo};
+    use secs_types::ipc::{HostTarget, IncludeState, ManagedCamilla, ManagedEqApo};
 
     use super::*;
 
@@ -515,6 +516,9 @@ mod tests {
         for request in [
             HostRequest::SetManaged(HostManaged::default()),
             HostRequest::StopManaging,
+            HostRequest::ReleaseTarget {
+                target: HostTarget::Camilla,
+            },
         ] {
             let HostResponse::Error(error) = core.handle(request, &transitions) else {
                 panic!("Core accepted a mutating request without transition context")

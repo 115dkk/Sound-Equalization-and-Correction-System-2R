@@ -116,3 +116,4 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 - **복구는 한 번에 하나(TD-381).** 루프는 쌓인 `config.txt` 이벤트를 모두 비운 뒤 `ConfigChanged`를 한 번 보냅니다. `State.repair_running`인 동안 들어온 확인 요청은 `repair_again`에 하나만 남겨 복구가 끝난 뒤 한 번 돌립니다. `RepairFinished`는 복구가 맡았던 `target`을 싣고, 그 사이 바뀐 대상의 결과를 버리는 판단도 `decide`가 합니다.
 - **감시자 되살리기(TD-377).** 소유자의 `Logon`과 `Console Connect`는 Equalizer APO 대상이 있으면 복구 앞에 늘 `ReplaceWatcher`를 냅니다. 감시하던 폴더가 지워졌다가 다시 생기면 감시가 오류 없이 끝나기 때문입니다. 감시자가 없는 동안(`State.watcher_error`) 복구에 성공하면 감시자를 다시 만들고, 만들어질 때까지 오류를 지우지 않습니다. 감시자 오류와 복구 오류는 따로 두고 `State::eqapo_error()`가 하나로 돌려줍니다.
 - **오류가 화면에 닿습니다(TD-380).** `HostStatus`에 `eqapo_error`를 더해, 복구가 세 번 실패했거나 감시자를 만들지 못한 이유를 내보내기 화면과 셸의 Equalizer APO 자리에 보입니다. 그래서 위 '결과'의 '`HostStatus`는 바뀌지 않는다'는 이 필드에는 해당하지 않습니다. 옛 서비스가 보낸 상태에는 필드가 없고, 그때는 오류가 없는 것으로 읽습니다.
+- **대상 하나만 놓기(TD-290).** `Input::ReleaseTarget(HostTarget)`은 그 대상의 감시자나 자식만 정리하고 다른 대상은 그대로 둡니다. `StopManaging`은 같은 함수로 두 대상을 놓습니다. 마지막 대상을 놓으면 소유자 기록도 지웁니다.

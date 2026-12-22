@@ -1013,6 +1013,23 @@ fn handle_request(
             )?;
             Ok(HostResponse::Ok)
         }
+        HostRequest::ReleaseTarget { target } => {
+            authorize_mutation(identity)?;
+            let (next, effects) =
+                transitions::decide(transition_state, TransitionInput::ReleaseTarget(target));
+            *transition_state = next;
+            drive_request(
+                transition_state,
+                effects,
+                core,
+                child,
+                watcher,
+                config_sender,
+                work_sender,
+                paths,
+            )?;
+            Ok(HostResponse::Ok)
+        }
         HostRequest::UpdateSelf { from_dir } => {
             authorize_mutation(identity)?;
             let install_paths = rules::host_install_paths(&program_files_root()?);

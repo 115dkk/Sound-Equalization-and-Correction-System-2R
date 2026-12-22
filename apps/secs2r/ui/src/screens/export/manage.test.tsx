@@ -7,6 +7,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AppFrame } from "../../app/AppFrame";
 import { HOST_NOW } from "../../host/fixtures";
+import { hostIdle } from "../../ipc/fixtures";
 import { clockText } from "../../host/model";
 import { translate } from "../../i18n";
 import { useT, type Translate } from "../../i18n/react";
@@ -242,6 +243,18 @@ describe("관리", () => {
     expect(screen.getByRole("dialog").querySelector(".ui-dialog__body")?.textContent).toBe(t("host.stop.body.eqapo"));
     fireEvent.click(ui("export.manage.eqapo.stop.confirm.confirm")!);
     expect(eqapo.stopManaging.mock.calls).toEqual([["eqapo"]]);
+  });
+
+  it("says before 빼기 that the service's line repair ends too, only while the service manages it (TD-290)", () => {
+    for (const [view, body] of [
+      [manageEqapoRepaired, "export.apply.eqapo.revert.body.managed"],
+      [{ ...manageEqapoRepaired, apply: { ...manageEqapoRepaired.apply, host: { ...manageEqapoRepaired.apply.host, status: hostIdle } } }, "export.apply.eqapo.revert.body"],
+    ] as const) {
+      document.body.innerHTML = "";
+      renderWith(<Mounted view={view} act={actions()} />);
+      fireEvent.click(button("export.apply.eqapo.revert"));
+      expect(screen.getByRole("dialog").querySelector(".ui-dialog__body")?.textContent).toBe(t(body));
+    }
   });
 
   it("says that the service cannot keep Equalizer APO's line, with its reason behind a disclosure (TD-380)", () => {

@@ -3270,6 +3270,23 @@ pub struct HostManaged {
     pub owner_user_sid: Option<String>,
 }
 
+/// A processor the host service can manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HostTarget {
+    Camilla,
+    Eqapo,
+}
+
+/// What the managed-host pipe understands, reported in [`HostStatus::protocol`].
+///
+/// 1 added [`HostRequest::ReleaseTarget`]. The app is updated before the
+/// service it talks to, and a service of protocol 0 closes the pipe on a
+/// request it does not know, which its client can only take for a service that
+/// hangs. Read the status first, and raise this number with every new request.
+pub const HOST_PROTOCOL: u32 = 1;
+
 /// A request sent over the local managed-host pipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -3278,6 +3295,10 @@ pub enum HostRequest {
     Status,
     SetManaged(HostManaged),
     StopManaging,
+    /// Stops managing one target and leaves the other as it is.
+    ReleaseTarget {
+        target: HostTarget,
+    },
     Log {
         lines: u32,
     },
@@ -3339,6 +3360,10 @@ impl Default for ManagedProcess {
 #[ts(export)]
 pub struct HostStatus {
     pub version: String,
+    /// The service's [`HOST_PROTOCOL`]; 0 from a service older than the field.
+    #[serde(default)]
+    #[ts(skip)]
+    pub protocol: u32,
     pub managed: HostManaged,
     pub camilla: ManagedProcess,
     pub eqapo_include: IncludeState,

@@ -381,6 +381,10 @@ describe("P33 mock wiring", () => {
     await mock.request({ method: "apply_eqapo" });
     mock.drain();
     expect((await status()).host_status).toMatchObject({ managed: { camilla: { exe_path: fx.CAMILLA_EXE }, eqapo: { config_path: fx.eqapoXt.config_path, design_id: fx.MOCK_DESIGN_ID } }, eqapo_include: "present" });
+    // 빼기 releases Equalizer APO first, so the service does not put the line back; CamillaDSP stays managed (TD-290).
+    await mock.request({ method: "revert_eqapo" });
+    expect(await status()).toMatchObject({ eqapo: { include: "absent" }, host_status: { managed: { camilla: { exe_path: fx.CAMILLA_EXE } }, eqapo_include: "absent" } });
+    expect((await status()).host_status?.managed.eqapo).toBeUndefined();
     // 관리 끄기 lets go of both targets; the service keeps running.
     expect(await mock.request({ method: "host_stop_managing" })).toBeNull();
     expect(await status()).toMatchObject({ host: "running", host_status: { managed: {}, camilla: { state: { kind: "stopped" }, pid: null } } });

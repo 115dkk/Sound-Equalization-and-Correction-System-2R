@@ -100,6 +100,17 @@ fn parse_frame<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IpcErr
     })
 }
 
+/// The answer to one complete frame. A request this service does not know is
+/// refused in words: a pipe closed without an answer looks to its client like
+/// a service that hangs.
+#[cfg(any(target_os = "windows", test))]
+fn answer(request: &[u8], handler: impl FnOnce(HostRequest) -> HostResponse) -> HostResponse {
+    match parse_frame(request) {
+        Ok(request) => handler(request),
+        Err(error) => HostResponse::Error(error),
+    }
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn read_frame(
     mut read: impl FnMut(&mut [u8]) -> Result<usize, IpcError>,
@@ -209,8 +220,9 @@ pub fn pipe_server(
                 .read(buffer, &request_wait)
                 .map_err(|error| ipc_error(format!("read managed-host request: {error}")))
         })?;
-        let request = parse_frame::<HostRequest>(&request_bytes)?;
-        let response = frame(&handler(identity, request))?;
+        let response = frame(&answer(&request_bytes, |request| {
+            handler(identity, request)
+        }))?;
         let response_wait = PipeWait::within(PIPE_RESPONSE_TIMEOUT);
         slot.server
             .write_all(&response, &response_wait)
@@ -1371,6 +1383,24 @@ mod tests {
                 .code,
             ErrorCode::InvalidRequest
         );
+    }
+
+    #[test]
+    fn a_request_the_service_does_not_know_gets_an_answer_td290() {
+        let payload = br#"{"method":"future_request","params":{"target":"camilla"}}"#;
+        let mut unknown = u32::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
+        unknown.extend_from_slice(payload);
+
+        let HostResponse::Error(error) =
+            answer(&unknown, |request| panic!("{request:?} was handled"))
+        else {
+            panic!("an unknown request must be refused")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(error.detail.contains("future_request"), "{}", error.detail);
+
+        let status = frame(&HostRequest::Status).unwrap();
+        assert_eq!(answer(&status, |_| HostResponse::Ok), HostResponse::Ok);
     }
 
     #[test]

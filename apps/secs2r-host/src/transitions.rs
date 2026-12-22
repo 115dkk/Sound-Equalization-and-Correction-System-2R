@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
 use secs_types::ipc::{
-    ErrorCode, HostLogLine, HostManaged, IncludeState, IpcError, ManagedCamilla, ManagedEqApo,
-    ManagedProcessState,
+    ErrorCode, HostLogLine, HostManaged, HostTarget, IncludeState, IpcError, ManagedCamilla,
+    ManagedEqApo, ManagedProcessState,
 };
 
 const MAX_REPAIR_ATTEMPTS: u8 = 3;
@@ -104,6 +104,7 @@ pub enum Input {
         managing_session: Option<u32>,
     },
     StopManaging,
+    ReleaseTarget(HostTarget),
     Session {
         event: SessionEvent,
         session_id: u32,
@@ -420,6 +421,41 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
     }
 }
 
+/// Stops looking after `targets`. Nothing happens unless the state file is
+/// written first, see [`Effect::SaveRelease`].
+fn release(state: &mut State, effects: &mut Vec<Effect>, targets: &[HostTarget]) {
+    let previous = Box::new(state.clone());
+    let mut after_save = Vec::new();
+    for target in targets {
+        match target {
+            HostTarget::Camilla => {
+                state.managed.camilla = None;
+                state.restart_due = None;
+                state.restart.on_stable();
+                state.pending_takeover = None;
+                after_save.extend([Effect::ClearCamillaStatus, Effect::StopChild]);
+            }
+            HostTarget::Eqapo => {
+                state.managed.eqapo = None;
+                state.eqapo_include = IncludeState::Absent;
+                state.repair_error = None;
+                state.watcher_error = None;
+                state.repair_attempts = 0;
+                state.clear_repair_retry();
+                after_save.push(Effect::ReplaceWatcher(None));
+            }
+        }
+    }
+    if state.managed.camilla.is_none() && state.managed.eqapo.is_none() {
+        state.managed = HostManaged::default();
+    }
+    effects.push(Effect::SaveRelease {
+        managed: state.managed.clone(),
+        previous,
+    });
+    effects.append(&mut after_save);
+}
+
 /// The user who started management is back at this computer.
 fn resume_for_owner(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
     state.other_user = false;
@@ -505,26 +541,22 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 next.pending_takeover = None;
             }
         }
+        Input::ReleaseTarget(target) => {
+            let managed = match target {
+                HostTarget::Camilla => next.managed.camilla.is_some(),
+                HostTarget::Eqapo => next.managed.eqapo.is_some(),
+            };
+            if managed {
+                release(&mut next, &mut effects, &[target]);
+            }
+        }
         Input::StopManaging => {
-            next.managed = HostManaged::default();
-            next.restart_due = None;
-            next.restart.on_stable();
-            next.eqapo_include = IncludeState::Absent;
-            next.repair_error = None;
-            next.watcher_error = None;
-            next.pending_takeover = None;
+            release(
+                &mut next,
+                &mut effects,
+                &[HostTarget::Eqapo, HostTarget::Camilla],
+            );
             next.other_user = false;
-            next.repair_attempts = 0;
-            next.clear_repair_retry();
-            effects.push(Effect::SaveRelease {
-                managed: next.managed.clone(),
-                previous: Box::new(state.clone()),
-            });
-            effects.push(Effect::ReplaceWatcher(None));
-            effects.push(Effect::ClearCamillaStatus);
-            // The platform stop also cancels a pending real restart deadline,
-            // even when no child is currently tracked.
-            effects.push(Effect::StopChild);
         }
         Input::Session {
             event,
@@ -861,6 +893,7 @@ mod tests {
     struct FakePlatform {
         saved_states: Vec<HostManaged>,
         launches: Vec<(u32, String)>,
+        watchers: Vec<Option<ManagedEqApo>>,
         repair_calls: usize,
         repair_sessions: Vec<u32>,
         stops: usize,
@@ -882,7 +915,8 @@ mod tests {
             Ok(())
         }
 
-        fn replace_watcher(&mut self, _target: Option<&ManagedEqApo>) -> Result<(), IpcError> {
+        fn replace_watcher(&mut self, target: Option<&ManagedEqApo>) -> Result<(), IpcError> {
+            self.watchers.push(target.cloned());
             if self.fail_watcher {
                 Err(IpcError::new(ErrorCode::ApplyFailed, "watcher failed"))
             } else {
@@ -1643,6 +1677,101 @@ mod tests {
         assert_eq!(state.running_child_session(), Some(7));
         assert_eq!(platform.stops, 0);
         assert_eq!(platform.camilla_status_clears, 0);
+    }
+
+    fn managed_both() -> HostManaged {
+        HostManaged {
+            eqapo: Some(eqapo()),
+            ..managed_camilla()
+        }
+    }
+
+    #[test]
+    fn releasing_equalizer_apo_leaves_camilla_running_td290() {
+        let mut platform = FakePlatform::default();
+        let (state, _) = decide(
+            &State::new(managed_both(), Some(7)),
+            Input::ConfigChanged {
+                owner_session: Some(7),
+            },
+        );
+        let (mut state, effects) = decide(&state, Input::ReleaseTarget(HostTarget::Eqapo));
+        drive(&mut state, effects, &mut platform).unwrap();
+
+        assert_eq!(state.managed, managed_camilla());
+        assert_eq!(platform.saved_states, [managed_camilla()]);
+        assert_eq!(platform.watchers, [None]);
+        assert_eq!(state.running_child_session(), Some(7));
+        assert_eq!(platform.stops, 0);
+
+        // The line the user takes out next must stay out.
+        let (_, effects) = decide(
+            &state,
+            Input::ConfigChanged {
+                owner_session: Some(7),
+            },
+        );
+        assert_eq!(repairs(&effects), 0);
+        let (_, effects) = decide(
+            &state,
+            Input::RepairFinished {
+                target: Some(eqapo()),
+                result: Err(IpcError::new(ErrorCode::ApplyFailed, "late")),
+            },
+        );
+        assert_eq!(repairs(&effects), 0);
+    }
+
+    #[test]
+    fn releasing_camilla_ends_it_for_good_and_keeps_the_equalizer_apo_lines_td291() {
+        let mut platform = FakePlatform::default();
+        let mut before = State::new(managed_both(), Some(7));
+        before.restart_due = Some(Instant::now());
+        let (mut state, effects) = decide(&before, Input::ReleaseTarget(HostTarget::Camilla));
+        drive(&mut state, effects, &mut platform).unwrap();
+
+        assert_eq!(state.managed, managed_eqapo());
+        assert_eq!(platform.saved_states, [managed_eqapo()]);
+        assert_eq!(state.running_child_session(), None);
+        assert_eq!(platform.stops, 1);
+        assert_eq!(platform.camilla_status_clears, 1);
+        assert!(
+            platform.watchers.is_empty(),
+            "the other target is untouched"
+        );
+        assert_eq!(state.restart_due, None);
+    }
+
+    #[test]
+    fn releasing_the_last_target_forgets_the_owner_and_an_unmanaged_one_is_no_change_td290() {
+        let state = State::new(managed_eqapo(), None);
+        let (released, _) = decide(&state, Input::ReleaseTarget(HostTarget::Eqapo));
+        assert_eq!(released.managed, HostManaged::default());
+
+        let (same, effects) = decide(&state, Input::ReleaseTarget(HostTarget::Camilla));
+        assert_eq!(same.managed, managed_eqapo());
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+
+    #[test]
+    fn a_release_that_cannot_be_saved_changes_nothing_td290() {
+        for target in [HostTarget::Camilla, HostTarget::Eqapo] {
+            let mut platform = FakePlatform {
+                fail_save: true,
+                ..FakePlatform::default()
+            };
+            let (mut state, effects) = decide(
+                &State::new(managed_both(), Some(7)),
+                Input::ReleaseTarget(target),
+            );
+
+            assert!(drive(&mut state, effects, &mut platform).is_err());
+
+            assert_eq!(state.managed, managed_both());
+            assert_eq!(state.running_child_session(), Some(7));
+            assert_eq!(platform.stops, 0);
+            assert!(platform.watchers.is_empty());
+        }
     }
 
     #[test]

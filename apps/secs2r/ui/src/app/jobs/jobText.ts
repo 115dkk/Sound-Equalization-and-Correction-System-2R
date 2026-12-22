@@ -81,6 +81,10 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   // Equalizer APO's configuration (secs-service apply.rs).
   "unsupported.eqapo_config_path": { cause: "error.unsupported.eqapo_config_path", next: "error.unsupported.eqapo_config_path.next", required: ["path"] },
   "apply_failed.config_encoding": { cause: "error.apply_failed.config_encoding", next: "error.apply_failed.config_encoding.next", required: ["path"] },
+  // The managed service would not let go of a target (secs-service `release_managed`).
+  "apply_failed.host_release": { cause: "error.apply_failed.host_release", next: "error.apply_failed.host_release.next", required: [] },
+  "apply_failed.host_outdated": { cause: "error.apply_failed.host_outdated", next: "error.apply_failed.host_outdated.next", required: [] },
+  "apply_failed.host_unreachable": { cause: "error.apply_failed.host_unreachable", next: "error.apply_failed.host_unreachable.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
   // A measurement's samples (secs-service `validate_samples`).
