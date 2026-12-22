@@ -833,6 +833,8 @@ impl TransitionPlatform for RealTransitionPlatform<'_> {
         &mut self,
         _target: Option<&secs_types::ipc::ManagedEqApo>,
     ) -> Result<(), IpcError> {
+        // A failure leaves none: the state then says that nothing is watched.
+        *self.watcher = None;
         *self.watcher = configure_watcher(self.core, self.config_sender)?;
         Ok(())
     }

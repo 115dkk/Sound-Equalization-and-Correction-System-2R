@@ -211,7 +211,9 @@ pub struct State {
     restart: Supervisor,
     pub eqapo_include: IncludeState,
     pub last_repair: Option<String>,
-    pub eqapo_error: Option<String>,
+    repair_error: Option<String>,
+    /// Set while no watcher reports changes of `config.txt`.
+    watcher_error: Option<String>,
     pub pending_takeover: Option<PendingTakeover>,
     pub other_user: bool,
     /// One repair runs at a time: saving `config.txt` raises several events.
@@ -232,7 +234,8 @@ impl State {
             restart: Supervisor::new(),
             eqapo_include: IncludeState::Absent,
             last_repair: None,
-            eqapo_error: None,
+            repair_error: None,
+            watcher_error: None,
             pending_takeover: None,
             other_user: false,
             repair_running: false,
@@ -261,6 +264,14 @@ impl State {
     /// Exits inside the five-minute window that decides when to give up.
     pub fn restarts_in_window(&self, now: Instant) -> u32 {
         u32::try_from(self.restart.count(now)).unwrap_or(u32::MAX)
+    }
+
+    /// Why the Equalizer APO lines are not looked after now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn eqapo_error(&self) -> Option<&str> {
+        self.repair_error
+            .as_deref()
+            .or(self.watcher_error.as_deref())
     }
 
     fn clear_repair_retry(&mut self) {
@@ -342,9 +353,13 @@ fn finish_repair(
     match result {
         Ok(work) => {
             state.eqapo_include = work.include_state;
-            state.eqapo_error = None;
+            state.repair_error = None;
             state.repair_attempts = 0;
             state.clear_repair_retry();
+            if state.watcher_error.is_some() {
+                // The folder is readable again, so it can be watched again too.
+                effects.push(Effect::ReplaceWatcher(state.managed.eqapo.clone()));
+            }
             if let Some(repaired) = work.repaired {
                 state.last_repair = Some(repaired.timestamp.clone());
                 effects.push(Effect::Log(repair_succeeded_line(repaired)));
@@ -353,7 +368,7 @@ fn finish_repair(
         Err(error) => {
             state.repair_attempts = state.repair_attempts.saturating_add(1);
             state.eqapo_include = IncludeState::Damaged;
-            state.eqapo_error = Some(error.detail.clone());
+            state.repair_error = Some(error.detail.clone());
             state.repair_retry_after = if state.repair_attempts < MAX_REPAIR_ATTEMPTS {
                 Some(REPAIR_DELAYS[usize::from(state.repair_attempts - 1)])
             } else {
@@ -406,6 +421,27 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
     }
 }
 
+/// The user who started management is back at this computer.
+fn resume_for_owner(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
+    state.other_user = false;
+    state.restart.on_stable();
+    if state.managed.owner_session_id != Some(session_id) {
+        state.managed.owner_session_id = Some(session_id);
+        effects.push(Effect::SaveState(state.managed.clone()));
+    }
+    if let Some(target) = state.managed.camilla.clone()
+        && state.running_child_session.is_none()
+    {
+        schedule_takeover(state, effects, session_id, target);
+    }
+    if state.managed.eqapo.is_some() {
+        // Always renewed: a watched folder that was deleted and made again
+        // ends its watcher without an error (audit #266 TD-377).
+        effects.push(Effect::ReplaceWatcher(state.managed.eqapo.clone()));
+    }
+    schedule_repair(state, effects, session_id);
+}
+
 /// Another user took the session over: management waits, logged once per takeover.
 fn yield_to_other_user(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
     if !state.other_user {
@@ -436,7 +472,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             let previous_camilla = next.managed.camilla.clone();
             let previous_eqapo = next.managed.eqapo.clone();
             next.managed = managed_after_update(state, &update, requester_session, &requester_sid);
-            next.eqapo_error = None;
+            next.repair_error = None;
             next.repair_attempts = 0;
             next.clear_repair_retry();
             effects.push(Effect::SaveState(next.managed.clone()));
@@ -475,7 +511,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             next.restart_due = None;
             next.restart.on_stable();
             next.eqapo_include = IncludeState::Absent;
-            next.eqapo_error = None;
+            next.repair_error = None;
+            next.watcher_error = None;
             next.pending_takeover = None;
             next.other_user = false;
             next.repair_attempts = 0;
@@ -506,18 +543,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             }));
             match event {
                 SessionEvent::Logon if owner_matches => {
-                    next.other_user = false;
-                    next.restart.on_stable();
-                    if next.managed.owner_session_id != Some(session_id) {
-                        next.managed.owner_session_id = Some(session_id);
-                        effects.push(Effect::SaveState(next.managed.clone()));
-                    }
-                    if let Some(target) = next.managed.camilla.clone()
-                        && next.running_child_session.is_none()
-                    {
-                        schedule_takeover(&mut next, &mut effects, session_id, target);
-                    }
-                    schedule_repair(&mut next, &mut effects, session_id);
+                    resume_for_owner(&mut next, &mut effects, session_id);
                 }
                 SessionEvent::Logon => yield_to_other_user(&mut next, &mut effects, session_id),
                 SessionEvent::Logoff if owner_matches => {
@@ -561,18 +587,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             )));
             match (event, user) {
                 (ConsoleEvent::Connect, SessionUser::Owner) => {
-                    next.other_user = false;
-                    next.restart.on_stable();
-                    if next.managed.owner_session_id != Some(session_id) {
-                        next.managed.owner_session_id = Some(session_id);
-                        effects.push(Effect::SaveState(next.managed.clone()));
-                    }
-                    if let Some(target) = next.managed.camilla.clone()
-                        && next.running_child_session.is_none()
-                    {
-                        schedule_takeover(&mut next, &mut effects, session_id, target);
-                    }
-                    schedule_repair(&mut next, &mut effects, session_id);
+                    resume_for_owner(&mut next, &mut effects, session_id);
                 }
                 (ConsoleEvent::Connect, SessionUser::Other) => {
                     yield_to_other_user(&mut next, &mut effects, session_id);
@@ -696,7 +711,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         }
         Input::WatcherFailed { detail } => {
             next.eqapo_include = IncludeState::Damaged;
-            next.eqapo_error = Some(detail.clone());
+            next.watcher_error = Some(detail.clone());
             effects.push(Effect::Log(HostLogLine {
                 timestamp: secs_service::utc_rfc3339(SystemTime::now()),
                 event: "watcher_failed".into(),
@@ -781,9 +796,12 @@ pub fn drive(
                 Ok(())
             }
             Effect::ReplaceWatcher(target) => {
-                if let Err(error) = platform.replace_watcher(target.as_ref()) {
-                    let detail = error.detail;
-                    follow_up(state, Input::WatcherFailed { detail });
+                match platform.replace_watcher(target.as_ref()) {
+                    Ok(()) => state.watcher_error = None,
+                    Err(error) => {
+                        let detail = error.detail;
+                        follow_up(state, Input::WatcherFailed { detail });
+                    }
                 }
                 Ok(())
             }
@@ -1911,7 +1929,7 @@ mod tests {
         let result = drive(&mut state, effects, &mut platform);
 
         assert!(result.is_ok(), "watcher failure ended drive: {result:?}");
-        assert_eq!(state.eqapo_error.as_deref(), Some("watcher failed"));
+        assert_eq!(state.eqapo_error(), Some("watcher failed"));
         assert!(
             platform
                 .logs
@@ -1941,7 +1959,7 @@ mod tests {
         );
 
         assert_eq!(
-            failed.eqapo_error.as_deref(),
+            failed.eqapo_error(),
             Some("Equalizer APO machine configuration is not registered")
         );
         assert_eq!(failed.eqapo_include, IncludeState::Damaged);
@@ -1952,7 +1970,7 @@ mod tests {
 
         let (stopped, _) = decide(&failed, Input::StopManaging);
         assert_eq!(stopped.managed, HostManaged::default());
-        assert_eq!(stopped.eqapo_error, None);
+        assert_eq!(stopped.eqapo_error(), None);
         assert_eq!(stopped.eqapo_include, IncludeState::Absent);
     }
 
@@ -1984,7 +2002,7 @@ mod tests {
             },
         );
 
-        assert_eq!(next.eqapo_error, None);
+        assert_eq!(next.eqapo_error(), None);
         assert_eq!(next.repair_attempts, 0);
         assert_eq!(next.eqapo_include, IncludeState::Present);
         assert_eq!(
@@ -2012,7 +2030,7 @@ mod tests {
             },
         );
 
-        assert_eq!(next.eqapo_error.as_deref(), Some("repair failed"));
+        assert_eq!(next.eqapo_error(), Some("repair failed"));
         assert_eq!(next.repair_attempts, 1);
         assert_eq!(next.eqapo_include, IncludeState::Damaged);
         assert_eq!(next.repair_retry_after, Some(Duration::from_secs(1)));
@@ -2121,7 +2139,7 @@ mod tests {
         }
 
         assert_eq!(state.running_child_session, Some(7));
-        assert_eq!(state.eqapo_error.as_deref(), Some("repair failed"));
+        assert_eq!(state.eqapo_error(), Some("repair failed"));
         assert_eq!(platform.repair_calls, 3);
         assert_eq!(platform.stops, 0);
     }
@@ -2207,10 +2225,65 @@ mod tests {
         );
 
         assert_eq!(
-            state.eqapo_error, None,
+            state.eqapo_error(),
+            None,
             "an old target's failure is not news"
         );
         assert_eq!(repairs(&effects), 1);
+    }
+
+    #[test]
+    fn the_owners_return_renews_the_watcher_before_the_repair_td377() {
+        let logon = Input::Session {
+            event: SessionEvent::Logon,
+            session_id: 7,
+            owner_matches: true,
+        };
+        let connect = Input::Console {
+            event: ConsoleEvent::Connect,
+            session_id: 7,
+            user: SessionUser::Owner,
+        };
+        for input in [logon, connect] {
+            let (_, effects) = decide(&State::new(managed_eqapo(), None), input.clone());
+
+            let watch = effects.iter().position(
+                |effect| matches!(effect, Effect::ReplaceWatcher(Some(target)) if *target == eqapo()),
+            );
+            let repair = effects
+                .iter()
+                .position(|effect| matches!(effect, Effect::RepairEqapo { .. }));
+            assert!(watch.is_some() && watch < repair, "{input:?}: {effects:?}");
+        }
+    }
+
+    #[test]
+    fn a_repair_without_a_watcher_builds_one_and_keeps_the_error_until_then_td377() {
+        let (state, _) = decide(
+            &State::new(managed_eqapo(), None),
+            Input::WatcherFailed {
+                detail: "the config folder is missing".into(),
+            },
+        );
+        let repaired = Input::RepairFinished {
+            target: Some(eqapo()),
+            result: unchanged(),
+        };
+
+        let mut platform = FakePlatform {
+            fail_watcher: true,
+            ..FakePlatform::default()
+        };
+        let (mut state, effects) = decide(&state, repaired.clone());
+        assert_eq!(state.eqapo_error(), Some("the config folder is missing"));
+        drive(&mut state, effects, &mut platform).unwrap();
+        assert_eq!(state.eqapo_error(), Some("watcher failed"));
+
+        platform.fail_watcher = false;
+        let (mut state, effects) = decide(&state, repaired);
+        drive(&mut state, effects, &mut platform).unwrap();
+        assert_eq!(state.eqapo_error(), None);
+        assert_eq!(state.eqapo_include, IncludeState::Present);
     }
 
     #[test]
