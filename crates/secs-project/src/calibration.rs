@@ -18,14 +18,8 @@ static BUNDLE_LAYOUT_SHAPE: Shape = Shape::Record {
     nested: &[],
 };
 // Also exclude retired keys from unknown-field preservation (F16).
-const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] = &[
-    "rc_bands",
-    "xo_rec_key",
-    "xo_rec_include",
-    "input_hp_hz",
-    "low_protect",
-    "low_limit",
-];
+const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] =
+    &["rc_bands", "input_hp_hz", "low_protect", "low_limit"];
 const OPTIONAL_KEY_COUNT: usize =
     OPTIONAL_PROJECT_SCALAR_KEYS.len() + HAND_WRITTEN_OPTIONAL_KEYS.len();
 const fn calibration_optional_keys() -> [&'static str; OPTIONAL_KEY_COUNT] {

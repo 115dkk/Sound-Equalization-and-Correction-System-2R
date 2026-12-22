@@ -255,6 +255,9 @@ macro_rules! engine_key_fields {
     };
 }
 
+/// Collects the scalar keys whose write policy omits the default. Every policy
+/// is named, so a new one does not compile until it is put on one side: a key
+/// missing here lets an old value come back from the file (F16).
 macro_rules! optional_project_scalar_keys {
     ($( $field:ident => $writer:ident; )*) => {
         optional_project_scalar_keys!(@collect [] $( $field => $writer; )*)
@@ -263,6 +266,12 @@ macro_rules! optional_project_scalar_keys {
         &[$($fields,)*]
     };
     (@collect [$($fields:expr,)*] $field:ident => true_only; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => false_only; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => nonempty_text; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
     (@collect [$($fields:expr,)*] $field:ident => non_default_number; $($rest:tt)*) => {
@@ -277,7 +286,22 @@ macro_rules! optional_project_scalar_keys {
     (@collect [$($fields:expr,)*] $field:ident => policy; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
-    (@collect [$($fields:expr,)*] $field:ident => $writer:ident; $($rest:tt)*) => {
+    (@collect [$($fields:expr,)*] $field:ident => manual; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => mode; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => boolean; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => optional_number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => integer; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
     };
 }
