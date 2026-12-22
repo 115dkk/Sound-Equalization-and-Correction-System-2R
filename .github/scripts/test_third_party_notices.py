@@ -33,12 +33,46 @@ class ChoiceTest(unittest.TestCase):
                          ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"])
         self.assertEqual(n.chosen_files(["COPYING", "README.md"], "MIT"), ["COPYING"])
 
-    def test_a_crate_without_a_file_gets_the_standard_text_and_its_authors(self):
-        text = n.standard_text("MIT", ["Ada <ada@example.org>", "Grace"])
+    def test_a_crate_without_a_file_gets_the_notice_of_its_repository(self):
+        crate = package("nano", authors=["sarah <>"], repository="https://github.com/sarah-ek/nano-gemm/")
+        self.assertTrue(n.standard_text(crate, "MIT").startswith(
+            "Copyright (c) 2024 sarah el kazdadi\n\nPermission is hereby"))
+
+    def test_without_a_known_notice_the_authors_stand_in(self):
+        text = n.standard_text(package("a", authors=["Ada <ada@example.org>", "Grace"]), "MIT")
         self.assertTrue(text.startswith("Copyright (c) Ada, Grace\n\nPermission is hereby"))
         self.assertNotIn("@", text)
-        with self.assertRaises(ValueError):
-            n.standard_text("LGPL-3.0-only", [])
+
+    def test_a_crate_that_names_nobody_stops_the_generator(self):
+        for authors in ([], ["<bot@example.org>"]):
+            with self.assertRaisesRegex(ValueError, "UPSTREAM_COPYRIGHT.*nobody"):
+                n.standard_text(package("nobody", authors=authors), "MIT")
+        with self.assertRaisesRegex(ValueError, "LGPL-3.0-only"):
+            n.standard_text(package("a", authors=["Ada"]), "LGPL-3.0-only")
+
+
+class CrateEntryTest(unittest.TestCase):
+    def texts(self, files, **extra):
+        with tempfile.TemporaryDirectory() as name:
+            for file, text in files.items():
+                (Path(name) / file).write_text(text, encoding="utf-8")
+            crate = package(extra.pop("name", "a"), authors=["Ada"],
+                            manifest_path=str(Path(name) / "Cargo.toml"), **extra)
+            return n.crate_entry(crate)["texts"]
+
+    def test_the_packaged_licence_is_quoted_as_it_is(self):
+        text = "Copyright Ada\n\nPermission is hereby granted, free\nof charge, to any person"
+        self.assertEqual(self.texts({"LICENSE": text}), [text])
+
+    def test_the_licences_of_code_a_crate_took_over_do_not_replace_its_own(self):
+        own, eigen = self.texts({"COPYING.EIGEN.MPL2": "Mozilla Public License"})
+        self.assertTrue(own.startswith("Copyright (c) Ada\n\nPermission is hereby"))
+        self.assertEqual(eigen, "Mozilla Public License")
+
+    def test_the_webview2_loader_keeps_microsofts_licence(self):
+        own, loader = self.texts({}, name="webview2-com-sys")
+        self.assertIn("Copyright (c) Ada", own)
+        self.assertIn("Copyright (C) Microsoft Corporation. All rights reserved.", loader)
 
 
 class ShippedTest(unittest.TestCase):
@@ -89,8 +123,10 @@ class CommittedFilesTest(unittest.TestCase):
         for name in n.PRODUCTS:
             self.assertTrue((repo / name).is_file(), name)
         app = (repo / "apps/secs2r/THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
-        for words in ("Pretendard", "Sarasa", "Orbit", "SIL OPEN FONT LICENSE", "SciPy", "Impulcifer"):
-            self.assertIn(words, app)
+        for words in ("Pretendard", "Sarasa", "Orbit", "SIL OPEN FONT LICENSE", "SciPy", "Impulcifer",
+                      "Mads Marquart", "Bill Avery", "Microsoft Corporation", "tauri-gstreamer-plugin"):
+            self.assertTrue(words in app, words)
+        self.assertFalse("the package authors" in app)
 
 
 if __name__ == "__main__":

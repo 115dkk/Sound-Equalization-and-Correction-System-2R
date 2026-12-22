@@ -56,7 +56,7 @@ SOFTWARE.
 | `bindings/python/THIRD-PARTY-NOTICES.txt` | Python 휠과 sdist |
 | `bindings/dotnet/THIRD-PARTY-NOTICES.txt` | NuGet 패키지 |
 
-세 파일은 `.github/scripts/third_party_notices.py`로 생성한 뒤 커밋해 둔 것입니다. 의존성을 바꾸면 `cargo fetch --locked`와 화면 폴더의 `npm ci`를 마친 뒤 이 스크립트를 다시 실행하십시오. CI의 화면 검사 잡이 커밋한 파일과 의존성이 맞는지 확인합니다. conda-forge 레시피는 빌드 중에 `cargo-bundle-licenses`로 고지를 모으지만(ADR 0039), 여기서는 npm 패키지와 글꼴까지 한 파일에 담아야 하고 릴리스 잡에서 도구를 새로 받지 않으려고 자체 스크립트를 씁니다.
+세 파일은 `.github/scripts/third_party_notices.py`로 생성한 뒤 커밋해 둔 것입니다. 의존성을 바꾸면 `cargo fetch --locked`와 화면 폴더의 `npm ci`를 마친 뒤 이 스크립트를 다시 실행하십시오. CI의 화면 검사 잡이 커밋한 파일과 의존성이 맞는지 확인합니다. 라이선스 파일 없이 게시된 크레이트에는 그 저장소의 라이선스 파일에 있는 저작권 줄을 넣습니다. 이 줄은 스크립트의 `UPSTREAM_COPYRIGHT` 표에 있고, 표에도 매니페스트에도 저작권자가 없으면 스크립트가 실패하므로 저장소에서 찾아 표에 추가하십시오. Windows 앱에 링크되는 WebView2 로더의 Microsoft 라이선스와 Tauri가 Linux 설치본에 넣는 GStreamer 플러그인의 고지도 이 스크립트가 넣습니다. conda-forge 레시피는 빌드 중에 `cargo-bundle-licenses`로 고지를 모으지만(ADR 0039), 여기서는 npm 패키지와 글꼴까지 한 파일에 담아야 하고 릴리스 잡에서 도구를 새로 받지 않으려고 자체 스크립트를 씁니다.
 
 업스트림의 `THIRD_PARTY_NOTICES.md`는 SECS 2(PyQt6 등)의 고지이고 SECS 2R의 실행 파일과는 관계가 없습니다. 업스트림 파일이라 고치지 않고 그대로 둡니다.
 

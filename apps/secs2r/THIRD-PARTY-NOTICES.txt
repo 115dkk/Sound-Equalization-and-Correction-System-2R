@@ -157,7 +157,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 alloc-stdlib 0.3.0 (BSD-3-Clause) https://github.com/dropbox/rust-alloc-no-stdlib
 
-Copyright (c) Daniel Reiter Horn
+Copyright (c) 2016 Dropbox, Inc.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
@@ -1010,11 +1010,25 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------------
 
 block2 0.6.2 (MIT) https://github.com/madsmtm/objc2
+dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
 objc2 0.6.5 (MIT) https://github.com/madsmtm/objc2
+objc2-app-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-audio-toolbox 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-core-audio 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-core-audio-types 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-core-graphics 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
 objc2-encode 4.1.0 (MIT) https://github.com/madsmtm/objc2
 objc2-exception-helper 0.1.1 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-foundation 0.3.2 (MIT) https://github.com/madsmtm/objc2
+objc2-io-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-io-surface 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-osa-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-quartz-core 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-uniform-type-identifiers 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
+objc2-web-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
 
-Copyright (c) Mads Marquart
+Copyright 2026 Mads Marquart
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2004,7 +2018,7 @@ SOFTWARE.
 
 dasp_sample 0.11.0 (MIT OR Apache-2.0) https://github.com/rustaudio/sample.git
 
-Copyright (c) mitchmindtree
+Copyright (c) 2016 RustAudio Developers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2215,57 +2229,12 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-dispatch2 0.3.1 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-
-Copyright (c) Mads Marquart, Mary
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
-
 dlopen2 0.8.2 (MIT) https://github.com/OpenByteDev/dlopen2
-
-Copyright (c) Szymon Wieloch, Ahmed Masud, OpenByte
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
-
 dlopen2_derive 0.4.3 (MIT) https://github.com/OpenByteDev/dlopen2
 
-Copyright (c) Szymon Wieloch, OpenByte
+Copyright (c) 2017 Szymon Wieloch
+Copyright (C) 2019 Ahmed Masud <ahmed.masud@saf.ai>
+Copyright (C) 2022 OpenByte <development.openbyte@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2870,13 +2839,8 @@ DEALINGS IN THE SOFTWARE.
 
 equator 0.2.2 (MIT) https://github.com/sarah-ek/equator/
 equator-macro 0.2.1 (MIT) https://github.com/sarah-ek/equator/
-nano-gemm-c32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-c64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-core 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-f32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-f64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
 
-Copyright (c) sarah
+Copyright (c) 2023 sarah
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2986,6 +2950,26 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------------
 
 faer 0.24.4 (MIT) https://codeberg.org/sarah-quinones/faer
+
+Copyright (c) 2026 sarah quiñones el kazdadi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ported algorithms:
 - divide and conquer SVD
@@ -3492,9 +3476,8 @@ COLAMD License: BSD 3-clause
 ------------------------------------------------------------------------------
 
 faer-traits 0.24.0 (MIT) https://codeberg.org/sarah-quinones/faer
-pulp-wasm-simd-flag 0.1.1 (MIT) https://github.com/sarah-quinones/pulp/
 
-Copyright (c) sarah quiñones
+Copyright (c) 2026 sarah quiñones el kazdadi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -4733,25 +4716,9 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 
 libappindicator-sys 0.10.0 (Apache-2.0 OR MIT) https://crates.io/crates/libappindicator-sys
-nano-gemm 0.2.2 (MIT) https://github.com/sarah-ek/nano-gemm/
-objc2-app-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-audio-toolbox 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-core-audio 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-core-audio-types 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-core-graphics 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-foundation 0.3.2 (MIT) https://github.com/madsmtm/objc2
-objc2-io-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-io-surface 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-osa-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-quartz-core 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-uniform-type-identifiers 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-objc2-web-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT) https://github.com/madsmtm/objc2
-webview2-com 0.39.1 (MIT) https://github.com/wravery/webview2-rs
-webview2-com-macros 0.8.1 (MIT) https://github.com/wravery/webview2-rs
-webview2-com-sys 0.39.1 (MIT) https://github.com/wravery/webview2-rs
 
-Copyright (c) the package authors
+Copyright (c) 2017-2021 qDot
+Copyright (c) 2021 Tauri Apps Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -5373,6 +5340,35 @@ tray-icon 0.27.0 (MIT OR Apache-2.0) https://github.com/tauri-apps/tray-icon
 MIT License
 
 Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+nano-gemm 0.2.2 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-c32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-c64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-core 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-f32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-f64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+
+Copyright (c) 2024 sarah el kazdadi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6176,6 +6172,30 @@ DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
+pulp-wasm-simd-flag 0.1.1 (MIT) https://github.com/sarah-quinones/pulp/
+
+Copyright (c) 2021 sarah
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
 quick-xml 0.42.0 (MIT) https://github.com/tafia/quick-xml
 
 The MIT License (MIT)
@@ -6353,7 +6373,7 @@ DEALINGS IN THE SOFTWARE.
 
 realfft 3.5.0 (MIT) https://github.com/HEnquist/realfft
 
-Copyright (c) HEnquist
+Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -8685,7 +8705,7 @@ THE SOFTWARE.
 ts-rs 12.0.1 (MIT) https://github.com/Aleph-Alpha/ts-rs
 ts-rs-macros 12.0.1 (MIT) https://github.com/Aleph-Alpha/ts-rs
 
-Copyright (c) Moritz Bischof
+Copyright (c) 2020 Aleph Alpha GmbH
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -9296,6 +9316,83 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+
+webview2-com 0.39.1 (MIT) https://github.com/wravery/webview2-rs
+webview2-com-macros 0.8.1 (MIT) https://github.com/wravery/webview2-rs
+
+Copyright (c) 2021 Bill Avery
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+
+webview2-com-sys 0.39.1 (MIT) https://github.com/wravery/webview2-rs
+
+Copyright (c) 2021 Bill Avery
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
 
@@ -10358,5 +10455,33 @@ not met.
     DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
     FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
     OTHER DEALINGS IN THE FONT SOFTWARE.
+
+------------------------------------------------------------------------------
+
+==============================================================================
+Added by the Tauri bundler on Linux
+==============================================================================
+
+tauri-gstreamer-plugin  (MIT OR Apache-2.0) https://github.com/tauri-apps/tauri-gstreamer-plugin
+
+Copyright (c) 2017 - Present Tauri Apps Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------

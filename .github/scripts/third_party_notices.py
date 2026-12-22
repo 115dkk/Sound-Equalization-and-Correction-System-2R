@@ -24,8 +24,10 @@ from node_modules (``npm ci`` first). No tool is downloaded.
 
 For ``MIT OR Apache-2.0`` and other choices, the project takes the first
 licence of ``PREFERRED`` that the expression offers, so one text is enough.
-A crate that packages no licence file gets the standard text of that licence
-with the authors its manifest names.
+A crate that packages no licence of its own gets the standard text with the
+copyright notice of its repository (``UPSTREAM_COPYRIGHT``), or without one
+there with the authors its manifest names. When it names nobody either, the
+script stops: look the notice up and add it to the table.
 
 The pure functions are unit-tested in ``test_third_party_notices.py``.
 """
@@ -120,6 +122,73 @@ v. 2.0. A copy of the MPL is at https://mozilla.org/MPL/2.0/, and the source of
 this package at the address above."""
 STANDARD_TEXT = {"MIT": MIT_TEXT, "BSD-3-Clause": BSD3_TEXT, "MPL-2.0": MPL_TEXT}
 
+# The notice in the licence file of repositories whose crates leave that file
+# out of their package (read 2026-12-22). libappindicator-sys names no
+# repository; its notice is the one libappindicator packages. faer's is on its
+# GitHub mirror, sarah-quinones/faer-rs.
+UPSTREAM_COPYRIGHT = {
+    "https://codeberg.org/sarah-quinones/faer": "Copyright (c) 2026 sarah quiñones el kazdadi",
+    "https://crates.io/crates/libappindicator-sys":
+        "Copyright (c) 2017-2021 qDot\nCopyright (c) 2021 Tauri Apps Contributors",
+    "https://github.com/Aleph-Alpha/ts-rs": "Copyright (c) 2020 Aleph Alpha GmbH",
+    "https://github.com/HEnquist/realfft":
+        "Copyright (c) 2020 Henrik Enquist and RealFFT contributors",
+    "https://github.com/OpenByteDev/dlopen2":
+        "Copyright (c) 2017 Szymon Wieloch\n"
+        "Copyright (C) 2019 Ahmed Masud <ahmed.masud@saf.ai>\n"
+        "Copyright (C) 2022 OpenByte <development.openbyte@gmail.com>",
+    "https://github.com/dropbox/rust-alloc-no-stdlib": "Copyright (c) 2016 Dropbox, Inc.",
+    "https://github.com/madsmtm/objc2": "Copyright 2026 Mads Marquart",
+    "https://github.com/rustaudio/sample": "Copyright (c) 2016 RustAudio Developers",
+    "https://github.com/sarah-ek/equator": "Copyright (c) 2023 sarah",
+    "https://github.com/sarah-ek/nano-gemm": "Copyright (c) 2024 sarah el kazdadi",
+    "https://github.com/sarah-quinones/pulp": "Copyright (c) 2021 sarah",
+    "https://github.com/wravery/webview2-rs": "Copyright (c) 2021 Bill Avery",
+}
+
+# LICENSE.txt of the WebView2 SDK 1.0.3800.47 (the NuGet package
+# Microsoft.Web.WebView2), whose WebView2LoaderStatic.lib webview2-com-sys
+# packages and links into the Windows apps.
+WEBVIEW2_TEXT = """Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."""
+# Licences of code a crate packages without their text.
+ADDED_TEXTS = {"webview2-com-sys": [WEBVIEW2_TEXT]}
+
+# The Tauri bundler puts this plugin into the deb and the AppImage
+# (gstreamer-1.0/libgsttauriasset.so); no manifest of ours names it.
+GSTREAMER_PLUGIN = {
+    "name": "tauri-gstreamer-plugin",
+    "version": "",
+    "license": "MIT OR Apache-2.0",
+    "url": "https://github.com/tauri-apps/tauri-gstreamer-plugin",
+    "texts": [f"Copyright (c) 2017 - Present Tauri Apps Contributors\n\n{MIT_TEXT}"],
+}
+
 
 def chosen_license(expression: str) -> str:
     """The licence taken from an SPDX expression: the first of ``PREFERRED``
@@ -146,12 +215,23 @@ def chosen_files(names: list[str], license_id: str) -> list[str]:
     return (named or licenses) + notices
 
 
-def standard_text(license_id: str, authors: list[str]) -> str:
-    """The text for a crate that packages no licence file."""
+def package_url(package: dict) -> str:
+    return package["repository"] or f"https://crates.io/crates/{package['name']}"
+
+
+def standard_text(package: dict, license_id: str) -> str:
+    """The licence of a crate that packages no text of its own."""
     if license_id not in STANDARD_TEXT:
-        raise ValueError(f"no licence file and no standard text for {license_id}")
-    holders = ", ".join(re.sub(r"\s*<[^>]*>", "", author) for author in authors)
-    return f"Copyright (c) {holders or 'the package authors'}\n\n{STANDARD_TEXT[license_id]}"
+        raise ValueError(f"{package['name']}: no licence file and no standard text for {license_id}")
+    notice = UPSTREAM_COPYRIGHT.get(package_url(package).rstrip("/").removesuffix(".git"))
+    if notice is None:
+        names = (re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"])
+        holders = ", ".join(name for name in names if name)
+        if not holders:
+            raise ValueError("no licence file, no authors and no UPSTREAM_COPYRIGHT entry for "
+                             f"{package['name']} ({package_url(package)})")
+        notice = f"Copyright (c) {holders}"
+    return f"{notice}\n\n{STANDARD_TEXT[license_id]}"
 
 
 def normalized(text: str) -> str:
@@ -193,13 +273,16 @@ def crate_entry(package: dict) -> dict:
              if (folder / name).is_file()]
     texts = [normalized((folder / name).read_text(encoding="utf-8", errors="replace"))
              for name in files]
-    if not texts:
-        texts = [standard_text(license_id, package["authors"])]
+    # faer packages only the licences of the code it took over.
+    grants = "Permission is hereby granted" in " ".join(" ".join(texts).split())
+    if not texts or (expression == "MIT" and not grants):
+        texts.insert(0, standard_text(package, license_id))
+    texts += ADDED_TEXTS.get(package["name"], [])
     return {
         "name": package["name"],
         "version": package["version"],
         "license": expression or "see the text below",
-        "url": package["repository"] or f"https://crates.io/crates/{package['name']}",
+        "url": package_url(package),
         "texts": texts,
     }
 
@@ -284,6 +367,7 @@ def generate(repo: Path) -> dict[str, str]:
                 ("Screen packages", npm_entries(lock, repo / UI / "node_modules")),
                 ("Fonts", [_file_entry(name.partition("-")[2].partition(".")[0], "", "OFL-1.1",
                                        fonts / name) for name in FONT_LICENSES]),
+                ("Added by the Tauri bundler on Linux", [GSTREAMER_PLUGIN]),
             ]
         files[output] = render(product["title"], sections)
     return files
