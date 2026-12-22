@@ -1700,6 +1700,9 @@ fn convolution_grid(rate: u32) -> Vec<f64> {
     frequencies
 }
 
+/// Kept out of line: inlined into the closure of [`encode_path`]'s map, this
+/// loop took a quarter more CPU time (docs/perf/convolution-export.md).
+#[inline(never)]
 fn exact_dtft_cancellable(
     samples: &[f64],
     frequency: f64,
@@ -1868,6 +1871,40 @@ fn convolution_reaper(routing: &ConvolutionRouting<'_>, design_name: Option<&str
     script
 }
 
+/// One path's routing entry with its WAV and CSV bytes.
+fn encode_path(
+    path: &RenderedPath,
+    attenuation: f64,
+    frequencies: &[f64],
+    rate: u32,
+    ctx: &secs_compute::Context,
+) -> Result<(ConvolutionRoute, Vec<u8>, Vec<u8>), FiltersError> {
+    let stem = format!("{}_to_{}", path.input, path.output);
+    let written = path
+        .response
+        .iter()
+        .map(|sample| f64::from((*sample * attenuation) as f32))
+        .collect::<Vec<_>>();
+    let (csv_text, written_peak) = convolution_csv(&written, frequencies, rate, ctx)?;
+    let peak = written_peak / attenuation;
+    let peak_gain_db = if peak == 0.0 {
+        -200.0
+    } else {
+        20.0 * peak.log10()
+    };
+    let wav = wav_bytes(&written, rate)
+        .map_err(|error| FiltersError::Invalid(format!("{stem}: {error}")))?;
+    let route = ConvolutionRoute {
+        input: path.input.clone(),
+        output: path.output.clone(),
+        wav: format!("{stem}.wav"),
+        csv: format!("{stem}.csv"),
+        peak_gain_db,
+        delay_ms: path.delay_ms,
+    };
+    Ok((route, wav, csv_text.into_bytes()))
+}
+
 /// Prepares complete per-path convolution WAV, CSV, routing, ReaScript and
 /// guide files in memory. The optional display name is quoted as Lua data.
 pub fn prepare_convolution(
@@ -1923,41 +1960,26 @@ pub fn prepare_convolution(
             },
         )?;
         let frequencies = convolution_grid(rate);
-        let mut routes = Vec::with_capacity(rendered.paths.len());
-        for path in &rendered.paths {
-            ctx.cancel().check()?;
-            let stem = format!("{}_to_{}", path.input, path.output);
-            let wav = format!("{stem}.wav");
-            let csv = format!("{stem}.csv");
-            let written = path
-                .response
-                .iter()
-                .map(|sample| f64::from((*sample * attenuation) as f32))
-                .collect::<Vec<_>>();
-            let (csv_text, written_peak) = convolution_csv(&written, &frequencies, rate, ctx)?;
-            let peak = written_peak / attenuation;
-            let peak_gain_db = if peak == 0.0 {
-                -200.0
-            } else {
-                20.0 * peak.log10()
-            };
-            files.push((
-                prefix.join(&wav),
-                wav_bytes(&written, rate)
-                    .map_err(|error| FiltersError::Invalid(format!("{stem}: {error}")))?,
-            ));
-            files.push((prefix.join(&csv), csv_text.into_bytes()));
-            routes.push(ConvolutionRoute {
-                input: path.input.clone(),
-                output: path.output.clone(),
-                wav,
-                csv,
-                peak_gain_db,
-                delay_ms: path.delay_ms,
-            });
-            if let Some(progress) = &progress {
-                progress.advance(1);
-            }
+        // Encoding is most of the export's CPU time (docs/perf/
+        // convolution-export.md), and no path reads another's. `try_map` keeps
+        // the order, so the bytes do not depend on the thread count (ADR 0007).
+        let encoded = ctx
+            .try_map(rendered.paths.iter().collect(), |path| {
+                let encoded = encode_path(path, attenuation, &frequencies, rate, ctx)?;
+                if let Some(progress) = &progress {
+                    progress.advance(1);
+                }
+                Ok(encoded)
+            })
+            .map_err(|error| match error {
+                secs_compute::MapError::Cancelled => FiltersError::Cancelled,
+                secs_compute::MapError::Item { error, .. } => error,
+            })?;
+        let mut routes = Vec::with_capacity(encoded.len());
+        for (route, wav, csv) in encoded {
+            files.push((prefix.join(&route.wav), wav));
+            files.push((prefix.join(&route.csv), csv));
+            routes.push(route);
         }
         if let Some(progress) = &progress {
             let encoded = u64::try_from(rendered.paths.len())
