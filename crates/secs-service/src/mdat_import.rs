@@ -1,8 +1,8 @@
 //! Port of wizard/step5_measure.py and mdat_loader.py (SECS 2, GPL-3.0-only).
 use crate::measure::{MeasureError, MeasurementSettings, plan_for};
 use crate::measurement_file::{self, FileRow, ImportedIr, MeasurementReader};
-use secs_project::{MeasurementStore, PyJson};
-use secs_types::role::{role_code, role_from_title};
+use secs_project::MeasurementStore;
+use secs_types::role::role_from_title;
 use std::{collections::BTreeSet, path::Path};
 
 pub fn split_position(title: &str) -> (String, i64) {
@@ -173,42 +173,6 @@ pub fn looks_like_sub(samples: &[f64], sample_rate: i64) -> bool {
         && 10.0 * ((high / f64::from(nh) + 1e-30) / (low / f64::from(nl) + 1e-30)).log10() < -30.0
 }
 
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn problems(assignment: &[Option<String>], positions: &[i64]) -> String {
-    let chosen = assignment
-        .iter()
-        .zip(positions)
-        .filter_map(|(r, p)| r.as_ref().filter(|r| !r.is_empty()).map(|r| (*p, r)))
-        .collect::<Vec<_>>();
-    let mut seen = BTreeSet::new();
-    let mut doubles = BTreeSet::new();
-    for item in &chosen {
-        if !seen.insert(*item) {
-            doubles.insert(*item);
-        }
-    }
-    if !doubles.is_empty() {
-        let several = chosen.iter().map(|(p, _)| p).collect::<BTreeSet<_>>().len() > 1;
-        let names = doubles
-            .iter()
-            .map(|(p, r)| {
-                if several {
-                    format!("{} P{p}", role_code(r))
-                } else {
-                    role_code(r).into()
-                }
-            })
-            .collect::<Vec<String>>();
-        return format!("같은 역할이 두 번 배정됐습니다: {}", names.join(", "));
-    }
-    if chosen.is_empty() {
-        return "불러올 측정이 없습니다. 하나 이상 역할을 고르세요.".into();
-    }
-    String::new()
-}
 /// Presentation-neutral twin of the upstream assignment-dialog validation.
 pub fn problem_notices(
     assignment: &[Option<String>],
@@ -253,7 +217,6 @@ pub struct MdatMeasurement {
 #[derive(Debug, Clone)]
 pub struct MdatScan {
     pub measurements: Vec<MdatMeasurement>,
-    pub problems: String,
 }
 
 /// Reads and classifies `path` like upstream `load_mdat` does before its
@@ -270,7 +233,6 @@ pub fn scan_for(
 
 type MdatIr = Option<(Vec<f64>, i64)>;
 
-#[allow(deprecated)]
 fn scan_loaded(
     loaded: &secs_mdat::LoadedMdatProject,
     roles: &[String],
@@ -340,20 +302,7 @@ fn scan_loaded(
             measurements[i].role = r;
         }
     }
-    let problem = problems(
-        &measurements
-            .iter()
-            .map(|m| m.role.clone())
-            .collect::<Vec<_>>(),
-        &measurements.iter().map(|m| m.position).collect::<Vec<_>>(),
-    );
-    (
-        MdatScan {
-            measurements,
-            problems: problem,
-        },
-        irs,
-    )
+    (MdatScan { measurements }, irs)
 }
 pub use crate::measurement_file::Assignment;
 
@@ -465,56 +414,4 @@ pub fn import(
         &measurement_file::file_name(path),
         &assignments,
     )
-}
-
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn mdat_sources(store: &MeasurementStore) -> std::collections::BTreeMap<i64, String> {
-    let mut out = std::collections::BTreeMap::new();
-    if let PyJson::Array(entries) = &store.project().measurements {
-        for entry in entries {
-            let pos = match entry.get("pos") {
-                Some(PyJson::Int(v)) => v.parse::<i64>().unwrap_or(-1),
-                _ => -1,
-            };
-            if pos <= 0 {
-                continue;
-            }
-            let Some(irs) = entry.get("ir").and_then(PyJson::object) else {
-                continue;
-            };
-            let mut names = Vec::new();
-            for (role, path) in irs {
-                if path.str().is_none_or(str::is_empty) {
-                    continue;
-                }
-                let name = entry
-                    .get("source")
-                    .and_then(|s| s.get(role))
-                    .and_then(PyJson::str)
-                    .unwrap_or("");
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-            if names.is_empty() {
-                continue;
-            }
-            out.insert(
-                pos,
-                if names.iter().all(|s| s.is_empty()) {
-                    String::new()
-                } else {
-                    names
-                        .iter()
-                        .map(|s| if s.is_empty() { "직접 측정" } else { s })
-                        .collect::<Vec<_>>()
-                        .join(" + ")
-                },
-            );
-        }
-    }
-    out
 }

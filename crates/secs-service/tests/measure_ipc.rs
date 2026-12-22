@@ -523,17 +523,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let root = root("cancel");
     let path = root.join("room.secs");
     let service = Service::new(Deps {
-        mock_measurer: {
-            let calls = std::sync::atomic::AtomicUsize::new(0);
-            Arc::new(move || {
-                let delay = if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                    Duration::ZERO
-                } else {
-                    Duration::from_secs(5)
-                };
-                MockMeasurer::with_rooms(rooms()).with_delay(delay)
-            })
-        },
+        mock_measurer: Arc::new(|| MockMeasurer::with_rooms(rooms())),
         ..Default::default()
     });
     new(&service, &path);
@@ -542,7 +532,8 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let job = measure(&service, 1, first.clone());
     succeeded(&first, job);
     let before = fs::read(&path).unwrap();
-    let events = Arc::new(Events::default());
+    // The measurement waits at its first progress report until it is cancelled.
+    let events = Arc::new(Events::holding_progress());
     let job = measure(&service, 1, events.clone());
     assert!(matches!(
         service.call(
@@ -565,6 +556,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     std::thread::sleep(Duration::from_millis(50));
     let start = Instant::now();
     call(&service, Request::JobCancel(JobCancelParams { job }));
+    events.release_progress();
     assert!(matches!(
         events.wait(job, Duration::from_secs(1)),
         JobEvent::Finished {
