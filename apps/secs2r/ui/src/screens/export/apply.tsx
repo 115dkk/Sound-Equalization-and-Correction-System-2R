@@ -177,6 +177,8 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
   // 관리 runs a Windows service: off Windows CamillaDSP keeps 적용 and says why 관리 is off.
   const windows = view.apply.windows;
   const hint = windows ? undefined : t(target === "eqapo" ? "export.apply.eqapo.windows_only" : "export.apply.manage.windows_only");
+  // An apply hands its design over at its end, by the level it finds then: held until that is done.
+  const applying = view.apply.applying === target;
   // Leaving 관리 has the service let go of the target first, which ends a CamillaDSP it runs: asked once.
   const [leaving, setLeaving] = useState<ScreenApplyLevel | null>(null);
   const managed = applyLevel(view, target) === "manage" && managedTargets(view.apply.host.status)[target];
@@ -191,7 +193,7 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
         label={t("export.apply.level")}
         size="sm"
         value={applyLevel(view, target)}
-        options={APPLY_LEVELS.map((value) => ({ value, label: t(LEVEL_TEXT[value]), disabled: !windows && (value === "manage" || (value === "apply" && target === "eqapo")) }))}
+        options={APPLY_LEVELS.map((value) => ({ value, label: t(LEVEL_TEXT[value]), disabled: applying || (!windows && (value === "manage" || (value === "apply" && target === "eqapo"))) }))}
         onChange={choose}
         hint={hint}
         help={t(target === "camilla" ? "export.apply.camilla.help" : "export.apply.eqapo.help")}

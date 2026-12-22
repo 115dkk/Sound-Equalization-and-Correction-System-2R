@@ -272,14 +272,29 @@ describe("관리", () => {
     expect(act.setApplyLevel.mock.calls).toEqual([["camilla", "apply"]]);
   });
 
-  it("keeps 관리 끄기 in sight for a target the service still manages at another level (TD-291)", () => {
-    const stays: ExportView = { ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, settings: { ...manageCamillaRunning.apply.settings, camilla: { ...manageCamillaRunning.apply.settings.camilla, level: "apply" } } } };
+  it.each(["apply", "files"] as const)("keeps 관리 끄기 in sight for a target the service still manages at %s (TD-291)", (level) => {
+    const stays: ExportView = { ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, settings: { ...manageCamillaRunning.apply.settings, camilla: { ...manageCamillaRunning.apply.settings.camilla, level }, eqapo: { level: "files" } } } };
     const act = actions();
     renderWith(<Mounted view={stays} act={act} />);
     expect(ui("export.manage.camilla.state")?.textContent).toContain(t("host.camilla.running"));
     fireEvent.click(button("export.manage.camilla.stop"));
     fireEvent.click(ui("export.manage.camilla.stop.confirm.confirm")!);
     expect(act.stopManaging.mock.calls).toEqual([["camilla"]]);
+  });
+
+  it("holds a target's level while its own apply runs (TD-291)", () => {
+    for (const [view, tab, target, other] of [
+      [manageCamillaRunning, "camilla_dsp", "camilla", "eqapo"],
+      [manageEqapoRepaired, "equalizer_apo", "eqapo", "camilla"],
+    ] as const) {
+      for (const [applying, held] of [[target, true], [other, false], [null, false]] as const) {
+        document.body.innerHTML = "";
+        const { unmount } = renderWith(<Mounted view={{ ...view, tab, apply: { ...view.apply, applying } }} act={actions()} />);
+        const levels = within(ui(`export.apply.${target}.level`)!).getAllByRole<HTMLButtonElement>("radio");
+        expect(levels.map((level) => level.disabled), `${target} while ${applying}`).toEqual([held, held, held]);
+        unmount();
+      }
+    }
   });
 
   it("says before 빼기 that the service's line repair ends too, only while the service manages it (TD-290)", () => {

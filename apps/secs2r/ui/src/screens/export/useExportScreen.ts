@@ -35,17 +35,24 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   const applySettings = appSettings?.apply ?? DEFAULT_APPLY;
   const windows = bootstrap?.platform.os === "windows";
   const tutorial = project?.tutorial ?? false;
-  // 적용's status is read only while a target is set to 적용 (it probes
+  // 적용's status is followed only while a target is set to 적용 (it probes
   // CamillaDSP's websocket and Equalizer APO's install): when the screen
   // opens, when a target turns to 적용, when the address changes, and for a
   // new result (CamillaDSP may now run this design or another). The effect
   // reads scalars, not the results object, which is read again on every edit.
   const statusWanted = applyWanted({ tutorial, apply: { settings: applySettings, windows } });
   const stillManaged = managedTargets(applyStatus?.host_status ?? null);
-  const managing = statusWanted && (applySettings.camilla.level === "manage" || applySettings.eqapo.level === "manage" || stillManaged.camilla || stillManaged.eqapo);
+  const managing = (statusWanted && (applySettings.camilla.level === "manage" || applySettings.eqapo.level === "manage")) || (!tutorial && (stillManaged.camilla || stillManaged.eqapo));
   const stale = results?.calibration?.stale ?? null;
   const lastResult = ledger.jobs.reduce((last, job) => (job.kind === "calibrate" || job.kind === "mimo") && job.status === "succeeded" ? Math.max(last, job.job) : last, 0);
   const visible = host.current === "export";
+  // At 파일만 too the service can still hold a target: one from before 1.0 went
+  // on after the level had left 관리 (audit #266 TD-291). Asked once in a run,
+  // because the status also probes CamillaDSP.
+  const managementUnknown = visible && windows && !tutorial && !statusWanted && appSettings !== null && applyStatus === null;
+  useEffect(() => {
+    if (managementUnknown) void session.stores.applyStatus.load();
+  }, [session, managementUnknown]);
   useEffect(() => {
     if (statusWanted && (!managing || (document.visibilityState === "visible" && !session.host.getSnapshot().applyChecking))) void session.stores.applyStatus.load();
   }, [session, statusWanted, managing, applySettings.camilla.address, stale, lastResult]);

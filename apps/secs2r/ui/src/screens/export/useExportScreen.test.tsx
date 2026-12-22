@@ -384,7 +384,7 @@ describe("useExportScreen 적용", () => {
     mock.calls.length = 0;
   }
 
-  it("reads no status while both targets write files, and writes the whole ApplySettings when a level changes", async () => {
+  it("reads no status before 내보내기 is shown while both targets write files, and writes the whole ApplySettings when a level changes", async () => {
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => {});
     expect(statusReads()).toBe(0);
@@ -635,6 +635,48 @@ describe("useExportScreen 관리 갱신", () => {
     const initial = reads();
     await tick();
     expect(reads()).toBe(initial + 1);
+  });
+
+  it("asks once at 파일만 when 내보내기 is shown whether the service still manages a target, and polls while it does (TD-291)", async () => {
+    // Nothing managed: one read, and no other for the rest of the run.
+    await act(async () => session.host.set({ current: "system" }));
+    const { unmount } = renderHook(useExportScreen, { wrapper });
+    await tick(9000);
+    expect(reads()).toBe(0);
+    for (const current of ["export", "system", "export"] as const) {
+      await perform(() => session.host.set({ current }));
+      await tick(9000);
+      expect(reads(), current).toBe(1);
+    }
+    unmount();
+
+    // A service from before 1.0 went on after the level had left 관리.
+    await act(async () => session.stores.applyStatus.set(null));
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    mock.calls.length = 0;
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    expect(result.current.view?.apply.settings).toMatchObject({ camilla: { level: "files" }, eqapo: { level: "files" } });
+    expect(result.current.view?.apply.host.status?.managed.camilla).toBeDefined();
+    const initial = reads();
+    await tick();
+    expect(reads()).toBe(initial + 1);
+    await perform(() => result.current.actions.stopManaging("camilla"));
+    const stopped = reads();
+    await tick(9000);
+    expect(reads()).toBe(stopped);
+  });
+
+  it("asks nothing at 파일만 where no service can run (TD-291)", async () => {
+    await act(async () => session.stores.bootstrap.set({ ...session.stores.bootstrap.getSnapshot()!, platform: { os: "linux", arch: "x86_64" } }));
+    const { unmount } = renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    unmount();
+    await act(async () => session.stores.bootstrap.set({ ...session.stores.bootstrap.getSnapshot()!, platform: { os: "windows", arch: "x86_64" } }));
+    await act(async () => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
+    renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    expect(reads()).toBe(0);
   });
 
   it("skips ticks and visibility refreshes while another status request is in flight", async () => {
