@@ -6,7 +6,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
@@ -177,7 +177,7 @@ impl<P: HostPlatform> HostShell<P> {
             ),
         };
         let line = HostLogLine::new(
-            rfc3339_now(),
+            secs_sys::clock::utc_rfc3339_now(),
             HostLogEvent::UpdateSelfAnswer,
             [
                 ("version".into(), offered.to_owned()),
@@ -320,34 +320,6 @@ fn parse_like<T: std::str::FromStr>(value: &str, _example: &T) -> Option<T> {
 fn version_is_older(installed: &str, offered: &tauri::PackageInfo) -> bool {
     parse_like(installed, &offered.version)
         .is_some_and(|installed| installed.cmp_precedence(&offered.version).is_lt())
-}
-
-fn rfc3339_now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let seconds_of_day = seconds % 86_400;
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    let hour = seconds_of_day / 3_600;
-    let minute = seconds_of_day % 3_600 / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -668,6 +640,7 @@ fn main() {
 mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use secs_types::ipc::{HOST_PROTOCOL, HostManaged, IncludeState, ManagedProcess};
 

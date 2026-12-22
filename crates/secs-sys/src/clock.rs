@@ -30,6 +30,12 @@ pub fn local_offset_seconds() -> i32 {
     utc_offset_seconds(SystemTime::now())
 }
 
+/// The current time as the managed host writes it in its log and status.
+#[must_use]
+pub fn utc_rfc3339_now() -> String {
+    secs_service::utc_rfc3339(SystemTime::now())
+}
+
 /// Reads milliseconds since the Unix epoch from the system clock.
 #[must_use]
 pub fn unix_ms() -> i64 {
