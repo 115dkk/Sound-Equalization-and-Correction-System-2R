@@ -19,14 +19,10 @@ pub(crate) struct ExportKindFacts {
     pub(crate) kind_name: &'static str,
     /// The CLI spelling and deterministic-run folder name.
     pub(crate) cli_name: &'static str,
-    /// Whether this kind exports a DSP filter design.
-    pub(crate) is_filter: bool,
     /// Whether this kind has a design name, supplied or derived from the mode.
     pub(crate) needs_design_name: bool,
     /// Whether this kind writes `secs-design.json`.
     pub(crate) writes_manifest: bool,
-    /// Whether this kind uses the shared filter-text/EqAPO/convolution run.
-    pub(crate) uses_filter_run: bool,
     /// Whether this kind writes REW mdat at the design rate.
     pub(crate) is_mdat: bool,
     /// Whether `mdat_scope` is a valid request parameter.
@@ -35,8 +31,6 @@ pub(crate) struct ExportKindFacts {
     pub(crate) accepts_camilla_devices: bool,
     /// Whether extra output rates are valid.
     pub(crate) accepts_extra_rates: bool,
-    /// Whether system-stage Equalizer APO outputs are collected.
-    pub(crate) collects_eqapo_outputs: bool,
     /// Whether the timestamped folder contains a `camilladsp` child.
     pub(crate) nests_camilladsp: bool,
 }
@@ -44,85 +38,67 @@ pub(crate) struct ExportKindFacts {
 const CAMILLA_DSP: ExportKindFacts = ExportKindFacts {
     kind_name: "camilla_dsp",
     cli_name: "camilla-dsp",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: false,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: true,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: true,
 };
 const STAGED_MDAT: ExportKindFacts = ExportKindFacts {
     kind_name: "staged_mdat",
     cli_name: "staged-mdat",
-    is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const BEFORE_AFTER_MDAT: ExportKindFacts = ExportKindFacts {
     kind_name: "before_after_mdat",
     cli_name: "before-after-mdat",
-    is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: true,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const FILTER_TEXT: ExportKindFacts = ExportKindFacts {
     kind_name: "filter_text",
     cli_name: "filter-text",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const EQUALIZER_APO: ExportKindFacts = ExportKindFacts {
     kind_name: "equalizer_apo",
     cli_name: "equalizer-apo",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: true,
     nests_camilladsp: false,
 };
 const CONVOLUTION: ExportKindFacts = ExportKindFacts {
     kind_name: "convolution",
     cli_name: "convolution",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: true,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 
@@ -381,13 +357,23 @@ mod tests {
                 true,
             ),
         ];
-        assert_eq!(EXPORT_KINDS.len(), expected.len());
-        for (kind, kind_name, cli_name, is_filter, writes_manifest) in expected {
+        // A variant left out of `EXPORT_KINDS` would be missing from the results
+        // summary and the CLI without an error. serde names every variant when
+        // it meets one it does not know.
+        let unknown = serde_json::from_str::<ExportKind>("\"\"")
+            .unwrap_err()
+            .to_string();
+        let variants = unknown.split('`').skip(3).step_by(2).collect::<Vec<_>>();
+        assert_eq!(
+            EXPORT_KINDS.map(|kind| kind_facts(kind).kind_name)[..],
+            variants
+        );
+        assert_eq!(EXPORT_KINDS, expected.map(|(kind, ..)| kind));
+        for (kind, kind_name, cli_name, needs_design_name, writes_manifest) in expected {
             let facts = kind_facts(kind);
             assert_eq!(facts.kind_name, kind_name);
             assert_eq!(facts.cli_name, cli_name);
-            assert_eq!(facts.is_filter, is_filter);
-            assert_eq!(facts.needs_design_name, is_filter);
+            assert_eq!(facts.needs_design_name, needs_design_name);
             assert_eq!(facts.writes_manifest, writes_manifest);
             assert!(
                 secs_types::rules::EXPORT_FOLDER_TAGS.contains(&(kind_name, facts.folder_tag()))

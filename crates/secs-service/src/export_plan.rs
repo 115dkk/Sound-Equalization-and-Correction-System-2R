@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use secs_export::{MdatScope, MimoResponses};
 use secs_types::calibration::{CalibrationSettings, SampleRatePolicy};
 use secs_types::chain::{MimoPaths, SignalChain};
 use secs_types::compute::ComputeReport;
 use secs_types::ipc::{CamillaDevices, ExportKind, Notice};
 
 use crate::export_run::ExportDescription;
-use crate::results::ProjectKeys;
-use crate::session::{ProjectSnapshot, ProjectTicket};
+use crate::session::ProjectSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportPurpose {
@@ -25,42 +25,100 @@ impl ExportPurpose {
     }
 }
 
+/// What an export writes. Each kind of content carries what its writer needs,
+/// so a job never asks again for something the plan already settled.
 #[derive(Debug)]
-pub(crate) enum DesignSource {
-    Live {
-        design: Arc<secs_engine::Design>,
-        settings: Arc<CalibrationSettings>,
+pub(crate) enum ExportContent {
+    /// A bundle of DSP filters with its design record.
+    Filter(Box<FilterExport>),
+    /// An mdat of the design's computed responses.
+    Design(Box<DesignMdatExport>),
+    /// An mdat of the original measurements, which needs no calibration (F19).
+    Measurements(Box<ProjectSnapshot>),
+}
+
+#[derive(Debug)]
+pub(crate) struct FilterExport {
+    pub format: FilterFormat,
+    pub chain: DesignChain,
+    pub mimo: Option<MimoPaths>,
+    pub description: ExportDescription,
+    pub manifest: ManifestMeta,
+}
+
+#[derive(Debug)]
+pub(crate) enum FilterFormat {
+    CamillaDsp {
+        devices: Option<CamillaDevices>,
     },
-    Cached {
-        chain: Arc<SignalChain>,
+    FilterText,
+    EqualizerApo {
+        outputs: Option<Vec<(String, usize)>>,
     },
-    Replay {
-        snapshot: Arc<ProjectSnapshot>,
-        chain: Arc<SignalChain>,
-        sample_rate_policy: SampleRatePolicy,
-    },
-    Measurements {
-        snapshot: Arc<ProjectSnapshot>,
+    Convolution {
+        extra_rates: Vec<u32>,
+        design_name: Option<String>,
     },
 }
 
-impl DesignSource {
-    pub(crate) fn chain(&self) -> Option<&SignalChain> {
+/// The signal chain of a design computed in this session, or the one the
+/// project's cache kept.
+#[derive(Debug)]
+pub(crate) enum DesignChain {
+    Live(Arc<secs_engine::Design>),
+    Cached(SignalChain),
+}
+
+impl DesignChain {
+    pub(crate) fn get(&self) -> &SignalChain {
         match self {
-            Self::Live { design, .. } => Some(design.signal_chain()),
-            Self::Cached { chain } | Self::Replay { chain, .. } => Some(chain),
-            Self::Measurements { .. } => None,
+            Self::Live(design) => design.signal_chain(),
+            Self::Cached(chain) => chain,
         }
     }
 }
 
-type AppliedMimo = Vec<(String, Vec<secs_engine::C>)>;
+#[derive(Debug)]
+pub(crate) struct ManifestMeta {
+    pub project_name: Option<String>,
+    pub app_version: String,
+    pub created_utc: String,
+    pub display_design_name: String,
+    pub output_rate_auto: bool,
+    pub design_id: String,
+}
 
 #[derive(Debug)]
-pub(crate) struct MimoSelection {
-    pub paths: Arc<MimoPaths>,
-    pub applied: Option<Arc<AppliedMimo>>,
-    pub compute: ComputeReport,
+pub(crate) struct DesignMdatExport {
+    pub items: MdatItems,
+    pub design: MdatDesign,
+    /// The project the design belongs to, with its measurements' sources.
+    pub project: ProjectSnapshot,
+    pub spl_offset: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum MdatItems {
+    /// The responses after each design stage.
+    Staged,
+    /// The responses before and after, with the originals the scope asks for.
+    BeforeAfter(MdatScope),
+}
+
+#[derive(Debug)]
+pub(crate) enum MdatDesign {
+    Live {
+        design: Arc<secs_engine::Design>,
+        settings: CalibrationSettings,
+        mimo: Option<MimoResponses>,
+    },
+    /// The cache keeps the filters but not the responses, so the job
+    /// calculates the design again from the stored measurements.
+    Replay {
+        sample_rate_policy: SampleRatePolicy,
+        mimo: Option<MimoPaths>,
+        description: ExportDescription,
+    },
 }
 
 #[derive(Debug)]
@@ -74,14 +132,12 @@ pub(crate) struct Destination {
     pub explicit_unnamed: bool,
 }
 
-#[derive(Debug)]
-pub(crate) struct ManifestMeta {
-    pub project_name: Option<String>,
-    pub app_version: String,
-    pub created_utc: Option<String>,
-    pub display_design_name: String,
-    pub output_rate_auto: bool,
-    pub design_id: Option<String>,
+impl Destination {
+    /// A named design is written beside its folder and then takes the folder's
+    /// place, so an earlier export of the name leaves nothing behind.
+    pub(crate) fn replaces_folder(&self) -> bool {
+        self.staging != self.final_folder
+    }
 }
 
 #[derive(Debug)]
@@ -95,23 +151,13 @@ pub(crate) struct LastExportRecord {
 pub(crate) struct ExportPlan {
     pub kind: ExportKind,
     pub purpose: ExportPurpose,
-    pub source: DesignSource,
-    pub mimo: Option<MimoSelection>,
-    pub description: ExportDescription,
+    pub content: ExportContent,
     pub destination: Destination,
-    pub manifest: ManifestMeta,
     pub record: Option<LastExportRecord>,
     pub output_rate: u32,
     pub output_rate_notes: Vec<Notice>,
-    pub extra_rates: Vec<u32>,
-    pub eqapo_outputs: Option<Vec<(String, usize)>>,
-    pub camilla_devices: Option<CamillaDevices>,
-    pub mdat_scope: secs_export::MdatScope,
-    pub originals: Option<ProjectSnapshot>,
-    pub source_sidecars: Option<ProjectSnapshot>,
-    pub project_keys: ProjectKeys,
-    pub ticket: ProjectTicket,
+    /// How the MIMO part of the design was computed.
+    pub compute: Option<ComputeReport>,
     pub stale: bool,
-    pub spl_offset: Option<f64>,
     pub now_ms: i64,
 }

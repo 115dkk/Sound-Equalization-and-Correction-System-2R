@@ -1,6 +1,8 @@
 #![allow(deprecated)]
 #![forbid(unsafe_code)]
 
+mod support;
+
 use secs_service::{Deps, EventSink, MockMeasurer, NoEvents, Service, plan_for, sample};
 use secs_types::ipc::*;
 use serde_json::json;
@@ -11,45 +13,8 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use support::Events;
 
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-impl Events {
-    fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        while !predicate(&values) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "event timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-
-    fn wait(&self, job: JobId, timeout: Duration) -> JobEvent {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|e| matches!(e,JobEvent::Finished{job:id,..} if *id==job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-}
 fn root(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../target/measure-ipc-{}-{name}",
@@ -558,17 +523,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let root = root("cancel");
     let path = root.join("room.secs");
     let service = Service::new(Deps {
-        mock_measurer: {
-            let calls = std::sync::atomic::AtomicUsize::new(0);
-            Arc::new(move || {
-                let delay = if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                    Duration::ZERO
-                } else {
-                    Duration::from_secs(5)
-                };
-                MockMeasurer::with_rooms(rooms()).with_delay(delay)
-            })
-        },
+        mock_measurer: Arc::new(|| MockMeasurer::with_rooms(rooms())),
         ..Default::default()
     });
     new(&service, &path);
@@ -577,7 +532,8 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let job = measure(&service, 1, first.clone());
     succeeded(&first, job);
     let before = fs::read(&path).unwrap();
-    let events = Arc::new(Events::default());
+    // The measurement waits at its first progress report until it is cancelled.
+    let events = Arc::new(Events::holding_progress());
     let job = measure(&service, 1, events.clone());
     assert!(matches!(
         service.call(
@@ -600,6 +556,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     std::thread::sleep(Duration::from_millis(50));
     let start = Instant::now();
     call(&service, Request::JobCancel(JobCancelParams { job }));
+    events.release_progress();
     assert!(matches!(
         events.wait(job, Duration::from_secs(1)),
         JobEvent::Finished {

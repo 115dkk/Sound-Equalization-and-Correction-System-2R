@@ -2362,11 +2362,13 @@ pub struct OpenFolderParams {
     /// Folder path.
     pub path: String,
 }
-/// Optional role to associate with a level-monitor start.
+/// What a level monitor checks before it starts. The monitor shows the input
+/// level only; `level_play` plays a role while it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
 pub struct LevelMonitorStartParams {
-    /// Speaker role initially selected for playback.
+    /// Speaker role that must be in the measurement plan. The start fails when
+    /// it is not, and nothing is played either way.
     pub role: Option<String>,
 }
 /// Role and output level for one 2.5-second level-check burst.

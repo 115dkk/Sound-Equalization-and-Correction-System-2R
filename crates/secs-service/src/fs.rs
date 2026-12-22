@@ -48,20 +48,14 @@ pub(crate) const SMALL_FILE_LIMIT: u64 = 1024 * 1024;
 
 /// Reads a file of at most [`SMALL_FILE_LIMIT`] bytes.
 pub(crate) fn read_small(path: &Path) -> Result<Vec<u8>, IpcError> {
-    use std::io::Read as _;
-
-    let failed = |error| read_failed(path, error);
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(failed)?
-        .take(SMALL_FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    if bytes.len() as u64 > SMALL_FILE_LIMIT {
-        return Err(bad_file(path, "file exceeds 1 MiB"));
-    }
-    Ok(bytes)
+    secs_project::read_bounded(path, SMALL_FILE_LIMIT, "small").map_err(|error| match error {
+        secs_project::ProjectError::Io(error) => read_failed(path, error),
+        _ => bad_file(path, "file exceeds 1 MiB"),
+    })
 }
+
+/// The largest microphone calibration file the service reads.
+pub(crate) const CALIBRATION_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// A file that was read but does not hold what it should.
 pub(crate) fn bad_file(path: &Path, detail: impl ToString) -> IpcError {

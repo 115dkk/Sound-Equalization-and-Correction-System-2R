@@ -57,6 +57,10 @@ fn secure_permissions(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The file is the owner's alone from the moment it exists. `write_atomic`
+/// creates its temporary file with the default permissions: another account
+/// could open it before the first `chmod` and read the token through that
+/// handle afterwards (audit #266 TD-218).
 #[cfg(unix)]
 fn write_token(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

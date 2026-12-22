@@ -1,24 +1,27 @@
 #![forbid(unsafe_code)]
 
-#[path = "../examples/support/case_project.rs"]
-mod case_project;
+mod support;
 
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secs_service::{
-    ApplyAdapter, Deps, EventSink, LocalTime, LogLevel, ManagedHostAdapter, NoEvents, Service,
+    ApplyAdapter, Deps, LocalTime, LogLevel, ManagedHostAdapter, NoEvents, Service,
 };
 use secs_types::ipc::*;
 use sha2::{Digest, Sha256};
+use support::{Events, case_project, lock};
 use tungstenite::Message;
 
 static TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// How long a job may take on a loaded machine.
+const JOB_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug)]
 struct NativeApply;
@@ -725,12 +728,6 @@ fn camilla_error(error: secs_apply::ApplyError) -> IpcError {
     ipc
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 fn root(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "secs-apply-service-{name}-{}-{}",
@@ -765,37 +762,6 @@ fn ok(service: &Service, request: Request) -> Response {
     match service.call(request, Arc::new(NoEvents)) {
         Envelope::Ok(response) => *response,
         Envelope::Err(error) => panic!("request failed: {error:?}"),
-    }
-}
-
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        lock(&self.values).push(event);
-        self.changed.notify_all();
-    }
-}
-
-impl Events {
-    fn wait(&self, job: JobId) -> JobEvent {
-        let deadline = Instant::now() + Duration::from_secs(180);
-        let mut values = lock(&self.values);
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|event| matches!(event, JobEvent::Finished { job: id, .. } if *id == job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job {job:?} did not finish");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
     }
 }
 
@@ -863,7 +829,7 @@ fn calibrated_service_with_apply(
         }),
         events.clone(),
     );
-    succeeded(events.wait(calibration.job));
+    succeeded(events.wait(calibration.job, JOB_TIMEOUT));
     service
 }
 
@@ -979,7 +945,7 @@ fn assert_camilla_writer_result() {
 
     let events = Arc::new(Events::default());
     let job = apply_camilla(&service, events.clone());
-    let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+    let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(!result.design_id.is_empty());
@@ -1144,7 +1110,7 @@ fn manage_camilla_sends_the_applied_target_to_the_host() {
     );
     let events = Arc::new(Events::default());
     let job = apply_camilla(&service, events.clone());
-    succeeded(events.wait(job.job));
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
     server.join().unwrap();
     let calls = lock(&requests);
     assert!(matches!(
@@ -1187,7 +1153,7 @@ fn failed_set_managed_keeps_the_generation_camilla_already_accepted() {
     );
     let events = Arc::new(Events::default());
     let first_job = apply_camilla(&service, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(first_job.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(first_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     server.join().unwrap();
@@ -1213,7 +1179,7 @@ fn failed_set_managed_keeps_the_generation_camilla_already_accepted() {
         status: JobStatus::Failed,
         error: Some(error),
         ..
-    } = events.wait(failed_job.job)
+    } = events.wait(failed_job.job, JOB_TIMEOUT)
     else {
         panic!("host handoff must fail")
     };
@@ -1271,7 +1237,7 @@ fn managed_camilla_hands_over_only_when_nothing_is_listening() {
     );
     let events = Arc::new(Events::default());
     let started = apply_camilla(&service, events.clone());
-    let JobResult::Apply(result) = succeeded(events.wait(started.job)) else {
+    let JobResult::Apply(result) = succeeded(events.wait(started.job, JOB_TIMEOUT)) else {
         panic!("managed apply result is absent")
     };
     assert_eq!(result.outcome, ApplyOutcome::HandedOver);
@@ -1310,7 +1276,7 @@ fn managed_camilla_hands_over_only_when_nothing_is_listening() {
     let events = Arc::new(Events::default());
     let started = apply_camilla(&rejected, events.clone());
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Failed,
             ..
@@ -1432,7 +1398,7 @@ fn apply_camilla_covers_success_rejection_rollback_folder_and_design_matches() {
     );
     let events = Arc::new(Events::default());
     let started = apply_camilla(&service, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(started.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(started.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(matches!(first.outcome, ApplyOutcome::Applied));
@@ -1475,7 +1441,7 @@ fn apply_camilla_covers_success_rejection_rollback_folder_and_design_matches() {
     let events = Arc::new(Events::default());
     let rejected_job = apply_camilla(&service, events.clone());
     assert!(matches!(
-        events.wait(rejected_job.job),
+        events.wait(rejected_job.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Failed,
             error: Some(IpcError {
@@ -1506,7 +1472,8 @@ fn apply_camilla_covers_success_rejection_rollback_folder_and_design_matches() {
     );
     let events = Arc::new(Events::default());
     let rollback_job = apply_camilla(&service, events.clone());
-    let JobResult::Apply(rolled_back) = succeeded(events.wait(rollback_job.job)) else {
+    let JobResult::Apply(rolled_back) = succeeded(events.wait(rollback_job.job, JOB_TIMEOUT))
+    else {
         panic!("apply result is absent")
     };
     assert!(matches!(
@@ -1581,7 +1548,7 @@ fn rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path() {
     );
     let events = Arc::new(Events::default());
     let first_job = apply_camilla(&service, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(first_job.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(first_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     server.join().unwrap();
@@ -1628,7 +1595,7 @@ fn rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path() {
     );
     let events = Arc::new(Events::default());
     let failed_job = apply_camilla_with(&service, Some(devices.clone()), events.clone());
-    let JobResult::Apply(rolled_back) = succeeded(events.wait(failed_job.job)) else {
+    let JobResult::Apply(rolled_back) = succeeded(events.wait(failed_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(matches!(
@@ -1669,7 +1636,7 @@ fn rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path() {
     );
     let events = Arc::new(Events::default());
     let success_job = apply_camilla_with(&service, Some(devices), events.clone());
-    let JobResult::Apply(second) = succeeded(events.wait(success_job.job)) else {
+    let JobResult::Apply(second) = succeeded(events.wait(success_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     server.join().unwrap();
@@ -1709,7 +1676,7 @@ fn unknown_camilla_previous_path_keeps_every_generation_and_retained_record() {
     let apply_once = || {
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         result
@@ -1757,7 +1724,7 @@ fn failed_camilla_rollback_keeps_both_possible_active_generations() {
     );
     let events = Arc::new(Events::default());
     let first_job = apply_camilla(&service, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(first_job.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(first_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     server.join().unwrap();
@@ -1800,7 +1767,7 @@ fn failed_camilla_rollback_keeps_both_possible_active_generations() {
         status: JobStatus::Failed,
         error: Some(error),
         ..
-    } = events.wait(failed_job.job)
+    } = events.wait(failed_job.job, JOB_TIMEOUT)
     else {
         panic!("apply must fail")
     };
@@ -1877,7 +1844,7 @@ fn failed_camilla_rollback_keeps_both_possible_active_generations() {
         );
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         server.join().unwrap();
@@ -1945,7 +1912,7 @@ fn failed_camilla_apply_retains_the_reported_previous_path_without_a_marker() {
         );
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         server.join().unwrap();
@@ -1983,7 +1950,7 @@ fn failed_camilla_apply_retains_the_reported_previous_path_without_a_marker() {
     let events = Arc::new(Events::default());
     let failed = apply_camilla(&service, events.clone());
     assert!(matches!(
-        events.wait(failed.job),
+        events.wait(failed.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Failed,
             ..
@@ -2041,7 +2008,7 @@ fn camilla_pruning_uses_the_reported_previous_path_after_a_marker_write_fails() 
         );
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         server.join().unwrap();
@@ -2112,7 +2079,7 @@ fn apply_camilla_gives_each_design_its_own_folder_so_reload_reads_its_firs() {
         );
         let events = Arc::new(Events::default());
         let started = apply_camilla(service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(started.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(started.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         assert!(matches!(result.outcome, ApplyOutcome::Applied));
@@ -2161,11 +2128,13 @@ fn apply_camilla_gives_each_design_its_own_folder_so_reload_reads_its_firs() {
         Request::Calibrate(CalibrateParams::default()),
         events.clone(),
     );
-    succeeded(events.wait(calibration.job));
+    succeeded(events.wait(calibration.job, JOB_TIMEOUT));
     let again_config = main_config(&again.folder);
     let (second, requests) = apply_once(&service, &again_config);
     assert_ne!(second.design_id, first.design_id);
     assert_ne!(second.folder, first.folder);
+    let second_yaml = fs::read_to_string(main_config(&second.folder)).unwrap();
+    assert!(second_yaml.contains(&format!("secs-design {}", second.design_id)));
     assert!(requests[2].contains(&second.design_id[..16]));
     assert!(PathBuf::from(&second.folder).join("coeffs").is_dir());
     assert!(!Path::new(&first.folder).exists());
@@ -2210,7 +2179,7 @@ fn eqapo_apply_leaves_no_design_index_in_the_config_root_td153() {
 
     let events = Arc::new(Events::default());
     let job = started(&service, Request::ApplyEqapo, events.clone());
-    succeeded(events.wait(job.job));
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
     let mut names = fs::read_dir(&config_root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -2245,7 +2214,7 @@ fn camilla_apply_leaves_no_design_index_in_applied_td153() {
 
     let events = Arc::new(Events::default());
     let job = apply_camilla(&service, events.clone());
-    succeeded(events.wait(job.job));
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
     assert!(!root.join("app-data/applied/designs.json").exists());
 
     fs::remove_dir_all(root).unwrap();
@@ -2281,7 +2250,7 @@ fn retire_failure_reaches_the_log_sink_td151() {
     for _ in 0..3 {
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         folders.push(PathBuf::from(result.folder));
@@ -2348,7 +2317,7 @@ fn apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files() {
 
     let events = Arc::new(Events::default());
     let first_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(first_job.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(first_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(matches!(first.outcome, ApplyOutcome::Applied));
@@ -2376,7 +2345,7 @@ fn apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files() {
 
     let events = Arc::new(Events::default());
     let second_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(second) = succeeded(events.wait(second_job.job)) else {
+    let JobResult::Apply(second) = succeeded(events.wait(second_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     let second_name = format!("{}-2", &second.design_id[..16]);
@@ -2396,7 +2365,7 @@ fn apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files() {
     .unwrap();
     let events = Arc::new(Events::default());
     let repair_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(third) = succeeded(events.wait(repair_job.job)) else {
+    let JobResult::Apply(third) = succeeded(events.wait(repair_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(!first_generation.exists());
@@ -2444,7 +2413,7 @@ fn applied_eqapo_manifest_names_every_installed_file_with_size_and_hash() {
     );
     let events = Arc::new(Events::default());
     let job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+    let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     let generation = PathBuf::from(result.folder);
@@ -2513,7 +2482,7 @@ fn a_junction_target_is_refused_like_a_symlink_td197() {
         status: JobStatus::Failed,
         error: Some(error),
         ..
-    } = events.wait(job.job)
+    } = events.wait(job.job, JOB_TIMEOUT)
     else {
         panic!("junction deployment target must be refused")
     };
@@ -2583,7 +2552,7 @@ fn apply_eqapo_prunes_a_link_without_touching_its_target() {
     for _ in 0..2 {
         let events = Arc::new(Events::default());
         let job = started(&service, Request::ApplyEqapo, events.clone());
-        succeeded(events.wait(job.job));
+        succeeded(events.wait(job.job, JOB_TIMEOUT));
     }
 
     assert_eq!(fs::read(outside.join("sentinel.txt")).unwrap(), b"outside");
@@ -2624,7 +2593,7 @@ fn failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced()
 
     let events = Arc::new(Events::default());
     let first_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(first) = succeeded(events.wait(first_job.job)) else {
+    let JobResult::Apply(first) = succeeded(events.wait(first_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     let applied = config_root.join("SECS2R");
@@ -2636,7 +2605,7 @@ fn failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced()
     let events = Arc::new(Events::default());
     let failed_job = started(&service, Request::ApplyEqapo, events.clone());
     assert!(matches!(
-        events.wait(failed_job.job),
+        events.wait(failed_job.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Failed,
             error: Some(IpcError {
@@ -2669,7 +2638,7 @@ fn failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced()
     fail.store(false, Ordering::SeqCst);
     let events = Arc::new(Events::default());
     let third_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(third) = succeeded(events.wait(third_job.job)) else {
+    let JobResult::Apply(third) = succeeded(events.wait(third_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(previous.exists());
@@ -2679,7 +2648,7 @@ fn failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced()
 
     let events = Arc::new(Events::default());
     let fourth_job = started(&service, Request::ApplyEqapo, events.clone());
-    let JobResult::Apply(fourth) = succeeded(events.wait(fourth_job.job)) else {
+    let JobResult::Apply(fourth) = succeeded(events.wait(fourth_job.job, JOB_TIMEOUT)) else {
         panic!("apply result is absent")
     };
     assert!(!previous.exists());
@@ -2718,7 +2687,7 @@ fn failed_eqapo_generation_install_preserves_every_previous_byte() {
     );
     let events = Arc::new(Events::default());
     let first_job = started(&service, Request::ApplyEqapo, events.clone());
-    succeeded(events.wait(first_job.job));
+    succeeded(events.wait(first_job.job, JOB_TIMEOUT));
     let applied = config_root.join("SECS2R");
     let before = snapshot_files(&applied);
 
@@ -2726,7 +2695,7 @@ fn failed_eqapo_generation_install_preserves_every_previous_byte() {
     let events = Arc::new(Events::default());
     let failed_job = started(&service, Request::ApplyEqapo, events.clone());
     assert!(matches!(
-        events.wait(failed_job.job),
+        events.wait(failed_job.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Failed,
             error: Some(IpcError {
@@ -2795,7 +2764,7 @@ fn an_apply_that_cannot_install_leaves_no_staging_folder_td311() {
         let events = Arc::new(Events::default());
         let job = started(&service, request, events.clone());
         assert!(matches!(
-            events.wait(job.job),
+            events.wait(job.job, JOB_TIMEOUT),
             JobEvent::Finished {
                 status: JobStatus::Failed,
                 ..
@@ -2843,7 +2812,7 @@ fn failed_eqapo_restore_keeps_the_generation_the_entry_may_reference() {
     );
     let events = Arc::new(Events::default());
     let first_job = started(&service, Request::ApplyEqapo, events.clone());
-    succeeded(events.wait(first_job.job));
+    succeeded(events.wait(first_job.job, JOB_TIMEOUT));
 
     fail.store(true, Ordering::SeqCst);
     let events = Arc::new(Events::default());
@@ -2852,7 +2821,7 @@ fn failed_eqapo_restore_keeps_the_generation_the_entry_may_reference() {
         status: JobStatus::Failed,
         error: Some(error),
         ..
-    } = events.wait(failed_job.job)
+    } = events.wait(failed_job.job, JOB_TIMEOUT)
     else {
         panic!("apply must fail")
     };

@@ -117,6 +117,23 @@ impl Events {
             .collect()
     }
 
+    pub(crate) fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
+        let deadline = Instant::now() + timeout;
+        let mut values = lock(&self.values);
+        while !predicate(&values) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "event timeout: {values:?}");
+            values = self.changed.wait_timeout(values, remaining).unwrap().0;
+        }
+    }
+
+    pub(crate) fn wait_finished(&self, job: JobId, timeout: Duration) -> JobStatus {
+        match self.wait(job, timeout) {
+            JobEvent::Finished { status, .. } => status,
+            other => unreachable!("waited for the end of a job: {other:?}"),
+        }
+    }
+
     pub(crate) fn wait(&self, job: JobId, timeout: Duration) -> JobEvent {
         self.try_wait(job, timeout)
             .unwrap_or_else(|| panic!("job {job:?} did not finish"))
@@ -378,6 +395,29 @@ pub(crate) fn finished_result(event: JobEvent) -> JobResult {
         } => *result,
         other => panic!("job must succeed: {other:?}"),
     }
+}
+
+/// Saves the open project and returns its side mdat job's events and result.
+/// The job writes beside the project after the save has answered, so a test
+/// that removes its folder has to wait for it.
+pub(crate) fn save_side_mdat(service: &Service) -> (Arc<Events>, secs_types::ipc::ExportResult) {
+    let events = Arc::new(Events::default());
+    call_ok(
+        service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        events.clone(),
+    );
+    (events.clone(), side_mdat_written(&events))
+}
+
+/// The result of the side mdat job a save reported to `events`.
+pub(crate) fn side_mdat_written(events: &Events) -> secs_types::ipc::ExportResult {
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobResult::Export(result) = finished_result(events.wait(job, Duration::from_secs(120)))
+    else {
+        panic!("a side mdat job returns an export result")
+    };
+    result
 }
 
 pub(crate) fn export_and_wait(

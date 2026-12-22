@@ -1,13 +1,16 @@
 #![forbid(unsafe_code)]
 
+mod support;
+
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secs_service::{Deps, EventSink, NoEvents, Service};
 use secs_types::ipc::*;
+use support::Events;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -32,19 +35,6 @@ impl secs_rew::Transport for ToggleTransport {
     }
 }
 
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-
 impl Events {
     fn status_count(&self, job: JobId) -> usize {
         self.values
@@ -65,35 +55,6 @@ impl Events {
                 .count()
                 >= count
         });
-    }
-
-    fn wait_finished(&self, job: JobId, timeout: Duration) -> JobStatus {
-        self.wait_until(timeout, |events| {
-            events
-                .iter()
-                .any(|event| matches!(event, JobEvent::Finished { job: id, .. } if *id == job))
-        });
-        self.values
-            .lock()
-            .unwrap()
-            .iter()
-            .find_map(|event| match event {
-                JobEvent::Finished {
-                    job: id, status, ..
-                } if *id == job => Some(*status),
-                _ => None,
-            })
-            .unwrap()
-    }
-
-    fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        while !predicate(&values) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "event timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
     }
 }
 

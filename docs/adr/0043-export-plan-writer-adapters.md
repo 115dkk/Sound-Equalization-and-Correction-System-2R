@@ -146,4 +146,13 @@ impl ResultBook {
 - 그 결과 이름 없이 고른 기존 폴더의 무관한 파일은 네 종류 모두에서 남습니다. 동작이 바뀌므로 그 경우의 시험을 먼저 쓰고 변경 기록에 적습니다.
 - ADR 0047이 남긴 시험 hook 둘(`after_stage_write`, `boundary`)은 그대로 둡니다.
 - 내보낸 파일의 바이트는 바뀌지 않습니다. `secs-filters`와 `secs-camilla`의 골든은 준비된 바이트를 파일 시스템 없이 비교하고, 설치 시험은 `secs-graph`에 한 벌을 둡니다.
-- 필터 텍스트, Equalizer APO, 컨볼루션에는 서비스의 작성기 타입을 두지 않습니다(감사 #266 TD-332). 위 구현 메모가 구체 타입을 둔 이유는 준비에 드는 입력이 종류마다 다르다는 것인데, 세 종류의 차이는 이제 `secs_filters::prepare_*`의 매개변수에 있습니다. `start_export`가 셋 가운데 하나로 묶음을 준비하고, `commit_write` 안에서 `install_writer_bundle`을 한 번 부릅니다. 자기 동작이 있는 `CamillaWriter`와 mdat 작성기 둘은 남깁니다.
+
+## 보충: 계획의 내용은 종류가 아니라 담는 것으로 나눕니다(2026-12-22)
+
+2026-12-22 기술 부채 감사(이슈 #266) TD-195를 처리하며 정했습니다. 위에서 정한 `ExportPlan`은 여섯 종류가 쓰는 값을 모두 가진 평평한 struct라서, 종류에 따라 비는 자리가 `Option`이었습니다. 잡은 계획이 이미 정한 사실(필터 내보내기에는 설계 ID와 그래프가 있다, 원 측정에는 설계가 없다)을 `expect`와 `unreachable!`로 일곱 번 다시 단언했습니다.
+
+- `ExportPlan`은 모든 종류가 쓰는 값(목적지, 기록, 출력 레이트, 낡음)과 `ExportContent` 하나를 가집니다. `ExportContent`는 필터 묶음(`FilterExport`), 설계 mdat(`DesignMdatExport`), 원 측정 mdat의 enum이고, 설계 ID와 만든 시각, 그래프의 재료는 필터에만 있습니다. 필터의 형식별 값은 `FilterFormat`이, 이번 세션의 설계와 다시 계산할 설계의 차이는 `MdatDesign`이 나눕니다.
+- 종류별 분기는 `plan_export` 안에서 내용을 만드는 `match kind` 하나입니다. 잡은 내용의 가지마다 함수 하나(`write_filter`, `write_design_mdat`, `write_measurements`)를 부르고, 묶음 설치와 설계 기록, 색인, 마지막 내보내기 기록은 `finish` 하나가 맡습니다.
+- 작성기마다 `prepare`와 `write`를 가진 struct를 두던 것은 없앴습니다(TD-332). 위 구현 메모가 구체 타입을 둔 이유는 준비에 드는 입력이 종류마다 다르다는 것이었는데, 그 차이는 이제 `FilterFormat`과 `secs_filters::prepare_*`의 매개변수에 있습니다. 필터 셋의 `write`는 같은 설치였고 mdat 둘의 `write`도 같은 쓰기였습니다. 순서는 그대로입니다. 준비는 커밋 전에 끝나 취소할 수 있고, `begin_commit`은 여전히 `commit_write` 한 자리에서만 부릅니다.
+- 설계 mdat은 프로젝트의 사본을 하나만 가집니다. 전에는 원 측정, 곁 파일, 다시 계산이 같은 사본을 따로 가졌습니다.
+- 오류의 순서와 문구, 내보낸 파일의 이름과 바이트는 바뀌지 않습니다.

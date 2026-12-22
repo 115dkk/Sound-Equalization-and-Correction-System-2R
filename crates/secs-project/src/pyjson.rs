@@ -687,6 +687,70 @@ fn write_string(value: &str, out: &mut String) {
     out.push('"');
 }
 
+/// Python's `str(value)`.
+pub(crate) fn python_str(value: &PyJson) -> String {
+    match value {
+        PyJson::Null => "None".into(),
+        PyJson::Bool(value) => if *value { "True" } else { "False" }.into(),
+        PyJson::Int(value) | PyJson::Str(value) => value.clone(),
+        // JSON spells the values that are not finite its own way.
+        PyJson::Float(value) if value.is_nan() => "nan".into(),
+        PyJson::Float(f64::INFINITY) => "inf".into(),
+        PyJson::Float(f64::NEG_INFINITY) => "-inf".into(),
+        PyJson::Float(value) => python_float(*value),
+        PyJson::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        PyJson::Object(values) => format!(
+            "{{{}}}",
+            values
+                .iter()
+                .map(|(key, value)| format!("{}: {}", python_repr_str(key), python_repr(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Python's `repr(value)`.
+pub(crate) fn python_repr(value: &PyJson) -> String {
+    match value {
+        PyJson::Str(value) => python_repr_str(value),
+        _ => python_str(value),
+    }
+}
+
+/// Python's `repr` of a string.
+pub(crate) fn python_repr_str(value: &str) -> String {
+    let quote = if value.contains('\'') && !value.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' if quote == '\'' => out.push_str("\\'"),
+            '"' if quote == '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\x08"),
+            '\u{000c}' => out.push_str("\\x0c"),
+            ch if ch.is_control() => out.push_str(&format!("\\x{:02x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 fn python_float(value: f64) -> String {
     if value.is_nan() {
         return "NaN".into();

@@ -1,5 +1,5 @@
 use crate::ProjectError;
-use crate::pyjson::{Shape, field};
+use crate::pyjson::{Shape, field, python_repr_str};
 use secs_types::ipc::Notice;
 use secs_types::role::{PRESETS, ROLES, RoleKind, SUB_ROLES, role_group, role_kind, role_order};
 use serde::{Deserialize, Serialize};
@@ -42,31 +42,6 @@ pub struct Speaker {
 }
 fn small() -> String {
     "small".into()
-}
-
-fn python_repr(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' if quote == '\'' => out.push_str("\\'"),
-            '"' if quote == '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{0008}' => out.push_str("\\x08"),
-            '\u{000c}' => out.push_str("\\x0c"),
-            ch if ch.is_control() => out.push_str(&format!("\\x{:02x}", ch as u32)),
-            ch => out.push(ch),
-        }
-    }
-    out.push(quote);
-    out
 }
 
 pub fn default_bands(role: &str, start: i64, biamp: bool) -> Vec<Band> {
@@ -527,7 +502,7 @@ impl SpeakerConfig {
                         format!(
                             "{}: 알 수 없는 대역 {}",
                             speaker.role,
-                            python_repr(&band.band)
+                            python_repr_str(&band.band)
                         ),
                     ));
                 }
@@ -538,7 +513,7 @@ impl SpeakerConfig {
                         format!(
                             "{}: 극성은 + 또는 - 여야 합니다({})",
                             speaker.role,
-                            python_repr(&band.pol)
+                            python_repr_str(&band.pol)
                         ),
                     ));
                 }

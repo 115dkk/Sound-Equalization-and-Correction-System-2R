@@ -1,4 +1,5 @@
 use super::*;
+use crate::pyjson::python_str;
 use secs_mdat::source_info::{BOXED_FIELDS, CAL_BOXED, CAL_FIELDS, STRING_FIELDS};
 
 pub fn source_path(wav: &Path) -> PathBuf {
@@ -564,53 +565,5 @@ pub(super) fn python_int(value: &PyJson) -> Option<i64> {
         }
         PyJson::Str(value) => value.trim().parse().ok(),
         _ => None,
-    }
-}
-
-pub(super) fn python_str(value: &PyJson) -> String {
-    match value {
-        PyJson::Null => "None".into(),
-        PyJson::Bool(value) => if *value { "True" } else { "False" }.into(),
-        PyJson::Int(value) => value.clone(),
-        PyJson::Float(value) => {
-            let text = dumps_compact(&PyJson::Float(*value));
-            if text == "Infinity" {
-                "inf".into()
-            } else if text == "-Infinity" {
-                "-inf".into()
-            } else if text == "NaN" {
-                "nan".into()
-            } else {
-                text
-            }
-        }
-        PyJson::Str(value) => value.clone(),
-        PyJson::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(python_repr)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        PyJson::Object(values) => format!(
-            "{{{}}}",
-            values
-                .iter()
-                .map(|(key, value)| format!(
-                    "{}: {}",
-                    python_repr(&PyJson::Str(key.clone())),
-                    python_repr(value)
-                ))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-pub(super) fn python_repr(value: &PyJson) -> String {
-    match value {
-        PyJson::Str(value) => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'")),
-        _ => python_str(value),
     }
 }

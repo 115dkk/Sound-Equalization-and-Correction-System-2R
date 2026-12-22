@@ -196,22 +196,6 @@ fn side_mdat_job_reports_sidecar_warnings_td183() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Saves the open project and returns its side mdat job's events and result.
-fn save_side_mdat(service: &Service) -> (Arc<Events>, secs_types::ipc::ExportResult) {
-    let events = Arc::new(Events::default());
-    call_ok(
-        service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        events.clone(),
-    );
-    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
-    let JobResult::Export(result) = finished_result(events.wait(job, Duration::from_secs(30)))
-    else {
-        panic!("a side mdat job returns an export result")
-    };
-    (events, result)
-}
-
 fn new_project(service: &Service, path: &Path) {
     call_ok(
         service,
@@ -658,6 +642,212 @@ fn saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149() {
     let (saved, _) = loaded.ir_provider.get_ir(&measurement.uuid).unwrap();
     assert!((saved[0] - f64::from(changed_sample)).abs() < 1e-6);
 
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Holds the first request for a UUID. The side mdat job asks for one after it
+/// read the measurements, so a test can save again before the job writes its
+/// file.
+struct UuidGate {
+    blocked: std::sync::mpsc::Receiver<()>,
+    released: std::sync::mpsc::Sender<()>,
+}
+
+impl UuidGate {
+    /// The gate, and a service whose first UUID is `first`.
+    fn before(first: Result<u128, secs_export::ExportError>) -> (Service, Self) {
+        let (blocking, blocked) = std::sync::mpsc::channel();
+        let (released, release) = std::sync::mpsc::channel();
+        let mut first = Some(first);
+        let mut next = 0x1234_5678_9abc_def0;
+        let service = Service::new(Deps {
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                if let Some(first) = first.take() {
+                    blocking.send(()).unwrap();
+                    release.recv().unwrap();
+                    return first;
+                }
+                next += 1;
+                Ok(next)
+            }))),
+            unix_ms: Arc::new(|| FIXED_MS),
+            ..Deps::default()
+        });
+        (service, Self { blocked, released })
+    }
+
+    fn wait(&self) {
+        self.blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    fn release(&self) {
+        self.released.send(()).unwrap();
+    }
+}
+
+/// Saves the open project, under `path` when one is given.
+fn save_to(service: &Service, path: Option<&Path>, events: Arc<dyn EventSink>) {
+    call_ok(
+        service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+        }),
+        events,
+    );
+}
+
+#[test]
+fn a_side_mdat_that_fails_does_not_hold_back_the_save_behind_it_td408() {
+    let root = temp_root("side-mdat-failed-first");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let first_mdat = first.with_extension("mdat");
+    let second_mdat = second.with_extension("mdat");
+    fs::create_dir(&first_mdat).unwrap();
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &first);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, Some(&second), events.clone());
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("the side mdat that failed must be a job error")
+    };
+
+    assert_eq!(error.params["path"], first_mdat.to_string_lossy());
+    assert_eq!(events.started_jobs(JobKind::Export), [job]);
+    let stored = stored_titles_and_rates(&first)
+        .into_iter()
+        .map(|(_, title, _)| title)
+        .collect::<Vec<_>>();
+    assert_eq!(mdat_titles(&second_mdat), stored);
+
+    // The next save tries the failed file again.
+    fs::remove_dir(&first_mdat).unwrap();
+    save_side_mdat(&service);
+    assert_eq!(mdat_titles(&first_mdat), stored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn every_side_mdat_that_fails_in_one_job_is_named_td408() {
+    let root = temp_root("side-mdat-both-failed");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let mdats = [&first, &second].map(|path| path.with_extension("mdat"));
+    for mdat in &mdats {
+        fs::create_dir(mdat).unwrap();
+    }
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &first);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, Some(&second), events.clone());
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        error: Some(error), ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("side mdats that failed must be a job error")
+    };
+
+    for mdat in &mdats {
+        let shown = mdat.to_string_lossy();
+        assert!(error.detail.contains(&*shown), "{shown}: {}", error.detail);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_side_mdat_that_fails_gives_way_to_a_newer_save_of_the_same_project_td408() {
+    let root = temp_root("side-mdat-failed-then-newer");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let no_uuid = secs_export::ExportError::Random("no randomness".into());
+    let (service, gate) = UuidGate::before(Err(no_uuid));
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, None, events.clone());
+    gate.release();
+
+    let written = side_mdat_written(&events);
+    assert_eq!(
+        written.files,
+        [path.with_extension("mdat").to_string_lossy()]
+    );
+    assert_eq!(events.started_jobs(JobKind::Export).len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Cancels the job that reports progress once `written` exists.
+#[derive(Debug)]
+struct CancelAfterFile {
+    service: Arc<Service>,
+    events: Events,
+    written: PathBuf,
+}
+
+impl EventSink for CancelAfterFile {
+    fn send(&self, event: JobEvent) {
+        self.events.send(event.clone());
+        if let JobEvent::Progress { job, .. } = event
+            && self.written.is_file()
+        {
+            call_ok(
+                &self.service,
+                Request::JobCancel(JobCancelParams { job }),
+                Arc::new(NoEvents),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
+    let root = temp_root("side-mdat-cancel-second");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let second_mdat = second.with_extension("mdat");
+    let (service, gate) = UuidGate::before(Ok(1));
+    let service = Arc::new(service);
+    open(&service, &first);
+    let sink = Arc::new(CancelAfterFile {
+        service: service.clone(),
+        events: Events::default(),
+        written: first.with_extension("mdat"),
+    });
+
+    save_to(&service, None, sink.clone());
+    gate.wait();
+    save_to(&service, Some(&second), sink.clone());
+    gate.release();
+    let job = sink
+        .events
+        .wait_started(JobKind::Export, Duration::from_secs(2));
+
+    assert_eq!(
+        sink.events.wait_finished(job, Duration::from_secs(30)),
+        JobStatus::Cancelled
+    );
+    assert!(sink.written.is_file());
+    assert!(!second_mdat.exists());
     fs::remove_dir_all(root).unwrap();
 }
 

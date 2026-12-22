@@ -3,21 +3,12 @@ use secs_audio::{AudioBackend, LevelInput, LevelOutput, LevelSignal};
 use secs_project::{MeasurementPlan, MeasurementResult};
 use std::sync::Arc;
 
-pub type BackendFactory =
-    Arc<dyn Fn() -> Result<Box<dyn AudioBackend>, secs_audio::AudioError> + Send + Sync>;
 pub struct NativeMeasurer {
     backend: Box<dyn AudioBackend>,
     pub settings: MeasurementSettings,
     unix_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-fn system_unix_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| {
-            i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
-        })
-}
 impl std::fmt::Debug for NativeMeasurer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NativeMeasurer")
@@ -27,17 +18,11 @@ impl std::fmt::Debug for NativeMeasurer {
     }
 }
 impl NativeMeasurer {
-    pub fn new(
-        factory: &BackendFactory,
-        settings: MeasurementSettings,
-    ) -> Result<Self, MeasureError> {
-        Ok(Self::from_backend(factory()?, settings))
-    }
     pub fn from_backend(backend: Box<dyn AudioBackend>, settings: MeasurementSettings) -> Self {
         Self {
             backend,
             settings,
-            unix_ms: Arc::new(system_unix_ms),
+            unix_ms: Arc::new(|| crate::unix_ms(std::time::SystemTime::now())),
         }
     }
 

@@ -408,6 +408,38 @@ fn a_live_calibration_hides_the_cached_mimo_until_mimo_runs_again() {
     assert_eq!(summary.mimo_export, MimoExportDecision::None);
 }
 
+/// The book keeps the ID between requests, so a result that takes another's
+/// place has to take its ID away too.
+#[test]
+fn the_design_id_follows_every_replaced_result_and_the_mimo_switch_td407() {
+    let mut current = project(3, true);
+    let cpu = ComputeIdentity::default();
+    let expected = |supports| {
+        let mimo = (supports > 0).then(|| paths(supports));
+        Some(crate::design_export::design_id(&empty_chain(), mimo.as_ref()).unwrap())
+    };
+
+    let mut book = ResultBook::default();
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), None);
+    for supports in [1, 2] {
+        let mut cached = cache(&current, supports, cpu.clone());
+        cached.calibration_chain = empty_chain();
+        book.replace_cache(cached);
+        assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(supports));
+    }
+
+    let mut book = live_book(&current, 1, cpu.clone());
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(1));
+    let other = live_book(&current, 2, cpu.clone()).mimo.unwrap();
+    book.commit_mimo(other);
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(2));
+
+    let mut settings = calibration_from_project(&current);
+    settings.mimo_on = false;
+    store_calibration(&mut current, &settings);
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(0));
+}
+
 #[test]
 fn calibration_signature_keeps_old_caches_without_curves() {
     let mut current = project(1, false);
