@@ -1,14 +1,10 @@
 //! Calculation-only sample-rate normalization. Stored measurements stay intact.
 
-use secs_compute::{Context, MemoryError};
+use secs_compute::Context;
 use secs_dsp::resample::{IrResamplePlan, MAX_RESAMPLE_RATE, MIN_RESAMPLE_RATE};
 use secs_types::calibration::SampleRatePolicy;
 
 use crate::{EngineError, MeasurementSet, Samples, grid::SR};
-
-fn check(ctx: &Context) -> Result<(), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)
-}
 
 /// Convert non-48 kHz IRs only when explicitly selected.
 ///
@@ -21,7 +17,7 @@ pub fn normalize_measurements(
     policy: SampleRatePolicy,
     ctx: &Context,
 ) -> Result<MeasurementSet, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     if policy == SampleRatePolicy::Reject {
         return Ok(irs.clone());
     }
@@ -31,7 +27,7 @@ pub fn normalize_measurements(
     let mut work = Vec::new();
     for (position_index, (position, roles)) in irs.positions.iter().enumerate() {
         for (role_index, (role, measurement)) in roles.iter().enumerate() {
-            check(ctx)?;
+            ctx.cancel().check()?;
             if measurement.sample_rate == SR {
                 continue;
             }
@@ -50,7 +46,7 @@ pub fn normalize_measurements(
             }
             for n in 0..measurement.samples.len() {
                 if n % 4096 == 0 {
-                    check(ctx)?;
+                    ctx.cancel().check()?;
                 }
                 if !measurement.samples.at(n).is_finite() {
                     return Err(EngineError::InvalidMeasurement {
@@ -79,16 +75,16 @@ pub fn normalize_measurements(
     let _permit = ctx
         .budget()
         .acquire(bytes, ctx.cancel())
-        .map_err(|error| match error {
-            MemoryError::Cancelled => EngineError::Cancelled,
-            MemoryError::TooLarge { requested, total } => EngineError::Memory { requested, total },
-        })?;
+        .map_err(crate::memory::memory_error)?;
     let progress = ctx.stage(secs_types::rules::stage::ENGINE_RESAMPLE, work.len() as u64);
     let mut normalized = irs.clone();
     for (position, role, plan) in work {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let measurement = &mut normalized.positions[position].1[role].1;
-        let samples = plan.process(|n| measurement.samples.at(n), || check(ctx))?;
+        let samples = plan.process(
+            |n| measurement.samples.at(n),
+            || ctx.cancel().check().map_err(EngineError::from),
+        )?;
         measurement.t0 -= plan.leading_output_samples() as f64 / f64::from(SR);
         measurement.sample_rate = SR;
         measurement.samples = Samples::F64(samples.into());

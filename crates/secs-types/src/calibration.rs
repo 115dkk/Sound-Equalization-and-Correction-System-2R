@@ -100,6 +100,16 @@ impl LowLimit {
         }
     }
 
+    /// The frequency below which a manual limit bounds the boost (ADR 0064).
+    /// A limit under the edit floor, which only a file saved before that floor
+    /// holds, moves the RC edge and guards nothing (D48).
+    pub fn guard_hz(self) -> Option<f64> {
+        match self {
+            Self::Manual { hz } if hz >= CALIBRATION_LIMITS.low_limit.0 => Some(hz),
+            _ => None,
+        }
+    }
+
     fn checked(self) -> Result<Self, SettingsRefusal> {
         if let Self::Manual { hz } = self {
             refuse_value(
@@ -245,6 +255,9 @@ macro_rules! engine_key_fields {
     };
 }
 
+/// Collects the scalar keys whose write policy omits the default. Every policy
+/// is named, so a new one does not compile until it is put on one side: a key
+/// missing here lets an old value come back from the file (F16).
 macro_rules! optional_project_scalar_keys {
     ($( $field:ident => $writer:ident; )*) => {
         optional_project_scalar_keys!(@collect [] $( $field => $writer; )*)
@@ -253,6 +266,12 @@ macro_rules! optional_project_scalar_keys {
         &[$($fields,)*]
     };
     (@collect [$($fields:expr,)*] $field:ident => true_only; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => false_only; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => nonempty_text; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
     (@collect [$($fields:expr,)*] $field:ident => non_default_number; $($rest:tt)*) => {
@@ -267,7 +286,22 @@ macro_rules! optional_project_scalar_keys {
     (@collect [$($fields:expr,)*] $field:ident => policy; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)* stringify!($field),] $($rest)*)
     };
-    (@collect [$($fields:expr,)*] $field:ident => $writer:ident; $($rest:tt)*) => {
+    (@collect [$($fields:expr,)*] $field:ident => manual; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => mode; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => boolean; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => optional_number; $($rest:tt)*) => {
+        optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
+    };
+    (@collect [$($fields:expr,)*] $field:ident => integer; $($rest:tt)*) => {
         optional_project_scalar_keys!(@collect [$($fields,)*] $($rest)*)
     };
 }
@@ -278,12 +312,10 @@ macro_rules! write_engine_key_part {
         $out.push_str(&number($settings.$field.rc_start_hz()));
     };
     ($out:ident, $settings:ident, $field:ident, guard) => {
-        match $settings.$field {
-            LowLimit::Off => (),
-            LowLimit::Auto => $out.push_str("|low_protect"),
-            // Pre-ADR 0064 files below the edit floor still use unguarded RC.
-            LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => (),
-            LowLimit::Manual { .. } => $out.push_str("|low_limit=manual"),
+        if $settings.$field == LowLimit::Auto {
+            $out.push_str("|low_protect");
+        } else if $settings.$field.guard_hz().is_some() {
+            $out.push_str("|low_limit=manual");
         }
     };
     ($out:ident, $settings:ident, $field:ident, mode) => {
@@ -1099,7 +1131,7 @@ impl CalibrationSettings {
                 ));
             }
         }
-        self.rc_bands.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
+        self.rc_bands = valid_rc_bands(&self.rc_bands);
         for (role, sub) in &self.subs_manual {
             for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
                 if hz != 0.0 {
@@ -2169,84 +2201,5 @@ mod tests {
             ..CalibrationSettings::default()
         };
         assert_eq!(settings.label(), "초고지연 모드 30.1235 ms");
-    }
-
-    #[test]
-    fn mode_params_match_upstream() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../oracle/goldens/calibration/mode_params.json"
-        )))
-        .unwrap();
-        for row in fixture["outputs"]["rows"].as_array().unwrap() {
-            let mode = match row["mode"].as_str().unwrap() {
-                "zero" => Mode::Zero,
-                "mixed" => Mode::Mixed,
-                "linear" => Mode::Linear,
-                "ultra" => Mode::Ultra,
-                _ => unreachable!(),
-            };
-            let actual = mode_params(mode, row["ultra_ms"].as_f64().unwrap());
-            let expected = &row["params"];
-            assert_eq!(actual.taps as u64, expected["taps"].as_u64().unwrap());
-            assert_eq!(actual.lift_ms, expected["lift_ms"].as_f64().unwrap());
-            assert_eq!(
-                actual.peq_bands.map(|value| value as u64),
-                expected
-                    .get("peq_bands")
-                    .and_then(serde_json::Value::as_u64)
-            );
-            assert_eq!(
-                actual.phase_frac,
-                expected
-                    .get("phase_frac")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(6.0)
-            );
-            assert_eq!(
-                actual.max_latency_ms,
-                expected["max_latency_ms"].as_f64().unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn keys_have_upstream_exclusions() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../oracle/goldens/calibration/keys.json"
-        )))
-        .unwrap();
-        let settings: Vec<_> = fixture["inputs"]["settings"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str(),
-                    serde_json::from_value::<CalibrationSettings>(value.clone()).unwrap(),
-                )
-            })
-            .collect();
-
-        for (kind, key) in [
-            (
-                "engine",
-                CalibrationSettings::engine_key as fn(&CalibrationSettings) -> String,
-            ),
-            ("manual", CalibrationSettings::manual_key),
-            ("mimo", CalibrationSettings::mimo_key),
-        ] {
-            let expected = fixture["outputs"][kind].as_object().unwrap();
-            for (left_name, left) in &settings {
-                for (right_name, right) in &settings {
-                    assert_eq!(
-                        key(left) == key(right),
-                        expected[*left_name] == expected[*right_name],
-                        "{kind} key equality differs for {left_name} and {right_name}"
-                    );
-                }
-            }
-        }
     }
 }

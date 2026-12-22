@@ -1,14 +1,17 @@
 //! Port of SECS 2 `src/secs/mimo_iir.py` (GPL-3.0).
-//! Default joint TRF accumulates position blocks; the opt-in solver applies
-//! Jv/Jᵀv directly. Neither stacks a dense residual Jacobian (ADR 0007).
+//! The joint TRF accumulates position blocks. The operator solver applies
+//! Jv/Jᵀv directly; only tests and measurements build it (D41). Neither stacks
+//! a dense residual Jacobian (ADR 0007).
 
 use std::{cell::RefCell, f64::consts::PI};
 
 use faer::{Accum, Mat, Par, linalg::matmul::matmul};
 use secs_compute::Context;
+#[cfg(any(test, feature = "test-support"))]
+use secs_dsp::optimize::{JacobianOperator, OperatorOptions};
 use secs_dsp::{
     DspError, fft, optimize,
-    optimize::{JacobianOperator, NormalEquations, NormalOptions, OperatorOptions, XScale},
+    optimize::{NormalEquations, NormalOptions, XScale},
     pairwise_sum, response,
 };
 
@@ -73,17 +76,17 @@ fn frequency_z(f: &[f64]) -> Vec<C> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MimoIir {
     pub supports: Vec<(String, Vec<(String, IirSupport)>)>,
-    pub removed: Vec<(String, Vec<String>)>,
     pub notes: Vec<Note>,
 }
 
-/// Joint IIR optimizer. The matrix-free path is explicit because an iterative
-/// trust-region subproblem follows a different numerical trajectory.
+/// Joint IIR optimizer. The matrix-free path follows a different numerical
+/// trajectory, so nothing outside this crate's tests and measurements may pick
+/// it, and the shipped library does not contain it (D41, audit #266 TD-342).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum IirSolver {
     #[default]
     Dense,
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    #[cfg(any(test, feature = "test-support"))]
     MatrixFree {
         max_cg_iterations: usize,
         cg_rtol: f64,
@@ -125,6 +128,7 @@ impl Default for IirSolveOptions {
 
 impl IirSolveOptions {
     fn validate(&self) -> Result<(), EngineError> {
+        #[cfg(any(test, feature = "test-support"))]
         if let IirSolver::MatrixFree {
             max_cg_iterations,
             cg_rtol,
@@ -135,10 +139,6 @@ impl IirSolveOptions {
         }
         Ok(())
     }
-}
-
-fn check(ctx: &Context) -> Result<(), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)
 }
 
 fn per(t: &Tuning) -> usize {
@@ -235,7 +235,7 @@ pub(crate) fn fit_one(
     seed_peq_derivatives: PeqDerivatives,
     ctx: &Context,
 ) -> Result<SeedResult, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let lo = lo.max(15.0);
     let step = (hi.log10() - lo.log10()) / 159.0;
     let mut f: Vec<_> = (0..160)
@@ -275,7 +275,7 @@ pub(crate) fn fit_one(
         ctx,
         seed_peq_derivatives,
     );
-    check(ctx)?;
+    ctx.cancel().check()?;
     let middle = (lo * hi).sqrt();
     peq.resize(t.mimo_k_bands, (middle, 1.0, 0.0));
     let mut x0 = vec![base, 1000.0 * k as f64 / FS];
@@ -355,7 +355,7 @@ pub(crate) fn fit_one(
             )
         }
     };
-    check(ctx)?;
+    ctx.cancel().check()?;
     Ok(match result {
         Ok(sol) => SeedResult {
             x: sol.x,
@@ -522,9 +522,11 @@ pub(crate) struct Objective<'a> {
     z: Vec<C>,
     cache: Vec<Parts>,
     derivatives: IirDerivatives,
+    #[cfg(any(test, feature = "test-support"))]
     operator: Option<OperatorState>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct OperatorState {
     /// Per support, parameter and frequency. Retained independently of trial
     /// response caches, so a rejected residual cannot change Jv or Jᵀv.
@@ -583,6 +585,7 @@ impl<'a> Objective<'a> {
             z: frequency_z(&pb.f),
             cache: (0..pb.roles.len()).map(|_| Parts::default()).collect(),
             derivatives: IirDerivatives::CentralDifference,
+            #[cfg(any(test, feature = "test-support"))]
             operator: None,
         }
     }
@@ -662,7 +665,7 @@ pub(crate) fn solve_joint_with_options(
     pols: &[i8],
     options: &IirSolveOptions,
 ) -> Result<optimize::LeastSquaresResult, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let mut lb = Vec::new();
     let mut ub = Vec::new();
     for &(lo, hi) in &pb.ranges {
@@ -677,6 +680,7 @@ pub(crate) fn solve_joint_with_options(
         .collect();
     let mut objective = Objective::new(pb, t, ctx, pols);
     objective.derivatives = options.derivatives;
+    #[cfg(any(test, feature = "test-support"))]
     if let IirSolver::MatrixFree {
         max_cg_iterations,
         cg_rtol,
@@ -694,7 +698,7 @@ pub(crate) fn solve_joint_with_options(
                 ..OperatorOptions::default()
             },
         );
-        check(ctx)?;
+        ctx.cancel().check()?;
         match result {
             Ok(solution) => return Ok(solution),
             Err(error) if !options.dense_fallback => return Err(error.into()),
@@ -713,7 +717,7 @@ pub(crate) fn solve_joint_with_options(
                 ..NormalOptions::default()
             },
         );
-        check(ctx)?;
+        ctx.cancel().check()?;
         if let Ok(sol) = result {
             return Ok(sol);
         }
@@ -784,8 +788,24 @@ pub(crate) fn applied(pb: &Problem, supports: &[(usize, IirSupport)]) -> Vec<Vec
 }
 
 struct BandResult {
+    /// The worst narrow band: its change, the band in Hz, and the position
+    /// when the seat guard judges positions apart.
     db: f64,
+    hz: Option<(f64, f64)>,
+    position: Option<usize>,
+    /// A violated broadband limit and its position.
     broadband: Option<(usize, f64)>,
+}
+
+impl Default for BandResult {
+    fn default() -> Self {
+        Self {
+            db: -99.0,
+            hz: None,
+            position: None,
+            broadband: None,
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -797,6 +817,7 @@ impl BandResult {
 
 struct BandGuard {
     broadband: super::design::Broadband,
+    hz: Vec<(f64, f64)>,
     bounds: Vec<(usize, usize)>,
     windows: Vec<Vec<f64>>,
     before: Vec<f64>,
@@ -812,8 +833,8 @@ impl BandGuard {
                 .map(|f| (f - 1.5, f + 1.5)),
         );
         let bounds = bands
-            .into_iter()
-            .map(|(lo, hi)| {
+            .iter()
+            .map(|&(lo, hi)| {
                 (
                     pb.f.partition_point(|&f| f < lo),
                     pb.f.partition_point(|&f| f < hi),
@@ -834,13 +855,16 @@ impl BandGuard {
             .collect();
         let mut guard = Self {
             broadband: super::design::Broadband::new(&pb.f, pb.fsiso),
+            hz: bands,
             bounds,
             windows,
             before: Vec::new(),
             before_by_position: None,
         };
         if pb.seat_guard {
-            guard.before_by_position = Some(guard.power_by_position(pb, &pb.xs));
+            let (before, broad) = guard.power_by_position(pb, &pb.xs);
+            guard.before_by_position = Some(before);
+            guard.broadband.before = broad;
         } else {
             (guard.before, guard.broadband.before) = guard.power(pb, &pb.xs);
         }
@@ -868,7 +892,7 @@ impl BandGuard {
         (total, broad)
     }
 
-    fn power_by_position(&self, pb: &Problem, ys: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    fn power_by_position(&self, pb: &Problem, ys: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<f64>) {
         ys.iter()
             .zip(&self.windows)
             .map(|(y, window)| {
@@ -881,41 +905,62 @@ impl BandGuard {
                         a * a
                     })
                     .collect();
-                self.bounds
+                let bands = self
+                    .bounds
                     .iter()
                     .map(|&(a, b)| pairwise_sum(&power[a..b]))
-                    .collect()
+                    .collect();
+                (bands, self.broadband.energy(&power))
             })
-            .collect()
+            .unzip()
     }
 
     fn evaluate(&self, pb: &Problem, ys: &[Vec<f64>]) -> BandResult {
-        if let Some(before) = &self.before_by_position {
-            let db = before
+        // The larger change of two, with where it was found. A NaN never wins.
+        let worse = |a: (usize, Option<usize>, f64), b: (usize, Option<usize>, f64)| {
+            if b.2 > a.2 || a.2.is_nan() { b } else { a }
+        };
+        let (worst, broad) = if let Some(before) = &self.before_by_position {
+            let (after, broad) = self.power_by_position(pb, ys);
+            let worst =
+                before
+                    .iter()
+                    .zip(after)
+                    .enumerate()
+                    .flat_map(|(p, (before, after))| {
+                        before.iter().copied().zip(after).enumerate().filter_map(
+                            move |(k, (b, a))| {
+                                super::design::seat_change(b, a).map(|db| (k, Some(p), db))
+                            },
+                        )
+                    })
+                    .reduce(worse);
+            (worst, broad)
+        } else {
+            let (after, broad) = self.power(pb, ys);
+            let worst = self
+                .before
                 .iter()
-                .zip(self.power_by_position(pb, ys))
-                .flat_map(|(before, after)| before.iter().copied().zip(after))
-                .filter_map(|(b, a)| super::design::seat_change(b, a))
-                .reduce(f64::max)
-                .unwrap_or(-99.0);
-            return BandResult {
+                .zip(after)
+                .enumerate()
+                .filter(|(_, (b, _))| **b > 0.0)
+                .map(|(k, (b, a))| (k, None, 10.0 * ((a + 1e-30) / b).log10()))
+                .reduce(worse);
+            (worst, broad)
+        };
+        let broadband = self.broadband.violation(&broad);
+        worst.map_or(
+            BandResult {
+                broadband,
+                ..BandResult::default()
+            },
+            |(k, position, db)| BandResult {
                 db,
-                broadband: None,
-            };
-        }
-        let (after, broad) = self.power(pb, ys);
-        let db = self
-            .before
-            .iter()
-            .zip(after)
-            .filter(|(b, _)| **b > 0.0)
-            .map(|(b, a)| 10.0 * ((a + 1e-30) / b).log10())
-            .reduce(f64::max)
-            .unwrap_or(-99.0);
-        BandResult {
-            db,
-            broadband: self.broadband.violation(&broad),
-        }
+                hz: Some(self.hz[k]),
+                position,
+                broadband,
+            },
+        )
     }
 }
 
@@ -926,6 +971,9 @@ pub(crate) fn worst_band_db(pb: &Problem, supports: &[(usize, IirSupport)]) -> f
         .evaluate(pb, &applied(pb, supports))
         .reported_db()
 }
+
+/// `T60Guard::evaluate_mode`: the change, its mode in Hz and its position.
+type TailResult = (f64, Option<f64>, Option<usize>);
 
 struct OutcomeGuard<'a> {
     pb: &'a Problem,
@@ -945,20 +993,17 @@ impl<'a> OutcomeGuard<'a> {
     fn evaluate(
         &mut self,
         supports: &[(usize, IirSupport)],
-    ) -> Result<(BandResult, f64), EngineError> {
+    ) -> Result<(BandResult, TailResult), EngineError> {
         // Both guards consume the same candidate waveform, while baseline
         // windows, bands, modal filters and original tails survive all trials.
         let ys = applied(self.pb, supports);
         Ok((
             if supports.is_empty() {
-                BandResult {
-                    db: -99.0,
-                    broadband: None,
-                }
+                BandResult::default()
             } else {
                 self.band.evaluate(self.pb, &ys)
             },
-            self.tail.evaluate(&ys)?,
+            self.tail.evaluate_mode(&ys)?,
         ))
     }
 }
@@ -970,15 +1015,16 @@ pub(crate) fn outcome(
     supports: &[(usize, IirSupport)],
 ) -> Result<(f64, f64), EngineError> {
     let (band, tail) = OutcomeGuard::new(pb).evaluate(supports)?;
-    Ok((band.reported_db(), tail))
+    Ok((band.reported_db(), tail.0))
 }
 
 #[derive(Debug)]
 pub(crate) struct PostResult {
-    pub broadband: Option<super::design::GuardStep>,
-    pub removed_broadband: Vec<(String, super::design::GuardStep)>,
+    /// The last trial a guard rejected, once the removals were done.
+    pub rejected: Option<super::design::GuardStep>,
+    /// Paths taken away one by one, each with the trial that asked for it.
+    pub removed: Vec<(String, super::design::GuardStep)>,
     pub supports: Vec<(usize, IirSupport)>,
-    pub removed: Vec<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub level_cut: f64,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1013,35 +1059,38 @@ pub(crate) fn postprocess(
     let mut violations = Vec::new();
     let mut guard = OutcomeGuard::new(pb);
     let mut violation = |s: &[(usize, IirSupport)], steps: usize| -> Result<_, EngineError> {
-        check(ctx)?;
-        let (band, tail) = guard.evaluate(s)?;
+        ctx.cancel().check()?;
+        let (band, (tail, mode_hz, tail_position)) = guard.evaluate(s)?;
         // Rank removal trials by the largest threshold excess. A trial
-        // failing both bands must not hide the narrowband violation, and a
-        // broadband cause is reported only when broadband drives the rejection.
+        // failing both bands must not hide the narrowband violation.
         let narrow_excess = band.db - t.mimo_worse_db;
         let tail_excess = tail - 0.15 * t.mimo_worse_db;
         let broad_excess = band.broadband.map_or(f64::NEG_INFINITY, |(_, db)| {
             db - super::design::BROADBAND_SEAT_LIMIT_DB
         });
         let v = narrow_excess.max(tail_excess).max(broad_excess);
-        let broad = band
-            .broadband
-            .filter(|_| broad_excess > 0.0 && broad_excess >= narrow_excess.max(tail_excess))
-            .map(|(p, db)| super::design::GuardStep {
-                scale: 10f64.powf(-3.0 * steps as f64 / 20.0),
-                band_db: db,
-                band_hz: Some((20.0, pb.fsiso)),
-                band_position: Some(p),
-                t60_change: tail,
-                mode_hz: None,
-                tail_position: None,
-            });
+        // The step names the band that is further over its own limit, as the
+        // FIR guard does.
+        let (band_db, band_hz, band_position) = match band.broadband {
+            Some((p, db)) if narrow_excess <= 0.0 || broad_excess > narrow_excess => {
+                (db, Some((20.0, pb.fsiso)), Some(p))
+            }
+            _ => (band.db, band.hz, band.position),
+        };
         violations.push(v);
-        Ok((v, broad))
+        let rejected = (v > 0.0).then(|| super::design::GuardStep {
+            scale: 10f64.powf(-3.0 * steps as f64 / 20.0),
+            band_db,
+            band_hz,
+            band_position,
+            t60_change: tail,
+            mode_hz,
+            tail_position,
+        });
+        Ok((v, rejected))
     };
-    let (mut v, mut broadband) = violation(&cur, 0)?;
+    let (mut v, mut rejected) = violation(&cur, 0)?;
     let mut removed = Vec::new();
-    let mut removed_broadband = Vec::new();
     while v > 0.0 && removed.len() < (pb.roles.len() / 2).max(1) && cur.len() > 1 {
         let mut best = (0, f64::INFINITY, None);
         for index in 0..cur.len() {
@@ -1051,21 +1100,18 @@ pub(crate) fn postprocess(
                 .filter(|(k, _)| *k != index)
                 .map(|(_, s)| s.clone())
                 .collect();
-            let (value, broad) = violation(&trial, 0)?;
+            let (value, step) = violation(&trial, 0)?;
             if value < best.1 {
-                best = (index, value, broad);
+                best = (index, value, step);
             }
         }
         if best.1 >= v {
             break;
         }
         let role = pb.roles[cur.remove(best.0).0].clone();
-        if let Some(step) = broadband.take() {
-            removed_broadband.push((role.clone(), step));
-        }
-        removed.push(role);
         v = best.1;
-        broadband = if v > 0.0 { best.2 } else { None };
+        let step = std::mem::replace(&mut rejected, best.2);
+        removed.push((role, step.expect("a violated trial has its step")));
     }
     let mut gain_steps = 0;
     for step in 0..5 {
@@ -1080,21 +1126,55 @@ pub(crate) fn postprocess(
             s.gain_db -= 3.0;
         }
         gain_steps += 1;
-        let (value, broad) = violation(&cur, gain_steps)?;
+        let (value, step) = violation(&cur, gain_steps)?;
         v = value;
-        if v > 0.0 {
-            broadband = broad;
+        if step.is_some() {
+            rejected = step;
         }
     }
     Ok(PostResult {
-        broadband,
-        removed_broadband,
-        supports: cur,
+        rejected,
         removed,
+        supports: cur,
         level_cut,
         violations,
         gain_steps,
     })
+}
+
+/// What the guards took from one input, with the cause of each (ADR 0036).
+fn guard_notes(input: &str, post: &PostResult, positions: &[u32]) -> Vec<crate::MimoNote> {
+    let cause = |step: &super::design::GuardStep| {
+        super::design::guard_cause(std::slice::from_ref(step), positions)
+    };
+    let role = || input.to_owned();
+    let mut notes: Vec<_> = post
+        .removed
+        .iter()
+        .filter_map(|(support, step)| {
+            Some(crate::MimoNote::GuardDisabled {
+                role: role(),
+                support: Some(support.clone()),
+                cause: cause(step)?,
+            })
+        })
+        .collect();
+    if let Some(cause) = post.rejected.as_ref().and_then(cause) {
+        if post.supports.is_empty() {
+            notes.push(crate::MimoNote::GuardDisabled {
+                role: role(),
+                support: None,
+                cause,
+            });
+        } else if post.gain_steps > 0 {
+            notes.push(crate::MimoNote::GuardReduced {
+                role: role(),
+                gain_db: -3.0 * post.gain_steps as f64,
+                cause,
+            });
+        }
+    }
+    notes
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1141,7 +1221,7 @@ pub(crate) fn build_problem(
         );
     }
     for &p in &design.spectra.positions {
-        check(ctx)?;
+        ctx.cancel().check()?;
         let h = crate::input_response(design, input, spectra, p)
             .ok_or_else(|| EngineError::Input(format!("missing MIMO input {p}/{input}")))?;
         let x = secs_dsp::lowrate::to_low(&h, design_freqs(), N)?;
@@ -1280,7 +1360,7 @@ pub fn design_mimo_iir_with_options(
     options: &IirSolveOptions,
     ctx: &Context,
 ) -> Result<MimoIir, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     validate_request(req, t)?;
     options.validate()?;
     if ideal.supports.iter().all(|(_, s)| s.is_empty()) {
@@ -1321,7 +1401,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
     options: &IirSolveOptions,
     ctx: &Context,
 ) -> Result<MimoIir, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     validate_request(req, t)?;
     options.validate()?;
     let inputs: Vec<_> = ideal
@@ -1338,86 +1418,57 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
     );
     let spectra = &prepared.spectra;
     let positions = &design.spectra.positions;
-    let results =
-        crate::memory::try_map(
-            ctx,
-            inputs,
-            prepared.reserved,
-            |(_, supports)| {
-                let r = supports.len();
-                let dim = r * per(t);
-                let rows = 2 * positions.len() * N + 1 + 2 * r * (N + 1) + r * t.mimo_k_bands;
-                let solver_bytes = if options.solver == IirSolver::Dense || options.dense_fallback {
-                    4 * N * dim + 12 * dim * dim
-                } else {
-                    8 * rows + 24 * dim + 8 * r * (N + 1)
-                };
-                // Problem X/WL/WE/G, derivative cache, one position's time columns,
-                // weighted columns, normal/eigen/TRF workspaces, seed Jacobian and
-                // design-grid response temporaries. Reserve before per-input allocation.
-                let bytes = 8
-                    * (positions.len() * N * (3 + 4 * r)
-                        + 4 * dim * (N + 1)
-                        + solver_bytes
-                        + 320 * per(t) * 4
-                        + 32 * design_freqs().len()
-                        + 32768);
-                bytes as u64
-            },
-            |(input, supports)| {
-                let pb = build_problem(
-                    design,
-                    spectra,
-                    &prepared.align_delay_ms,
-                    ideal,
-                    input,
-                    supports,
-                    req,
-                    t,
-                    ctx,
-                )?;
-                let (x, pols, status) = solve_problem_with_options(&pb, t, ctx, options)?;
-                let post = postprocess(&pb, &x, &pols, t, ctx)?;
-                let mut notes = Vec::new();
-                for (removed_role, step) in &post.removed_broadband {
-                    if let Some(cause) =
-                        super::design::guard_cause(std::slice::from_ref(step), positions)
-                    {
-                        notes.push(crate::MimoNote::GuardDisabled {
-                            role: input.clone(),
-                            support: Some(removed_role.clone()),
-                            cause,
-                        });
-                    }
-                }
-                if let Some(cause) = post.broadband.as_ref().and_then(|step| {
-                    super::design::guard_cause(std::slice::from_ref(step), positions)
-                }) {
-                    if post.supports.is_empty() {
-                        notes.push(crate::MimoNote::GuardDisabled {
-                            role: input.clone(),
-                            support: None,
-                            cause,
-                        });
-                    } else if post.gain_steps > 0 {
-                        notes.push(crate::MimoNote::GuardReduced {
-                            role: input.clone(),
-                            gain_db: -3.0 * post.gain_steps as f64,
-                            cause,
-                        });
-                    }
-                }
-                let paths = post
-                    .supports
-                    .into_iter()
-                    .map(|(r, s)| (pb.roles[r].clone(), s))
-                    .collect();
-                progress.advance(1);
-                Ok((input.clone(), paths, post.removed, status, notes))
-            },
-        )?;
+    let results = crate::memory::try_map(
+        ctx,
+        inputs,
+        prepared.reserved,
+        |(_, supports)| {
+            let r = supports.len();
+            let dim = r * per(t);
+            let rows = 2 * positions.len() * N + 1 + 2 * r * (N + 1) + r * t.mimo_k_bands;
+            let solver_bytes = if options.solver == IirSolver::Dense || options.dense_fallback {
+                4 * N * dim + 12 * dim * dim
+            } else {
+                8 * rows + 24 * dim + 8 * r * (N + 1)
+            };
+            // Problem X/WL/WE/G, derivative cache, one position's time columns,
+            // weighted columns, normal/eigen/TRF workspaces, seed Jacobian and
+            // design-grid response temporaries. Reserve before per-input allocation.
+            let bytes = 8
+                * (positions.len() * N * (3 + 4 * r)
+                    + 4 * dim * (N + 1)
+                    + solver_bytes
+                    + 320 * per(t) * 4
+                    + 32 * design_freqs().len()
+                    + 32768);
+            bytes as u64
+        },
+        |(input, supports)| {
+            let pb = build_problem(
+                design,
+                spectra,
+                &prepared.align_delay_ms,
+                ideal,
+                input,
+                supports,
+                req,
+                t,
+                ctx,
+            )?;
+            let (x, pols, status) = solve_problem_with_options(&pb, t, ctx, options)?;
+            let post = postprocess(&pb, &x, &pols, t, ctx)?;
+            let notes = guard_notes(input, &post, positions);
+            let paths = post
+                .supports
+                .into_iter()
+                .map(|(r, s)| (pb.roles[r].clone(), s))
+                .collect();
+            progress.advance(1);
+            Ok((input.clone(), paths, status, notes))
+        },
+    )?;
     let mut out = MimoIir::default();
-    for (input, paths, removed, status, notes) in results {
+    for (input, paths, status, notes) in results {
         for note in notes {
             out.notes.push(Note::Mimo { note });
         }
@@ -1429,8 +1480,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
                 },
             });
         }
-        out.supports.push((input.clone(), paths));
-        out.removed.push((input, removed));
+        out.supports.push((input, paths));
     }
     Ok(out)
 }
@@ -1575,6 +1625,7 @@ impl NormalEquations for Objective<'_> {
 /// Adjoint of the normalized real inverse transform after truncation to n.
 /// Interior bins carry both conjugate frequencies (2/nf); DC and an even
 /// Nyquist bin carry one (1/nf), with imaginary endpoint derivatives ignored.
+#[cfg(any(test, feature = "test-support"))]
 fn inverse_adjoint(time: &[f64], nf: usize) -> Vec<C> {
     let mut padded = time.to_vec();
     padded.resize(nf, 0.0);
@@ -1593,6 +1644,7 @@ fn inverse_adjoint(time: &[f64], nf: usize) -> Vec<C> {
     spectrum
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl JacobianOperator for Objective<'_> {
     fn residual(&mut self, x: &[f64]) -> Vec<f64> {
         NormalEquations::residual(self, x)

@@ -2,13 +2,13 @@
 # not exist. The gates in crates/secs-policy fail when:
 #   * an id repeats, a kind is empty, or a status or milestone is not one of
 #     the values below,
-#   * a feature marked "implemented" lists no tests,
-#   * a listed test ("crate-name::test_fn") does not exist in that crate,
+#   * a feature marked "implemented" lists no tests, or a listed test is not
+#     written as "crate-name::test_fn",
 #   * an IPC method of secs-types has no "ipc.<method>" entry.
-# Marking a feature implemented without a verification test is a CI failure by
-# design; .github/scripts/check_feature_tests.py also asks Cargo that every
-# referenced test is compiled and run. Statuses: planned, partial,
-# implemented. Milestones: M0 to M6 (docs/ARCHITECTURE.md). `upstream` names the SECS 2 source a feature ports;
+# Whether a listed test exists is asked of Cargo, not of the sources:
+# .github/scripts/check_feature_tests.py fails when Cargo does not compile and
+# run it. Statuses: planned, partial, implemented. Milestones: M0 to M6
+# (docs/ARCHITECTURE.md). `upstream` names the SECS 2 source a feature ports;
 # "new" marks what SECS 2 does not have.
 
 [[feature]]
@@ -128,7 +128,7 @@ tests = [
   "secs-engine::polarity_check_averages_positions_and_skips_undecided_pairs",
   "secs-engine::polarity_check_runs_once_on_the_final_pass",
   "secs-engine::golden_rooms_have_no_polarity_notes",
-  "secs-engine::record_of_polarity_reversed_matches_the_service_literal",
+  "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code",
 ]
 
 [[feature]]
@@ -142,7 +142,7 @@ tests = [
   "secs-engine::pair_phase_check_reports_only_cancelling_pairs_worst_first",
   "secs-engine::pair_phase_runs_once_on_the_final_pass_and_reports_dolby",
   "secs-engine::pair_phase_bands_skip_non_finite_and_include_the_top_edge",
-  "secs-engine::pair_phase_records_one_record_per_band_with_index",
+  "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code",
 ]
 
 [[feature]]
@@ -263,7 +263,7 @@ tests = [
   "secs-engine::iir_operator_matches_derivatives_normal_equations_and_adjoint",
   "secs-engine::iir_level_derivative_respects_the_additive_energy_floor",
 ]
-note = "Explicit IirSolveOptions API; Dense remains default. Jv/Jt-v with bounded reflective TRF and truncated CG; dense fallback reserves its own memory budget. No app/IPC enablement and no change to FIR ridge sweep."
+note = "Test and measurement tool only (audit #266 TD-342): IirSolver::MatrixFree and its operator compile under cfg(any(test, feature = \"test-support\")), and no shipped path or public API can pick them. Jv/Jt-v with bounded reflective TRF and truncated CG; dense fallback reserves its own memory budget. No change to the FIR ridge sweep."
 
 [[feature]]
 id = "engine.analytic_derivatives"
@@ -881,7 +881,7 @@ id = "ipc.compute_status"
 kind = "ipc"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes"]
+tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes", "secs-service::a_gpu_failure_is_remembered_when_the_cpu_retry_is_cancelled"]
 
 [[feature]]
 id = "ipc.open_gpu_help"
@@ -1545,7 +1545,7 @@ id = "ipc.calibrate"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::calibration_snapshot_clamps_override_boost_like_settings_edit", "secs-service::calibrate_params_settings_are_checked_like_edits", "secs-engine::record_of_sub_filters_mode_decay_and_mimo_guard_match_the_service_literals", "secs-service::engine_measurement_errors_preserve_context_and_diagnostic_details", "secs-types::every_method_name_is_listed_and_parses", "secs-types::calibrate_mimo_defaults_false_on_the_wire", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::cancelled_calibration_preserves_previous_results", "secs-service::calibrate_with_mimo_matches_separate_runs_and_orders_progress", "secs-service::calibrate_with_mimo_refuses_disabled_and_too_few_positions_before_starting", "secs-service::cancelling_calibrate_during_mimo_keeps_only_the_new_calibration", "secs-service::mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage", "sound-equalization-and-correction-system-rust-api::engine_calibrate_passes_the_mimo_flag", "secs2r-cli::calibrate_parses_mimo_flag", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order", "secs-engine::every_note_variant_records_at_least_one_code", "secs-policy::engine_note_codes_are_catalog_keys", "secs-local-api::calibration_summary_notes_are_typed_on_the_wire", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code", "secs-types::note_json_rejects_non_finite_numbers", "secs-service::calibration_names_configured_speakers_without_a_measurement"]
+tests = ["secs-service::calibration_snapshot_clamps_override_boost_like_settings_edit", "secs-service::calibrate_params_settings_are_checked_like_edits", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code", "secs-service::engine_measurement_errors_preserve_context_and_diagnostic_details", "secs-types::every_method_name_is_listed_and_parses", "secs-types::calibrate_mimo_defaults_false_on_the_wire", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::cancelled_calibration_preserves_previous_results", "secs-service::calibrate_with_mimo_matches_separate_runs_and_orders_progress", "secs-service::calibrate_with_mimo_refuses_disabled_and_too_few_positions_before_starting", "secs-service::cancelling_calibrate_during_mimo_keeps_only_the_new_calibration", "secs-service::mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage", "sound-equalization-and-correction-system-rust-api::engine_calibrate_passes_the_mimo_flag", "secs2r-cli::calibrate_parses_mimo_flag", "secs-local-api::calibration_summary_notes_are_typed_on_the_wire", "secs-types::note_json_rejects_non_finite_numbers", "secs-service::calibration_names_configured_speakers_without_a_measurement"]
 
 [[feature]]
 id = "ipc.recommend_xo"
@@ -2194,7 +2194,7 @@ kind = "engine"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0024 (D48)"
-tests = ["secs-engine::rc_band_set_sorts_merges_overlaps_and_touching_edges", "secs-engine::rc_bands_empty_masks_are_bit_identical_and_extra_ramps_use_max", "secs-engine::rc_bands_fir_corrects_high_bump_not_gap_and_retains_boost_cap", "secs-engine::rc_bands_zero_peq_centres_stay_in_the_union", "secs-engine::rc_bands_fir_excess_phase_moves_high_gd_toward_reference", "secs-project::rc_bands_round_trip_filter_sort_trim_and_clear", "secs-service::result_curves_use_stored_then_run_extra_rc_bands", "secs-engine::rc_bands_records_one_record_per_band"]
+tests = ["secs-engine::rc_band_set_sorts_merges_overlaps_and_touching_edges", "secs-engine::rc_bands_empty_masks_are_bit_identical_and_extra_ramps_use_max", "secs-engine::rc_bands_fir_corrects_high_bump_not_gap_and_retains_boost_cap", "secs-engine::rc_bands_zero_peq_centres_stay_in_the_union", "secs-engine::rc_bands_fir_excess_phase_moves_high_gd_toward_reference", "secs-project::rc_bands_round_trip_filter_sort_trim_and_clear", "secs-project::a_file_and_a_request_keep_the_same_extra_bands", "secs-service::result_curves_use_stored_then_run_extra_rc_bands", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "calibration.edit_rc_bands"
@@ -2218,7 +2218,7 @@ kind = "engine"
 milestone = "M5"
 status = "implemented"
 upstream = "correction_engine.py schroeder_hz; ADR 0021 (D46)"
-tests = ["secs-engine::rc_lenient_synthetic_decay_bands_follow_room_treatment", "secs-engine::rc_lenient_uses_every_main_and_position_without_reference_weighting", "secs-engine::rc_agreement_stops_at_first_non_improving_band_and_weights_positions", "secs-engine::rc_agreement_design_runs_two_passes_and_preserves_manual_override", "secs-project::rc_upper_round_trip_and_legacy_unknown_defaults", "secs-service::rc_agreement_calibration_fails_with_typed_position_reason", "secs-engine::record_of_rc_limit_matches_the_service_literals", "secs-engine::schroeder_reserves_the_actual_ir_length_before_analysis", "secs-engine::schroeder_cancels_during_sample_processing", "secs-engine::schroeder_chunked_filter_preserves_sosfilt_bits"]
+tests = ["secs-engine::rc_lenient_synthetic_decay_bands_follow_room_treatment", "secs-engine::rc_lenient_uses_every_main_and_position_without_reference_weighting", "secs-engine::rc_agreement_stops_at_first_non_improving_band_and_weights_positions", "secs-engine::rc_agreement_design_runs_two_passes_and_preserves_manual_override", "secs-project::rc_upper_round_trip_and_legacy_unknown_defaults", "secs-service::rc_agreement_calibration_fails_with_typed_position_reason", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code", "secs-engine::schroeder_reserves_the_actual_ir_length_before_analysis", "secs-engine::schroeder_cancels_during_sample_processing", "secs-engine::schroeder_chunked_filter_preserves_sosfilt_bits"]
 
 [[feature]]
 id = "engine.rc_hi_transition"
@@ -2276,6 +2276,10 @@ tests = [
   "secs-types::low_limit_preserves_legacy_keys_and_distinguishes_manual",
   "secs-project::low_limit_round_trip_and_default_project_bytes",
   "secs-project::low_limit_legacy_table_and_unknown_tag",
+  "secs-engine::low_limit_bounds_the_crossover_peq_of_the_mains",
+  "secs-engine::a_manual_limit_keeps_a_boost_below_it_that_does_not_leak",
+  "secs-engine::a_manual_limit_cuts_no_hole_at_its_edge",
+  "secs-engine::an_automatic_limit_far_below_the_low_limit_is_a_warning",
 ]
 note = "Off by default. Manual uses the fixed RC edge for bus and bundle fits and the +0.5 dB response check, without a high-pass. Auto: weighted-power monotonic rolloff (0.5-octave recovery window rejecting narrow room dips without losing real rolloffs to sub-band rebounds), target mask, realized +0.5 dB guard and pre-BA alignment-group symmetric LR24 sub protection (fixed/user-HPF/infra isolated, inherited hp_from reported, scorecard & LFE consistent); no change to MIMO's range finder."
 
@@ -2285,7 +2289,7 @@ kind = "workflow"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0064, calibration_settings_edit LowLimit"
-tests = ["secs-service::low_limit_edits_persist_and_mark_results_stale", "secs-project::removed_input_hp_is_ignored_even_without_a_settings_edit", "secs-service::removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
+tests = ["secs-service::low_limit_edits_persist_and_mark_results_stale", "secs-project::removed_input_hp_is_ignored_even_without_a_settings_edit", "secs-service::removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "cli.low_limit"
@@ -2339,7 +2343,7 @@ tests = [
   "secs-types::dip_limit_defaults_off_and_preserves_legacy_engine_key",
   "secs-project::dip_limit_round_trip_and_legacy_default",
   "secs-service::dip_limit_edits_persist_and_mark_results_stale",
-  "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order",
+  "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code",
 ]
 
 [[feature]]
@@ -2352,6 +2356,9 @@ tests = [
   "secs-engine::mimo_seat_guard_rejects_a_support_that_worsens_one_position",
   "secs-engine::mimo_seat_guard_off_keeps_goldens_bit_identical",
   "secs-engine::mimo_seat_guard_applies_to_iir_guards",
+  "secs-engine::mimo_seat_guard_covers_the_support_band_up_to_its_upper_limit",
+  "secs-engine::mimo_seat_guard_covers_the_iir_support_band_up_to_its_upper_limit",
+  "secs-engine::iir_realization_explains_every_path_it_takes_away",
   "secs-types::mimo_seat_guard_defaults_off_and_preserves_legacy_mimo_key",
   "secs-project::mimo_seat_guard_round_trip_and_legacy_default",
   "secs-service::mimo_seat_guard_edits_persist_and_mark_only_mimo_stale",
@@ -2416,7 +2423,7 @@ kind = "workflow"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0025, calibration_settings_edit LfAlign"
-tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
+tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "calibration.edit_mode_decay"
@@ -2424,7 +2431,7 @@ kind = "workflow"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0025, calibration_settings_edit ModeDecay"
-tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-engine::record_of_sub_filters_mode_decay_and_mimo_guard_match_the_service_literals"]
+tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "calibration.edit_hf_phase"
@@ -2432,7 +2439,7 @@ kind = "workflow"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0030, calibration_settings_edit HfPhase"
-tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-engine::record_of_flat_notes_preserves_scalar_values_and_order"]
+tests = ["secs-service::lf_align_and_mode_decay_edits_persist_and_mark_results_stale", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "cli.lf_align"

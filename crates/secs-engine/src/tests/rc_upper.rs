@@ -120,7 +120,7 @@ fn schroeder_cancels_during_sample_processing() {
         config.rc_hi_basis = basis;
         let (cancel, polls) = CancelToken::probe(11);
         let ctx = Context::new(1, MemoryBudget::new(u64::MAX), Arc::new(NoProgress), cancel);
-        let result = levels::Schroeder::analyze_until(&set, &config, &ctx);
+        let result = levels::Schroeder::analyze(&set, &config, &ctx);
         assert!(
             matches!(result, Err(EngineError::Cancelled)),
             "{basis:?}: analysis finished instead of cancelling during samples ({} polls)",
@@ -132,7 +132,7 @@ fn schroeder_cancels_during_sample_processing() {
             "must return at the first cancelled poll"
         );
         super::cancel::assert_cancels("Schroeder", 1, |ctx| {
-            levels::Schroeder::analyze_until(&set, &config, ctx)
+            levels::Schroeder::analyze(&set, &config, ctx)
         });
     }
 }
@@ -413,4 +413,51 @@ fn rc_schroeder_design_applies_basis_factor_and_evidence() {
         assert_eq!(run(&config).rc_hi, 500.0);
         config.room_volume_m3 = Some(60.0);
     }
+}
+
+#[test]
+fn an_automatic_limit_far_below_the_low_limit_is_a_warning() {
+    // audit #266 TD-340: the short decay of a treated room pulls the strict
+    // limit below what a manual low limit may ask for (200 Hz).
+    let set = room(0.8, 0.12, 1);
+    let mut config = config(&set);
+    config.room_volume_m3 = Some(90.0);
+    let hi = levels::schroeder_hz(&set, &config).unwrap();
+    assert!((125.0..145.0).contains(&hi), "{hi}");
+    let mut crossed = |lo: f64, extra: &[(f64, f64)]| {
+        config.rc_range.0 = lo;
+        config.rc_bands = extra.to_vec();
+        let design = crate::design(
+            &DesignRequest {
+                measurements: &set,
+                config: &config,
+                tuning: &Tuning::default(),
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &Context::serial(),
+            &|_| Box::new(|_| vec![]),
+        )
+        .unwrap();
+        assert_eq!(design.rc_hi, hi, "the limit itself never moves");
+        design
+            .notes
+            .iter()
+            .filter_map(|note| match note {
+                crate::Note::RcRangeCrossed { lo_hz, hi_hz } => Some((*lo_hz, *hi_hz)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The ramps share (1 + log2(hi/lo))^2 of the correction: half of it is
+    // left at lo = 1.225 hi.
+    let far = 200.0;
+    assert_eq!(crossed(far, &[]), [(far, hi)]);
+    assert_eq!(crossed(1.15 * hi, &[]), []);
+    assert_eq!(crossed(hi, &[]), []);
+    assert_eq!(crossed(100.0, &[]), []);
+    // An extra band that starts at the low limit corrects the mains there. One
+    // far above leaves the hole.
+    assert_eq!(crossed(far, &[(far, 2000.0)]), []);
+    assert_eq!(crossed(far, &[(5000.0, 8000.0)]), [(far, hi)]);
 }

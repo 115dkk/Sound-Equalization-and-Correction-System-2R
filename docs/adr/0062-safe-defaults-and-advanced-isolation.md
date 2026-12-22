@@ -69,3 +69,7 @@
   - `upstream.py check-tree` 및 `.github/scripts` unittest 통과. `check_feature_tests.py`는 macOS 로컬 단독 실행 시 `#[cfg(windows)]` 8건만 미컴파일로 보고되며(비-Windows 등록 테스트 및 본 PR 신규 기능 3건·테스트 전부 일치), OS별 목록 합산 통과는 CI에서 확인합니다.
 - **GitHub Actions CI 확인 (Windows/Linux/macOS):**
   - Windows 전용 `recorded` 플랫폼 픽스처(`results.json`, `result_lines.json`, `recommend_xo.json`)는 GitHub Actions `windows-latest` 러너(`SECS_RECORD=1`)로 갱신해 반영했으며, 최종 커밋의 Windows `clippy`·`recorded` 비교·`cfg(windows)` 테스트·`gallery-shots`·`Screen tour`·`integrity`·CamillaDSP/EqAPO CI 재생 검증은 PR 워크플로에서 최종 확인합니다.
+
+## 보충 (2026-12-22)
+
+2절은 `mimo_seat_guard == true`를 협대역 위치별 가드로 그대로 보존한다고 정했습니다. 감사 #266 TD-343에 따라 이 문장을 바꿉니다. 위치별 가드도 2절의 광대역 `+3.0 dB` 검사를 함께 합니다(FIR과 IIR). 협대역 대역이 `fsiso`보다 아래에서 끝나, 기본 가드가 거부하는 서포트를 더 엄격한 설정이 받아들일 수 있었기 때문입니다. 기본 가드는 바뀌지 않습니다. 자세한 내용은 [ADR 0036](0036-mimo-seat-guard.md)의 보충에 있습니다.

@@ -103,3 +103,7 @@ type SettingRow = { id: string; field: keyof CalibrationSettings; kind: SettingE
 - `secs-project`의 생략 키는 선언의 쓰기 정책에서 14개를 얻고, `rc_bands`, `xo_rec_key`, `xo_rec_include`만 손 목록에 남습니다.
 - 구조 설정 다섯을 손 코드로 둔 결정은 그대로입니다. 그 손 코드 안의 숫자는 `SUB_LIMITS`와 `CALIBRATION_LIMITS`를 읽고, RC 추가 대역의 판정식은 `rc_band_is_valid` 하나를 다섯 곳이 부릅니다.
 - `calibration_settings_set`도 저장 전에 `checked()`를 돌립니다. 이 ADR은 `snapshot`만 이름으로 들었지만 같은 규칙을 적용합니다.
+
+## 보충: 생략하는 스칼라 키는 모두 선언에서 나옵니다(2026-12-22)
+
+위 보충은 `rc_bands`, `xo_rec_key`, `xo_rec_include`만 손 목록에 남긴다고 적었습니다. 뒤의 둘은 구조 설정이 아니라 스칼라이고, 매크로가 쓰기 방식 `nonempty_text`와 `false_only`를 몰라 '늘 쓴다'로 보았기 때문에 남은 것이었습니다(감사 #266 TD-334). 이제 매크로가 쓰기 방식 열셋을 모두 이름으로 알고, 둘은 선언에서 나옵니다. 모르는 방식은 컴파일되지 않습니다. 손 목록에는 구조 설정 `rc_bands`와 다른 모양으로 저장하는 `low_limit`, 없앤 키 둘이 남습니다.

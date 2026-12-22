@@ -4,7 +4,7 @@
 //! (MIT, Copyright (c) 2024- 115dkk); see docs/THIRD_PARTY.md.
 use crate::{
     Complex64 as C, DspError, fft, invalid,
-    numeric::{divide, interp},
+    numeric::{divide, interp, unwrap_phase},
     smooth::{Fraction, smooth_complex, smooth_complex_prefix},
 };
 use std::f64::consts::PI;
@@ -240,25 +240,11 @@ pub fn gd_curve_with_peak(
     let f = &f[..end];
     let re: Vec<_> = s.iter().map(|h| h.re).collect();
     let im: Vec<_> = s.iter().map(|h| h.im).collect();
-    let p: Vec<_> = g
+    let mut phase: Vec<_> = g
         .iter()
         .map(|&g| (interp(g, f, &re) + C::new(0., 1.) * C::new(interp(g, f, &im), 0.)).arg())
         .collect();
-    let mut phase = p.clone();
-    let mut corr = 0.;
-    for i in 1..p.len() {
-        let d = p[i] - p[i - 1];
-        let mut dm = (d + PI).rem_euclid(2. * PI) - PI;
-        if dm == -PI && d > 0. {
-            dm = PI;
-        }
-        let mut dc = dm - d;
-        if d.abs() < PI {
-            dc = 0.;
-        }
-        corr += dc;
-        phase[i] += corr;
-    }
+    unwrap_phase(&mut phase);
     let x: Vec<_> = g.iter().map(|g| 2. * PI * g).collect();
     let n = g.len();
     let dx: Vec<_> = x.windows(2).map(|a| a[1] - a[0]).collect();

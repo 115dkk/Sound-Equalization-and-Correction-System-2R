@@ -217,7 +217,10 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): strin
         code: roleCode(role), filters: filterSpec(t, number, [value.hp_hz, value.hp_type], [value.lp_hz, value.lp_type], value.peq.map(({ hz, q, gain_db }) => [hz, q, gain_db])),
       }));
     case "low_protect": {
-      const code = note.role.split(" + ").map(roleCode).join(" + ");
+      const roles = note.role.split(" + ").map(roleCode).join(" + ");
+      // The automatic limit bounds a main's crossover PEQ at that main's own
+      // roll-off, so the sentence names the filter and not the whole channel.
+      const code = note.xo_peq ? `${roles} ${t("calibrate.xo.peq")}` : roles;
       const rolloff_hz = note.rolloff_hz === null ? "" : number(note.rolloff_hz);
       const hp_hz = note.hp_hz === null ? "" : number(note.hp_hz);
       const from = note.hp_from ? roleCode(note.hp_from) : "";
@@ -239,6 +242,8 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): strin
       return [rcCeilingText(t, number, note)];
     case "rc_bands":
       return note.bands.length === 0 ? [] : [t("notice.rc_bands", { bands: note.bands.map(({ lo_hz, hi_hz }) => t("notice.rc_bands.band", { lo: number(lo_hz), hi: number(hi_hz) })).join(", ") })];
+    case "rc_range_crossed":
+      return [t("notice.rc_range_crossed", { lo_hz: number(note.lo_hz), hi_hz: number(note.hi_hz) })];
     case "lf_align": {
       const params = { role: roleCode(note.role), strength: t("calibrate.unit.percent", { value: number(note.strength * 100) }), arrival: note.arrival_ms === null ? "" : signed(note.arrival_ms) };
       const text = t(note.arrival_ms === null ? "notice.lf_align.no_arrival" : "notice.lf_align", params);
@@ -444,6 +449,14 @@ export function lowProtectFailures(notes: readonly Note[]): Note[] {
 
 /** The warning's next step for `lowProtectFailures`. */
 export const LOW_PROTECT_NEXT: MessageKey = "notice.low_protect.limited.next";
+
+/** An automatic RC upper limit far below the low limit (ADR 0064): a warning with what to do, never a calculation note. */
+export function rangeWarnings(notes: readonly Note[]): Note[] {
+  return notes.filter((note) => note.code === "rc_range_crossed");
+}
+
+/** The warning's next step for `rangeWarnings`. */
+export const RANGE_CROSSED_NEXT: MessageKey = "notice.rc_range_crossed.next";
 
 /** The polarity notice codes (ADR 0033): one main against the majority, or two groups with no majority. */
 export type PolarityCode = "polarity_reversed" | "polarity_split";

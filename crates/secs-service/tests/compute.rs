@@ -363,3 +363,101 @@ fn default_service_is_cpu_only_and_does_not_probe_the_host() {
     let service = Service::new(Deps::default());
     assert_eq!(status(&service), ComputeStatus::default());
 }
+
+/// A device that is lost at its second solve, while the user cancels the job.
+#[derive(Debug)]
+struct LostWhileCancelling {
+    cpu: CpuRidgeBackend,
+    solves: std::sync::atomic::AtomicUsize,
+}
+
+struct LostSystem<'a> {
+    cpu: Box<dyn secs_engine::ShiftedSystem + 'a>,
+    solves: &'a std::sync::atomic::AtomicUsize,
+}
+
+impl RidgeBackend for LostWhileCancelling {
+    fn factor<'a>(
+        &'a self,
+        ata: &'a [f64],
+        atb: &'a [f64],
+        cancel: &secs_compute::CancelToken,
+    ) -> Result<Box<dyn secs_engine::ShiftedSystem + 'a>, secs_engine::AccelerationError> {
+        Ok(Box::new(LostSystem {
+            cpu: self.cpu.factor(ata, atb, cancel)?,
+            solves: &self.solves,
+        }))
+    }
+}
+
+impl secs_engine::ShiftedSystem for LostSystem<'_> {
+    fn solve(
+        &mut self,
+        lambda: f64,
+        cancel: &secs_compute::CancelToken,
+    ) -> Result<Vec<f64>, secs_engine::AccelerationError> {
+        if self
+            .solves
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            == 0
+        {
+            return self.cpu.solve(lambda, cancel);
+        }
+        cancel.cancel();
+        Err(secs_engine::AccelerationError::failed(
+            ComputeReason::DeviceFailure,
+            "injected device loss",
+        ))
+    }
+}
+
+#[test]
+fn a_gpu_failure_is_remembered_when_the_cpu_retry_is_cancelled() {
+    // audit #266 TD-344: the run's report exists only after the CPU has
+    // redone the work, so a cancelled job used to leave the GPU selected.
+    let root = support::temp_root("gpu-failure-cancelled");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = support::write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = true;
+    settings.mimo_max_supports = 1;
+    let service = Service::new(Deps {
+        acceleration: Arc::new(|preference| {
+            let mut selection = fake_gpu(preference);
+            if selection.backend.is_some() {
+                selection.backend = Some(Arc::new(LostWhileCancelling {
+                    cpu: CpuRidgeBackend,
+                    solves: Default::default(),
+                }));
+            }
+            selection
+        }),
+        ..Default::default()
+    });
+    support::open(&service, &path);
+    let events = Arc::new(support::Events::default());
+    let Response::Calibrate(started) = support::call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            mimo: true,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.wait(started.job, std::time::Duration::from_secs(120));
+    assert!(matches!(
+        finished,
+        JobEvent::Finished {
+            status: JobStatus::Cancelled,
+            ..
+        }
+    ));
+    assert!(support::read_results(&service).mimo.is_none());
+    let status = status(&service);
+    assert!(!status.gpu_available);
+    assert_eq!(status.reason, ComputeReason::DeviceFailure);
+    fs::remove_dir_all(root).unwrap();
+}

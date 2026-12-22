@@ -179,6 +179,17 @@ pub struct SubManual {
     pub dba_row: DbaRow,
 }
 
+impl SubManual {
+    /// The bundle a sub in bundle mode belongs to: an empty name means `"A"`.
+    pub(crate) fn bundle_name(&self) -> &str {
+        if self.bundle.is_empty() {
+            "A"
+        } else {
+            &self.bundle
+        }
+    }
+}
+
 /// Bundle layout kind (R30).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutKind {

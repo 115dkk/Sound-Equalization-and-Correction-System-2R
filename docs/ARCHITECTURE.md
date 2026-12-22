@@ -137,8 +137,9 @@ MIMO FIR 서포트는 설계 레이트의 계수(`MimoFilter::FirLowRate { taps_
 보관하고, 48 kHz WAV가 필요한 작성기에서 펼칩니다. 이전의 `Fir { taps_48k }`도 읽습니다
 (ADR 0012). `secs-dsp`의 행렬 컨볼루션과 다중 레이트 커널은 장치에 의존하지 않고,
 `secs-filters::playback::MimoFirPlayback`와 `render_mimo` 예제가 이 값을 직접 재생합니다.
-다중 레이트 재생과 MIMO IIR의 연산자 풀이는 공개 API의 옵션으로만 고르며, 앱 설정과
-IPC의 기본 동작은 바꾸지 않습니다.
+다중 레이트 재생은 공개 API의 옵션으로만 고르며, 앱 설정과 IPC의 기본 동작은 바꾸지
+않습니다. MIMO IIR의 연산자 풀이는 엔진의 시험과 성능 비교에서만 고를 수 있고 출하
+라이브러리에는 들어가지 않습니다(D41).
 
 `secs-engine`의 인터페이스는 한 번의 호출입니다. 측정, 설정, 튜닝, 계산 환경을 넣으면 바뀌지 않는 결과가 나옵니다. 업스트림의 `CorrectionEngine`은 생성자 인자 21개, 생성 뒤 덮어쓰는 속성 5개, `compute()`가 바꾸는 속성 약 25개를 가졌고, 화면·MIMO·내보내기가 그 내부 배열을 직접 읽었습니다. SECS 2R은 이것을 다음 안쪽 모듈로 나눕니다.
 
@@ -156,7 +157,7 @@ IPC의 기본 동작은 바꾸지 않습니다.
 | 성적표 | 타입 있는 지표(±1 dB 비율, 위상 바퀴, GD 폭, 1/24 GD 봉우리, 앞울림) | `scorecard.py` |
 | 오케스트레이터 | 단계 캐시(입력 지문), 취소, 진행, XO 추천의 공유 단계 | `calibration.compute`, `compute_mimo` |
 
-바깥(서비스, GPU, 작성기)이 쓸 수 있는 공개 항목은 ADR 0046이 정한 목록뿐입니다. 크레이트 루트는 `calibrate`와 그 입출력(`Calibration`, `CalibrationRequest`, `ProjectView`, `EngineConfig`, `Measurement`, `MeasurementSet`, `Samples`, `Tuning`), 결과 값 `Design`(안쪽 배열은 `fir`, `stage`, `measured` 같은 메서드로만 읽음), `StageResponses`, `RoleLateEnergy`와 `late_energy`, `Metrics`, `SubFilter`, `ExportAxis`, `EngineError`, 메모 기록(`Note`, `MimoNote`, `GuardCause`는 `secs-types`의 재수출, `NoteRecord`, `NoteRecords`), MIMO 입구(`MimoRun`, `MimoKey`, `availability`, `compute_with_acceleration`, `AccelerationSelection`, `AccelerationError`, `RidgeBackend`, `CpuRidgeBackend`, `ShiftedSystem`, `mimo_cap_text`)를 내보내고, 모듈은 `input`, `preview`, `xo`만 공개합니다. 오라클 골든 시험과 `secs-engine-testkit`이 쓰는 단계 함수(`design`, `DesignRequest`, `FitterFactory`, `FitStage`, `calibrate_with`, `normalize_measurements`, MIMO의 단계별 함수)는 `test-support` 기능을 켰을 때만 쓸 수 있습니다. 공개 목록에 항목을 추가하려면 ADR 0046과 `tests/surface.rs`의 `public_surface_is_the_adr_0046_list`를 함께 고쳐야 합니다.
+바깥(서비스, GPU, 작성기)이 쓸 수 있는 공개 항목은 ADR 0046이 정한 목록뿐입니다. 크레이트 루트는 `calibrate`와 그 입출력(`Calibration`, `CalibrationRequest`, `ProjectView`, `EngineConfig`, `Measurement`, `MeasurementSet`, `Samples`, `Tuning`), 결과 값 `Design`(안쪽 배열은 `fir`, `stage`, `measured` 같은 메서드로만 읽음), `StageResponses`, `RoleLateEnergy`와 `late_energy`, `Metrics`, `SubFilter`, `ExportAxis`, `EngineError`, 메모(`Note`, `MimoNote`, `GuardCause`는 `secs-types`의 재수출), MIMO 입구(`MimoRun`, `MimoKey`, `availability`, `compute_with_acceleration`, `AccelerationSelection`, `AccelerationError`, `RidgeBackend`, `CpuRidgeBackend`, `ShiftedSystem`, `mimo_cap_text`)를 내보내고, 모듈은 `input`, `preview`, `xo`만 공개합니다. 오라클 골든 시험과 `secs-engine-testkit`이 쓰는 단계 함수(`design`, `DesignRequest`, `FitterFactory`, `FitStage`, `calibrate_with`, `normalize_measurements`, MIMO의 단계별 함수)는 `test-support` 기능을 켰을 때만 쓸 수 있습니다. 공개 목록에 항목을 추가하려면 ADR 0046과 `tests/surface.rs`의 `public_surface_is_the_adr_0046_list`를 함께 고쳐야 합니다.
 
 업스트림이 환경 변수로 숨긴 값(`SECS_BOOST_RING_MS`, `SECS_BA_DELAY_MS`, `SECS_BA_EFF`, `SECS_SUB_BUS_FIX`, `SECS_MAIN_W_LO`, `SECS_PHASE_POS`, `SECS_LONG_BOOST_DB`, `SECS_NOBOOST_MS`, `SECS_MIMO_*`)은 명시적 튜닝 값(`Tuning`)의 필드입니다. 서비스는 아직 기본값만 넘깁니다(편차 D22). 화면에 제공할 때는 해당 기능의 세부 설정에서 펼치며, 사용자 숙련도로 접근을 나누지 않습니다.
 

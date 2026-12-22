@@ -486,6 +486,28 @@ fn rc_upper_round_trip_and_legacy_unknown_defaults() {
 }
 
 #[test]
+fn a_file_and_a_request_keep_the_same_extra_bands() {
+    // audit #266 TD-335: five valid bands, two of them sharing a lower edge
+    // where the list is cut to four. The written order must not decide.
+    let raw = r#"{"extra":{"calibration":{"rc_bands":[[4000,9000],[4000,4500],[3000,3500],[2000,2500],[1000,1500]]}}}"#;
+    let project = Project::from_json(loads(raw).unwrap()).unwrap();
+    let kept: Vec<_> = calibration_from_project(&project)
+        .rc_bands
+        .iter()
+        .map(|band| (band.lo_hz, band.hi_hz))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (1000.0, 1500.0),
+            (2000.0, 2500.0),
+            (3000.0, 3500.0),
+            (4000.0, 4500.0),
+        ]
+    );
+}
+
+#[test]
 fn rc_bands_round_trip_filter_sort_trim_and_clear() {
     use secs_types::calibration::{CalibrationSettings, RcBand};
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Every test an implemented feature names must be one Cargo compiles and runs.
 
-secs-policy finds `#[test] fn name` in a crate's sources, but a file that no
-module includes is never compiled. This check asks Cargo for the real test
-list of each crate (`cargo test -p <crate> --all-targets -- --list`)
-and fails when a referenced test is not in it. Run by ci.yml after the tests
-are built, on each OS with ``--emit-listing``; its feature-registry job judges
-the three listings together with ``--union``.
+secs-policy checks only that a reference reads `crate-name::test_fn`. This
+check asks Cargo for the real test list of each crate
+(`cargo test -p <crate> --all-targets -- --list`) and fails when a referenced
+test is not in it; a file that no module includes is never compiled. Run by
+ci.yml after the tests are built, on each OS with ``--emit-listing``; its
+feature-registry job judges the three listings together with ``--union``.
 
 Without an option it judges this machine alone, for the check before a commit.
 A test that a platform condition (``cfg(windows)`` and the like) leaves out

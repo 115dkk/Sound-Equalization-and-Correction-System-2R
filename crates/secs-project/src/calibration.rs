@@ -2,7 +2,7 @@
 
 use secs_types::calibration::{
     BundleLayoutEntry, CalibrationSettings, LowLimit, OPTIONAL_PROJECT_SCALAR_KEYS,
-    ProjectScalarInput, RcBand, ScalarValue, SubEntry, rc_band_is_valid,
+    ProjectScalarInput, RcBand, ScalarValue, SubEntry, valid_rc_bands,
 };
 use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS, RC_LO_READ, SUB_LIMITS};
 
@@ -18,14 +18,8 @@ static BUNDLE_LAYOUT_SHAPE: Shape = Shape::Record {
     nested: &[],
 };
 // Also exclude retired keys from unknown-field preservation (F16).
-const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] = &[
-    "rc_bands",
-    "xo_rec_key",
-    "xo_rec_include",
-    "input_hp_hz",
-    "low_protect",
-    "low_limit",
-];
+const HAND_WRITTEN_OPTIONAL_KEYS: &[&str] =
+    &["rc_bands", "input_hp_hz", "low_protect", "low_limit"];
 const OPTIONAL_KEY_COUNT: usize =
     OPTIONAL_PROJECT_SCALAR_KEYS.len() + HAND_WRITTEN_OPTIONAL_KEYS.len();
 const fn calibration_optional_keys() -> [&'static str; OPTIONAL_KEY_COUNT] {
@@ -391,7 +385,7 @@ fn bundle_layout_entry(value: &[(String, PyJson)]) -> BundleLayoutEntry {
 }
 
 fn rc_bands(value: Option<&PyJson>) -> Vec<RcBand> {
-    let mut bands: Vec<_> = value
+    let bands: Vec<_> = value
         .and_then(PyJson::array)
         .into_iter()
         .flatten()
@@ -400,16 +394,13 @@ fn rc_bands(value: Option<&PyJson>) -> Vec<RcBand> {
             if edges.len() != 2 {
                 return None;
             }
-            let band = RcBand {
+            Some(RcBand {
                 lo_hz: as_float(&edges[0])?,
                 hi_hz: as_float(&edges[1])?,
-            };
-            rc_band_is_valid(&band).then_some(band)
+            })
         })
         .collect();
-    bands.sort_by(|left, right| left.lo_hz.total_cmp(&right.lo_hz));
-    bands.truncate(CALIBRATION_LIMITS.rc_bands_max.1 as usize);
-    bands
+    valid_rc_bands(&bands)
 }
 
 fn num(value: Option<&PyJson>, low: f64, high: f64) -> Option<f64> {

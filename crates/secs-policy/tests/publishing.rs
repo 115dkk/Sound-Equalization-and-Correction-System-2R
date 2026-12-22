@@ -371,6 +371,31 @@ fn published_versions_and_dependencies_are_closed() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
+/// Tests, examples and benches stay out of a package, except a file that its
+/// sources name (`named`): tests/gates.rs demands that one.
+fn forbidden_include(item: &str, named: &BTreeSet<String>) -> bool {
+    !named.contains(item)
+        && item
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|part| ["tests", "examples", "benches"].contains(&part))
+}
+
+#[test]
+fn only_a_named_file_of_tests_or_examples_may_be_packaged() {
+    let named = BTreeSet::from(["examples/support/case.rs".to_owned()]);
+    for (item, forbidden) in [
+        ("src/**", false),
+        ("examples/support/case.rs", false),
+        ("examples/other.rs", true),
+        ("tests/calibration.rs", true),
+        ("examples/**", true),
+        ("Tests/data/**", true),
+    ] {
+        assert_eq!(forbidden_include(item, &named), forbidden, "{item}");
+    }
+}
+
 #[test]
 fn published_packages_carry_required_metadata_and_files() {
     let root = root();
@@ -420,12 +445,12 @@ fn published_packages_carry_required_metadata_and_files() {
         {
             violations.push(format!("{name}: include is missing {notices}"));
         }
+        let named: BTreeSet<_> = common::named_files(dir)
+            .into_iter()
+            .filter_map(|(_, file)| file.ok().flatten())
+            .collect();
         for item in includes.iter().filter_map(toml::Value::as_str) {
-            let lower = item.to_ascii_lowercase();
-            if ["tests", "examples", "benches"]
-                .iter()
-                .any(|forbidden| lower.split('/').any(|part| part == *forbidden))
-            {
+            if forbidden_include(item, &named) {
                 violations.push(format!("{name}: forbidden package include {item}"));
             }
         }

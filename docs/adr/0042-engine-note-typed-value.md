@@ -113,3 +113,11 @@ pub struct Band { pub lo_hz: f64, pub hi_hz: f64 }
 - 화면의 문구 함수(`screens/calibrate/text.ts`)가 `Note`와 `MimoNote`의 필드를 직접 읽습니다. `never` 검사가 있어 새 variant를 빠뜨리면 타입 오류입니다. `noteRecords`, `noticeRecords`, `runKey`는 지웠습니다. 바꾸기 전의 구현으로 모든 variant의 문구를 스냅샷 76개로 고정한 뒤 바꿨고, 문구는 그대로입니다.
 - `ResultLinesResult.rc_limit`은 `RcCeiling`입니다. 설계에 `rc_limit` 메모가 있으면 그 메모를, 메모가 없는 옛 설계이면 상한 숫자(`rc_hi`, `rc_auto`, `schroeder_hz`)를 싣습니다. `rc`에는 서비스의 방 부피 알림만 남고, 이 알림은 위 결정대로 `Notice`입니다. 보정 화면과 내보내기 화면이 같은 문구 함수로 상한 문장을 만듭니다.
 - `scalar_notice`는 지웠고, 생산 호출자가 없어진 `NoteRecords`는 엔진 안의 시험 전용입니다. ADR 0046의 공개 목록에서도 빠집니다.
+
+## 보충: 기록 투영을 지웠습니다(2026-12-22)
+
+감사 #266 TD-283과 TD-341을 처리했습니다. 위 보충이 시험 전용으로 남긴 `NoteRecords`는 자기 시험만 부르는 코드였습니다. 그 시험은 아무도 읽지 않는 문자열 매개변수를 확인했고, 새 variant마다 갈래와 코드 목록과 시험을 고쳐야 했습니다. 유지보수자는 남길 다른 이유가 없다고 확인했습니다.
+
+- `NoteRecords`와 구현 둘, `NoteRecord`, `RECORD_CODES`, `guard_cause_params`, 투영만 확인하던 시험 여덟을 지웠습니다. `NoteRecord`는 크레이트의 공개 항목에서도 빠집니다. MIMO 골든이 업스트림의 문장과 비교할 때 쓰는 `MimoOracleText`는 시험 코드로 남습니다.
+- 메모의 모양은 `secs-types`의 `every_note_variant_round_trips_json_with_its_snake_case_code`가 variant마다 JSON 리터럴로 지킵니다.
+- 메모마다 문장이 있는지는 화면이 지킵니다. `screens/calibrate/text.ts`의 `never` 검사가 variant의 누락을, 카탈로그 키의 타입이 키의 누락을 컴파일 오류로 만들고, `typedNotes.test.ts`가 두 언어의 문장을 variant마다 고정합니다. MIMO 메모 다섯 종은 키를 문자열로 넘겨 타입 검사를 받지 않았는데, 같은 감사의 TD-285가 문장과 타입 있는 키를 넣었습니다. 그래서 `RECORD_CODES`의 소스 글자를 읽던 정책 시험 `engine_note_codes_are_catalog_keys`도 지웠습니다.

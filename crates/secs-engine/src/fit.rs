@@ -7,7 +7,7 @@ use faer::Mat;
 use secs_dsp::{
     Complex64 as C,
     grid::geomspace,
-    interp, optimize, response,
+    interp, optimize, pairwise_sum, response,
     smooth::{self, Fraction},
     stats::median,
 };
@@ -409,26 +409,6 @@ fn argmax(v: &[f64]) -> usize {
     assert!(!v.is_empty());
     (1..v.len()).fold(0, |k, i| if v[i] > v[k] { i } else { k })
 }
-// NumPy's pairwise contiguous sum, used by the GD improvement decision.
-fn sum(v: &[f64]) -> f64 {
-    if v.len() < 8 {
-        return v.iter().fold(-0.0, |s, x| s + x);
-    }
-    if v.len() > 128 {
-        let m = (v.len() / 2) / 8 * 8;
-        return sum(&v[..m]) + sum(&v[m..]);
-    }
-    let mut r: [f64; 8] = v[..8].try_into().unwrap();
-    let end = v.len() / 8 * 8;
-    for c in v[8..end].as_chunks::<8>().0 {
-        for (s, x) in r.iter_mut().zip(c) {
-            *s += x;
-        }
-    }
-    let s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-    v[end..].iter().fold(s, |s, x| s + x)
-}
-
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn fit_gd_cuts(f: &[f64], h: &[C], lo: f64, hi: f64, n_max: usize, depth_db: f64) -> Vec<Peq> {
@@ -575,7 +555,7 @@ fn gd_cuts_on_grid(
             break;
         }
         let band = (sol.x[0].exp(), sol.x[1].exp(), sol.x[2]);
-        let norm = |x: &[f64]| sum(&res(x).iter().map(|v| v * v).collect::<Vec<_>>());
+        let norm = |x: &[f64]| pairwise_sum(&res(x).iter().map(|v| v * v).collect::<Vec<_>>());
         if norm(&sol.x) >= norm(&[f0.ln(), 8_f64.ln(), 0.0]) * 0.95 || band.2 > -0.1 {
             break;
         }
