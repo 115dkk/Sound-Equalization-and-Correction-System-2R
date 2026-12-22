@@ -5,8 +5,9 @@ import type { MimoNote } from "../../ipc/bindings/MimoNote";
 import type { Note } from "../../ipc/bindings/Note";
 import { noteLines } from "./text";
 
-// Captured against the scalar-record renderer before P228 replaces it. Each
-// variant has a typed input; adding a wire variant requires a case here too.
+// Each variant has a typed input; adding a wire variant requires a case here
+// too. The sentences were first captured from the string renderer that ADR
+// 0042 retired.
 const peq = { hz: 38.4, q: 5, gain_db: -4.25 };
 const cause = { rejected_db: -3.25, band_position: 2, tail_position: 5, band: { lo_hz: 40, hi_hz: 50.5, db: 1.5 }, tail: { hz: 48, db: 1.25 } };
 const mimo = {

@@ -1373,7 +1373,6 @@
   "notice.hf_phase_none": "Align treble phase ({role}): no range left above the upper limit, so the rotation remains",
   "notice.dip_limit": "Dip correction limit ({code}): {dips}",
   "notice.dip_limit.dip": "{hz} Hz dip, {depth} dB deep, filled by up to {fill} dB",
-  "notice.dip_limit_none": "Dip correction limit ({code}): no dips limited",
   "notice.pair_phase": "Phase between channels ({a}·{b}): {spans}",
   "notice.pair_phase.span": "{lo}–{hi} Hz: {phase}° phase difference, {loss} dB when playing together",
   "notice.pair_phase.hint": "Turning on 'Align bass arrival' under RC frequency range → Advanced reduces low-frequency phase differences between the main speakers.",

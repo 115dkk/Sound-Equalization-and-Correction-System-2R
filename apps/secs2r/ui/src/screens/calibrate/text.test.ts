@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { translate, type Locale } from "../../i18n";
 import type { Translate } from "../../i18n/react";
+import type { GuardCause } from "../../ipc/bindings/GuardCause";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import { ipcError } from "../../ipc/mock";
 import { baseSettings, lfNoteCases, lowProtectNotes, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
 import { rejectionPlace, type RangeRejection } from "./settingsView";
-import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeNotices, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
+import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
 
-// The calculation notes as secs-service sends them (calibration.rs `notices`:
-// one record per role, filter or mode, scalar string params), turned into the
-// verdict card's lines in both languages.
+// The engine's typed notes (ADR 0042) and the service's own notices (a code
+// and scalar string params), turned into the verdict card's lines in both
+// languages.
 function words(locale: Locale): { t: Translate; number: FormatNumber } {
   const t: Translate = (key, params) => translate(locale, key, params);
   const number: FormatNumber = (value, digits = 0) =>
@@ -23,6 +24,9 @@ const lines = (locale: Locale, notices: (Notice | Note)[], lfAlign = false, lfAl
   return noteLines(t, number, notices, lfAlign, lfAlignAvailable);
 };
 const n = (code: string, params: Record<string, string>): Notice => ({ code, params });
+type RcLimit = Extract<Note, { code: "rc_limit" }>;
+type LowProtect = Extract<Note, { code: "low_protect" }>;
+const lowProtect = (note: Pick<LowProtect, "role"> & Partial<LowProtect>): LowProtect => ({ code: "low_protect", rolloff_hz: null, hp_hz: null, limited: true, reduced: 0, cuts: 0, ...note });
 const dips = (role: string, values: [number, number, number][]): Note[] => [{ code: "dip_limit", role, dips: values.map(([hz, depth_db, fill_db]) => ({ hz, depth_db, fill_db })) }];
 const pair = (a: string, b: string, bands: [string, string, string, string][]): Note[] =>
   [{ code: "pair_phase", a, b, bands: bands.map(([lo, hi, phase, loss]) => ({ lo_hz: Number(lo), hi_hz: Number(hi), phase_deg: Number(phase), loss_db: Number(loss) })) }];
@@ -38,54 +42,51 @@ describe("target levels", () => {
 });
 
 describe("calculation notes", () => {
-  it.each(["mimo_guard_reduced", "mimo_guard_disabled"])("formats %s with and without a position in both locales", (code) => {
-    const params = { role: "Rb", gain_db: "-6.25", rejected_db: "-3.25", band_lo_hz: "40", band_hi_hz: "50.5", band_db: "1.5", mode_hz: "48", tail_db: "1.25" };
+  it.each(["guard_reduced", "guard_disabled"] as const)("formats %s with and without a position in both locales", (code) => {
+    const guard = (cause: Partial<GuardCause>): Note => ({ code: "mimo", note: { code, role: "Rb", gain_db: -6.25, cause: { rejected_db: -3.25, band_position: null, tail_position: null, band: null, tail: null, ...cause } } });
+    const values = { band: { lo_hz: 40, hi_hz: 50.5, db: 1.5 }, tail: { hz: 48, db: 1.25 } };
     for (const locale of ["ko", "en"] as const) {
       const action = locale === "ko"
-        ? code === "mimo_guard_reduced" ? "Rrs 서포트를 −6.3 dB로 줄였습니다." : "Rrs 서포트를 껐습니다."
-        : code === "mimo_guard_reduced" ? "Reduced Rrs support to −6.3 dB." : "Disabled Rrs support.";
+        ? code === "guard_reduced" ? "Rrs 서포트를 −6.3 dB로 줄였습니다." : "Rrs 서포트를 껐습니다."
+        : code === "guard_reduced" ? "Reduced Rrs support to −6.3 dB." : "Disabled Rrs support.";
       const causes = locale === "ko" ? "40~51 Hz 늦은 에너지 +1.5 dB · 48 Hz 모드의 꼬리 에너지 +1.3 dB" : "40–51 Hz late energy +1.5 dB · 48 Hz mode tail energy +1.3 dB";
       const at = (position: string) => (locale === "ko" ? `위치 ${position}에서 ` : `At position ${position}, `);
       const band = locale === "ko" ? "40~51 Hz 늦은 에너지 +1.5 dB" : "40–51 Hz late energy +1.5 dB";
       const tail = locale === "ko" ? "48 Hz 모드의 꼬리 에너지 +1.3 dB" : "48 Hz mode tail energy +1.3 dB";
-      const without = `${causes} · ${action}`;
-      expect(lines(locale, [n(code, params)])).toEqual([without]);
+      expect(lines(locale, [guard(values)])).toEqual([`${causes} · ${action}`]);
       // Each guard names its own position: the band at 2, the tail at 5.
-      expect(lines(locale, [n(code, { ...params, band_position: "2", tail_position: "5" })])).toEqual([`${at("2")}${band} · ${at("5")}${tail} · ${action}`]);
-      expect(lines(locale, [n(code, { ...params, tail_position: "5" })])).toEqual([`${band} · ${at("5")}${tail} · ${action}`]);
-      // Older records may have only one cause, or no cause details.
-      expect(lines(locale, [n(code, { role: "Rb", gain_db: "-6.25" })])).toEqual([action]);
-      expect(lines(locale, [n(code, { role: "Rb", gain_db: "-6.25", tail_position: "3", mode_hz: "48", tail_db: "1.25" })])).toEqual([`${at("3")}${tail} · ${action}`]);
-      expect(lines(locale, [n(code, { role: "Rb", gain_db: "-6.25", band_position: "3", band_lo_hz: "40", band_hi_hz: "50.5", band_db: "1.5" })])).toEqual([`${at("3")}${band} · ${action}`]);
+      expect(lines(locale, [guard({ ...values, band_position: 2, tail_position: 5 })])).toEqual([`${at("2")}${band} · ${at("5")}${tail} · ${action}`]);
+      expect(lines(locale, [guard({ ...values, tail_position: 5 })])).toEqual([`${band} · ${at("5")}${tail} · ${action}`]);
+      // Only one guard may have rejected, or neither value is known.
+      expect(lines(locale, [guard({})])).toEqual([action]);
+      expect(lines(locale, [guard({ tail_position: 3, tail: values.tail })])).toEqual([`${at("3")}${tail} · ${action}`]);
+      expect(lines(locale, [guard({ band_position: 3, band: values.band })])).toEqual([`${at("3")}${band} · ${action}`]);
     }
   });
 
   it("formats guard_disabled with a separate removed support role cleanly in both locales", () => {
     const cause = { rejected_db: -3, band_position: 4, tail_position: null, band: { lo_hz: 20, hi_hz: 150, db: 4.1 }, tail: null };
     const typed: Note = { code: "mimo", note: { code: "guard_disabled", role: "Rb", support: "Tfl", cause } };
-    const record = n("mimo_guard_disabled", { role: "Rb", support: "Tfl", rejected_db: "-3", band_position: "4", band_lo_hz: "20", band_hi_hz: "150", band_db: "4.1" });
     expect(lines("ko", [typed])).toEqual(["위치 4에서 20~150 Hz 늦은 에너지 +4.1 dB · Rrs의 Ltf 서포트를 껐습니다."]);
     expect(lines("en", [typed])).toEqual(["At position 4, 20–150 Hz late energy +4.1 dB · Disabled Ltf support for Rrs."]);
-    expect(lines("ko", [record])).toEqual(lines("ko", [typed]));
-    expect(lines("en", [record])).toEqual(lines("en", [typed]));
   });
 
   it("formats reversed polarity with display roles, integer counts and two-decimal correlation in both locales", () => {
-    const note = n("polarity_reversed", { role: "Rb", compared: "4.0", opposite: "3.0", confidence: "0.946" });
+    const note: Note = { code: "polarity_reversed", role: "Rb", compared: 4, opposite: 3, confidence: 0.946 };
     expect(lines("ko", [note])).toEqual(["극성 반전이 의심됩니다. Rrs의 직접음이 비교한 스피커 4개 가운데 3개와 반대 부호입니다(상관 0.95)."]);
     expect(lines("en", [note])).toEqual(["Possible reversed polarity: Rrs's direct sound has the opposite sign to 3 of the 4 speakers it was compared with (correlation 0.95)."]);
   });
 
   it("formats split polarity as dot-joined display roles without choosing a correct group", () => {
-    const note = n("polarity_split", { a: "L,R", b: "Tfl,Tfr", confidence: "0.9" });
+    const note: Note = { code: "polarity_split", groups: { a: ["L", "R"], b: ["Tfl", "Tfr"] }, confidence: 0.9 };
     expect(lines("ko", [note])).toEqual(["L·R와 Ltf·Rtf의 직접음 부호가 서로 반대입니다(상관 0.90). 어느 쪽의 극성이 맞는지는 알 수 없습니다."]);
     expect(lines("en", [note])).toEqual(["The direct sound from L·R and Ltf·Rtf has opposite signs (correlation 0.90). It is not possible to tell which group has the correct polarity."]);
   });
 
   it("selects only polarity warnings and supplies a next step in both locales", () => {
-    const reversed = n("polarity_reversed", { role: "SR", confidence: "0.94", compared: "3", opposite: "3" });
-    const split = n("polarity_split", { a: "L,R", b: "SL,SR", confidence: "0.9" });
-    expect(polarityWarnings([n("ba_cost", { value: "1" }), reversed, ...lowProtectNotes, split])).toEqual([reversed, split]);
+    const reversed: Note = { code: "polarity_reversed", role: "SR", confidence: 0.94, compared: 3, opposite: 3 };
+    const split: Note = { code: "polarity_split", groups: { a: ["L", "R"], b: ["SL", "SR"] }, confidence: 0.9 };
+    expect(polarityWarnings([{ code: "ba_cost", value: 1 }, reversed, ...lowProtectNotes, split])).toEqual([reversed, split]);
     for (const locale of ["ko", "en"] as const) {
       for (const key of Object.values(POLARITY_NEXT)) expect(words(locale).t(key)).toContain("+/−");
     }
@@ -126,10 +127,10 @@ describe("calculation notes", () => {
   });
 
   it("appends one pair-phase hint at the end only when a pair note exists and bass arrival alignment is off", () => {
-    const notes = [
+    const notes: Note[] = [
       ...pair("L", "Ls", [["89", "112", "170.0", "-20.3"]]),
       ...pair("R", "Rs", [["112", "141", "174.0", "-24.1"]]),
-      n("ba_cost", { value: "1" }),
+      { code: "ba_cost", value: 1 },
     ];
     for (const locale of ["ko", "en"] as const) {
       const hint = locale === "ko"
@@ -146,7 +147,7 @@ describe("calculation notes", () => {
 
   it("names the measurement whose calibration curve was left out and the MIMO input that kept its starting filters", () => {
     expect(lines("ko", [n("calibration_curve_invalid", { role: "Tfl", position: "2" })])).toEqual(["위치 2의 Ltf 측정에 붙은 보정 곡선 가운데 읽을 수 없는 곡선을 빼고 계산했습니다."]);
-    expect(lines("en", [n("mimo_iir_seed_fallback", { input: "Rb", status: "-1" })])).toEqual(["IIR support fitting for input Rrs did not converge, so the starting filters were kept."]);
+    expect(lines("en", [{ code: "mimo", note: { code: "iir_seed_fallback", support: "Rb", status: -1 } }])).toEqual(["IIR support fitting for input Rrs did not converge, so the starting filters were kept."]);
   });
 
   it("compute_fallback: how many MIMO inputs the CPU recomputed after the GPU failed", () => {
@@ -159,8 +160,8 @@ describe("calculation notes", () => {
     expect(lines("en", [n("calibration_roles_unmeasured", { roles: "Tfl" })])).toEqual(["Ltf has no measurement, so the calibration and the exported filters leave it out."]);
   });
 
-  it("has a sentence for every calibration notice code in both locales", () => {
-    const codes = ["measurement_resampled", "rc_limit", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "rc_bands", "lf_align", "mode_decay", "mode_decay_none", "hf_phase", "hf_phase_none", "dip_limit", "pair_phase", "input_hp_removed", "polarity_reversed", "polarity_split", "sub_narrow_band", "sub_high_gain", "lift_capped", "latency", "phase_strength", "phase_band", "long_mode_boost", "gd_cuts", "two_way", "sub_filters", "sub_filter_peq", "ba_cost", "ba_bus_pass", "bus_gain_anchored", "layout_fallback", "layout", "ba_manual", "low_protect", "calibration_curve_invalid", "calibration_roles_unmeasured", "mimo_iir_seed_fallback", "compute_fallback"];
+  it("has a sentence for every notice the service sends in both locales, and none for an engine code", () => {
+    const codes = ["measurement_resampled", "compute_fallback", "cache_save_failed", "calibration_curve_invalid", "calibration_roles_unmeasured", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "sub_narrow_band", "sub_high_gain"];
     for (const locale of ["ko", "en"] as const) {
       const { t, number } = words(locale);
       for (const code of codes) {
@@ -169,6 +170,8 @@ describe("calculation notes", () => {
         // Each code fills its sentence's placeholders, even from a record without params.
         expect(text, `${locale}: ${code}`).not.toMatch(/\{\w+\}/);
       }
+      // Engine diagnostics arrive as typed notes only (ADR 0042); typedNotes.test.ts covers every variant.
+      for (const code of ["rc_limit", "low_protect", "ba_manual"]) expect(noticeText(t, number, n(code, {})), code).toBeNull();
     }
   });
   it("formats the reported resampling count and target rate in both locales", () => {
@@ -180,10 +183,8 @@ describe("calculation notes", () => {
     const notes: Note[] = [{ code: "sub_filters", filters: [{ role: "SW1", value: { hp_hz: 10, hp_type: "LR12", lp_hz: 80, lp_type: "LR24", peq: [{ hz: 40, q: 1, gain_db: -2 }] } }] }];
     expect(lines("ko", notes)).toEqual(["서브 고정 필터(SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 40 Hz Q 1.00 −2.0 dB"]);
     expect(lines("en", notes)).toEqual(["Sub fixed filters (SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 40 Hz Q 1.00 −2.0 dB"]);
-    // Read alone (no PEQ records at hand), the PEQs are counted; a sub with only an LP names only that.
-    const { t, number } = words("ko");
-    expect(noticeText(t, number, n("sub_filters", { role: "SW1", hp_hz: "10", hp_type: "LR12", lp_hz: "80", lp_type: "LR24", peq_count: "1" }))).toBe("서브 고정 필터(SW1): HP 10 Hz LR 12 · LP 80 Hz LR 24 · PEQ 1개");
-    expect(lines("en", [n("sub_filters", { role: "SW3", hp_hz: "0", hp_type: "LR24", lp_hz: "25", lp_type: "LR24", peq_count: "0" })])).toEqual([
+    // A sub with only an LP names only that.
+    expect(lines("en", [{ code: "sub_filters", filters: [{ role: "SW3", value: { hp_hz: 0, hp_type: "LR24", lp_hz: 25, lp_type: "LR24", peq: [] } }] }])).toEqual([
       "Sub fixed filters (SW3): LP 25 Hz LR 24",
     ]);
   });
@@ -212,13 +213,13 @@ describe("calculation notes", () => {
   });
 
   it("ba_cost: the alignment's score (upstream's cost), two decimals as upstream", () => {
-    expect(lines("ko", [n("ba_cost", { value: "1.5" })])).toEqual(["BA 평가값 1.50 (낮을수록 좋음)"]);
-    expect(lines("en", [n("ba_cost", { value: "1.5" })])).toEqual(["BA score 1.50 (lower is better)"]);
+    expect(lines("ko", [{ code: "ba_cost", value: 1.5 }])).toEqual(["BA 평가값 1.50 (낮을수록 좋음)"]);
+    expect(lines("en", [{ code: "ba_cost", value: 1.5 }])).toEqual(["BA score 1.50 (lower is better)"]);
   });
 
   it("ba_bus_pass: the cost the pass ends with, and when the first result is kept", () => {
-    const better = n("ba_bus_pass", { first: "1.5", second: "1.25", kept_first: "false" });
-    const kept = n("ba_bus_pass", { first: "1.5", second: "1.75", kept_first: "true" });
+    const better: Note = { code: "ba_bus_pass", first: 1.5, second: 1.25, kept_first: false };
+    const kept: Note = { code: "ba_bus_pass", first: 1.5, second: 1.75, kept_first: true };
     expect(lines("ko", [better, kept])).toEqual(["서브 버스 PEQ 반영 후 BA 평가값 1.50 → 1.25 (낮을수록 좋음)", "서브 버스 PEQ 반영 후 BA 평가값 1.50 → 1.50 (낮을수록 좋음 · 첫 결과 유지)"]);
     expect(lines("en", [better, kept])).toEqual(["BA score with the sub-bus PEQ 1.50 → 1.25 (lower is better)", "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)"]);
   });
@@ -276,28 +277,16 @@ describe("calculation notes", () => {
     ]);
     // Without a band the lenient basis falls back to the strict value; a strict note's band is not evidence.
     const { t, number } = words("ko");
-    expect(noticeText(t, number, n("rc_limit", { hz: "200", auto: "true", basis: "lenient", factor: "1", band_hz: "200", band_t60_s: "0.5" }))).toBe("RC 상한 200 Hz(너그러운 슈뢰더, 200 Hz 대역 T60 0.50초)");
-    expect(noticeText(t, number, n("rc_limit", { hz: "154", auto: "true", schroeder_hz: "154", basis: "strict", factor: "1", band_hz: "200", band_t60_s: "0.5" }))).toBe("RC 상한 154 Hz(엄격한 슈뢰더 154 Hz)");
+    const limit = (note: Partial<RcLimit>) => noticeText(t, number, { code: "rc_limit", hz: 200, auto: true, basis: "lenient", factor: 1, schroeder_hz: null, band_hz: 200, band_t60_s: 0.5, positions: null, ...note });
+    expect(limit({})).toBe("RC 상한 200 Hz(너그러운 슈뢰더, 200 Hz 대역 T60 0.50초)");
+    expect(limit({ hz: 154, basis: "strict", schroeder_hz: 154 })).toBe("RC 상한 154 Hz(엄격한 슈뢰더 154 Hz)");
   });
 
-  it("drops the room volume lines from the range card when agreement set the limit", () => {
-    const volume = [n("rc_room_volume", { volume_m3: "62.6" }), n("rc_no_room_volume", {}), n("rc_auto_cap", { hz: "287" })];
-    const agreement = { kind: "note", note: { code: "rc_limit", hz: 287, auto: true, basis: "agreement", factor: 1, positions: 9, schroeder_hz: 400, band_hz: null, band_t60_s: null } } as const;
-    expect(rangeNotices(volume, agreement)).toEqual([agreement]);
-    const strict = { kind: "note", note: { ...agreement.note, hz: 154, basis: "strict", schroeder_hz: 154 } } as const;
-    expect(rangeNotices([volume[0]!], strict)).toEqual([strict, volume[0]]);
-    // A manual limit on the agreement basis keeps whatever follows it.
-    const manual = { kind: "note", note: { ...agreement.note, hz: 300, auto: false } } as const;
-    expect(rangeNotices([volume[0]!], manual)).toEqual([manual, volume[0]]);
-    expect(rangeNotices(volume, null)).toEqual(volume);
+  it("reads a ceiling cached before the bases without evidence", () => {
+    const { t, number } = words("ko");
     const legacy = { kind: "legacy", hz: 310.42, auto: true, schroeder_hz: 310.42 } as const;
-    expect(rangeNotices([volume[0]!], legacy)).toEqual([legacy, volume[0]]);
-    for (const locale of ["ko", "en"] as const) {
-      const { t, number } = words(locale);
-      expect(noticeText(t, number, legacy)).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "true", schroeder_hz: "310.42" })));
-      expect(noticeText(t, number, { ...legacy, auto: false })).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "false" })));
-      expect(noticeText(t, number, { ...legacy, schroeder_hz: null })).toBe(noticeText(t, number, n("rc_limit", { hz: "310.42", auto: "true" })));
-    }
+    expect(noticeText(t, number, { ...legacy, auto: false })).toBe("RC 상한 310 Hz(직접 입력)");
+    expect(noticeText(t, number, { ...legacy, schroeder_hz: null })).toBe("RC 상한 310 Hz(자동)");
   });
 
   it("shows a code the catalog has no sentence for as an unknown notice, never raw", () => {
@@ -306,22 +295,21 @@ describe("calculation notes", () => {
   });
 
   it("reports only nonzero low-protection changes in both languages", () => {
-    const base = { role: "SW1 + SW2", rolloff_hz: "22", limited: "true" };
-    expect(lines("ko", [n("low_protect", { ...base, reduced: "2", cuts: "1" })])).toEqual([
+    const base = { role: "SW1 + SW2", rolloff_hz: 22 };
+    expect(lines("ko", [lowProtect({ ...base, reduced: 2, cuts: 1 })])).toEqual([
       "저역 하한(SW1 + SW2): 22 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
     ]);
-    expect(lines("en", [n("low_protect", { ...base, reduced: "2", cuts: "1" })])).toEqual([
+    expect(lines("en", [lowProtect({ ...base, reduced: 2, cuts: 1 })])).toEqual([
       "Low limit (SW1 + SW2): no boost below 22 Hz · Boost bands reduced: 2 · Protective cuts added: 1",
     ]);
     for (const locale of ["ko", "en"] as const) {
-      expect(lines(locale, [n("low_protect", { ...base, reduced: "0", cuts: "0" })])).toEqual(lines(locale, [n("low_protect", base)]));
-      const reduced = lines(locale, [n("low_protect", { ...base, reduced: "2", cuts: "0" })])[0];
-      const cuts = lines(locale, [n("low_protect", { ...base, reduced: "0", cuts: "3", hp_hz: "16" })])[0];
+      const reduced = lines(locale, [lowProtect({ ...base, reduced: 2 })])[0];
+      const cuts = lines(locale, [lowProtect({ ...base, cuts: 3, hp_hz: 16 })])[0];
       expect(reduced).toContain(words(locale).t("notice.low_protect.reduced", { count: "2" }));
       expect(reduced).not.toContain(words(locale).t("notice.low_protect.cuts", { count: "0" }));
       expect(cuts).toContain(words(locale).t("notice.low_protect.cuts", { count: "3" }));
       expect(cuts).not.toContain(words(locale).t("notice.low_protect.reduced", { count: "0" }));
-      const failure = n("low_protect", { ...base, limited: "false", reduced: "2", cuts: "4" });
+      const failure = lowProtect({ ...base, limited: false, reduced: 2, cuts: 4 });
       expect(lowProtectFailures([failure])).toEqual([failure]);
       expect(lines(locale, [failure])[0]).toContain(words(locale).t("notice.low_protect.cuts", { count: "4" }));
     }
@@ -334,8 +322,6 @@ describe("calculation notes", () => {
     expect(lines("en", [inherited])).toEqual(["Low limit (SW2): 21 Hz high-pass matched to SW1"]);
     expect(lines("ko", [raised])).toEqual(["저역 하한(SW1): 20 Hz 아래 부스트 안 함, 27 Hz 하이패스(SW2 기준)"]);
     expect(lines("en", [raised])).toEqual(["Low limit (SW1): no boost below 20 Hz, 27 Hz high-pass (from SW2)"]);
-    expect(lines("ko", [n("low_protect", { role: "SW2", hp_hz: "21", hp_from: "SW1", limited: "true" })])).toEqual(lines("ko", [inherited]));
-    expect(lines("en", [n("low_protect", { role: "SW1", rolloff_hz: "20", hp_hz: "27", hp_from: "SW2", limited: "true" })])).toEqual(lines("en", [raised]));
   });
 
   it("states 저역 하한 per channel: the roll-off, a sub's high-pass, and the bus that could not hold as a warning (ADR 0022)", () => {
@@ -353,8 +339,8 @@ describe("calculation notes", () => {
       "Low limit (SW1 + SW2): boost still exceeds the limit at some frequencies below 22 Hz.",
     ]);
     // The engine's roll-offs are unrounded; each role reads as the screen's code, in a group too.
-    expect(lines("ko", [n("low_protect", { role: "Lb", rolloff_hz: "31.498026247371826", limited: "true" })])).toEqual(["저역 하한(Lrs): 31 Hz 아래 부스트 안 함"]);
-    expect(lines("ko", [n("low_protect", { role: "Tfl + Tfr", rolloff_hz: "40", limited: "false" })])).toEqual(["저역 하한: Ltf + Rtf 채널의 40 Hz 아래 일부 주파수가 부스트 한도를 넘습니다."]);
+    expect(lines("ko", [lowProtect({ role: "Lb", rolloff_hz: 31.498026247371826 })])).toEqual(["저역 하한(Lrs): 31 Hz 아래 부스트 안 함"]);
+    expect(lines("ko", [lowProtect({ role: "Tfl + Tfr", rolloff_hz: 40, limited: false })])).toEqual(["저역 하한: Ltf + Rtf 채널의 40 Hz 아래 일부 주파수가 부스트 한도를 넘습니다."]);
     // Only the bus that exceeds the bound is a warning; it says what to do.
     expect(lowProtectFailures(lowProtectNotes)).toEqual([lowProtectNotes[3]]);
     const { t } = words("ko");
@@ -390,12 +376,10 @@ describe("저음 도착 맞추기, 방 울림 줄이기 and 고역 위상 맞추
   });
 
   it("rounds the engine's unrounded values and reads a cut depth by its size whatever its sign", () => {
-    expect(lines("ko", [n("lf_align", { role: "R", strength: "0.6666666666666666", arrival_ms: "2.4999999999999996", limited: "false" })])).toEqual([
+    expect(lines("ko", [{ code: "lf_align", role: "R", strength: 0.6666666666666666, arrival_ms: 2.4999999999999996, limited: false }])).toEqual([
       "저음 도착 맞추기(R): 위상 보정 강도 67 %, 고음과의 도착 시간 차이 +2.5 ms (+는 저음이 늦게 도착)",
     ]);
-    // `limited` other than "true" adds nothing; a strength it cannot read is shown as sent.
-    expect(lines("en", [n("lf_align", { role: "R", strength: "x", limited: "false" })])).toEqual(["Align bass arrival (R): phase correction strength x"]);
-    expect(lines("ko", [n("mode_decay", { role: "C", hz: "51.8", t60_s: "0.6123", target_s: "0.25", depth_db: "6" })])).toEqual([
+    expect(lines("ko", [{ code: "mode_decay", role: "C", target_t60_s: 0.25, modes: [{ hz: 51.8, t60_s: 0.6123, cut_db: 6 }] }])).toEqual([
       "방 울림 줄이기(C): 52 Hz 룸 모드의 측정 T60 0.61초, 목표 0.25초, 6.0 dB 컷",
     ]);
   });
@@ -404,12 +388,12 @@ describe("저음 도착 맞추기, 방 울림 줄이기 and 고역 위상 맞추
 describe("extra correction bands (ADR 0024)", () => {
   it("rc_bands: every band of the merged set after the calculation, in both languages", () => {
     const [one, two, merged] = rcBandsNotes;
-    expect(one).toEqual([{ code: "rc_bands", bands: [{ lo_hz: 20, hi_hz: 310.42 }, { lo_hz: 15000, hi_hz: 20000 }] }]);
-    expect(lines("ko", one!)).toEqual(["RC 보정 구간 20~310 Hz, 15,000~20,000 Hz"]);
-    expect(lines("en", one!)).toEqual(["RC correction bands 20–310 Hz, 15,000–20,000 Hz"]);
-    expect(lines("ko", two!)).toEqual(["RC 보정 구간 20~310 Hz, 2,000~4,000 Hz, 15,000~20,000 Hz"]);
+    expect(one).toEqual({ code: "rc_bands", bands: [{ lo_hz: 20, hi_hz: 310.42 }, { lo_hz: 15000, hi_hz: 20000 }] });
+    expect(lines("ko", [one!])).toEqual(["RC 보정 구간 20~310 Hz, 15,000~20,000 Hz"]);
+    expect(lines("en", [one!])).toEqual(["RC correction bands 20–310 Hz, 15,000–20,000 Hz"]);
+    expect(lines("ko", [two!])).toEqual(["RC 보정 구간 20~310 Hz, 2,000~4,000 Hz, 15,000~20,000 Hz"]);
     // A band overlapping the RC band is merged into it by the engine: one band.
-    expect(lines("ko", merged!)).toEqual(["RC 보정 구간 20~800 Hz"]);
+    expect(lines("ko", [merged!])).toEqual(["RC 보정 구간 20~800 Hz"]);
   });
 
   it("says at the refused input what to enter instead, for each reason the service gives", () => {

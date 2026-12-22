@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
 import { useNumber, useT } from "../../i18n/react";
+import type { Note } from "../../ipc/bindings/Note";
 import { Button, Card, DataTable, ErrorNotice, Icon, Spinner, StatusPill, Toggle, type Column } from "../../ui";
 import { roleCode } from "../../ui/maps/geometry";
 import { Stat } from "./controls";
@@ -11,7 +12,7 @@ import { requestedGpuBlocked } from "./ComputeControl";
 import { availableTabs } from "./ResultGraph";
 import { scorecardModel, type ChangeValues, type LatePositions, type ScoreRow } from "./scorecard";
 import { MIMO_MIN_POSITIONS, mimoIncluded, xoRecInclude, xoRecOffByEdit as offByEdit } from "./settingsView";
-import { FAILED_TEXT, LOW_PROTECT_NEXT, POLARITY_NEXT, type PolarityCode, groupOf, lowProtectFailures, modeName, noteLines, noticeText, polarityRole, polarityWarnings, subRoles } from "./text";
+import { FAILED_TEXT, LOW_PROTECT_NEXT, POLARITY_NEXT, groupOf, lowProtectFailures, modeName, noteLines, noticeText, polarityRole, polarityWarnings, subRoles } from "./text";
 import type { CalibrateActions, CalibrateView, StaleReason } from "./types";
 
 const STALE_TEXT: Record<StaleReason | "unknown", "calibrate.stale.settings" | "calibrate.stale.target" | "calibrate.stale.measurements" | "calibrate.stale.config" | "calibrate.stale.unknown"> = {
@@ -265,13 +266,13 @@ export function Verdict({
         : mimo.stale
           ? t("frame.status.calibration.stale")
           : t("calibrate.verdict.mimo.done", { kind: mimo.kind.toUpperCase(), count: mimo.support_count });
-  const allNotes = [...result.notes, ...result.notices];
   // 저역 하한 that could not hold its boost is a warning with what to do (ADR 0022), not a note.
-  const unprotected = lowProtectFailures(allNotes);
+  const unprotected = lowProtectFailures(result.notes);
   // A main whose direct sound is opposite to the others is a warning with a one-click fix (ADR 0033), not a note.
-  const polarity = polarityWarnings(allNotes);
-  // The engine notes as sentences, for everyone, as upstream shows them; rc_limit is the RC card's line.
-  const notes = noteLines(t, number, allNotes.filter((note) => note.code !== "rc_limit" && !unprotected.includes(note) && !polarity.includes(note)), view.settings.lf_align, view.settings.mode !== "zero");
+  const polarity = polarityWarnings(result.notes);
+  // The engine notes as sentences, for everyone, as upstream shows them, then the service's; rc_limit is the RC card's line.
+  const warned = new Set<Note>([...unprotected, ...polarity]);
+  const notes = noteLines(t, number, [...result.notes.filter((note) => note.code !== "rc_limit" && !warned.has(note)), ...result.notices], view.settings.lf_align, view.settings.mode !== "zero");
 
   return (
     <Card
@@ -300,7 +301,7 @@ export function Verdict({
         />
       )}
       {polarity.map((note) => {
-        const code = note.code as PolarityCode;
+        const { code } = note;
         // The reversed main, or the first role of the first group when no side is known to be right.
         const role = polarityRole(note);
         return (

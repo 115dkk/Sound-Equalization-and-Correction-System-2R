@@ -8,10 +8,11 @@ import { PrefsScope, usePrefs } from "../../app/prefs";
 import { FrameBox, T0, replay } from "../../gallery/frameSpecimens";
 import type { SpecimenDef } from "../../gallery/Specimen";
 import { useNumber, useT } from "../../i18n/react";
+import type { Note } from "../../ipc/bindings/Note";
 import { Card, type ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader, type CalibrateScreenProps } from "./CalibrateScreen";
 import * as fx from "./fixtures";
-import { noticeText } from "./text";
+import { noteLines, noticeText } from "./text";
 import { BaSection, MimoSection, ModeSection, RangeSection, TargetSection, XoSection } from "./Settings";
 import { calibrateStepState, type CalibrateActions, type CalibrateView } from "./types";
 
@@ -187,45 +188,15 @@ function RcLines() {
   );
 }
 
-/** The merged band set line (ADR 0024) for one extra band, two bands, and a band merged with the RC band. */
-function RcBandsLines() {
+/** Calculation notes as the verdict card lists them. */
+function VerdictLines({ id, notes }: { id: string; notes: readonly Note[] }) {
   const t = useT();
   const number = useNumber();
   return (
     <Card title={t("calibrate.verdict.title")} className="calibrate-settings__card">
-      <ul className="calibrate-notes-list" data-ui="calibrate.verdict.rc_bands.lines">
-        {fx.rcBandsNotes.map((run, i) => (
-          <li key={i}>{noticeText(t, number, run[0]!, run)}</li>
-        ))}
-      </ul>
-    </Card>
-  );
-}
-
-/** The 저역 하한 line for each case: a sub's high-pass, a sub keeping the user's, a main, and the warning. */
-function LowProtectLines() {
-  const t = useT();
-  const number = useNumber();
-  return (
-    <Card title={t("calibrate.verdict.title")} className="calibrate-settings__card">
-      <ul className="calibrate-notes-list" data-ui="calibrate.verdict.low_protect.lines">
-        {fx.lowProtectNotes.map((note, i) => (
-          <li key={i}>{noticeText(t, number, note)}</li>
-        ))}
-      </ul>
-    </Card>
-  );
-}
-
-/** The 저음 도착 맞추기 and 방 울림 줄이기 lines for each case (ADR 0025). */
-function LfLines() {
-  const t = useT();
-  const number = useNumber();
-  return (
-    <Card title={t("calibrate.verdict.title")} className="calibrate-settings__card">
-      <ul className="calibrate-notes-list" data-ui="calibrate.verdict.lf.lines">
-        {fx.lfNoteCases.map((note, i) => (
-          <li key={i}>{noticeText(t, number, note)}</li>
+      <ul className="calibrate-notes-list" data-ui={id}>
+        {noteLines(t, number, notes, true).map((line, i) => (
+          <li key={i}>{line}</li>
         ))}
       </ul>
     </Card>
@@ -628,7 +599,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("rc-bands-notes", "calculation notes open: the merged band set after the recorded extra-band calculation (1–2 kHz, 15–20 kHz)", () => (
     <CalibrateFrame view={fx.extraBandViews.calculated} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />
   )),
-  { id: "screen.calibrate.rc-bands-lines", title: "보정 · the band set line for one extra band, two bands, and a band merged with the RC band", width: 720, render: () => <RcBandsLines /> },
+  { id: "screen.calibrate.rc-bands-lines", title: "보정 · the band set line for one extra band, two bands, and a band merged with the RC band", width: 720, render: () => <VerdictLines id="calibrate.verdict.rc_bands.lines" notes={fx.rcBandsNotes} /> },
   // A main against the others' polarity (ADR 0033) and the dips the limit filled only partly (ADR 0034).
   frame("polarity-reversed", "a reversed main: the warning with what to do and its flip button above the figures", () => <CalibrateFrame view={fx.polarityDipView} />),
   frame("dip-limit-notes", "calculation notes open: the dip-limit line naming each dip and how far it was filled", () => (
@@ -657,7 +628,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("low-protect-result", "automatic low limit with an unheld sub bus boost warning and the notes open, a line per channel", () => (
     <CalibrateFrame view={fx.lowProtectViews.unheld} initial={{ notesOpen: true }} />
   )),
-  { id: "screen.calibrate.low-protect-lines", title: "보정 · the 저역 하한 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <LowProtectLines /> },
+  { id: "screen.calibrate.low-protect-lines", title: "보정 · the 저역 하한 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <VerdictLines id="calibrate.verdict.low_protect.lines" notes={fx.lowProtectNotes} /> },
   // 저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 (ADR 0025, 0030): integrated under Range 고급.
   frame("lf-off", "도착 시간, 위상, 울림 off (the default) under Range 고급", () => (
     <CalibrateFrame view={fx.lfViews.off} initial={{ rangeAdvanced: true }} scrollTo="calibrate.range.lf" />
@@ -674,7 +645,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("lf-result", "all on in 표준 mode: the notes open, a 저음 도착 line, the cut modes and the unwound 고역 위상 for each main", () => (
     <CalibrateFrame view={fx.lfViews.on} initial={{ notesOpen: true }} scrollTo="calibrate.verdict.notes" />
   )),
-  { id: "screen.calibrate.lf-lines", title: "보정 · the 저음 도착 맞추기, 방 울림 줄이기 and 고역 위상 맞추기 lines: aligned, held by the limit, not measured, cut modes, nothing to cut, unwound, held by the delay limit, no span to unwind", width: 720, render: () => <LfLines /> },
+  { id: "screen.calibrate.lf-lines", title: "보정 · the 저음 도착 맞추기, 방 울림 줄이기 and 고역 위상 맞추기 lines: aligned, held by the limit, not measured, cut modes, nothing to cut, unwound, held by the delay limit, no span to unwind", width: 720, render: () => <VerdictLines id="calibrate.verdict.lf.lines" notes={fx.lfNoteCases} /> },
   frame("tutorial", "tutorial accent", () => (
     <Scoped tutorial>
       <CalibrateFrame view={fx.splView} fileName="튜토리얼.secs" />

@@ -1373,7 +1373,6 @@
   "notice.hf_phase_none": "고역 위상 맞추기({role}): 상한 위에 위상을 맞출 구간이 없어 회전 유지",
   "notice.dip_limit": "딥 보정 제한({code}): {dips}",
   "notice.dip_limit.dip": "{hz} Hz {depth} dB 딥을 {fill} dB까지",
-  "notice.dip_limit_none": "딥 보정 제한({code}): 줄인 딥 없음",
   "notice.pair_phase": "채널 사이 위상({a}·{b}): {spans}",
   "notice.pair_phase.span": "{lo}~{hi} Hz에서 위상차 {phase}°, 함께 울리면 {loss} dB",
   "notice.pair_phase.hint": "RC 주파수 범위의 고급에서 '저음 도착 맞추기'를 켜면 메인끼리의 저역 위상이 가까워집니다.",

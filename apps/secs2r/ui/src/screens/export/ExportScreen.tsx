@@ -207,8 +207,6 @@ export function rcText(t: Translate, notice: RcCeiling | Notice, number: (value:
   const p = notice.params;
   const whole = (value: string | undefined) => (value === undefined || Number.isNaN(Number(value)) ? value ?? "" : number(Number(value)));
   switch (notice.code) {
-    case "rc_limit":
-      return noticeText(t, number, notice) ?? t("jobs.log.unknown");
     case "rc_room_volume":
       return t("export.rc.rc_room_volume", { volume_m3: whole(p.volume_m3) });
     case "rc_no_room_volume":

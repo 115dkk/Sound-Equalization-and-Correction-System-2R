@@ -25,15 +25,14 @@ const code = sources(src)
   .join("\n");
 
 /**
- * Keys the code builds from a code it gets at run time (a service notice, a
- * job stage, a quest id). Each entry is the template as the source writes it
+ * Keys the code builds from a code it gets at run time (a job stage, a quest
+ * id). Each entry is the template as the source writes it
  * and the keys it can produce; the template must still be in the source.
  */
 const BUILT: readonly { template: string; keys: RegExp }[] = [
   { template: "jobs.log.${code}", keys: /^jobs\.log\.[a-z_.]+$/ },
   { template: "connect.mic_cal.error.${issue}", keys: /^connect\.mic_cal\.error\.(?:unreadable|too_large|not_text|header|row|order|range|too_few_points|both_conventions|no_file)$/ },
   { template: "jobs.stage.${stage}", keys: /^jobs\.stage\.[a-z_.]+$/ },
-  { template: "notice.${notice.code}", keys: /^notice\.[a-z_]+$/ },
   { template: "project.warning.${code}", keys: /^project\.warning\.[a-z_.]+$/ },
   { template: "measure.point.${n}", keys: /^measure\.point\.\d+$/ },
   { template: "measure.role.${base}", keys: /^measure\.role\.[A-Za-z]+$/ },
