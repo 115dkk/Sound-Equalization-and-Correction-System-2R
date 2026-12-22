@@ -12,9 +12,48 @@ use crate::measure::{
 use crate::{Deps, EventSink, Service, lock, mdat_import, measurement_file, session};
 use secs_types::role::ROLES;
 
-fn file_identity(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+type FileIdentity = (u64, std::time::SystemTime);
+
+fn file_identity(path: &Path) -> Option<FileIdentity> {
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.len(), metadata.modified().ok()?))
+}
+
+type SharedReader = Arc<dyn measurement_file::MeasurementReader + Send + Sync>;
+
+/// The measurement file scanned last, kept so that the import that follows
+/// does not read it again. It holds every impulse response of the file, so it
+/// goes when the import has them or the project is replaced. A cancelled
+/// import dialog tells the service nothing and keeps it until then.
+pub(crate) struct ScannedFile {
+    path: std::path::PathBuf,
+    identity: FileIdentity,
+    reader: SharedReader,
+}
+
+impl std::fmt::Debug for ScannedFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ScannedFile")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// [`measurement_file::open`] for a reader that jobs share.
+fn read_file(
+    path: &Path,
+    roles: &[String],
+    position: Option<i64>,
+    current: i64,
+) -> Result<SharedReader, MeasureError> {
+    Ok(if crate::dirac_import::is_liveproject(path) {
+        Arc::new(crate::dirac_import::DiracReader::read(path, roles)?)
+    } else {
+        Arc::new(mdat_import::MdatReader::read(
+            path, roles, position, current,
+        )?)
+    })
 }
 
 pub(crate) fn input(field: &str, detail: impl Into<String>) -> IpcError {
@@ -874,24 +913,8 @@ impl Service {
     pub(crate) fn mdat_scan(&self, params: MdatScanParams) -> Result<MdatScanResult, IpcError> {
         let roles = ROLES.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let path = Path::new(&params.path);
-        let (reader, cache_reader): (
-            Arc<dyn measurement_file::MeasurementReader>,
-            Option<Arc<mdat_import::MdatReader>>,
-        ) = if crate::dirac_import::is_liveproject(path) {
-            (
-                Arc::new(
-                    crate::dirac_import::DiracReader::read(path, &roles)
-                        .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?,
-                ),
-                None,
-            )
-        } else {
-            let reader = Arc::new(
-                mdat_import::MdatReader::read(path, &roles, None, 1)
-                    .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?,
-            );
-            (reader.clone(), Some(reader))
-        };
+        let reader = read_file(path, &roles, None, 1)
+            .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?;
         let rows = reader.rows();
         let result = MdatScanResult {
             suggestions: rows
@@ -923,9 +946,11 @@ impl Service {
                 })
                 .collect(),
         };
-        if let (Some(reader), Some((len, modified))) = (cache_reader, file_identity(path)) {
-            *lock(&self.scanned_mdat) = Some((path.to_owned(), len, modified, reader));
-        }
+        *lock(&self.scanned_file) = file_identity(path).map(|identity| ScannedFile {
+            path: path.to_owned(),
+            identity,
+            reader,
+        });
         Ok(result)
     }
     pub(crate) fn start_mdat(
@@ -937,51 +962,24 @@ impl Service {
         let ticket = snapshot.ticket;
         let project = snapshot.project;
         let session = self.session.clone();
-        let scanned_mdat = self.scanned_mdat.clone();
+        let scanned_file = self.scanned_file.clone();
         self.start_job(JobKind::MdatImport, events, move |ctx| {
             // Read the file once here, without the session lock; the lock
             // is held only for the import below (TD-37).
             let path = Path::new(&params.path);
             let plan = plan_for(&project, &Default::default());
             let path_error = |e| measure_error(e, "path", secs_audio::SharePreference::Auto);
-            let reader: Arc<dyn measurement_file::MeasurementReader> =
-                if crate::dirac_import::is_liveproject(path) {
-                    Arc::new(
-                        crate::dirac_import::DiracReader::read(path, &plan.roles)
-                            .map_err(path_error)?,
-                    )
-                } else if let Some((len, modified)) = file_identity(path) {
-                    let cached = lock(&scanned_mdat)
-                        .as_ref()
-                        .filter(|(cached_path, cached_len, cached_modified, _)| {
-                            cached_path == path
-                                && *cached_len == len
-                                && *cached_modified == modified
-                        })
-                        .map(|(_, _, _, reader)| reader.clone());
-                    match cached {
-                        Some(reader) => reader,
-                        None => Arc::new(
-                            mdat_import::MdatReader::read(
-                                path,
-                                &plan.roles,
-                                Some(params.position),
-                                params.position,
-                            )
-                            .map_err(path_error)?,
-                        ),
-                    }
-                } else {
-                    Arc::new(
-                        mdat_import::MdatReader::read(
-                            path,
-                            &plan.roles,
-                            Some(params.position),
-                            params.position,
-                        )
-                        .map_err(path_error)?,
-                    )
-                };
+            let scanned = file_identity(path).and_then(|identity| {
+                lock(&scanned_file)
+                    .as_ref()
+                    .filter(|scanned| scanned.path == path && scanned.identity == identity)
+                    .map(|scanned| scanned.reader.clone())
+            });
+            let reader = match scanned {
+                Some(reader) => reader,
+                None => read_file(path, &plan.roles, Some(params.position), params.position)
+                    .map_err(path_error)?,
+            };
             let titles = reader
                 .rows()
                 .iter()
@@ -1067,6 +1065,8 @@ impl Service {
                     Ok(((count, session::info(open)), false))
                 },
             )?;
+            // The file is in the project now; its responses are not kept twice.
+            lock(&scanned_file).take_if(|scanned| scanned.path == path);
             ctx.report_progress(
                 secs_types::rules::stage::MDAT_IMPORT,
                 count as u64,

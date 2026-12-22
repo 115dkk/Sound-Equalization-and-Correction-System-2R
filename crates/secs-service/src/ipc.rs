@@ -13,21 +13,27 @@ pub(crate) fn dispatch(
     let response = match request {
         Request::Bootstrap => Ok(Response::Bootstrap(service.bootstrap())),
         Request::ComputeStatus => Ok(Response::ComputeStatus(service.acceleration().status)),
-        Request::ProjectNew(params) => lock(&service.session)
-            .create(
-                params.path.into(),
-                &params.preset,
-                params.sub_count,
-                params.sample,
-                params.tutorial,
-                &service.deps.app_data_path,
-            )
-            .map(Response::ProjectNew)
-            .map_err(IpcError::from),
-        Request::ProjectOpen(params) => lock(&service.session)
-            .open(params.path.into())
-            .map(Response::ProjectOpen)
-            .map_err(IpcError::from),
+        Request::ProjectNew(params) => {
+            lock(&service.scanned_file).take();
+            lock(&service.session)
+                .create(
+                    params.path.into(),
+                    &params.preset,
+                    params.sub_count,
+                    params.sample,
+                    params.tutorial,
+                    &service.deps.app_data_path,
+                )
+                .map(Response::ProjectNew)
+                .map_err(IpcError::from)
+        }
+        Request::ProjectOpen(params) => {
+            lock(&service.scanned_file).take();
+            lock(&service.session)
+                .open(params.path.into())
+                .map(Response::ProjectOpen)
+                .map_err(IpcError::from)
+        }
         Request::ProjectSave(params) => service
             .project_save(params, events)
             .map(Response::ProjectSave),
