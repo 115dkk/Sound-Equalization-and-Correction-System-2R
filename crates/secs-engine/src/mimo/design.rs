@@ -1654,6 +1654,16 @@ pub(crate) fn design_mimo_prepared_accelerated(
         },
     )?;
     observe("inputs_wall", started.elapsed());
+    let traces = collect_inputs(&mut out, results, positions);
+    Ok((out, traces))
+}
+
+/// Moves each input's supports and guard note into `out`, in input order.
+fn collect_inputs(
+    out: &mut MimoDesign,
+    results: Vec<(String, InputResult)>,
+    positions: &[u32],
+) -> Vec<(String, InputTrace)> {
     let mut traces = Vec::new();
     for (role, result) in results {
         let scale = result.trace.guard_scale;
@@ -1676,7 +1686,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
         out.level_db.push((role.clone(), result.level_db));
         traces.push((role, result.trace));
     }
-    Ok((out, traces))
+    traces
 }
 
 fn validate_request(req: &MimoRequest) -> Result<(), EngineError> {
@@ -1691,6 +1701,9 @@ fn validate_request(req: &MimoRequest) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Normal equations, Householder reduction, a possible fallback factor and
+/// scratch (also the mapped blocks during construction), plus the path, guard
+/// and design-grid buffers of one input.
 fn input_bytes(positions: usize, candidates: usize, taps: usize) -> usize {
     let dim = candidates * taps;
     8 * (4 * dim * dim
@@ -1740,17 +1753,8 @@ pub(crate) fn design_mimo_before(
                     .filter(|r| **r != main.role)
                     .cloned()
                     .collect();
-                let dim = candidates.len() * req.taps_low;
-                // Normal equations, Householder reduction, possible fallback factor,
-                // and scratch (also covers the mapped blocks during construction),
-                // plus path/guard/design-grid buffers. Reserve before allocating.
-                let bytes = 8
-                    * (4 * dim * dim
-                        + req.taps_low * req.taps_low
-                        + positions.len() * 720 * (4 * candidates.len() + 8)
-                        + 32 * design_freqs().len()
-                        + 16 * dim
-                        + 16384);
+                // Reserve before allocating.
+                let bytes = input_bytes(positions.len(), candidates.len(), req.taps_low);
                 let _permit = ctx
                     .budget()
                     .acquire(bytes as u64, ctx.cancel())
@@ -1782,28 +1786,7 @@ pub(crate) fn design_mimo_before(
             MapError::Cancelled => EngineError::Cancelled,
             MapError::Item { error, .. } => error,
         })?;
-    let mut traces = Vec::new();
-    for (role, result) in results {
-        let scale = result.trace.guard_scale;
-        if let Some(cause) = guard_cause(&result.trace.guards, positions) {
-            out.notes.push(mimo_note(if scale > 0.0 {
-                crate::notes::MimoNote::GuardReduced {
-                    role: role.clone(),
-                    gain_db: 20.0 * scale.max(1e-9).log10(),
-                    cause,
-                }
-            } else {
-                crate::notes::MimoNote::GuardDisabled {
-                    role: role.clone(),
-                    support: None,
-                    cause,
-                }
-            }));
-        }
-        out.supports.push((role.clone(), result.supports));
-        out.level_db.push((role.clone(), result.level_db));
-        traces.push((role, result.trace));
-    }
+    let traces = collect_inputs(&mut out, results, positions);
     Ok((out, traces))
 }
 
