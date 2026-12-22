@@ -79,11 +79,11 @@ SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모
 **로컬 API와 클라이언트(Python, .NET, 러스트)**
 
 - **앱과 버전이 다른 클라이언트:** 앱만 업데이트되면 새 필드나 새 이벤트가 든 응답을 읽지 못하고 실패하던 문제를 고쳤습니다. 이제 앱이 보낸 JSON을 그대로 전달합니다.
-- **오류의 이유:** 토큰이 틀렸거나 요청이 너무 크면 앱이 꺼진 것처럼 `transport_error`로 나오던 문제를 고쳤습니다. 거절한 이유와 HTTP 상태(`params.http_status`)를 받습니다.
+- **오류의 이유:** 토큰이 틀렸거나 요청이 너무 크면 앱이 꺼진 것처럼 `transport_error`로 나오던 문제를 고쳤습니다. 거절한 이유와 HTTP 상태(`params.http_status`)를 받습니다. 앱이 보낸 오류 전체는 Python의 `SecsError.raw`와 .NET의 `SecsException.Raw`에 있습니다.
 - **기다리는 시간의 한도:** 앱이 응답하지 않아도 연결은 5초, 상태 조회는 10초 안에 끝나고, `wait_job`은 정한 시간을 지킵니다. Python에서는 `wait_job`을 Ctrl-C로 멈출 수 있습니다.
 - **짧은 작업의 결과:** 금방 끝난 작업의 결과를 `call_and_wait`가 놓치던 문제를 고쳤습니다.
 - **`project_save`:** 응답에 `side_mdat_job`(측정을 mdat 파일로 저장하는 작업의 번호)을 추가했습니다. `call_and_wait`가 다른 작업의 끝을 저장의 끝으로 알리던 문제도 고쳤습니다.
-- **없어진 설정:** `rc_lo`, `low_protect`, `input_hp_hz`를 보내는 요청은 대신 쓸 설정의 이름(`low_limit`)과 함께 거절합니다. 전에는 성공으로 응답하고 저역 보호는 꺼진 채였습니다.
+- **없어진 설정:** `rc_lo`, `low_protect`, `input_hp_hz`를 보내는 요청과 같은 설정을 하나씩 바꾸던 편집은 대신 쓸 설정의 이름(`low_limit`)과 함께 거절합니다. 전에는 성공으로 응답하고 저역 보호는 꺼진 채였습니다.
 - **소리가 없는 마이크:** 레벨을 -120 dBFS로 알립니다. 전에는 값이 `null`이어서 이벤트 구독이 끊겼습니다.
 - **엔진을 닫을 때:** 엔진 하나가 끝나는 동안 .NET의 다른 엔진과 Python의 다른 스레드가 멈추던 문제를 고쳤습니다.
 - **`apply_status`:** Equalizer APO의 config.txt를 읽지 못해도 실패하지 않고 이유를 `eqapo.error`에 담습니다.
@@ -94,7 +94,7 @@ SECS 2R의 변경 기록입니다. 번호는 major.minor.patch이고, 0.x는 모
 
 **크레이트**
 
-- **공개 API 크레이트:** `Secs::call_json`과 `Client::call_json`이 `serde_json::Value`를 반환합니다. `Secs::wait_job_json`과 `Secs::library_version`, `Error::UnknownApi`, `Event::Unrecognized`를 추가했습니다. `WireError::detail`은 `Option<String>` 대신 `String`이고, `Response::ProjectSave`는 `ProjectSaved`를 담습니다. 메서드마다 필요한 조건, 시작하는 작업, 고유한 오류를 docs.rs의 `Request` 문서에 작성했습니다.
+- **공개 API 크레이트:** `Secs::call_json`과 `Client::call_json`이 `serde_json::Value`를 반환합니다. `Secs::wait_job_json`과 `Secs::library_version`, `Error::UnknownApi`, `Event::Unrecognized`를 추가했습니다. `Error::Api`는 `IpcError` 대신 앱의 오류 전체(`raw`)가 든 `ApiError`를 담고, `WireError`에도 `raw`가 있습니다. `WireError::detail`은 `Option<String>` 대신 `String`이고, `Response::ProjectSave`는 `ProjectSaved`를 담습니다. 메서드마다 필요한 조건, 시작하는 작업, 고유한 오류를 docs.rs의 `Request` 문서에 작성했습니다.
 - **`secs-project`:** `label_for`, `t0_by_role`, `irs_by_role`을 지웠습니다. `write_wav_float32` 대신 `try_write_wav_float32`를, `read_wav_float32` 대신 `read_mono_float_wav`를 쓰십시오.
 - **`secs-camilla`:** `pyfmt` 대신 `secs_graph::emit::pyfmt`를, `atomic_write` 대신 `secs_types::fs::write_atomic_bytes`를 쓰십시오.
 - **`secs-graph`, `secs-filters`, `secs-engine`:** `FirView::materialize` 대신 `materialize_at`을 쓰십시오. 읽는 곳이 없던 `FilterRun`의 `chain`과 `mimo` 필드, `NoteRecord`를 지웠습니다.
