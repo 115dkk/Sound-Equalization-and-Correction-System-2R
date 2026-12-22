@@ -4,7 +4,7 @@
 
 ## 배경
 
-엔진과 로컬 API 클라이언트는 crates.io(ADR 0016), PyPI(ADR 0019), nuget.org(ADR 0032)에 올라갑니다. 유지보수자는 2026-11-04에 conda-forge와 npm에도 올리기로 했고, conda-forge를 먼저 하기로 했습니다. npm은 ADR 0040이 다룹니다.
+엔진과 로컬 API 클라이언트는 crates.io(ADR 0016), PyPI(ADR 0019), nuget.org(ADR 0032)에 올라갑니다. 유지보수자는 2026-11-04에 conda-forge와 npm에도 올리기로 했고, conda-forge를 먼저 하기로 했습니다. npm은 ADR 0040이 다룹니다. 0040은 main에 없고, 아직 합치지 않은 `claude/npm-binding` 브랜치에 있습니다.
 
 conda-forge는 우리 CI가 패키지를 올리는 곳이 아닙니다. 레시피를 `conda-forge/staged-recipes`에 PR로 내고, 검토가 끝나면 conda-forge 조직 아래에 feedstock 저장소가 생기며, 그 저장소의 CI가 플랫폼마다 빌드해 `conda-forge` 채널에 올립니다. 판 갱신은 봇이 PyPI의 새 판을 보고 feedstock에 PR을 엽니다. 이 ADR은 레시피의 내용과 우리 저장소가 지킬 것을 정합니다. 사실 확인은 2026-11-04의 staged-recipes README, conda-forge 문서, cryptography와 orjson의 v1 레시피, rust·maturin·python-abi3 feedstock으로 했습니다.
 
