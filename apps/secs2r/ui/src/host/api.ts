@@ -7,6 +7,7 @@ import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import type { HostStatus } from "../ipc/bindings/HostStatus";
 import type { IpcError } from "../ipc/bindings/IpcError";
 import type { ServiceState } from "../ipc/bindings/ServiceState";
+import { internalError } from "../ipc/errors";
 
 export type HostShellApi = {
   /** The service's state, and its status over the pipe while it runs and answers (else null). */
@@ -50,5 +51,5 @@ export function toIpcError(error: unknown): IpcError {
     return { code: value.code as ErrorCode, params: value.params ?? {}, retryable: value.retryable ?? false, detail: value.detail ?? "" };
   }
   const detail = typeof error === "string" ? error : error instanceof Error ? error.message : JSON.stringify(error) ?? String(error);
-  return { code: "internal", params: {}, retryable: false, detail };
+  return internalError(detail);
 }

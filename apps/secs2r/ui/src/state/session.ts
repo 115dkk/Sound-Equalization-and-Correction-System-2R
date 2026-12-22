@@ -596,7 +596,7 @@ export function createSession(ipc: Ipc) {
   // a play, so a gap there is normal and never restarts them.
   const staleMeterMs = 1000;
   /** A failed monitor finish that carries no error of its own. */
-  const unknownMonitorFailure: import("../ipc/bindings/IpcError").IpcError = { code: "internal", params: {}, retryable: true, detail: "level monitor failed without an error" };
+  const unknownMonitorFailure = internalError("level monitor failed without an error", true);
   function clearMeterTimer() { clearTimeout(meterTimer); meterTimer = undefined; }
   function armMeterTimer() {
     clearMeterTimer();

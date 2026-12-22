@@ -3726,7 +3726,8 @@ pub struct IpcError {
     pub code: ErrorCode,
     /// Values for the message template of `code` (file names, counts, ...).
     pub params: BTreeMap<String, String>,
-    /// Whether trying the same call again can succeed.
+    /// Whether trying the same call again can succeed. For API callers: the
+    /// screen offers the action each code calls for and does not read this.
     pub retryable: bool,
     /// The raw error text, for the details view and the log only.
     pub detail: String,

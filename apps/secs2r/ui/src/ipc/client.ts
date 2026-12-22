@@ -4,6 +4,9 @@
 import type { IpcError } from "./bindings/IpcError";
 import type { Request } from "./bindings/Request";
 import type { Response } from "./bindings/Response";
+import { internalError } from "./errors";
+
+export { internalError };
 
 /** The reply shape pinned by `secs-types`' `envelope_wire_shape` test. */
 export type Envelope = { ok: true; data: Response } | { ok: false; error: IpcError };
@@ -20,11 +23,6 @@ export class IpcFailure extends Error {
     this.name = "IpcFailure";
     this.error = error;
   }
-}
-
-/** A failure with no typed cause from the service: a bridge fault or an exception on the screen side. */
-export function internalError(detail: string, retryable = false): IpcError {
-  return { code: "internal", params: {}, retryable, detail };
 }
 
 /** Builds a typed caller over an invoke function (Tauri's, or a fake in tests). */
