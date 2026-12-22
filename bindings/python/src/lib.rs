@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -11,23 +12,32 @@ use pyo3::prelude::*;
 use secs::types::ipc::JobId;
 use secs::{
     Client as RustClient, DroppedEventCount, Engine as RustEngine, EngineBuilder,
-    Error as RustError, Event, Secs, SubscriptionCloser,
+    Error as RustError, Secs, SubscriptionCloser,
 };
 use serde_json::Value;
-
-macro_rules! rust_to_python {
-    ($py:expr, $value:expr) => {{
-        serde_json::to_value($value)
-            .map_err(|error| PyValueError::new_err(format!("could not encode JSON: {error}")))
-            .and_then(|value| json_to_python($py, value))
-    }};
-}
 
 create_exception!(_secs2r, SecsError, PyException);
 
 #[pyclass(name = "Engine", module = "secs2r._secs2r")]
 struct Engine {
-    inner: RustEngine,
+    /// `None` only while the object ends.
+    inner: Option<RustEngine>,
+}
+
+impl Engine {
+    fn inner(&self) -> &RustEngine {
+        self.inner.as_ref().expect("the engine is there until drop")
+    }
+}
+
+/// The end of an engine can wait seconds for its device and save jobs. Python
+/// drops the object with the interpreter lock held, which would stop every
+/// other thread for that long.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let inner = self.inner.take();
+        Python::try_attach(|py| py.detach(|| drop(inner)));
+    }
 }
 
 #[pymethods]
@@ -40,23 +50,23 @@ impl Engine {
             Some(path) => builder.app_settings_path(path).build(),
             None => builder.build(),
         };
-        Self { inner }
+        Self { inner: Some(inner) }
     }
 
     fn call(&self, py: Python<'_>, request: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let request = python_to_json(py, request)?;
-        call_json(py, &self.inner, request)
+        call_json(py, self.inner(), request)
     }
 
     fn wait_job(&self, py: Python<'_>, job_id: u64, timeout: f64) -> PyResult<Py<PyAny>> {
-        wait_job(py, &self.inner, job_id, timeout)
+        wait_job(py, self.inner(), job_id, timeout)
     }
 
     #[pyo3(signature = (timeout=None))]
     fn events(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Events> {
         let timeout = event_timeout(timeout)?;
         let subscription = self
-            .inner
+            .inner()
             .subscribe()
             .map_err(|error| secs_error(py, error))?;
         Ok(Events::new(subscription, timeout))
@@ -92,7 +102,7 @@ impl Events {
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match self.receiver.next(py) {
-            Ok(Some(event)) => rust_to_python!(py, event).map(Some),
+            Ok(Some(event)) => json_to_python(py, &event).map(Some),
             Ok(None) => {
                 self.close();
                 Ok(None)
@@ -162,9 +172,9 @@ impl Client {
 
     fn status(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let status = py
-            .detach(|| self.inner.status())
+            .detach(|| self.inner.status_json())
             .map_err(|error| secs_error(py, error))?;
-        rust_to_python!(py, status)
+        json_to_python(py, &status)
     }
 
     #[pyo3(signature = (timeout=None))]
@@ -181,7 +191,7 @@ fn call_json(py: Python<'_>, secs: &(impl Secs + Sync), request: Value) -> PyRes
     let response = py
         .detach(|| secs.call_json(request))
         .map_err(|error| secs_error(py, error))?;
-    rust_to_python!(py, response)
+    json_to_python(py, &response)
 }
 
 fn wait_job(
@@ -191,21 +201,35 @@ fn wait_job(
     timeout: f64,
 ) -> PyResult<Py<PyAny>> {
     let timeout = event_timeout(Some(timeout))?.expect("explicit timeout");
-    let event = py
-        .detach(|| secs.wait_job(JobId(job_id), timeout))
-        .map_err(|error| secs_error(py, error))?;
-    rust_to_python!(py, event)
+    let (event, raised) = py.detach(|| {
+        // What a signal handler raised: `KeyboardInterrupt` for Ctrl-C.
+        let raised = RefCell::new(None);
+        let keep_waiting = || match Python::try_attach(|py| py.check_signals()) {
+            Some(Ok(())) => true,
+            Some(Err(error)) => {
+                raised.replace(Some(error));
+                false
+            }
+            // The interpreter is shutting down.
+            None => false,
+        };
+        let event = secs.wait_job_json(JobId(job_id), timeout, &keep_waiting);
+        (event, raised.into_inner())
+    });
+    if let Some(error) = raised {
+        return Err(error);
+    }
+    match event.map_err(|error| secs_error(py, error))? {
+        Some(event) => json_to_python(py, &event),
+        None => Ok(py.None()),
+    }
 }
 
 fn event_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     timeout
         .map(|seconds| {
-            let duration = Duration::try_from_secs_f64(seconds)
-                .map_err(|error| PyValueError::new_err(format!("invalid timeout: {error}")))?;
-            if Instant::now().checked_add(duration).is_none() {
-                return Err(PyValueError::new_err("timeout is out of range"));
-            }
-            Ok(duration)
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|error| PyValueError::new_err(format!("invalid timeout: {error}")))
         })
         .transpose()
 }
@@ -233,7 +257,7 @@ impl EventReceiver {
             .take();
     }
 
-    fn next(&self, py: Python<'_>) -> PyResult<Option<Event>> {
+    fn next(&self, py: Python<'_>) -> PyResult<Option<Value>> {
         let started = Instant::now();
         loop {
             py.check_signals()?;
@@ -253,7 +277,7 @@ impl EventReceiver {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 receiver
                     .as_ref()
-                    .map(|receiver| receiver.recv_timeout(poll))
+                    .map(|receiver| receiver.recv_json_timeout(poll))
             });
             py.check_signals()?;
             if self.closed.load(Ordering::Acquire) {
@@ -286,10 +310,9 @@ fn python_to_json(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Value> {
         .map_err(|error| PyValueError::new_err(format!("request is not valid JSON: {error}")))
 }
 
-fn json_to_python(py: Python<'_>, value: Value) -> PyResult<Py<PyAny>> {
-    let text = serde_json::to_string(&value)
-        .map_err(|error| PyValueError::new_err(format!("could not encode JSON: {error}")))?;
-    Ok(py.import("json")?.call_method1("loads", (text,))?.unbind())
+fn json_to_python(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    let loads = py.import("json")?.getattr("loads")?;
+    Ok(loads.call1((value.to_string(),))?.unbind())
 }
 
 fn secs_error(py: Python<'_>, error: RustError) -> PyErr {
@@ -306,11 +329,7 @@ fn secs_error(py: Python<'_>, error: RustError) -> PyErr {
     if let Err(error) = value.setattr("detail", wire.detail) {
         return error;
     }
-    let params = match rust_to_python!(py, wire.params) {
-        Ok(params) => params,
-        Err(error) => return error,
-    };
-    if let Err(error) = value.setattr("params", params) {
+    if let Err(error) = value.setattr("params", wire.params) {
         return error;
     }
     if let Err(error) = value.setattr("retryable", wire.retryable) {

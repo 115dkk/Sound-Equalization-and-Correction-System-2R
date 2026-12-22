@@ -26,7 +26,9 @@ info = engine.call({"method": "bootstrap"})
 print(info["data"]["version"])
 ```
 
-Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event.
+A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, `params` holds the fields of its parameter type, and each entry says what the request needs, which job it starts, and which error codes are its own.
+
+Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine. Dropping an engine waits up to three seconds for a measurement to leave its device and for a save to write its mdat file; other Python threads keep running meanwhile.
 
 ## Typed calculation notes
 
@@ -53,9 +55,28 @@ print(status["app_name"], status["app_version"])
 
 You may pass `token` directly or use `token_path` for another token file. Like `Engine`, `Client` provides `wait_job(job_id, timeout)` with the timeout in seconds. It returns the terminal job event or raises `SecsError` with code `timeout` or `job_not_found`; a timeout does not cancel the job.
 
+The application keeps no results of finished jobs. When a job ended before `Client.wait_job` was called, `result` is `None` in the returned event, and a short export or crossover recommendation can end that soon. For the result, open `events()` before sending the request and read until the job's `finished` event. `Engine.wait_job` returns the result either way.
+
+The application updates itself and this package does not, so the two are often of different versions. `call`, `status`, `wait_job`, and `events` return the application's JSON unchanged, including fields, codes, and event kinds that are newer than this package. Skip the ones your program does not know.
+
+## Errors
+
+Failures raise `SecsError` with `code`, `message`, `detail`, `params`, and `retryable`. Use `code` for program logic; `params` names details such as the rejected `field`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
+
 ## Stopping event iteration
 
 Both `Engine.events(timeout=None)` and `Client.events(timeout=None)` return iterators with `close()` and a `closed` property. Call `close()` from another thread to end a blocked `next()`. A finite, nonnegative timeout raises `TimeoutError` after that many seconds without an event; `None` waits indefinitely. Waiting checks Python signals every 100 ms, so `KeyboardInterrupt` can interrupt an idle iterator. Close a client iterator when finished to release its socket and reader thread.
+
+Every event has a `kind` and an `event`:
+
+```json
+{"kind": "job", "event": {"event": "finished", "job": 7, "status": "succeeded", "result": null, "error": null}}
+{"kind": "changed", "event": {"method": "project_open"}}
+{"kind": "lagged", "event": {"missed": 12}}
+{"kind": "closed", "event": {"reason": "subscription closed"}}
+```
+
+`changed` and `lagged` come only from `Client`: a request through the local API changed the application's state, or events were lost on the way. `closed` is the last event.
 
 Each public iterator has a queue with capacity 1024. When full, it drops new non-terminal events. Terminal job events, `lagged`, and `closed` evict the oldest non-terminal event instead; `dropped_events()` counts both kinds of loss. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for the iterator to make room. The local API server has a separate 256-event queue. If a client falls behind that server queue, it receives a `lagged` event with the missed count, followed by a close whose WebSocket code is 1013.
 

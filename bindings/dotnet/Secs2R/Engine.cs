@@ -57,14 +57,20 @@ public sealed class Engine : IDisposable
     /// returns reaches it, so call it before starting the job to watch.
     /// </summary>
     /// <param name="cancellationToken">Stops polling and frees the native subscription.</param>
-    /// <returns>A stream of job-event JSON values that also reports dropped events.</returns>
+    /// <returns>
+    /// A stream of public event JSON values (<c>kind</c>, <c>event</c>) that also reports dropped events.
+    /// </returns>
     public EventStream Events(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return new EventStream(Subscribe(), cancellationToken);
     }
 
-    /// <summary>Releases the embedded engine handle. Calling this method more than once is harmless.</summary>
+    /// <summary>
+    /// Releases the embedded engine and cancels its jobs. This waits up to three seconds for a
+    /// measurement to leave its device and for a save to write its mdat file. Calling this method
+    /// more than once is harmless.
+    /// </summary>
     public void Dispose()
     {
         FreeHandle();

@@ -1,9 +1,12 @@
 """Client bindings against a loopback HTTP/WebSocket protocol fixture."""
 
 import base64
+import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -13,7 +16,7 @@ import secs2r
 
 @pytest.fixture
 def local_api():
-    state = {"jobs": [], "terminal": None}
+    state = {"jobs": [], "terminal": None, "status": {}, "answer": None}
     status_sent = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -22,18 +25,26 @@ def local_api():
         def log_message(self, *_):
             pass
 
+        def answer(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def do_POST(self):
+            assert self.path == "/v1/call"
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.answer(state["answer"])
+
         def do_GET(self):
             assert self.headers["Authorization"] == "Bearer test"
             if self.path == "/v1/status":
-                body = json.dumps({
+                self.answer({
                     "api": 1, "app_name": "test", "app_version": "test",
-                    "library_version": "test", "jobs": state["jobs"],
-                }).encode()
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                self.wfile.flush()
+                    "library_version": "test", "jobs": state["jobs"], **state["status"],
+                })
                 status_sent.set()
                 return
             assert self.path == "/v1/events"
@@ -61,6 +72,7 @@ def local_api():
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    state["port"] = server.server_port
     worker = threading.Thread(target=server.serve_forever)
     worker.start()
     try:
@@ -93,12 +105,17 @@ def test_client_wait_job_returns_a_retained_terminal_snapshot(local_api):
     }
 
 
-@pytest.mark.parametrize("known,code", [(False, "job_not_found"), (True, "timeout")])
-def test_client_wait_job_preserves_wire_error_fields(local_api, known, code):
+@pytest.mark.parametrize("known,timeout,code", [
+    (False, 0.02, "job_not_found"),
+    # Any finite number of seconds is a timeout, even one no clock can reach.
+    (False, 1e19, "job_not_found"),
+    (True, 0.02, "timeout"),
+])
+def test_client_wait_job_preserves_wire_error_fields(local_api, known, timeout, code):
     client, state = local_api
     state["jobs"] = [snapshot()] if known else []
     with pytest.raises(secs2r.SecsError) as raised:
-        client.wait_job(7, 0.02)
+        client.wait_job(7, timeout)
     error = raised.value
     assert error.code == code
     assert error.message == f"{code}: job 7"
@@ -107,7 +124,69 @@ def test_client_wait_job_preserves_wire_error_fields(local_api, known, code):
     assert error.retryable is False
 
 
+# In a process of its own: an interrupt that comes too late would end the test run.
+def test_keyboard_interrupt_reaches_client_wait_job_td278(local_api):
+    _, state = local_api
+    state["jobs"] = [snapshot()]
+    script = """if True:
+        import _thread, sys, threading, time, secs2r
+        client = secs2r.Client(port=int(sys.argv[1]), token="test")
+        threading.Timer(0.2, _thread.interrupt_main).start()
+        started = time.monotonic()
+        try:
+            client.wait_job(7, 2.0)
+        except KeyboardInterrupt:
+            assert time.monotonic() - started < 1
+        else:
+            raise AssertionError("KeyboardInterrupt must propagate")
+    """
+    result = subprocess.run([sys.executable, "-c", script, str(state["port"])],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("timeout", [-1.0, float("nan"), float("inf")])
 def test_client_wait_job_rejects_invalid_timeout_before_connecting(timeout):
     with pytest.raises(ValueError):
         secs2r.Client(port=0, token="test").wait_job(7, timeout)
+
+
+# An app updates itself and a pip package does not, so the two are often of
+# different versions. Everything the app says must reach the caller as it was
+# sent (audit #266 TD-271).
+def test_client_passes_on_what_another_app_version_answers(local_api):
+    client, state = local_api
+    data = {"method": "results", "data": {"new": [1, 2.5], "calibration": {
+        "notes": [{"code": "from_the_future", "hz": 41.5}]}}}
+    state["answer"] = {"ok": True, "data": data}
+    assert client.call({"method": "results"}) == data
+
+    state["status"] = {"results": data["data"], "uptime_s": 7}
+    status = client.status()
+    assert status["results"] == data["data"]
+    assert status["uptime_s"] == 7
+
+    state["answer"] = {"ok": False, "error": {
+        "code": "quota_exceeded", "detail": "too many rooms",
+        "params": {"limit": "3"}, "retryable": True}}
+    with pytest.raises(secs2r.SecsError) as raised:
+        client.call({"method": "bootstrap"})
+    assert raised.value.code == "quota_exceeded"
+    assert raised.value.params == {"limit": "3"}
+    assert raised.value.retryable is True
+
+
+def test_client_wait_job_passes_on_a_result_of_another_app_version(local_api):
+    client, state = local_api
+    state["jobs"] = [{"job": 1, "kind": "telepathy", "status": "pondering"}, snapshot()]
+    state["terminal"] = {"event": "finished", "job": 7, "status": "succeeded",
+                         "result": {"kind": "hologram", "data": {}}, "error": None, "took_ms": 5}
+    assert client.wait_job(7, 2.0) == state["terminal"]
+
+
+def test_client_events_pass_on_what_another_app_version_sends(local_api):
+    client, state = local_api
+    state["terminal"] = {"event": "paused", "job": 7, "why": "lunch"}
+    client.status()
+    with contextlib.closing(client.events(timeout=2)) as events:
+        assert next(events) == {"kind": "job", "event": state["terminal"]}

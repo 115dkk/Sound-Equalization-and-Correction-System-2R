@@ -21,7 +21,7 @@
 //! | --- | --- |
 //! | Project files, imported measurements, calibration, MIMO, results, and exports | Native audio-device measurement |
 //! | CPU calculation | GPU acceleration |
-//! | An injectable [`secs_audio::AudioBackend`] with `engine` | SECS 2R's operating-system audio adapters |
+//! | An injectable [`secs_audio::AudioBackend`] with `engine` (unstable) | SECS 2R's operating-system audio adapters |
 //! | A client for the running app with `client` | Desktop screens and dialogs |
 //!
 //! # Licence
@@ -99,6 +99,7 @@
 //!         Event::Job(event) => println!("job: {event:?}"),
 //!         Event::Changed { method } => println!("changed: {method}"),
 //!         Event::Lagged { missed } => println!("missed: {missed}"),
+//!         Event::Unrecognized { raw } => println!("from another app version: {raw}"),
 //!         Event::Closed { reason } => println!("closed: {reason}"),
 //!     }
 //! }
@@ -107,6 +108,16 @@
 //! # #[cfg(not(feature = "client"))]
 //! # fn main() {}
 //! ```
+//!
+//! # An app of another version
+//!
+//! The desktop app updates itself, so a program with a fixed version of this
+//! crate meets newer apps. [`Secs::call_json`], [`Secs::wait_job_json`],
+//! `Client::status_json` and [`EventReceiver::recv_json_timeout`] give the
+//! app's JSON unchanged and work with any app. [`Secs::call`] and the other
+//! typed functions need every part of an answer to fit this crate's types; an
+//! answer that does not fit is an [`Error::Protocol`] that names both
+//! versions, and the request has run by then.
 
 use std::fmt;
 
@@ -121,9 +132,15 @@ pub use secs_types::ipc::{ErrorCode, IpcError, JobEvent, JobId, Request, Respons
 /// An error returned by the embedded engine or local-API client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A structured error returned by the SECS service.
+    /// A structured error returned by the SECS service, or by the running app
+    /// when it refuses a request before the service sees it. A refusal carries
+    /// the HTTP status in `params["http_status"]`: `401` is a wrong token.
     Api(IpcError),
-    /// An HTTP, WebSocket, file, or socket operation failed.
+    /// A structured error of a running app whose [`ErrorCode`] this crate does
+    /// not know, because the app has another version.
+    UnknownApi(WireError),
+    /// An HTTP, WebSocket, file, or socket operation failed, for example
+    /// because the app is not running.
     Transport(String),
     /// A peer returned data that does not follow the local-API protocol.
     Protocol(String),
@@ -152,17 +169,39 @@ pub struct WireError {
     pub code: String,
     /// Single-line diagnostic message, beginning with the code.
     pub message: String,
-    /// Original diagnostic detail, when available.
-    pub detail: Option<String>,
+    /// Original diagnostic detail; `message` has it on one line.
+    pub detail: String,
     /// Structured error parameters.
     pub params: std::collections::BTreeMap<String, String>,
     /// Whether retrying the same operation can succeed.
     pub retryable: bool,
 }
 
+impl WireError {
+    fn new(
+        code: String,
+        detail: String,
+        params: std::collections::BTreeMap<String, String>,
+        retryable: bool,
+    ) -> Self {
+        let message = format!(
+            "{code}: {}",
+            detail.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        Self {
+            code,
+            message,
+            detail,
+            params,
+            retryable,
+        }
+    }
+}
+
 impl From<&Error> for WireError {
     fn from(error: &Error) -> Self {
         let (code, detail, params, retryable) = match error {
+            Error::UnknownApi(error) => return error.clone(),
             Error::Api(error) => (
                 serde_json::to_value(error.code)
                     .expect("error code serialization")
@@ -198,17 +237,7 @@ impl From<&Error> for WireError {
                 false,
             ),
         };
-        let message = format!(
-            "{code}: {}",
-            detail.split_whitespace().collect::<Vec<_>>().join(" ")
-        );
-        Self {
-            code,
-            message,
-            detail: Some(detail),
-            params,
-            retryable,
-        }
+        Self::new(code, detail, params, retryable)
     }
 }
 
@@ -229,15 +258,23 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Event {
     /// A service job event.
     Job(JobEvent),
-    /// A successful request changed observable state.
+    /// A request through the running app's local API changed its observable
+    /// state, whichever client sent it. Only a client delivers this.
     Changed {
         /// Stable IPC method name.
         method: String,
     },
-    /// Events were lost before this subscriber could receive them.
+    /// Events were lost before this subscriber could receive them. Only a client
+    /// delivers this; the running app then closes the subscription.
     Lagged {
         /// Number of events no longer available.
         missed: u64,
+    },
+    /// An event of a running app that does not fit this crate's types, because
+    /// the app has another version. The subscription goes on.
+    Unrecognized {
+        /// The event as [`EventReceiver::recv_json_timeout`] gives it.
+        raw: serde_json::Value,
     },
     /// The event source ended the subscription.
     Closed {
@@ -300,12 +337,42 @@ pub struct Subscription {
 pub trait Secs {
     /// Handles one typed request and turns an error envelope into [`Error::Api`].
     fn call(&self, request: Request) -> Result<Response>;
-    /// Handles an untyped JSON request; an error envelope becomes [`Error::Api`].
-    fn call_json(&self, request: serde_json::Value) -> Result<Response>;
-    /// Waits for one job's terminal event.
+    /// Handles an untyped JSON request and returns the answer's
+    /// `{"method", "data"}` object as JSON.
+    ///
+    /// An error envelope becomes [`Error::Api`], or [`Error::UnknownApi`] with
+    /// a code this crate does not know. A running app's answer arrives with
+    /// every field as it was sent, so this works with an app of any version.
+    fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value>;
+    /// Waits for one job's terminal event. [`Duration::MAX`](std::time::Duration::MAX)
+    /// waits without a limit.
     fn wait_job(&self, job: JobId, timeout: std::time::Duration) -> Result<JobEvent>;
+    /// Waits like [`Secs::wait_job`] and returns the event as JSON, with every
+    /// field as a running app of any version sent it.
+    ///
+    /// `keep_waiting` is asked about ten times a second, for a caller that can
+    /// be interrupted. When it says no the answer is `None`, and the job goes on.
+    fn wait_job_json(
+        &self,
+        job: JobId,
+        timeout: std::time::Duration,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<serde_json::Value>>;
     /// Subscribes to events emitted after this call.
     fn subscribe(&self) -> Result<Subscription>;
+    /// The library version of the side that handles the requests: this crate's
+    /// own for an embedded engine, the running app's for a client.
+    fn library_version(&self) -> Result<String>;
+}
+
+/// The error for an answer or event that does not fit this crate's types. The
+/// other side has another version then, so the message names both.
+fn unreadable(what: &str, error: &serde_json::Error, other: Result<String>) -> Error {
+    Error::Protocol(format!(
+        "{what}: {error} (the app has library version {}, this client {})",
+        other.as_deref().unwrap_or("unknown"),
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 #[cfg(feature = "engine")]
@@ -329,9 +396,8 @@ mod engine {
     use secs_types::compute::ComputePreference;
     use secs_types::ipc::{JobEvent, JobId, Request, Response};
 
-    use crate::{
-        Error, Event, Result, Secs, Subscription, SubscriptionCloser, envelope_result, queue,
-    };
+    use crate::queue::{self, WAIT_SLICE};
+    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, envelope_result};
 
     type AudioFactory = Arc<dyn Fn() -> Box<dyn secs_audio::AudioBackend> + Send + Sync>;
     type RewFactory = Arc<dyn Fn() -> Box<dyn secs_rew::Transport> + Send + Sync>;
@@ -398,6 +464,9 @@ mod engine {
     }
 
     /// Builder for an embedded [`Engine`].
+    ///
+    /// Methods marked unstable take a type of an internal crate, which can change
+    /// in any release. The others are part of this crate's version policy.
     pub struct EngineBuilder {
         deps: Deps,
     }
@@ -467,7 +536,9 @@ mod engine {
             self
         }
 
-        /// Supplies the process probe used to find REW.
+        /// Unstable: supplies the process probe used to find REW.
+        ///
+        /// [`secs_rew::launch::ProcessProbe`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn process(
             mut self,
@@ -477,21 +548,27 @@ mod engine {
             self
         }
 
-        /// Supplies the memory probe used for compute budgets.
+        /// Unstable: supplies the memory probe used for compute budgets.
+        ///
+        /// [`secs_compute::MemoryProbe`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn memory(mut self, memory: Arc<dyn secs_compute::MemoryProbe>) -> Self {
             self.deps.memory = memory;
             self
         }
 
-        /// Supplies the DSP apply adapter.
+        /// Unstable: supplies the DSP apply adapter.
+        ///
+        /// [`secs_service::ApplyAdapter`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn apply(mut self, apply: Arc<dyn secs_service::ApplyAdapter>) -> Self {
             self.deps.apply = apply;
             self
         }
 
-        /// Supplies the managed-host adapter.
+        /// Unstable: supplies the managed-host adapter.
+        ///
+        /// [`secs_service::ManagedHostAdapter`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn managed_host(
             mut self,
@@ -511,7 +588,9 @@ mod engine {
             self
         }
 
-        /// Supplies a local wall clock and its offset east of UTC.
+        /// Unstable: supplies a local wall clock and its offset east of UTC.
+        ///
+        /// [`secs_service::LocalTime`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn clock(
             mut self,
@@ -530,14 +609,18 @@ mod engine {
             self
         }
 
-        /// Supplies UUID values for exported measurements.
+        /// Unstable: supplies UUID values for exported measurements.
+        ///
+        /// [`secs_service::UuidSource`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn uuid(mut self, uuid: secs_service::UuidSource) -> Self {
             self.deps.uuid = uuid;
             self
         }
 
-        /// Supplies the compute acceleration selector.
+        /// Unstable: supplies the compute acceleration selector.
+        ///
+        /// [`secs_engine::AccelerationSelection`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn acceleration(
             mut self,
@@ -556,7 +639,10 @@ mod engine {
             self
         }
 
-        /// Adds an observer that receives every job event in service order.
+        /// Unstable: adds an observer that receives every job event in service order.
+        /// [`Engine::subscribe`] is the stable way to follow events.
+        ///
+        /// [`EventSink`] may change without a compatibility promise (ADR 0016).
         #[must_use]
         pub fn observer(mut self, observer: Arc<dyn EventSink>) -> Self {
             self.deps.observer = observer;
@@ -653,37 +739,56 @@ mod engine {
         /// Returns [`Error::JobNotFound`] with `job: job_id` if the job is neither
         /// running nor among the retained terminal events.
         pub fn wait_job(&self, job_id: JobId, timeout: Duration) -> Result<JobEvent> {
-            let deadline = Instant::now() + timeout;
+            self.wait(job_id, timeout, &|| true)?
+                .ok_or(Error::Timeout { job: job_id })
+        }
+
+        fn wait(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<JobEvent>> {
+            let started = Instant::now();
             // Query the service before locking the observer. A finishing job may
             // hold the service state while it publishes its terminal event.
-            let running = self
-                .service
-                .status()
-                .jobs
-                .iter()
-                .any(|job| job.job == job_id);
-            let mut state = lock(&self.observer.state);
-            if !state.terminal.contains_key(&job_id) && !running {
-                return Err(Error::JobNotFound { job: job_id });
+            let known =
+                self.knows_job(job) || lock(&self.observer.state).terminal.contains_key(&job);
+            if !known {
+                return Err(Error::JobNotFound { job });
             }
             loop {
-                if let Some(event) = state.terminal.get(&job_id) {
-                    return Ok(event.clone());
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(Error::Timeout { job: job_id });
-                }
-                let (next, wait) = self
+                let remaining = timeout.saturating_sub(started.elapsed());
+                let (state, _) = self
                     .observer
                     .changed
-                    .wait_timeout(state, remaining)
+                    .wait_timeout_while(
+                        lock(&self.observer.state),
+                        remaining.min(WAIT_SLICE),
+                        |state| !state.terminal.contains_key(&job),
+                    )
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state = next;
-                if wait.timed_out() && !state.terminal.contains_key(&job_id) {
-                    return Err(Error::Timeout { job: job_id });
+                if let Some(event) = state.terminal.get(&job) {
+                    return Ok(Some(event.clone()));
+                }
+                if remaining.is_zero() {
+                    return Err(Error::Timeout { job });
+                }
+                // Asked without the lock: the caller may need another lock to
+                // answer, Python's for example, and the thread that holds that
+                // one may be in `subscribe`.
+                drop(state);
+                if !keep_waiting() {
+                    return Ok(None);
                 }
             }
+        }
+
+        /// Whether the service lists `job`. The job list needs no session, which
+        /// opening a large project holds for long; the status does.
+        fn knows_job(&self, job: JobId) -> bool {
+            let jobs = envelope_result(self.service.call(Request::Jobs, Arc::new(NoEvents)));
+            matches!(jobs, Ok(Response::Jobs(jobs)) if jobs.iter().any(|item| item.job == job))
         }
 
         /// Unstable: returns the internal service for operations not wrapped by this crate.
@@ -696,9 +801,16 @@ mod engine {
         }
     }
 
+    fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value> {
+        serde_json::to_value(value)
+            .map_err(|error| Error::Protocol(format!("answer JSON: {error}")))
+    }
+
     impl Secs for Engine {
-        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
-            envelope_result(self.service.call_value(request, Arc::new(NoEvents)))
+        fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+            to_json(envelope_result(
+                self.service.call_value(request, Arc::new(NoEvents)),
+            )?)
         }
 
         fn call(&self, request: Request) -> Result<Response> {
@@ -709,8 +821,23 @@ mod engine {
             Engine::wait_job(self, job, timeout)
         }
 
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<serde_json::Value>> {
+            self.wait(job, timeout, keep_waiting)?
+                .map(to_json)
+                .transpose()
+        }
+
         fn subscribe(&self) -> Result<Subscription> {
             Engine::subscribe(self)
+        }
+
+        fn library_version(&self) -> Result<String> {
+            Ok(env!("CARGO_PKG_VERSION").into())
         }
     }
 
@@ -845,25 +972,36 @@ pub use engine::{Engine, EngineBuilder};
 #[cfg(feature = "client")]
 mod client {
     use std::fs;
+    use std::io::Read;
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use secs_types::ipc::{IpcError, JobEvent, JobId, Request, Response};
-    use secs_types::local_api::{self, ServerEvent, Status};
+    use secs_types::ipc::{IpcError, JobEvent, JobId, JobStatus, Request, Response};
+    use secs_types::local_api::{self, Status};
     use serde::Deserialize;
+    use serde_json::{Value, json};
     use tungstenite::client::ClientRequestBuilder;
     use tungstenite::protocol::WebSocket;
     use tungstenite::stream::MaybeTlsStream;
 
-    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, queue};
+    use crate::queue::{self, Queued, WAIT_SLICE};
+    use crate::{
+        Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError, unreadable,
+    };
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
     const BODY_LIMIT: u64 = 16 * 1024 * 1024;
     // The app answers on the loopback at once; this only bounds a server that hangs.
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The app answers a status only when it can read its session, which it
+    /// holds while it opens or saves a project.
+    const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+    /// What `wait_job` spends on finding the job at least, so that a caller
+    /// with a shorter timeout is still told of a finished or unknown job.
+    const LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
     /// How long a quiet event socket rests before it looks again for an event
     /// and for its closer's flag.
     const EVENT_POLL: Duration = Duration::from_millis(10);
@@ -874,8 +1012,8 @@ mod client {
     #[derive(Deserialize)]
     struct WireEnvelope {
         ok: bool,
-        data: Option<Response>,
-        error: Option<IpcError>,
+        data: Option<Value>,
+        error: Option<Value>,
     }
 
     /// Blocking client for a running SECS 2R app's authenticated loopback API.
@@ -902,6 +1040,7 @@ mod client {
         pub fn new(port: u16, token: impl Into<String>) -> Self {
             let config = ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                .timeout_connect(Some(HANDSHAKE_TIMEOUT))
                 .proxy(None)
                 .max_redirects(0)
                 .build();
@@ -935,25 +1074,44 @@ mod client {
                 .join(local_api::TOKEN_FILE)
         }
 
-        /// Sends an untyped request value and returns its typed successful response.
+        /// Sends an untyped request and returns the answer's `{"method", "data"}`
+        /// object with every field as the app sent it.
         ///
-        /// Error envelopes become [`Error::Api`].
-        pub fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+        /// Error envelopes become [`Error::Api`], or [`Error::UnknownApi`] with
+        /// a code this crate does not know.
+        ///
+        /// There is no time limit: requests such as `project_open` and
+        /// `mdat_scan` answer when they are done.
+        pub fn call_json(&self, request: Value) -> Result<Value> {
             let body = serde_json::to_vec(&request)
                 .map_err(|error| Error::Protocol(format!("request JSON: {error}")))?;
             let text = self.post(local_api::CALL_PATH, &body)?;
             decode_envelope(&text)
         }
 
-        /// Reads the aggregate state of the running app.
+        /// Reads the aggregate state of the running app. An app that does not
+        /// answer within ten seconds is an [`Error::Transport`].
         pub fn status(&self) -> Result<Status> {
-            let text = self.get(local_api::STATUS_PATH)?;
+            let status = self.status_json()?;
+            Status::deserialize(&status)
+                .map_err(|error| unreadable("status response", &error, library_version(&status)))
+        }
+
+        /// Reads the state like [`Client::status`] and returns it as JSON, with
+        /// every field as the app sent it.
+        pub fn status_json(&self) -> Result<Value> {
+            self.status_within(STATUS_TIMEOUT)
+        }
+
+        fn status_within(&self, limit: Duration) -> Result<Value> {
+            let text = self.get(local_api::STATUS_PATH, limit)?;
             serde_json::from_str(&text)
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
         }
 
-        /// Opens a blocking iterator over local-API WebSocket events.
-        fn open_events(&self) -> Result<RawEvents> {
+        /// Opens a blocking iterator over local-API WebSocket events. Connecting
+        /// and the upgrade together take at most `limit`.
+        fn open_events(&self, limit: Duration) -> Result<RawEvents> {
             let uri = format!("ws://127.0.0.1:{}{}", self.port, local_api::EVENTS_PATH)
                 .parse()
                 .map_err(|error| Error::Protocol(format!("event URL: {error}")))?;
@@ -966,21 +1124,22 @@ mod client {
             let socket_error =
                 |error: std::io::Error| Error::Transport(format!("event socket: {error}"));
             let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-            let stream =
-                TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT).map_err(socket_error)?;
-            stream
-                .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-                .map_err(socket_error)?;
-            stream
-                .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
-                .map_err(socket_error)?;
+            let started = Instant::now();
+            let stream = TcpStream::connect_timeout(&address, limit).map_err(socket_error)?;
+            let left = Some(time_left(started, limit));
+            stream.set_read_timeout(left).map_err(socket_error)?;
+            stream.set_write_timeout(left).map_err(socket_error)?;
+            let refusal = stream.try_clone().map_err(socket_error)?;
             let (socket, _) = tungstenite::client::client_with_config(
                 request,
                 MaybeTlsStream::Plain(stream),
                 None,
             )
             .map_err(|error| match error {
-                tungstenite::HandshakeError::Failure(error) => websocket_error(error),
+                tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
+                    refused_upgrade(*response, refusal)
+                }
+                tungstenite::HandshakeError::Failure(error) => Error::Transport(error.to_string()),
                 tungstenite::HandshakeError::Interrupted(_) => {
                     Error::Transport("event socket handshake timed out".into())
                 }
@@ -1009,7 +1168,11 @@ mod client {
 
         /// Opens a bounded event subscription.
         pub fn subscribe(&self) -> Result<Subscription> {
-            let events = self.open_events()?;
+            self.subscribe_within(HANDSHAKE_TIMEOUT)
+        }
+
+        fn subscribe_within(&self, limit: Duration) -> Result<Subscription> {
+            let events = self.open_events(limit)?;
             let raw_closer = events.closer()?;
             let (sender, mut subscription) = queue::subscription();
             let queue_closer = subscription.closer.clone();
@@ -1023,44 +1186,94 @@ mod client {
         }
 
         /// Waits for a terminal event, or reports an unknown job or timeout.
+        ///
+        /// The event of a job that ended before this call has no `result`: the
+        /// app's job list keeps none. For the result, subscribe before sending
+        /// the request, or let [`call_and_wait`](crate::call_and_wait) do both.
+        ///
+        /// Looking the job up in the app may take up to half a second, even
+        /// with a shorter `timeout`.
         pub fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
-            let subscription = self.subscribe()?;
-            let snapshot = self.status()?.jobs.into_iter().find(|item| item.job == job);
+            let event = self
+                .wait_job_json(job, timeout, &|| true)?
+                .ok_or(Error::Timeout { job })?;
+            JobEvent::deserialize(&event)
+                .map_err(|error| unreadable("job event", &error, self.library_version()))
+        }
+
+        /// Waits like [`Client::wait_job`] and returns the event as JSON, with
+        /// every field as the app sent it.
+        ///
+        /// `keep_waiting` is asked about ten times a second. When it says no the
+        /// answer is `None`, and the job goes on.
+        pub fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<Value>> {
+            let started = Instant::now();
+            // On a thread of its own, because an app that holds its session
+            // keeps this waiting too. A caller that leaves abandons the thread,
+            // which ends when the app answers or the wait's own time is up.
+            let (sender, found) = mpsc::channel();
+            let client = self.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(client.look_up(started, timeout.max(LOOKUP_TIMEOUT), job));
+            });
+            let (subscription, status) = loop {
+                match found.recv_timeout(WAIT_SLICE) {
+                    Ok(found) => break found?,
+                    Err(mpsc::RecvTimeoutError::Timeout) if keep_waiting() => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(Error::Transport("the job lookup stopped".into()));
+                    }
+                }
+            };
+            // Only the job itself is read: the rest of the status, other jobs
+            // included, may hold values this crate does not know.
+            let snapshot = status["jobs"]
+                .as_array()
+                .and_then(|jobs| jobs.iter().find(|item| item["job"] == job.0));
             let Some(snapshot) = snapshot else {
-                subscription.closer.close();
                 return Err(Error::JobNotFound { job });
             };
-            if snapshot.status.is_terminal() {
-                subscription.closer.close();
-                return Ok(JobEvent::Finished {
-                    job,
-                    status: snapshot.status,
-                    result: None,
-                    error: snapshot.error,
-                });
+            if JobStatus::deserialize(&snapshot["status"]).is_ok_and(JobStatus::is_terminal) {
+                return Ok(Some(json!({
+                    "event": "finished",
+                    "job": job,
+                    "status": snapshot["status"],
+                    "result": null,
+                    "error": snapshot["error"],
+                })));
             }
-            let deadline = Instant::now() + timeout;
+            let mut asked = Instant::now();
             loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
-                    subscription.closer.close();
                     return Err(Error::Timeout { job });
                 }
-                match subscription.receiver.recv_timeout(remaining) {
-                    Ok(Event::Job(event @ JobEvent::Finished { job: found, .. }))
-                        if found == job =>
-                    {
-                        subscription.closer.close();
-                        return Ok(event);
+                // The events of a busy job can keep every receive from timing out.
+                if asked.elapsed() >= WAIT_SLICE {
+                    if !keep_waiting() {
+                        return Ok(None);
                     }
-                    Ok(Event::Closed { reason }) => {
-                        return Err(Error::Transport(format!("event stream closed: {reason}")));
+                    asked = Instant::now();
+                }
+                let slice = remaining.min(WAIT_SLICE);
+                match subscription.receiver.recv_json_timeout(slice) {
+                    Ok(mut event) if queue::ends(&event, job) => {
+                        return Ok(Some(event["event"].take()));
+                    }
+                    Ok(event) if event["kind"] == "closed" => {
+                        return Err(Error::Transport(format!(
+                            "event stream closed: {}",
+                            event["event"]["reason"].as_str().unwrap_or_default()
+                        )));
                     }
                     Ok(_) => {}
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        subscription.closer.close();
-                        return Err(Error::Timeout { job });
-                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         return Err(Error::Transport("event stream closed".into()));
                     }
@@ -1068,14 +1281,43 @@ mod client {
             }
         }
 
-        fn get(&self, path: &str) -> Result<String> {
+        /// Subscribes, then reads the status, so that a job which ends in
+        /// between is seen by one of the two. Both together take at most `limit`
+        /// from `started`; past it the wait for `job` has timed out.
+        fn look_up(
+            &self,
+            started: Instant,
+            limit: Duration,
+            job: JobId,
+        ) -> Result<(Subscription, Value)> {
+            self.subscribe_within(time_left(started, limit).min(HANDSHAKE_TIMEOUT))
+                .and_then(|subscription| {
+                    let status = self.status_within(time_left(started, limit))?;
+                    Ok((subscription, status))
+                })
+                .map_err(|error| {
+                    if started.elapsed() >= limit {
+                        Error::Timeout { job }
+                    } else {
+                        error
+                    }
+                })
+        }
+
+        fn get(&self, path: &str, limit: Duration) -> Result<String> {
+            // ureq adds the limit to an Instant, which panics when the sum does
+            // not fit; a limit that long is none.
+            let limit = Instant::now().checked_add(limit).map(|_| limit);
             let response = self
                 .agent
                 .get(self.url(path))
+                .config()
+                .timeout_global(limit)
+                .build()
                 .header("Authorization", self.authorization())
                 .header("Host", self.host())
                 .call()
-                .map_err(|error| Error::Transport(error.to_string()))?;
+                .map_err(transport)?;
             read_response(response)
         }
 
@@ -1087,7 +1329,7 @@ mod client {
                 .header("Host", self.host())
                 .header("Content-Type", "application/json")
                 .send(body)
-                .map_err(|error| Error::Transport(error.to_string()))?;
+                .map_err(transport)?;
             read_response(response)
         }
 
@@ -1105,22 +1347,37 @@ mod client {
     }
 
     impl Secs for Client {
-        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+        fn call_json(&self, request: Value) -> Result<Value> {
             Client::call_json(self, request)
         }
 
         fn call(&self, request: Request) -> Result<Response> {
             let value = serde_json::to_value(request)
                 .map_err(|error| Error::Protocol(format!("request value: {error}")))?;
-            self.call_json(value)
+            let answer = self.call_json(value)?;
+            Response::deserialize(&answer)
+                .map_err(|error| unreadable("call response", &error, self.library_version()))
         }
 
         fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
             Client::wait_job(self, job, timeout)
         }
 
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<Value>> {
+            Client::wait_job_json(self, job, timeout, keep_waiting)
+        }
+
         fn subscribe(&self) -> Result<Subscription> {
             Client::subscribe(self)
+        }
+
+        fn library_version(&self) -> Result<String> {
+            library_version(&self.status_json()?)
         }
     }
 
@@ -1173,7 +1430,7 @@ mod client {
     }
 
     impl Iterator for RawEvents {
-        type Item = Result<Event>;
+        type Item = Result<Queued>;
 
         fn next(&mut self) -> Option<Self::Item> {
             if self.finished {
@@ -1185,19 +1442,11 @@ mod client {
                     // The caller ended the subscription: that is why the
                     // stream ends, whatever the socket said last.
                     self.finished = true;
-                    return Some(Ok(Event::Closed {
-                        reason: CLOSED_BY_CALLER.into(),
-                    }));
+                    return Some(Ok(closed(CLOSED_BY_CALLER)));
                 }
                 match read {
                     Ok(tungstenite::Message::Text(text)) => {
-                        return Some(
-                            serde_json::from_str::<ServerEvent>(text.as_ref())
-                                .map(map_server_event)
-                                .map_err(|error| {
-                                    Error::Protocol(format!("event response: {error}"))
-                                }),
-                        );
+                        return Some(Ok(public_event(text.as_ref())));
                     }
                     Ok(tungstenite::Message::Close(frame)) => {
                         self.finished = true;
@@ -1210,7 +1459,7 @@ mod client {
                                 }
                             })
                             .unwrap_or_else(|| "server closed the subscription".into());
-                        return Some(Ok(Event::Closed { reason }));
+                        return Some(Ok(closed(reason)));
                     }
                     Ok(_) => {}
                     // Nothing to read yet (a frame may be half arrived;
@@ -1222,37 +1471,44 @@ mod client {
                     }
                     Err(tungstenite::Error::ConnectionClosed) => {
                         self.finished = true;
-                        return Some(Ok(Event::Closed {
-                            reason: "connection closed".into(),
-                        }));
+                        return Some(Ok(closed("connection closed")));
                     }
                     Err(error) => {
                         self.finished = true;
-                        return Some(Err(websocket_error(error)));
+                        return Some(Err(Error::Transport(error.to_string())));
                     }
                 }
             }
         }
     }
 
-    fn map_server_event(event: ServerEvent) -> Event {
-        match event {
-            ServerEvent::Job { event } => Event::Job(event),
-            ServerEvent::Changed { method } => Event::Changed { method },
-            ServerEvent::Lagged { missed } => Event::Lagged { missed },
+    fn closed(reason: impl Into<String>) -> Queued {
+        Queued::Event(Event::Closed {
+            reason: reason.into(),
+        })
+    }
+
+    /// Puts one text frame of the event socket in the shape an [`Event`]
+    /// serializes to. The server writes the fields of `changed` and `lagged`
+    /// beside `kind`, and the public shape has every payload under `event`; a
+    /// kind this crate does not know follows the same rule.
+    fn public_event(text: &str) -> Queued {
+        let frame = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+        match frame {
+            Value::Object(mut fields) if fields.get("kind").is_some_and(Value::is_string) => {
+                if fields.contains_key("event") {
+                    return Queued::Json(fields.into());
+                }
+                let kind = fields.shift_remove("kind");
+                Queued::Json(json!({ "kind": kind, "event": fields }))
+            }
+            raw => Queued::Event(Event::Unrecognized { raw }),
         }
     }
 
-    fn pump(events: impl Iterator<Item = Result<Event>>, sender: &queue::EventSender) {
+    fn pump(events: impl Iterator<Item = Result<Queued>>, sender: &queue::EventSender) {
         for item in events {
-            let event = match item {
-                Ok(event) => event,
-                Err(error) => Event::Closed {
-                    reason: error.to_string(),
-                },
-            };
-            let closed = matches!(event, Event::Closed { .. });
-            if !sender.push(event) || closed {
+            if !sender.push(item.unwrap_or_else(|error| closed(error.to_string()))) {
                 return;
             }
         }
@@ -1260,36 +1516,110 @@ mod client {
 
     fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<String> {
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(Error::Transport(format!("HTTP status {status}")));
-        }
-        response
+        let body = response
             .body_mut()
             .with_config()
             .limit(BODY_LIMIT)
-            .read_to_string()
-            .map_err(|error| Error::Transport(error.to_string()))
+            .read_to_string();
+        if !(200..300).contains(&status) {
+            return Err(refusal(status, body.unwrap_or_default().as_bytes()));
+        }
+        body.map_err(transport)
     }
 
-    fn decode_envelope(text: &str) -> Result<Response> {
+    /// What is left of `limit` since `started`. The socket calls refuse a
+    /// timeout of zero, so it is never quite used up.
+    fn time_left(started: Instant, limit: Duration) -> Duration {
+        limit
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(1))
+    }
+
+    fn transport(error: ureq::Error) -> Error {
+        Error::Transport(match error {
+            ureq::Error::Timeout(_) => "the app did not answer in time".into(),
+            error => error.to_string(),
+        })
+    }
+
+    /// The error of an answer with a failure status. The app explains itself in
+    /// an error envelope, and `params.http_status` tells a wrong token from a
+    /// malformed request, which have the same code. Any other body comes from
+    /// something that is not the app.
+    fn refusal(status: u16, body: &[u8]) -> Error {
+        let error = serde_json::from_slice::<WireEnvelope>(body)
+            .ok()
+            .and_then(|envelope| api_error(&envelope.error?));
+        let http_status = ("http_status".to_owned(), status.to_string());
+        match error {
+            Some(Error::Api(mut error)) => {
+                error.params.extend([http_status]);
+                Error::Api(error)
+            }
+            Some(Error::UnknownApi(mut error)) => {
+                error.params.extend([http_status]);
+                Error::UnknownApi(error)
+            }
+            _ => Error::Transport(format!("HTTP status {status}")),
+        }
+    }
+
+    /// The error of a refused WebSocket upgrade. tungstenite hands over the
+    /// part of the body that arrived with the head; `stream` has the rest.
+    fn refused_upgrade(
+        response: tungstenite::http::Response<Option<Vec<u8>>>,
+        stream: TcpStream,
+    ) -> Error {
+        let status = response.status().as_u16();
+        let length: u64 = response
+            .headers()
+            .get("content-length")
+            .and_then(|length| length.to_str().ok()?.parse().ok())
+            .unwrap_or(0);
+        let mut body = response.into_body().unwrap_or_default();
+        let missing = length.min(BODY_LIMIT).saturating_sub(body.len() as u64);
+        // Whatever arrives before the socket's read timeout has to do.
+        let _ = stream.take(missing).read_to_end(&mut body);
+        refusal(status, &body)
+    }
+
+    fn decode_envelope(text: &str) -> Result<Value> {
         let envelope: WireEnvelope = serde_json::from_str(text)
             .map_err(|error| Error::Protocol(format!("call response: {error}")))?;
-        match (envelope.ok, envelope.data, envelope.error) {
-            (true, Some(response), None) => Ok(response),
-            (false, None, Some(error)) => Err(Error::Api(error)),
-            _ => Err(Error::Protocol(
-                "call response has an inconsistent envelope".into(),
-            )),
-        }
+        let error = match (envelope.ok, envelope.data, envelope.error) {
+            (true, Some(response), None) => return Ok(response),
+            (false, None, Some(error)) => api_error(&error),
+            _ => None,
+        };
+        Err(error.unwrap_or_else(|| {
+            Error::Protocol("call response has an inconsistent envelope".into())
+        }))
     }
 
-    fn websocket_error(error: tungstenite::Error) -> Error {
-        match error {
-            tungstenite::Error::Http(response) => {
-                Error::Transport(format!("HTTP status {}", response.status().as_u16()))
-            }
-            other => Error::Transport(other.to_string()),
+    /// Reads the `error` object of an envelope; `None` when it has no code.
+    fn api_error(error: &Value) -> Option<Error> {
+        if let Ok(error) = IpcError::deserialize(error) {
+            return Some(Error::Api(error));
         }
+        let params = error["params"].as_object().into_iter().flatten();
+        Some(Error::UnknownApi(WireError::new(
+            error["code"].as_str()?.to_owned(),
+            error["detail"].as_str().unwrap_or_default().to_owned(),
+            params
+                .map(|(name, value)| {
+                    let text = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (name.clone(), text)
+                })
+                .collect(),
+            error["retryable"].as_bool().unwrap_or(false),
+        )))
+    }
+
+    fn library_version(status: &Value) -> Result<String> {
+        let version = status["library_version"].as_str().map(str::to_owned);
+        version.ok_or_else(|| Error::Protocol("status response has no library_version".into()))
     }
 
     #[cfg(target_os = "windows")]

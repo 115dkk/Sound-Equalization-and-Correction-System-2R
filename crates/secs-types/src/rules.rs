@@ -123,6 +123,10 @@ pub const CONFIG_GROUPS: [(&str, &str); 9] = [
     ("기타", "other"),
 ];
 
+/// The level (dBFS) that an input of exact zeros reads. Its own level is minus
+/// infinity, and JSON has no number for that.
+pub const METER_FLOOR_DBFS: f64 = -120.0;
+
 /// Measurement arrangements by position count.
 pub const ARRANGEMENT_COUNTS: [usize; 4] = [1, 9, 13, 17];
 

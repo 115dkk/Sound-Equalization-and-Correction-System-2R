@@ -1541,7 +1541,7 @@ id = "ipc.project_save"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410", "secs-service::a_denied_read_is_told_from_a_denied_write_td208"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410", "secs-service::a_denied_read_is_told_from_a_denied_write_td208", "secs-service::a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324"]
 
 [[feature]]
 id = "ipc.project_info"
@@ -1938,6 +1938,15 @@ tests = [
   "sound-equalization-and-correction-system-rust-api::closer_ends_a_blocked_recv_within_one_second",
   "sound-equalization-and-correction-system-rust-api::error_display_prints_snake_case_codes",
   "sound-equalization-and-correction-system-rust-api::engine_builder_from_deps_keeps_every_field",
+  "sound-equalization-and-correction-system-rust-api::untyped_calls_get_the_answer_of_another_app_version_unchanged_td271",
+  "sound-equalization-and-correction-system-rust-api::an_error_code_of_another_app_version_arrives_as_sent_td271",
+  "sound-equalization-and-correction-system-rust-api::events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271",
+  "sound-equalization-and-correction-system-rust-api::a_refused_subscription_waits_for_the_rest_of_its_reason_td279",
+  "sound-equalization-and-correction-system-rust-api::wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280",
+  "sound-equalization-and-correction-system-rust-api::a_wait_ends_when_its_caller_says_so_td278",
+  "sound-equalization-and-correction-system-rust-api::call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277",
+  "sound-equalization-and-correction-system-rust-api::call_and_wait_takes_only_the_saves_own_job_for_its_end_td324",
+  "sound-equalization-and-correction-system-rust-api::a_retired_calibration_setting_is_refused_with_its_replacement_td276",
 ]
 note = "ADR 0016: one supported crates.io facade for embedding the file-based engine or driving a running app through the authenticated local API."
 
@@ -1954,7 +1963,7 @@ id = "api.dotnet"
 kind = "api"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-dotnet-sys::bootstrap_reports_the_native_crate_version", "secs-dotnet-sys::fresh_engine_results_preserve_structured_api_error", "secs-dotnet-sys::unknown_engine_handle_is_an_error_and_free_is_a_no_op", "secs-dotnet-sys::pointer_validation_accepts_only_representable_buffers", "secs-dotnet-sys::short_result_buffer_keeps_the_result", "secs-dotnet-sys::results_table_is_capped_and_evicts_the_oldest_td205", "secs-dotnet-sys::guard_turns_a_panic_into_an_internal_error"]
+tests = ["secs-dotnet-sys::bootstrap_reports_the_native_crate_version", "secs-dotnet-sys::fresh_engine_results_preserve_structured_api_error", "secs-dotnet-sys::unknown_engine_handle_is_an_error_and_free_is_a_no_op", "secs-dotnet-sys::pointer_validation_accepts_only_representable_buffers", "secs-dotnet-sys::short_result_buffer_keeps_the_result", "secs-dotnet-sys::results_table_is_capped_and_evicts_the_oldest_td205", "secs-dotnet-sys::guard_turns_a_panic_into_an_internal_error", "secs-dotnet-sys::client_answers_of_another_app_version_pass_unchanged_td271", "secs-dotnet-sys::freeing_a_handle_leaves_the_table_open_while_its_value_ends_td322"]
 note = "ADR 0032: NuGet package Secs2R exposes the embedded engine and authenticated local API client to C#, .NET and Unity through the C ABI isolation crate secs-dotnet-sys. bindings/dotnet/tests/Secs2R.Tests/PackageTests.cs::SecsExceptionCarriesParams verifies structured parameters. bindings/dotnet/tests/Secs2R.Tests installs the packed package and verifies versions, structured errors, closed-port failure, event cancellation and a mock-measurement calibration with an Equalizer APO export."
 
 [[feature]]
@@ -2106,7 +2115,7 @@ id = "ipc.level_monitor_start"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::mock_monitor_emits_stores_excludes_and_stops"]
+tests = ["secs-service::mock_monitor_emits_stores_excludes_and_stops", "secs-service::a_silent_microphone_reads_the_meter_floor_td275"]
 
 [[feature]]
 id = "ipc.level_monitor_stop"

@@ -531,11 +531,6 @@ async fn websocket(mut socket: WebSocket, mut receiver: broadcast::Receiver<Serv
             },
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                Some(Ok(Message::Ping(payload))) => {
-                    if socket.send(Message::Pong(payload)).await.is_err() {
-                        return;
-                    }
-                }
                 Some(Ok(_)) => {}
             }
         }

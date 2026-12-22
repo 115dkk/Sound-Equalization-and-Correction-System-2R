@@ -32,7 +32,7 @@ pub trait Secs {
 
 - `Subscription { receiver: mpsc::Receiver<Event>, dropped: DroppedEventCount, closer: SubscriptionCloser }`. `Event`는 `Job(JobEvent)`, `Changed { method }`, `Lagged { missed }`, `Closed { reason }`의 enum입니다. 큐 상한은 두 adapter 모두 1024이고, 가득 차면 새 이벤트를 버리고 `dropped`를 올립니다. 종료 이벤트와 `Lagged`·`Closed`는 버리지 않고 자리가 날 때까지 기다립니다. `closer.close()`는 다른 스레드에서 구독을 끝냅니다.
 - `Engine` adapter는 지금의 `Observer`입니다. `Client` adapter는 .NET이 가지고 있던 pump 스레드를 `secs-api`로 옮긴 것입니다. 1013 종료는 `Lagged { missed }` 뒤에 `Closed`로 끝납니다.
-- `wait_job`: `Engine`은 지금처럼 보존된 종료 이벤트를 봅니다. `Client`는 구독을 시작해 종료 이벤트를 기다리고, `/v1/status`의 실행 중 목록에 없는 잡은 돌려줄 종료 이벤트가 없으므로 `Error::JobNotFound { job }`로 답합니다. 시한 초과는 새 variant `Error::Timeout { job }`입니다(TD-209). 상대가 프로토콜을 어긴 것이 아니므로 `Protocol`을 쓰지 않습니다.
+- `wait_job`: `Engine`은 지금처럼 보존된 종료 이벤트를 봅니다. `Client`는 구독한 뒤 `/v1/status`의 작업 목록에서 잡을 찾습니다. 도는 잡이면 그 종료 이벤트를 기다리고, 끝난 상태로 목록에 남아 있는 잡이면 그 상태로 만든 종료 이벤트를 돌려줍니다. 목록은 결과를 보관하지 않으므로(ADR 0009) 이 이벤트의 `result`는 비어 있습니다. 목록에 없는 잡만 `Error::JobNotFound { job }`로 답합니다. 시한 초과는 새 variant `Error::Timeout { job }`입니다(TD-209). 상대가 프로토콜을 어긴 것이 아니므로 `Protocol`을 쓰지 않습니다.
 - `Drop for Engine`은 `service.shutdown(Duration::from_secs(3))`을 부릅니다(TD-206). 드롭 뒤의 종료 이벤트는 사라지며 rustdoc에 그렇게 기록합니다.
 
 ### 서버는 누락을 이벤트로 알린다
@@ -61,7 +61,7 @@ impl From<&Error> for WireError { … }
 
 ### 호환 약속의 문장
 
-ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 약속하는 표면은 `Secs` trait의 세 함수, `Subscription`과 `Event`, `WireError`, `EngineBuilder`의 setter입니다. `Engine::service()`와 builder가 받는 내부 crate의 trait(`AudioBackend`, `Transport`)는 불안정한 탈출구이며 rustdoc에 그렇게 표시합니다'(TD-168). 0.x에서 minor는 호환이 깨질 수 있으므로 이 ADR의 변경(`Error` variant 추가, `Display` 변경)은 다음 minor에 들어갑니다.
+ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 약속하는 표면은 `Secs` trait의 함수, `Subscription`과 `Event`, `WireError`, 그리고 `EngineBuilder`의 setter 가운데 내부 crate의 타입을 받지 않는 것(`app_settings_path`, `compute_preference`, `unix_ms`, `log_dir`, `eqapo_install`)입니다. `Engine::service()`, `from_deps`, 내부 crate의 타입을 받는 나머지 setter는 불안정한 탈출구이며 rustdoc에 그렇게 표시합니다'(TD-168, ADR 0016). 0.x에서 minor는 호환이 깨질 수 있으므로 이 ADR의 변경(`Error` variant 추가, `Display` 변경)은 다음 minor에 들어갑니다.
 
 ## 시험
 
@@ -96,7 +96,23 @@ ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 �
 - 넣기는 막히지 않습니다. 가득 차면 진행 이벤트는 버리고 `dropped`를 올립니다. 종료 이벤트(`Job(Finished)`, `Lagged`, `Closed`)는 가장 오래된 진행 이벤트를 밀어내고 들어가며, 밀려난 것도 `dropped`에 셉니다. 큐에 종료 이벤트만 남은 경우에만 1024를 넘습니다.
 - `Subscription.receiver`는 `mpsc::Receiver` 대신 같은 메서드 이름(`recv`, `recv_timeout`, `try_recv`, `try_iter`)과 같은 오류 타입의 `EventReceiver`입니다. 공개 크레이트의 호환이 깨지는 변경이며 0.x의 다음 판에 들어갑니다.
 - `closer.close()`는 두 adapter 모두 마지막에 `Closed { reason: "subscription closed" }`를 넣고, 쌓인 이벤트를 다 읽은 뒤 끊김을 알립니다. 전에는 `Engine` 쪽이 `Closed` 없이 끊겼습니다.
-- `Secs`에 `call_json`이 들어가 네 함수가 됩니다. 두 adapter 모두 `Result<Response>`를 돌려주고, 바인딩은 오류를 `WireError` 한 길로 바꿉니다.
+- `Secs`에 `call_json`이 들어가 네 함수가 됩니다. 두 adapter 모두 `Result<Response>`를 돌려주고(아래 2026-12-22 보충에서 JSON으로 바꿨습니다), 바인딩은 오류를 `WireError` 한 길로 바꿉니다.
 - '요청을 보내고 시작된 작업이 끝날 때까지 기다리기'는 `secs_api::call_and_wait`가 맡습니다. 어떤 응답이 끝나는 작업을 시작했는지는 `Response::finite_job`이 모든 variant를 나열해 답하므로, 작업을 시작하는 응답이 새로 생기면 컴파일 오류가 납니다. CLI는 이 함수를 부릅니다.
 - 파이썬 `Client.wait_job`, C ABI `secs_client_wait_job`, C# `Client.WaitJob`을 추가해 세 바인딩의 client 쪽에도 대기가 있습니다(ADR 0032의 함수 목록과 CI의 선언 수 검사를 16으로 고쳤습니다).
-- 남은 일: `ProjectSave` 응답은 곁 mdat 작업의 번호를 싣지 않습니다. `call_and_wait`는 구독에서 본 내보내기 작업의 시작을 그 작업으로 여기므로, 저장과 내보내기가 겹치면 어느 작업을 기다리는지 확정할 수 없습니다.
+- 여기서 남겨 둔 일(`ProjectSave` 답에 곁 mdat 작업의 번호가 없음)은 아래 2026-12-22 보충에서 끝냈습니다.
+
+## 보충: 판이 다르거나 답하지 않는 앱을 부를 때(2026-12-22)
+
+감사 이슈 #266을 처리하며 위 결정의 일부를 바꿨습니다. 앱은 스스로 갱신되지만(ADR 0020) 설치된 파이썬, .NET, 러스트 클라이언트는 그대로 남으므로, 둘의 판이 다른 것이 보통입니다(TD-271).
+
+- JSON을 주고받는 호출자는 앱의 판과 상관없이 동작합니다. 파이썬, .NET, HTTP 호출자에게 가는 답, 상태, 종료 이벤트, 구독 이벤트는 이 크레이트의 닫힌 타입을 거치지 않으므로 모르는 필드와 코드, 이벤트 종류가 앱이 보낸 그대로 도착합니다. 그래서 `Secs::call_json`은 `Result<Response>`가 아니라 `Result<serde_json::Value>`를 돌려주고, `Secs::wait_job_json`, `Client::status_json`, `EventReceiver::recv_json_timeout`이 있습니다. 두 바인딩은 이 네 함수만 씁니다.
+- 이벤트의 공개 모양 `{"kind", "event"}`는 그대로입니다. 모르는 종류도 같은 규칙으로 담습니다.
+- 이 크레이트가 모르는 오류 코드는 `Error::UnknownApi(WireError)`로 전달합니다.
+- 타입이 있는 러스트 함수는 답이 타입에 맞지 않으면 실패합니다. 앱의 `library_version`과 이 크레이트의 판을 함께 적은 `Error::Protocol`입니다. 구독에서 맞지 않는 이벤트는 `Event::Unrecognized { raw }`로 오고 구독은 이어집니다.
+- `API_VERSION`은 이미 있는 wire 필드를 없애거나 타입이나 뜻을 바꿀 때만 올립니다. 필드, 메서드, 이벤트 종류, 코드를 더하는 변경에는 올리지 않습니다.
+- 앱이 요청을 처리하기 전에 거절한 답(401, 403, 404, 408, 413)은 `Error::Api`이고 `params["http_status"]`에 HTTP 상태를 담습니다(TD-279). 이 답들의 코드는 모두 `invalid_request`이므로, 틀린 토큰과 잘못된 요청은 이 값으로 구별합니다. `Error::Transport`는 연결 실패와 앱이 보낸 것이 아닌 답에만 씁니다.
+- 클라이언트의 대기에는 끝이 있습니다(TD-280). 연결은 5초, 상태 조회는 10초를 넘기면 `Error::Transport`이고, `wait_job`은 구독과 상태 조회까지 자기 시한 안에서 합니다. 시한이 아주 짧아도 끝난 잡과 모르는 잡은 구별해 답하도록 이 두 단계에는 적어도 0.5초를 씁니다. `/v1/call`에는 시한이 없습니다. `mdat_scan`과 `project_open`은 일을 마쳐야 답하기 때문입니다. `wait_job`에 `Duration::MAX`를 주면 제한 없이 기다립니다(TD-323).
+- `Secs::wait_job_json`은 약 100 ms마다 호출자에게 계속 기다릴지 묻습니다(TD-278). 파이썬 바인딩은 이때 `check_signals`를 불러 `wait_job` 중의 Ctrl-C를 받습니다. 바인딩에서 시한을 잘라 여러 번 부르지 않는 까닭은 `Client`가 조각마다 웹소켓을 새로 열게 되기 때문입니다. 클라이언트의 상태 조회는 앱이 세션을 쥔 동안 막히므로 다른 스레드에서 하고, 그동안에도 묻습니다.
+- `call_and_wait`는 상태를 바꾸는 요청이면 보내기 전에 구독합니다(TD-277). 짧은 작업은 번호를 받기 전에 끝날 수 있고, 앱의 작업 목록에는 결과가 없어(ADR 0009) 그 작업의 이벤트에만 결과가 있기 때문입니다. 구독이 도중에 끊기거나 시한이 다하면 `wait_job`으로 상태를 확인합니다. 이미 끝난 작업에 부른 `Client::wait_job`의 답에는 `result`가 없습니다.
+- `Secs::library_version`은 요청을 처리하는 쪽의 라이브러리 판입니다.
+- `ProjectSave`의 답은 곁 mdat을 쓰는 작업의 번호를 `side_mdat_job`에 담습니다(TD-324). 이미 도는 작업에 합류한 저장이면 그 작업의 번호입니다. 작업은 번호를 알려 주기 전에 작업 목록에 올라가므로, 답을 받은 쪽은 언제나 그 번호로 기다릴 수 있습니다. 프로젝트 필드는 제자리에 있어 옛 클라이언트에는 영향이 없습니다. `call_and_wait`는 이 번호의 끝만 저장의 끝으로 봅니다. 필드가 없는 옛 앱이면 짐작하지 않고 `finished: None`을 돌려줍니다.

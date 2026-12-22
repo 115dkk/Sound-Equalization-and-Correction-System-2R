@@ -87,6 +87,7 @@ struct NativeAudioState {
     active_inputs_during_play: Vec<usize>,
     active_inputs: usize,
     failed_plays_remaining: usize,
+    muted: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -192,7 +193,8 @@ impl secs_audio::InputSession for NativeInput {
         if cancel.is_cancelled() {
             return Err(secs_audio::AudioError::Cancelled);
         }
-        dst.fill(0.1);
+        let muted = self.state.lock().unwrap().muted;
+        dst.fill(if muted { 0.0 } else { 0.1 });
         std::thread::sleep(Duration::from_millis(2));
         Ok(secs_audio::CaptureRead {
             frames: dst.len() / usize::from(self.spec.channels),
@@ -1170,5 +1172,94 @@ fn jobs_lists_a_running_job_and_then_its_end() {
     let ended = snapshot(&service);
     assert_eq!(ended.status, JobStatus::Cancelled);
     assert!(!ended.cancellable);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A muted device, or a packet WASAPI flags silent, gives exact zeros, whose
+/// level is minus infinity. JSON writes that as `null`, which no reader of the
+/// event takes for a number (audit #266 TD-275).
+#[test]
+fn a_silent_microphone_reads_the_meter_floor_td275() {
+    let root = root();
+    let path = root.join("room.secs");
+    let audio = NativeAudio::default();
+    audio.state.lock().unwrap().muted = true;
+    let service = Service::new(Deps {
+        audio_backend: Arc::new(move || Box::new(audio.clone())),
+        ..Default::default()
+    });
+    configure(&service, &path, "native");
+    // With its sensitivity the monitor also gives an SPL.
+    let calibration = root.join("mic.txt");
+    fs::write(&calibration, "Sensitivity -20 dBFS\n20 0.0\n20000 0.0\n").unwrap();
+    call(
+        &service,
+        Request::MicCalibrationSet(MicCalibrationSetParams {
+            path: calibration.to_string_lossy().into_owned(),
+        }),
+        Arc::new(NoEvents),
+    );
+    let events = Arc::new(Events::default());
+    let started = call(
+        &service,
+        Request::LevelMonitorStart(LevelMonitorStartParams::default()),
+        events.clone(),
+    );
+    let Response::LevelMonitorStart(started) = started else {
+        panic!("level_monitor_start has one response variant")
+    };
+    events.wait_meters(started.job, 2, Duration::from_secs(5));
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    events.wait_play_end(started.job, "L", "done", Duration::from_secs(10));
+    call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+    events.wait_finished(started.job, Duration::from_secs(5));
+
+    for event in events.values.lock().unwrap().iter() {
+        let sent = serde_json::to_string(event).unwrap();
+        assert_eq!(&serde_json::from_str::<JobEvent>(&sent).unwrap(), event);
+        if let JobEvent::Meter {
+            rms_dbfs,
+            peak_dbfs,
+            spl_db,
+            ..
+        } = event
+        {
+            assert_eq!((*rms_dbfs, *peak_dbfs, *spl_db), (-120.0, -120.0, None));
+        }
+    }
+    let levels = || {
+        let Response::LevelsGet(levels) = call(&service, Request::LevelsGet, Arc::new(NoEvents))
+        else {
+            panic!("levels_get has one response variant")
+        };
+        levels.levels
+    };
+    assert_eq!(levels(), [("L".to_owned(), -120.0)].into());
+
+    // An older version stored the level as it was. It reads as no level.
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams::default()),
+        Arc::new(NoEvents),
+    );
+    service.shutdown(Duration::from_secs(10));
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("-120.0") && !saved.contains("Infinity"));
+    fs::write(&path, saved.replace("-120.0", "-Infinity")).unwrap();
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        Arc::new(NoEvents),
+    );
+    assert!(levels().is_empty(), "{:?}", levels());
     fs::remove_dir_all(root).unwrap();
 }
