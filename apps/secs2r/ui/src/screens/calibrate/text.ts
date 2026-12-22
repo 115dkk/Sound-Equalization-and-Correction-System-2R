@@ -12,7 +12,7 @@ import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { TargetResult } from "../../ipc/bindings/TargetResult";
-import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, DESIGN_RATE, MIMO_MIN_POSITIONS, RC_HI_FALLBACK_HZ } from "../../ipc/bindings/rules";
 import { roleCode } from "../../ui/maps/geometry";
 import type { RangeRejection, RejectionPlace } from "./settingsView";
 import type { CalibrateJob } from "./types";
@@ -419,7 +419,7 @@ function serviceNoticeText(t: Translate, number: FormatNumber, { code, params: p
     case "rc_room_volume":
       return t("notice.rc_room_volume", { volume_m3: f("volume_m3") });
     case "rc_no_room_volume":
-      return t("notice.rc_no_room_volume");
+      return t("notice.rc_no_room_volume", { hz: number(RC_HI_FALLBACK_HZ) });
     case "rc_auto_cap":
       return t("notice.rc_auto_cap", { hz: f("hz") });
     case "sub_narrow_band":

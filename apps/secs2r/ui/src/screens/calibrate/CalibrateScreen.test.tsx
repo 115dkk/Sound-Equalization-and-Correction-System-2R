@@ -1673,9 +1673,9 @@ describe("RC upper limit basis and display", () => {
       expect(must("calibrate.range.upper_display.stale").textContent).toBe(translate(locale, "calibrate.range.upper_display.stale"));
       fireEvent.click(must("calibrate.range.upper_display.help"));
       const help = document.getElementById("calibrate.range.upper_display.help-content")?.textContent ?? "";
-      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.no_volume_prev"));
+      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.no_volume_prev", { hz: "500" }));
       expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.stale"));
-      expect(help).not.toContain(translate(locale, "calibrate.range.upper_display.help.fallback_default"));
+      expect(help).not.toContain(translate(locale, "calibrate.range.upper_display.help.fallback_default", { hz: "500" }));
       cleanupAll();
     }
 

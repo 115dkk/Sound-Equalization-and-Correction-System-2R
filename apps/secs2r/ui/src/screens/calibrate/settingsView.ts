@@ -20,7 +20,7 @@ import type { SettingEdit, SubLayout, SubModeChoice } from "./types";
 export const LIMITS = CALIBRATION_LIMITS;
 export const rcStartHz = ({ low_limit }: CalibrationSettings) => low_limit.kind === "manual" ? low_limit.hz : LIMITS.low_limit[0];
 
-export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, LOW_LIMIT_MANUAL_START_HZ, NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
+export { SUB_LIMITS, INFRA_DEFAULT_HZ, MIMO_MIN_POSITIONS, ALLPASS_Q_DEFAULT, TRANSITION_FACTORS, AGREEMENT_MIN_POSITIONS, LOW_LIMIT_MANUAL_START_HZ, NEW_PROJECT_MIMO_MAX_SUPPORTS, RC_HI_FALLBACK_HZ } from "../../ipc/bindings/rules";
 
 /** The three choices of the unified low-limit control (ADR 0064). */
 export type LowLimitKind = LowLimit["kind"];

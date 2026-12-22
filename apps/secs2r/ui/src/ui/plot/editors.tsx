@@ -11,6 +11,7 @@
 // store the value in `onCommit`, so one drag is one change.
 import { useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useNumber, useT } from "../../i18n/react";
+import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import type { PlotScale } from "./LogPlot";
 import { canRemove, movePoint, nudgePoint, removePoint, targetAt, type TargetPoint } from "./targetEdit";
 import { formatHz } from "./ticks";
@@ -148,8 +149,8 @@ export function XoLine({
   onChange,
   onCommit,
   scale,
-  min = 40,
-  max = 200,
+  min = CALIBRATION_LIMITS.xo[0],
+  max = CALIBRATION_LIMITS.xo[1],
   step = 5,
   disabled,
 }: {

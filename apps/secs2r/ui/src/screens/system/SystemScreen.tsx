@@ -15,6 +15,7 @@ import { useNumber, useT } from "../../i18n/react";
 import type { ConfigSpeaker } from "../../ipc/bindings/ConfigSpeaker";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
+import { MAX_OUTPUT_NUMBER } from "../../ipc/bindings/rules";
 import {
   Advanced,
   ArrangementMap,
@@ -317,11 +318,9 @@ function NoticeList({ view }: { view: SystemView }) {
   );
 }
 
-/** The service stores output numbers 1..=256 (P74, the project's output rule), so no output select lists past it. */
-export const OUTPUT_LIMIT = 256;
 
 /**
- * Outputs 1…`count`, never past OUTPUT_LIMIT, and a stored value outside them
+ * Outputs 1…`count`, never past the highest number a project stores, and a stored value outside them
  * as one more option (`outside` names it), not a range up to it: a number in
  * an opened project file never decides how many options the screen draws.
  */
@@ -332,7 +331,7 @@ function outputChoices(
   names: readonly string[],
   outside: (label: string) => string = (label) => label,
 ): Option<string>[] {
-  const shown = Math.max(0, Math.min(count, OUTPUT_LIMIT));
+  const shown = Math.max(0, Math.min(count, MAX_OUTPUT_NUMBER));
   const options: Option<string>[] = Array.from({ length: shown }, (_, i) => ({ value: String(i + 1), label: outputLabel(t, i + 1, names) }));
   if (stored < 1 || stored > shown) options.push({ value: String(stored), label: outside(outputLabel(t, stored, names)) });
   return options;
@@ -353,7 +352,7 @@ function PatchTable({
   const { config, outputChannels, outputNames } = view;
   const duplicates = new Set(config.summary.duplicate_outputs);
   // Upstream lists 1…channels (64 while the device is unknown) and adds the stored value when it is past the end.
-  // An unknown device lists up to the largest stored output here, within OUTPUT_LIMIT.
+  // An unknown device lists up to the largest stored output here, within MAX_OUTPUT_NUMBER.
   const count = outputChannels ?? Math.max(64, config.summary.max_channel);
   const outputOptions = (out: number): Option<string>[] =>
     outputChoices(t, count, out, outputNames, (output) => t("system.output.out_of_range", { output }));

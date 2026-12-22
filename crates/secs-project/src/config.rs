@@ -16,7 +16,7 @@ fn plus() -> String {
     "+".into()
 }
 
-pub const MAX_OUTPUT_NUMBER: i64 = 256;
+pub use secs_types::rules::MAX_OUTPUT_NUMBER;
 
 static BAND_SHAPE: Shape = Shape::Record {
     optional: &[],

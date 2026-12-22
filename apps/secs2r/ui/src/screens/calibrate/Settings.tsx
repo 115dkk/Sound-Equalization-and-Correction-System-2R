@@ -33,6 +33,7 @@ import {
   LOW_LIMIT_MANUAL_START_HZ,
   MAX_EXTRA_BANDS,
   NEW_PROJECT_MIMO_MAX_SUPPORTS,
+  RC_HI_FALLBACK_HZ,
   SUB_LIMITS,
   MIMO_MIN_POSITIONS,
   ALLPASS_Q_DEFAULT,
@@ -48,6 +49,7 @@ import {
   upperChoice,
   upperEdits,
   usesSchroeder,
+  xoCurrent,
   xoRecInclude,
   xoRecOffByEdit,
   type LowLimitKind,
@@ -476,7 +478,7 @@ function resolveRcUpper(view: CalibrateView): ResolvedRcUpper {
   }
 
   if (missingVolume) {
-    return { hz: 500, isDefault: true, missingVolume: true, previousNoVolume: false, stale: false, validCeiling: null };
+    return { hz: RC_HI_FALLBACK_HZ, isDefault: true, missingVolume: true, previousNoVolume: false, stale: false, validCeiling: null };
   }
 
   const ceiling = candidate();
@@ -527,7 +529,8 @@ function rcUpperTooltip(
   resolved: ResolvedRcUpper,
   rcNotices: CalibrateView["lines"]["rc"],
 ): ReactNode {
-  if (resolved.missingVolume) return t("calibrate.range.upper_display.help.no_volume");
+  const fallback = { hz: number(RC_HI_FALLBACK_HZ) };
+  if (resolved.missingVolume) return t("calibrate.range.upper_display.help.no_volume", fallback);
   const primary = t(
     resolved.isDefault
       ? resolved.previousNoVolume
@@ -540,6 +543,7 @@ function rcUpperTooltip(
           : choice === "agreement"
             ? "calibrate.range.upper_display.help.agreement"
             : "calibrate.range.upper_display.help.manual",
+    fallback,
   );
   const details: string[] = [];
   if (resolved.stale) details.push(t("calibrate.range.upper_display.help.stale"));
@@ -590,7 +594,7 @@ function RcUpperDisplay({
   const t = useT();
   const number = useNumber();
   const { hz, isDefault, missingVolume, stale } = resolved;
-  // The limit fell back to 500 Hz although the room volume is known: no decay time could be read.
+  // The limit fell back although the room volume is known: no decay time could be read.
   const fallback = isDefault && !missingVolume && !stale && hz !== null;
   const tooltip = rcUpperTooltip(t, number, choice, resolved, rcNotices);
   return (
@@ -744,7 +748,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   const analytic = analyticScope(s);
   const choice = upperChoice(s);
   const resolved = resolveRcUpper(view);
-  const shownHi = resolved.hz !== null ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved.hz))) : 500;
+  const shownHi = resolved.hz !== null ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved.hz))) : RC_HI_FALLBACK_HZ;
   // The measured positions the project reports (project_info.positions), as MIMO counts them.
   const count = view.positions.length;
   const short = count < AGREEMENT_MIN_POSITIONS;
@@ -944,7 +948,7 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
       </SettingsCard>
     );
   }
-  const hz = s.xo[group] ?? 80;
+  const hz = xoCurrent(s, group);
   const rec = s.xo_rec[group];
   const recommended = groups.some((g) => s.xo_rec[g] !== undefined);
   const busy = view.running !== null;

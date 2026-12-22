@@ -128,7 +128,11 @@ impl Setup {
             max_latency_ms,
             rc_lo: config.rc_range.0,
             rc_hi_manual: config.rc_range.1,
-            rc_hi: config.rc_range.1.filter(|v| *v != 0.0).unwrap_or(500.0),
+            rc_hi: config
+                .rc_range
+                .1
+                .filter(|v| *v != 0.0)
+                .unwrap_or(secs_types::rules::RC_HI_FALLBACK_HZ),
             rc_bands: config.rc_bands.clone(),
             lf_align: config.lf_align,
             mode_decay: config.mode_decay,

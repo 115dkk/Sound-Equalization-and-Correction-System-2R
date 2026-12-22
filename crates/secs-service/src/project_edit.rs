@@ -10,7 +10,9 @@ use secs_project::{
 use secs_types::calibration::{CalibrationSettings, mode_params};
 use secs_types::ipc::*;
 use secs_types::role::{role_group, role_label};
-use secs_types::rules::{ARRANGEMENT_COUNTS, CONFIG_GROUPS};
+use secs_types::rules::{
+    ARRANGEMENT_COUNTS, ARRANGEMENT_POINTS, CONFIG_GROUPS, TARGET_POINT_LIMITS, TargetPointLimits,
+};
 
 use crate::measure::store_devices;
 use crate::{Service, lock, session};
@@ -166,37 +168,8 @@ fn dsp_result(project: &Project) -> DspResult {
 }
 
 fn layout_points(count: usize) -> Vec<LayoutPoint> {
-    const RING1: [(f64, f64, i8); 8] = [
-        (35.0, 0.0, 0),
-        (-35.0, 0.0, 0),
-        (0.0, 35.0, 0),
-        (0.0, -30.0, 0),
-        (25.0, 25.0, 1),
-        (-25.0, 25.0, 1),
-        (25.0, -20.0, -1),
-        (-25.0, -20.0, -1),
-    ];
-    const RING2: [(f64, f64, i8); 4] = [
-        (70.0, 0.0, 0),
-        (-70.0, 0.0, 0),
-        (0.0, 70.0, 1),
-        (0.0, -55.0, 0),
-    ];
-    const RING3: [(f64, f64, i8); 4] = [
-        (55.0, 50.0, 0),
-        (-55.0, 50.0, 0),
-        (55.0, -50.0, -1),
-        (-55.0, -50.0, -1),
-    ];
-    let mut raw = vec![(0.0, 0.0, 0)];
-    raw.extend(RING1);
-    if count >= 13 {
-        raw.extend(RING2);
-    }
-    if count >= 17 {
-        raw.extend(RING3);
-    }
-    raw.into_iter()
+    ARRANGEMENT_POINTS
+        .into_iter()
         .take(count)
         .enumerate()
         .map(|(index, (x_cm, y_cm, height))| LayoutPoint {
@@ -337,7 +310,7 @@ fn target_result(project: &Project) -> TargetResult {
 }
 
 fn checked_target(points: Vec<(f64, f64)>) -> Result<TargetCurve, IpcError> {
-    if points.len() < 2 {
+    if points.len() < TARGET_POINT_LIMITS.min_points {
         return Err(invalid("points", "at least two target points are required"));
     }
     if points
@@ -349,7 +322,10 @@ fn checked_target(points: Vec<(f64, f64)>) -> Result<TargetCurve, IpcError> {
     Ok(TargetCurve::new(
         points
             .into_iter()
-            .map(|(frequency, level)| (frequency.clamp(10.0, 24_000.0), level.clamp(-30.0, 30.0)))
+            .map(|(frequency, level)| {
+                let TargetPointLimits { hz, db, .. } = TARGET_POINT_LIMITS;
+                (frequency.clamp(hz.0, hz.1), level.clamp(db.0, db.1))
+            })
             .collect(),
     ))
 }

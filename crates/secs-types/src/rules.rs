@@ -86,6 +86,11 @@ pub const CALIBRATION_LIMITS: CalibrationLimits = CalibrationLimits {
     peq_bands: (0.0, 64.0),
 };
 
+/// The RC upper limit (Hz) when it is automatic and neither the room volume
+/// nor a band's decay time gives one. The ceiling a found limit is clamped to
+/// (500 Hz times the transition factor, secs-engine) is another value.
+pub const RC_HI_FALLBACK_HZ: f64 = 500.0;
+
 /// Safe calibration defaults stored in newly created projects (ADR 0062).
 pub const NEW_PROJECT_DIP_LIMIT: bool = true;
 pub const NEW_PROJECT_MIMO_MAX_SUPPORTS: i64 = 4;
@@ -116,6 +121,47 @@ pub const CONFIG_GROUPS: [(&str, &str); 9] = [
 
 /// Measurement arrangements by position count.
 pub const ARRANGEMENT_COUNTS: [usize; 4] = [1, 9, 13, 17];
+
+/// The microphone positions in measuring order, in cm around the listening
+/// head (x right, y toward the screen) and a height step of ±20 cm: an
+/// arrangement of N uses the first N (upstream `layout_map.py` `arr_points`).
+pub const ARRANGEMENT_POINTS: [(f64, f64, i8); 17] = [
+    (0.0, 0.0, 0),
+    (35.0, 0.0, 0),
+    (-35.0, 0.0, 0),
+    (0.0, 35.0, 0),
+    (0.0, -30.0, 0),
+    (25.0, 25.0, 1),
+    (-25.0, 25.0, 1),
+    (25.0, -20.0, -1),
+    (-25.0, -20.0, -1),
+    (70.0, 0.0, 0),
+    (-70.0, 0.0, 0),
+    (0.0, 70.0, 1),
+    (0.0, -55.0, 0),
+    (55.0, 50.0, 0),
+    (-55.0, 50.0, 0),
+    (55.0, -50.0, -1),
+    (-55.0, -50.0, -1),
+];
+
+/// Highest measurement output number a project stores (1-based).
+pub const MAX_OUTPUT_NUMBER: i64 = 256;
+
+/// What `target_set_points` stores: each point clamped to these ranges, and
+/// at least `min_points` of them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TargetPointLimits {
+    pub hz: (f64, f64),
+    pub db: (f64, f64),
+    pub min_points: usize,
+}
+
+pub const TARGET_POINT_LIMITS: TargetPointLimits = TargetPointLimits {
+    hz: (10.0, 24_000.0),
+    db: (-30.0, 30.0),
+    min_points: 2,
+};
 
 /// Finished jobs the service keeps in its job list beside every active one
 /// (ADR 0009).
@@ -371,6 +417,9 @@ mod typescript {
             constant("ROLES", None, &crate::role::ROLES),
             constant("PRESETS", None, &PRESETS),
             constant("ARRANGEMENT_COUNTS", None, &ARRANGEMENT_COUNTS),
+            constant("ARRANGEMENT_POINTS", None, &ARRANGEMENT_POINTS),
+            constant("MAX_OUTPUT_NUMBER", None, &MAX_OUTPUT_NUMBER),
+            constant("TARGET_POINT_LIMITS", None, &TARGET_POINT_LIMITS),
             constant("JOB_HISTORY_MAX", None, &JOB_HISTORY_MAX),
             constant("ENGINE_KEY_FIELDS", None, &ENGINE_KEY_FIELDS),
             constant("MANUAL_KEY_FIELDS", None, &MANUAL_KEY_FIELDS),
@@ -404,6 +453,7 @@ mod typescript {
                 None,
                 &LOW_LIMIT_MANUAL_START_HZ,
             ),
+            constant("RC_HI_FALLBACK_HZ", None, &RC_HI_FALLBACK_HZ),
             constant("REPETITIONS", None, &REPETITIONS),
             constant("NEW_PROJECT_PRESETS", None, &NEW_PROJECT_PRESETS),
             constant("NEW_PROJECT_DIP_LIMIT", None, &NEW_PROJECT_DIP_LIMIT),
@@ -488,6 +538,10 @@ mod tests {
             "TRANSITION_FACTORS",
             "AGREEMENT_MIN_POSITIONS",
             "LOW_LIMIT_MANUAL_START_HZ",
+            "ARRANGEMENT_POINTS",
+            "MAX_OUTPUT_NUMBER",
+            "TARGET_POINT_LIMITS",
+            "RC_HI_FALLBACK_HZ",
             "REPETITIONS",
             "NEW_PROJECT_PRESETS",
             "NEW_PROJECT_DIP_LIMIT",
