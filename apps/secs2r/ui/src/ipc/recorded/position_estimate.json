@@ -1,0 +1,212 @@
+[
+  {
+    "params": {
+      "sample": false,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 262144,
+        "repetitions": 1,
+        "sweep_level_dbfs": null,
+        "timing": "acoustic",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 9,
+        "start_delay": "끄기",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 9,
+      "per_position_seconds": 23.24533333333333,
+      "total_seconds": 209.20799999999997
+    }
+  },
+  {
+    "params": {
+      "sample": false,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 65536,
+        "repetitions": 4,
+        "sweep_level_dbfs": null,
+        "timing": "acoustic",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 13,
+        "start_delay": "5 초",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 13,
+      "per_position_seconds": 11.861333333333333,
+      "total_seconds": 154.19733333333332
+    }
+  },
+  {
+    "params": {
+      "sample": false,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 262144,
+        "repetitions": 1,
+        "sweep_level_dbfs": null,
+        "timing": "loopback",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 9,
+        "start_delay": "끄기",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 9,
+      "per_position_seconds": 15.922666666666666,
+      "total_seconds": 143.304
+    }
+  },
+  {
+    "params": {
+      "sample": false,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 131072,
+        "repetitions": 4,
+        "sweep_level_dbfs": null,
+        "timing": "loopback",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 1,
+        "start_delay": "10 초",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 1,
+      "per_position_seconds": 51.84533333333333,
+      "total_seconds": 51.84533333333333
+    }
+  },
+  {
+    "params": {
+      "sample": false,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 262144,
+        "repetitions": 8,
+        "sweep_level_dbfs": null,
+        "timing": "none",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 17,
+        "start_delay": "15 초",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 17,
+      "per_position_seconds": 142.38133333333332,
+      "total_seconds": 2420.4826666666663
+    }
+  },
+  {
+    "params": {
+      "sample": true,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 262144,
+        "repetitions": 2,
+        "sweep_level_dbfs": null,
+        "timing": "acoustic",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 9,
+        "start_delay": "끄기",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 9,
+      "per_position_seconds": 162.71733333333333,
+      "total_seconds": 1464.456
+    }
+  },
+  {
+    "params": {
+      "sample": true,
+      "configure": {
+        "method": "mock",
+        "input_device": null,
+        "output_device": null,
+        "input_channel": null,
+        "output_channels": [],
+        "sweep_length": 262144,
+        "repetitions": 2,
+        "sweep_level_dbfs": null,
+        "timing": "loopback",
+        "loopback_input_channel": null,
+        "timing_ref_output": null,
+        "share_mode": null
+      },
+      "layout": {
+        "count": 9,
+        "start_delay": "5 초",
+        "timing": null,
+        "confirm": false
+      }
+    },
+    "data": {
+      "positions": 9,
+      "per_position_seconds": 227.91733333333332,
+      "total_seconds": 2051.256
+    }
+  }
+]

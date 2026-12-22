@@ -645,6 +645,65 @@ fn recommend_xo() -> Vec<Value> {
     ]
 }
 
+/// The level the service fills in for each role that has none, every role put in
+/// turn on the first speaker.
+fn levels_fill_defaults() -> Vec<Value> {
+    let fresh = Fresh::new();
+    let mut last = Value::Null;
+    for role in secs_types::role::ROLES {
+        fresh.call(Request::ConfigSetSpeaker(ConfigSetSpeakerParams {
+            index: 0,
+            role: Some(role.into()),
+            size: None,
+            band_index: None,
+            out: None,
+            pol: None,
+        }));
+        last = fresh.data(Request::LevelsFillDefaults);
+    }
+    vec![json!({ "params": null, "data": last })]
+}
+
+/// How long one position takes, for the timing references, the repetitions, the
+/// sweep, the start delay and the number of speakers the estimate reads.
+fn position_estimate() -> Vec<Value> {
+    [
+        (false, "acoustic", 1, 262_144, "끄기", 9),
+        (false, "acoustic", 4, 65_536, "5 초", 13),
+        (false, "loopback", 1, 262_144, "끄기", 9),
+        (false, "loopback", 4, 131_072, "10 초", 1),
+        (false, "none", 8, 262_144, "15 초", 17),
+        (true, "acoustic", 2, 262_144, "끄기", 9),
+        (true, "loopback", 2, 262_144, "5 초", 9),
+    ]
+    .into_iter()
+    .map(
+        |(sample, timing, repetitions, sweep_length, start_delay, count)| {
+            let fresh = Fresh::create("2.0", 0, sample);
+            let configure = MeasureConfigureParams {
+                method: "mock".into(),
+                timing: Some(timing.into()),
+                repetitions: Some(repetitions),
+                sweep_length: Some(sweep_length),
+                ..Default::default()
+            };
+            let layout = LayoutSetParams {
+                count: Some(count),
+                start_delay: Some(start_delay.into()),
+                timing: None,
+                confirm: false,
+            };
+            fresh.call(Request::MeasureConfigure(configure.clone()));
+            fresh.call(Request::LayoutSet(layout.clone()));
+            json!({
+                "params": { "sample": sample, "configure": configure, "layout": layout },
+                "data": fresh.data(Request::PositionEstimate),
+            })
+        },
+    )
+    .collect()
+}
+
 /// Ordered selectors for recorded refusals. The mock matches state, not predicates
 /// for the service's validation. Unrecorded states can use failure injection.
 fn mimo_refusals() -> Vec<Value> {
@@ -812,7 +871,7 @@ fn dsp_edits() -> Vec<Value> {
 
 #[test]
 fn responses_match_the_recorded_copies() {
-    let cases: [(&str, Entries); 14] = [
+    let cases: [(&str, Entries); 16] = [
         ("mode_spec", mode_spec),
         ("apply_address", apply_address),
         ("config_apply_preset", config_apply_preset),
@@ -823,6 +882,8 @@ fn responses_match_the_recorded_copies() {
         ("result_lines", result_lines),
         ("export", export),
         ("recommend_xo", recommend_xo),
+        ("levels_fill_defaults", levels_fill_defaults),
+        ("position_estimate", position_estimate),
         ("mimo_refusals", mimo_refusals),
         ("calibration_refusals", calibration_refusals),
         ("dsp_set", dsp_set),

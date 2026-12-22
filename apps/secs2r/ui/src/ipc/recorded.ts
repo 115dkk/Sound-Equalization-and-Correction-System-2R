@@ -25,6 +25,10 @@ import type { ExportResult } from "./bindings/ExportResult";
 import type { IpcError } from "./bindings/IpcError";
 import type { Request } from "./bindings/Request";
 import type { Response } from "./bindings/Response";
+import type { LayoutSetParams } from "./bindings/LayoutSetParams";
+import type { LevelsResult } from "./bindings/LevelsResult";
+import type { MeasureConfigureParams } from "./bindings/MeasureConfigureParams";
+import type { PositionEstimateResult } from "./bindings/PositionEstimateResult";
 import type { ResultLinesResult } from "./bindings/ResultLinesResult";
 import type { ResultsSummary } from "./bindings/ResultsSummary";
 import type { SettingEdit } from "./bindings/SettingEdit";
@@ -44,6 +48,8 @@ import results from "./recorded/results.json";
 import targetApplyPreset from "./recorded/target_apply_preset.json";
 import updateTransitions from "./recorded/update_transitions.json";
 import recommendXo from "./recorded/recommend_xo.json";
+import levelsFillDefaults from "./recorded/levels_fill_defaults.json";
+import positionEstimate from "./recorded/position_estimate.json";
 import mimoRefusals from "./recorded/mimo_refusals.json";
 import mimoDecisions from "./recorded/mimo_decisions.json";
 import computeStatus from "./recorded/compute_status.json";
@@ -95,6 +101,10 @@ type CalibrationInput = { case: string; settings: CalibrationSettings; edits: Se
 export const RECORDED_RESULTS = results as unknown as Recorded<CalibrationInput, ResultsSummary>;
 export const RECORDED_RESULT_LINES = resultLines as unknown as Recorded<CalibrationInput, ResultLinesResult>;
 export const RECORDED_XO = recommendXo as unknown as Recorded<{ settings: CalibrationSettings }, { result: Extract<JobResult, { kind: "xo" }>; settings: CalibrationSettings }>;
+/** The level the service fills in for each role that has none, every role in one answer. */
+export const RECORDED_LEVELS = (levelsFillDefaults as Recorded<null, LevelsResult>)[0]!.data;
+/** Estimates that vary each input of the sum: the mock computes its own (`position_estimate`), and these hold it to the service's. */
+export const RECORDED_POSITION_ESTIMATES = positionEstimate as Recorded<{ sample: boolean; configure: MeasureConfigureParams; layout: LayoutSetParams }, PositionEstimateResult>;
 /** ResultBook's place for MIMO in an export, in every state it is decided from (`results_tests.rs`). */
 export type MimoState = { mimo_on: boolean; enough_positions: boolean; has_result: boolean; stale: boolean; has_supports: boolean };
 export const RECORDED_MIMO_DECISIONS = mimoDecisions as Recorded<MimoState, MimoExportDecision>;

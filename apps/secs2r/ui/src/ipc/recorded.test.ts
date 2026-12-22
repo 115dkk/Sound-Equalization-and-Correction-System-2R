@@ -4,7 +4,7 @@ import type { Request } from "./bindings/Request";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import { SCALAR_EDITS } from "./bindings/rules";
 import { createMockService, ipcError, updateStates, type MockService } from "./mock";
-import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, type MimoState, same, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
+import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_LEVELS, RECORDED_POSITION_ESTIMATES, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, type MimoState, same, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
 import { computeStatus, gpuComputeStatus, mimoSummary, newProjectSettings } from "./fixtures";
 
 // Each recorded file is replayed on the project crates/secs-service/tests/recorded.rs
@@ -266,6 +266,25 @@ describe("recorded MIMO decisions", () => {
     expect((await mock.request({ method: "results" })).mimo_export).toBe("stale");
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
     expect((await mock.request({ method: "results" })).mimo_export).toBe("too_few_positions");
+  }));
+});
+
+describe("recorded measurement answers", () => {
+  it("fills the levels the service fills", () => withMock(async (mock) => {
+    await mock.request(created(true));
+    const { roles } = await mock.request({ method: "measure_config_get" });
+    const expected = Object.fromEntries(roles.map((role) => [role, RECORDED_LEVELS.levels[role]]));
+    expect((await mock.request({ method: "levels_fill_defaults" })).levels).toEqual(expected);
+  }));
+
+  it.each(RECORDED_POSITION_ESTIMATES)("estimates $data.per_position_seconds s for $params.configure.timing timing, ×$params.configure.repetitions", ({ params, data }) => withMock(async (mock) => {
+    await mock.request(created(params.sample));
+    await mock.request({ method: "measure_configure", params: params.configure });
+    await mock.request({ method: "layout_set", params: params.layout });
+    const estimate = await mock.request({ method: "position_estimate" });
+    expect(estimate.positions).toBe(data.positions);
+    expect(estimate.per_position_seconds).toBeCloseTo(data.per_position_seconds, 9);
+    expect(estimate.total_seconds).toBeCloseTo(data.total_seconds, 9);
   }));
 });
 

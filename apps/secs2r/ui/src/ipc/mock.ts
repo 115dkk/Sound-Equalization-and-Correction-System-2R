@@ -53,7 +53,7 @@ import {
   OUTPUT_RATES, RECENT_PROJECTS_MAX, REPETITIONS, SCALAR_EDITS,
 } from "./bindings/rules";
 import { isSubRole, roleKind } from "../ui/maps/geometry";
-import { RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, correctionKey, settingsProjection, recordedEngineKey, RECORDED_XO, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, recordedState, recordedDspEdit, recorded, recordedCalibration, recordedRefusal, recordedExportState, recordedAddressRefusal, recordedFirTaps, same, type MimoState } from "./recorded";
+import { RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, correctionKey, settingsProjection, recordedEngineKey, RECORDED_XO, RECORDED_LEVELS, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, recordedState, recordedDspEdit, recorded, recordedCalibration, recordedRefusal, recordedExportState, recordedAddressRefusal, recordedFirTaps, same, type MimoState } from "./recorded";
 
 /** The same generated name limits as live typing, without a dependency on a screen. */
 const trimName = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
@@ -943,7 +943,10 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       case "levels_get": return { method: req.method, data: levels };
       case "levels_fill_defaults":
-        for (const role of measureConfig.roles) levels.levels[role] ??= -12;
+        for (const role of measureConfig.roles) {
+          const filled = RECORDED_LEVELS.levels[role];
+          if (filled !== undefined) levels.levels[role] ??= filled;
+        }
         project = { ...needProject(), dirty: true };
         return { method: req.method, data: levels };
       case "level_stop": {
@@ -1191,8 +1194,12 @@ export function createMockService(options: MockOptions = {}): MockService {
         dirty(); return { method: req.method, data: { layout, undo_token: token } };
       }
       case "position_estimate": {
+        // secs-project `position_seconds`, by hand: too many inputs for a record to key (ADR 0052). recorded.test.ts holds it to the service's sums.
+        const acoustic = measureConfig.timing === "acoustic";
+        const bands = config.speakers.reduce((sum, speaker) => sum + speaker.bands.length, 0);
+        const sweep = measureConfig.sweep_length / measureConfig.sample_rate;
         const delay = Number.parseInt(layout.start_delay, 10) || 0;
-        const per = measureConfig.roles.length * ((measureConfig.timing === "acoustic" ? 2 : 1) * measureConfig.sweep_length / measureConfig.sample_rate * measureConfig.repetitions + 0.7) + delay;
+        const per = bands * (acoustic ? 2 * sweep + 0.7 : (sweep + 2.5) * measureConfig.repetitions) + delay;
         return { method: req.method, data: { positions: layout.count, per_position_seconds: per, total_seconds: per * layout.count } };
       }
       case "target_get": return { method: req.method, data: target };
