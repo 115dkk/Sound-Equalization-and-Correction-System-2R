@@ -32,7 +32,9 @@ const ROTATION_DEG: f64 = 45.0;
 /// the limit is at or below the 80 Hz crossover. 150 Hz also takes boost from
 /// the crossover PEQ of each main, at 86 and 154 Hz (audit #266 TD-286). The
 /// input PEQ refits around that, which reaches 300 Hz: up to 16.9 degrees
-/// (Linear) and 1.83 ms (Mixed, 2 kHz upper limit).
+/// (Linear) and 1.83 ms (Mixed, 2 kHz upper limit). Part of it is the deep cut
+/// a manual limit can leave at its own edge, an open problem of the response
+/// guard that ADR 0064's supplement describes.
 fn guarded_bounds(low_limit: LowLimit) -> (f64, f64) {
     match low_limit {
         LowLimit::Manual { hz } if hz > 80.0 => (20.0, 2.0),

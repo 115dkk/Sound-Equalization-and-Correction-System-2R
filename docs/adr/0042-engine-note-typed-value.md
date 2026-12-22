@@ -120,4 +120,4 @@ pub struct Band { pub lo_hz: f64, pub hi_hz: f64 }
 
 - `NoteRecords`와 구현 둘, `NoteRecord`, `RECORD_CODES`, `guard_cause_params`, 투영만 확인하던 시험 여덟을 지웠습니다. `NoteRecord`는 크레이트의 공개 항목에서도 빠집니다. MIMO 골든이 업스트림의 문장과 비교할 때 쓰는 `MimoOracleText`는 시험 코드로 남습니다.
 - 메모의 모양은 `secs-types`의 `every_note_variant_round_trips_json_with_its_snake_case_code`가 variant마다 JSON 리터럴로 지킵니다.
-- 메모마다 문장이 있는지는 화면이 지킵니다. `screens/calibrate/text.ts`의 `never` 검사가 variant의 누락을, 카탈로그 키의 타입이 키의 누락을 컴파일 오류로 만들고, `typedNotes.test.ts`가 두 언어의 문장을 variant마다 고정합니다. 그래서 `RECORD_CODES`의 소스 글자를 읽던 정책 시험 `engine_note_codes_are_catalog_keys`도 지웠습니다.
+- 메모마다 문장이 있는지는 화면이 지킵니다. `screens/calibrate/text.ts`의 `never` 검사가 variant의 누락을, 카탈로그 키의 타입이 키의 누락을 컴파일 오류로 만들고, `typedNotes.test.ts`가 두 언어의 문장을 variant마다 고정합니다. MIMO 메모 다섯 종은 키를 문자열로 넘겨 타입 검사를 받지 않았는데, 같은 감사의 TD-285가 문장과 타입 있는 키를 넣었습니다. 그래서 `RECORD_CODES`의 소스 글자를 읽던 정책 시험 `engine_note_codes_are_catalog_keys`도 지웠습니다.
