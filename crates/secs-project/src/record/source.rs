@@ -1,4 +1,5 @@
 use super::*;
+use secs_mdat::source_info::{BOXED_FIELDS, CAL_BOXED, CAL_FIELDS, STRING_FIELDS};
 
 pub fn source_path(wav: &Path) -> PathBuf {
     wav.with_extension("src.json")
@@ -330,29 +331,6 @@ pub(crate) fn load_project_sources_within(
     }
 }
 
-pub(super) const SOURCE_STRING_FIELDS: [&str; 7] = [
-    "outputName",
-    "sourceFileName",
-    "timingRefName",
-    "osName",
-    "osVersion",
-    "jre",
-    "sigGenLevelSt",
-];
-pub(super) const SOURCE_BOXED_FIELDS: [&str; 8] = [
-    "inputVolume",
-    "outputVolume",
-    "micSensitivity",
-    "splCalOffset",
-    "dBVInputOffset",
-    "dBVOutputOffset",
-    "usesEmbeddedCalData",
-    "calDataLimitApplied",
-];
-pub(super) const SOURCE_CAL_FIELDS: [&str; 2] = ["meterCal", "scCal"];
-pub(super) const SOURCE_CAL_BOXED: [&str; 4] =
-    ["sensitivitydB", "sensitivitydBFS", "serialNum", "revision"];
-
 pub(super) fn source_to_json(info: &SourceInfo) -> PyJson {
     let mut fields = vec![
         (
@@ -464,14 +442,14 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
     let mut info = SourceInfo::default();
     if let Some(strings) = value_for(object, "strings").and_then(PyJson::object) {
         for (name, value) in strings {
-            if SOURCE_STRING_FIELDS.contains(&name.as_str()) && !matches!(value, PyJson::Null) {
+            if STRING_FIELDS.contains(&name.as_str()) && !matches!(value, PyJson::Null) {
                 info.strings.push((name.clone(), python_str(value)));
             }
         }
     }
     if let Some(boxed) = value_for(object, "boxed").and_then(PyJson::object) {
         for (name, value) in boxed {
-            if SOURCE_BOXED_FIELDS.contains(&name.as_str())
+            if BOXED_FIELDS.contains(&name.as_str())
                 && let Some(value) = boxed_from_json(value)
             {
                 info.boxed.push((name.clone(), value));
@@ -480,14 +458,14 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
     }
     if let Some(calibrations) = value_for(object, "cal").and_then(PyJson::object) {
         for (name, value) in calibrations {
-            if !SOURCE_CAL_FIELDS.contains(&name.as_str()) {
+            if !CAL_FIELDS.contains(&name.as_str()) {
                 continue;
             }
             let Some(cal) = value.object() else {
                 continue;
             };
             let mut boxed = Vec::new();
-            for key in SOURCE_CAL_BOXED {
+            for key in CAL_BOXED {
                 if let Some(value) = value_for(cal, key).and_then(boxed_from_json) {
                     boxed.push((key.into(), value));
                 }
