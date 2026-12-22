@@ -327,6 +327,25 @@ fn cancelled_convolution_compute_installs_no_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Every file below `folder` as the design record writes its path, sorted.
+fn files_below(folder: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    while let Some(at) = folders.pop() {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let relative = path.strip_prefix(folder).unwrap().to_string_lossy();
+                files.push(relative.replace('\\', "/"));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 fn export(
     service: &Service,
     kind: ExportKind,
@@ -496,6 +515,19 @@ fn unnamed_filter_exports_preserve_unrelated_files_in_existing_folders() {
         if !matches!(fs::read(&unrelated), Ok(bytes) if bytes == b"unrelated bytes") {
             removed.push(kind);
         }
+        // The record names the whole bundle and nothing else in the folder (TD-309).
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(destination.join("secs-design.json")).unwrap())
+                .unwrap();
+        let recorded = manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let mut bundle = files_below(&destination);
+        bundle.retain(|path| path != "notes.bin" && path != "secs-design.json");
+        assert_eq!(recorded, bundle, "{kind:?}");
     }
 
     assert!(

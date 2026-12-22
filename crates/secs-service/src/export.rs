@@ -45,6 +45,24 @@ impl ExportResult {
     }
 }
 
+/// What a writer put in its folder.
+struct Written {
+    /// The paths the export reports, in the writer's order.
+    reported: Vec<std::path::PathBuf>,
+    /// Every file of a filter bundle relative to the folder, helper files
+    /// included, for the design record. An mdat has no record.
+    bundle: Vec<std::path::PathBuf>,
+}
+
+impl Written {
+    fn mdat(path: std::path::PathBuf) -> Self {
+        Self {
+            reported: vec![path],
+            bundle: Vec::new(),
+        }
+    }
+}
+
 struct ExportFinish {
     kind: ExportKind,
     staging: std::path::PathBuf,
@@ -52,7 +70,7 @@ struct ExportFinish {
     index_root: Option<std::path::PathBuf>,
     explicit_unnamed: bool,
     replace_named: bool,
-    paths: Vec<std::path::PathBuf>,
+    written: Written,
     output_rate: u32,
     notes: Vec<Notice>,
     stale: bool,
@@ -96,7 +114,7 @@ impl ConvolutionWriter {
         folder: &Path,
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
+    ) -> Result<Written, IpcError> {
         install_writer_bundle(
             self.prepared
                 .take()
@@ -131,7 +149,7 @@ impl EqapoWriter {
         folder: &Path,
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
+    ) -> Result<Written, IpcError> {
         install_writer_bundle(self.prepared, folder, log, ctx)
     }
 }
@@ -158,7 +176,7 @@ impl FilterTextWriter {
         folder: &Path,
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
-    ) -> Result<Vec<std::path::PathBuf>, IpcError> {
+    ) -> Result<Written, IpcError> {
         install_writer_bundle(self.prepared, folder, log, ctx)
     }
 }
@@ -168,11 +186,19 @@ fn install_writer_bundle(
     folder: &Path,
     log: &crate::LogSink,
     ctx: &secs_compute::Context,
-) -> Result<Vec<std::path::PathBuf>, IpcError> {
+) -> Result<Written, IpcError> {
+    let bundle = prepared
+        .files()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
     let installed = secs_graph::files::install_bundle(folder, prepared, ctx, &|_, _| Ok(()))
         .map_err(export_error)?;
     log_leftover_backup(log, installed.leftover_backup);
-    Ok(installed.files)
+    Ok(Written {
+        reported: installed.files,
+        bundle,
+    })
 }
 
 struct BeforeAfterMdatWriter {
@@ -354,8 +380,8 @@ impl CamillaWriter<'_> {
         self,
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
-    ) -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), IpcError> {
-        let files = install_writer_bundle(
+    ) -> Result<(Written, std::path::PathBuf), IpcError> {
+        let written = install_writer_bundle(
             self.prepared
                 .expect("CamillaDSP writer was prepared")
                 .into_bundle(),
@@ -363,7 +389,7 @@ impl CamillaWriter<'_> {
             log,
             ctx,
         )?;
-        Ok((files, self.main_config))
+        Ok((written, self.main_config))
     }
 }
 
@@ -376,15 +402,20 @@ fn commit_write<T>(
 }
 
 fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<ExportResult, IpcError> {
+    let Written {
+        reported: mut paths,
+        mut bundle,
+    } = finish.written;
     if let Some(path) = write_compute_provenance(&finish.staging, finish.compute_report.as_ref())? {
-        finish.paths.push(path);
+        paths.push(path);
+        bundle.push(COMPUTE_PROVENANCE.into());
     }
     let mut written_design_id = None;
     if let Some(metadata) = finish.manifest.as_ref() {
         let (manifest_path, design_id) =
-            crate::design_export::write_manifest(&finish.staging, metadata, deps.ctx)
+            crate::design_export::write_manifest(&finish.staging, &bundle, metadata, deps.ctx)
                 .map_err(export_error)?;
-        finish.paths.push(manifest_path);
+        paths.push(manifest_path);
         written_design_id = Some(design_id);
     }
     if finish.replace_named {
@@ -394,7 +425,7 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
             deps.log,
         )
         .map_err(export_error)?;
-        for path in &mut finish.paths {
+        for path in &mut paths {
             if let Ok(relative) = path.strip_prefix(&finish.staging) {
                 *path = finish.final_folder.join(relative);
             }
@@ -418,8 +449,7 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
         }
     }
     let result = ExportResult {
-        files: finish
-            .paths
+        files: paths
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect(),
@@ -968,7 +998,7 @@ impl Service {
                         index_root: destination.index_root,
                         explicit_unnamed: destination.explicit_unnamed,
                         replace_named: false,
-                        paths: vec![commit_write(&job, || writer.write(&ctx))?],
+                        written: Written::mdat(commit_write(&job, || writer.write(&ctx))?),
                         output_rate: 48_000,
                         notes: Vec::new(),
                         stale: false,
@@ -1079,7 +1109,7 @@ impl Service {
             let registry_base = destination.index_root;
             let explicit_unnamed = destination.explicit_unnamed;
             let mut main_config = None;
-            let paths = match kind {
+            let written = match kind {
                 ExportKind::CamillaDsp => {
                     let graph = export_graph
                         .as_ref()
@@ -1097,9 +1127,9 @@ impl Service {
                         main_config: std::path::PathBuf::new(),
                     };
                     writer.prepare(&ctx)?;
-                    let (files, config) = commit_write(&job, || writer.write(&log, &ctx))?;
+                    let (written, config) = commit_write(&job, || writer.write(&log, &ctx))?;
                     main_config = Some(config);
-                    files
+                    written
                 }
                 ExportKind::FilterText | ExportKind::EqualizerApo | ExportKind::Convolution => {
                     debug_assert!(facts.uses_filter_run);
@@ -1230,7 +1260,7 @@ impl Service {
                             &job,
                             &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&ctx))?]
+                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
                     } else {
                         let writer = BeforeAfterMdatWriter::prepare(
                             Some(&run),
@@ -1245,7 +1275,7 @@ impl Service {
                             &job,
                             &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&ctx))?]
+                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
                     }
                 }
             };
@@ -1276,7 +1306,7 @@ impl Service {
                     index_root: registry_base,
                     explicit_unnamed,
                     replace_named: requested_design_name.is_some(),
-                    paths,
+                    written,
                     output_rate,
                     notes: output_rate_notes,
                     stale,
@@ -1364,11 +1394,13 @@ fn camilla_options(
     (capture, playback)
 }
 
+const COMPUTE_PROVENANCE: &str = "compute-provenance.json";
+
 fn write_compute_provenance(
     folder: &Path,
     report: Option<&secs_types::compute::ComputeReport>,
 ) -> Result<Option<std::path::PathBuf>, IpcError> {
-    let path = folder.join("compute-provenance.json");
+    let path = folder.join(COMPUTE_PROVENANCE);
     if let Some(report) =
         report.filter(|report| report.accelerated_systems > 0 || report.fallbacks > 0)
     {
