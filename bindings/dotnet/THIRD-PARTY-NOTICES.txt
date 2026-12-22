@@ -523,13 +523,8 @@ SOFTWARE.
 
 equator 0.2.2 (MIT) https://github.com/sarah-ek/equator/
 equator-macro 0.2.1 (MIT) https://github.com/sarah-ek/equator/
-nano-gemm-c32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-c64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-core 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-f32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
-nano-gemm-f64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
 
-Copyright (c) sarah
+Copyright (c) 2023 sarah
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -609,6 +604,26 @@ DEALINGS IN THE SOFTWARE.
 ------------------------------------------------------------------------------
 
 faer 0.24.4 (MIT) https://codeberg.org/sarah-quinones/faer
+
+Copyright (c) 2026 sarah quiñones el kazdadi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ported algorithms:
 - divide and conquer SVD
@@ -1115,9 +1130,8 @@ COLAMD License: BSD 3-clause
 ------------------------------------------------------------------------------
 
 faer-traits 0.24.0 (MIT) https://codeberg.org/sarah-quinones/faer
-pulp-wasm-simd-flag 0.1.1 (MIT) https://github.com/sarah-quinones/pulp/
 
-Copyright (c) sarah quiñones
+Copyright (c) 2026 sarah quiñones el kazdadi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1821,8 +1835,13 @@ Copyright notices are retained in src/* files where relevant.
 ------------------------------------------------------------------------------
 
 nano-gemm 0.2.2 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-c32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-c64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-core 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-f32 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
+nano-gemm-f64 0.2.1 (MIT) https://github.com/sarah-ek/nano-gemm/
 
-Copyright (c) the package authors
+Copyright (c) 2024 sarah el kazdadi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -1901,6 +1920,30 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------
+
+pulp-wasm-simd-flag 0.1.1 (MIT) https://github.com/sarah-quinones/pulp/
+
+Copyright (c) 2021 sarah
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 
@@ -2024,7 +2067,7 @@ DEALINGS IN THE SOFTWARE.
 
 realfft 3.5.0 (MIT) https://github.com/HEnquist/realfft
 
-Copyright (c) HEnquist
+Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -2400,7 +2443,7 @@ DEALINGS IN THE SOFTWARE.
 ts-rs 12.0.1 (MIT) https://github.com/Aleph-Alpha/ts-rs
 ts-rs-macros 12.0.1 (MIT) https://github.com/Aleph-Alpha/ts-rs
 
-Copyright (c) Moritz Bischof
+Copyright (c) 2020 Aleph Alpha GmbH
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

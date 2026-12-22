@@ -42,10 +42,10 @@ class GuardTest(unittest.TestCase):
         self.git("push", "--quiet", "origin", tag)
         self.git("tag", "-d", tag)
 
-    def run_guard(self, tag, sha):
+    def run_guard(self, tag, sha, *options):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"GITHUB_OUTPUT": ""}):
-            code = g.main(["--tag", tag, "--sha", sha])
+            code = g.main(["--tag", tag, "--sha", sha, *options])
         return code, out.getvalue().strip()
 
     def test_a_first_release_and_the_same_run_again_may_publish(self):
@@ -67,6 +67,26 @@ class GuardTest(unittest.TestCase):
         self.release("v1.0.0", self.old)
         self.release("v1.0.1", self.new)
         self.assertEqual(self.run_guard("v1.0.0", self.old), (0, "newest=false"))
+
+    # The library version both runs publish is untagged when the newer run's
+    # crates stopped half way; the rest must come from its commit.
+    def test_an_old_run_leaves_its_crates_to_the_same_version_of_a_newer_commit(self):
+        self.release("v1.0.0", self.new)
+        self.assertEqual(self.run_guard("v1.0.0", self.old, "--crates")[0], 1)
+
+    def test_an_old_run_leaves_its_crates_to_a_newer_version(self):
+        self.release("v1.0.0", self.old)
+        self.release("v1.0.1", self.new)
+        code, message = self.run_guard("v1.0.0", self.old, "--crates")
+        self.assertEqual(code, 1)
+        self.assertIn("v1.0.1 was released after v1.0.0", message)
+
+    def test_the_newest_release_publishes_its_crates(self):
+        self.assertEqual(self.run_guard("v1.0.0", self.old, "--crates"), (0, "newest=true"))
+        self.release("v1.0.0", self.old)
+        self.assertEqual(self.run_guard("v1.0.0", self.old, "--crates"), (0, "newest=true"))
+        # A push that only finishes the crates builds a descendant of the tag.
+        self.assertEqual(self.run_guard("v1.0.0", self.new, "--crates"), (0, "newest=true"))
 
 
 if __name__ == "__main__":

@@ -492,6 +492,10 @@ def install_app(installers):
     require(len(choices) == 1, f"expected one NSIS installer, found {choices}")
     command([choices[0], "/S"], timeout=240)
     folder = find_installed_app()
+    # Here and not in find_installed_app: update_e2e.py also looks up the
+    # previous release, which can be older than the notices.
+    for filename in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt"):
+        require((folder / filename).is_file(), f"the installer left out {filename}")
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
         stream.write(f"SECS_MANAGE_INSTALL={folder}\n")
     print(f"Installed NSIS app: {folder}")
