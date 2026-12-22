@@ -7,6 +7,7 @@ use secs_types::ipc::{
     ErrorCode, IpcError, JobEvent, JobKind, JobResult, JobSnapshot, JobStarted,
     LevelMonitorStartParams, LevelPlayParams, LevelsResult,
 };
+use secs_types::rules::METER_FLOOR_DBFS;
 
 use crate::jobs::JobContext;
 use crate::measure::{MeasurementSettings, plan_for};
@@ -94,9 +95,9 @@ impl<'a> Monitor<'a> {
     fn send_meter(&self, input_dbfs: f64, peak_dbfs: f64, spl_db: Option<f64>, clip: bool) {
         self.job.send(JobEvent::Meter {
             job: self.job.id(),
-            rms_dbfs: input_dbfs,
-            peak_dbfs,
-            spl_db,
+            rms_dbfs: floored(input_dbfs),
+            peak_dbfs: floored(peak_dbfs),
+            spl_db: finite(spl_db),
             clipping: clip,
         });
     }
@@ -124,6 +125,16 @@ impl<'a> Monitor<'a> {
         self.handled_generation = play.generation;
         Ok(())
     }
+}
+
+fn floored(dbfs: f64) -> f64 {
+    dbfs.max(METER_FLOOR_DBFS)
+}
+
+/// The SPL of a silent input is not a level either, and it has no floor: the
+/// offset depends on the microphone.
+fn finite(spl_db: Option<f64>) -> Option<f64> {
+    spl_db.filter(|spl| spl.is_finite())
 }
 
 fn rew_error(error: secs_rew::RewError, rew: &crate::measure::RewLink) -> IpcError {
@@ -487,8 +498,8 @@ fn store_level(
 ) -> Result<(), IpcError> {
     let stored = session::commit(session, ticket, job, session::Finality::Streaming, |open| {
         open.edit(|project| {
-            put_extra_map(project, "levels", role, dbfs);
-            if let Some(spl) = spl_db {
+            put_extra_map(project, "levels", role, floored(dbfs));
+            if let Some(spl) = finite(spl_db) {
                 put_extra_map(project, "spl", role, spl);
             }
         });
@@ -516,6 +527,8 @@ fn levels_result(project: &Project) -> LevelsResult {
                 }
                 _ => None,
             })
+            // Older versions stored the level of a silent input, minus infinity.
+            .filter(|(_, level)| level.is_finite())
             .collect()
     };
     LevelsResult {

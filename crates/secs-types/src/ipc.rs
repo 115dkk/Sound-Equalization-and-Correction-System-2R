@@ -1718,7 +1718,8 @@ pub enum JobEvent {
         result: Option<Box<JobResult>>,
         error: Option<IpcError>,
     },
-    /// Reports a live input level at the monitor cadence.
+    /// Reports a live input level at the monitor cadence. Every level is
+    /// finite: a silent input reads [`crate::rules::METER_FLOOR_DBFS`].
     Meter {
         job: JobId,
         rms_dbfs: f64,
