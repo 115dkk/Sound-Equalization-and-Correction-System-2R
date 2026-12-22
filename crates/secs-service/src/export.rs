@@ -673,10 +673,6 @@ impl Service {
             } else {
                 None
             };
-            let project_mode = secs_types::calibration::mode_tag(
-                secs_project::calibration_from_project(project).mode,
-            )
-            .to_owned();
 
             if facts.accepts_mdat_scope
                 && mdat_scope == secs_export::MdatScope::Measurements
@@ -702,6 +698,11 @@ impl Service {
                 } else {
                     Path::new(&params.folder).to_path_buf()
                 };
+                let description = crate::export_run::ExportDescription::measurements(
+                    secs_project::calibration_from_project(project).mode,
+                    now,
+                );
+                let mode = description.mode().to_owned();
                 return Ok(ExportPlan {
                     kind: params.kind,
                     purpose,
@@ -709,10 +710,7 @@ impl Service {
                         snapshot: Arc::new(snapshot),
                     },
                     mimo: None,
-                    description: crate::export_run::ExportDescription::measurements(
-                        secs_project::calibration_from_project(project).mode,
-                        now,
-                    ),
+                    description,
                     destination: Destination {
                         staging: final_folder.clone(),
                         final_folder,
@@ -728,7 +726,7 @@ impl Service {
                         design_id: None,
                     },
                     record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                        mode: project_mode,
+                        mode,
                         includes_mimo: false,
                         design_name: None,
                     }),
@@ -880,6 +878,9 @@ impl Service {
                 None
             };
             let snapshot = mdat.then(|| session::ProjectSnapshot::of(ticket, open));
+            // The exported result's own mode: the project's setting may have
+            // changed since, and a stale result can still be exported.
+            let mode = description.mode().to_owned();
             Ok(ExportPlan {
                 kind: params.kind,
                 purpose,
@@ -901,7 +902,7 @@ impl Service {
                     design_id,
                 },
                 record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                    mode: project_mode,
+                    mode,
                     includes_mimo: open.results.mimo(project, compute_key).exported().is_some(),
                     design_name: requested_design_name,
                 }),

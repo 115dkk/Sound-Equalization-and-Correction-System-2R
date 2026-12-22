@@ -464,6 +464,38 @@ fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
 }
 
 #[test]
+fn the_last_export_records_the_mode_of_the_exported_result_td403() {
+    let root = root();
+    let service = calibrated_without_subs(&root);
+    call(
+        &service,
+        Request::CalibrationSettingsEdit(CalibrationSettingsEditParams {
+            edit: secs_types::settings_edit::SettingEdit::Mode {
+                mode: secs_types::calibration::Mode::Linear,
+            },
+        }),
+    )
+    .unwrap();
+
+    let result = exported(export(
+        &service,
+        ExportKind::FilterText,
+        Path::new(""),
+        None,
+        None,
+    ));
+
+    assert!(result.stale);
+    assert!(result.folder.contains("_mixed_"), "{}", result.folder);
+    let last = service
+        .status()
+        .last_export
+        .expect("the export is recorded");
+    assert_eq!(last.mode, "mixed");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unnamed_filter_exports_preserve_unrelated_files_in_existing_folders() {
     let root = root();
     let service = calibrated_without_subs(&root);
