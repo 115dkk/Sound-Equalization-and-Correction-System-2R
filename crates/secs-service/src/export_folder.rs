@@ -187,6 +187,7 @@ impl Service {
         &self,
         params: ExportFolderSetParams,
     ) -> Result<ExportFolderResult, IpcError> {
+        refuse_relative(&params.folder)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| set_stored_folder(project, &params.folder));
@@ -285,6 +286,20 @@ fn timestamped_folder(base: &Path, kind: &str, mimo: bool, mode: &str, now: Loca
     base.join(format!("SECS_{kind}_{what}_{mode}_{}", now.stamp()))
 }
 
+/// Refuses an export folder that would be read against the process's working
+/// directory. An empty one stands for the default folder.
+pub(crate) fn refuse_relative(folder: &str) -> Result<(), IpcError> {
+    if folder.is_empty() || Path::new(folder).is_absolute() {
+        return Ok(());
+    }
+    Err(
+        IpcError::invalid("folder", "export folder must be an absolute path")
+            .with_param("reason", "relative_folder"),
+    )
+}
+
+/// The project's own export folder. One that is not absolute here, such as
+/// `D:\exports` in a project opened on Linux, counts as none stored.
 fn stored_folder(project: &secs_project::Project) -> Option<&str> {
     project
         .extra
@@ -292,7 +307,7 @@ fn stored_folder(project: &secs_project::Project) -> Option<&str> {
         .find(|(key, _)| key == "export")
         .and_then(|(_, value)| value.get("folder"))
         .and_then(|value| match value {
-            PyJson::Str(value) if !value.is_empty() => Some(value.as_str()),
+            PyJson::Str(value) if Path::new(value).is_absolute() => Some(value.as_str()),
             _ => None,
         })
 }

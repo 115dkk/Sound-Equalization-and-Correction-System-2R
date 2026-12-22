@@ -327,6 +327,123 @@ fn cancelled_convolution_compute_installs_no_files() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn export(
+    service: &Service,
+    kind: ExportKind,
+    folder: &Path,
+    design_name: Option<&str>,
+    mdat_scope: Option<MdatScope>,
+) -> JobEvent {
+    let events = Arc::new(Events::default());
+    let response = service.call(
+        Request::Export(ExportParams {
+            kind,
+            folder: folder.to_string_lossy().into_owned(),
+            mdat_scope,
+            design_name: design_name.map(str::to_owned),
+            camilla_devices: None,
+            extra_rates: Vec::new(),
+        }),
+        events.clone(),
+    );
+    let Envelope::Ok(response) = response else {
+        panic!("{kind:?} export must start: {response:?}")
+    };
+    let Response::Export(started) = *response else {
+        panic!("{kind:?} export response is wrong")
+    };
+    events.wait(started.job)
+}
+
+fn exported(event: JobEvent) -> ExportResult {
+    match event {
+        JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            result: Some(result),
+            ..
+        } => match *result {
+            JobResult::Export(result) => result,
+            other => panic!("export result is wrong: {other:?}"),
+        },
+        other => panic!("export must succeed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
+    let root = root();
+    let path = root.join("room.secs");
+    let mut store = secs_project::MeasurementStore::new(
+        &path,
+        secs_project::Project::from_preset("2.0").unwrap(),
+    );
+    // What a project saved on another operating system can hold.
+    store.project_mut().extra.push((
+        "export".into(),
+        secs_project::PyJson::Object(vec![(
+            "folder".into(),
+            secs_project::PyJson::Str("exports".into()),
+        )]),
+    ));
+    store
+        .record(
+            secs_project::MeasurementResult {
+                role: "L".into(),
+                pos: 1,
+                ir: vec![1.0, 0.5, 0.25],
+                sample_rate: 48_000,
+                t0_s: 0.0,
+                spl_db: None,
+                spl_offset_db: None,
+                snr_db: None,
+                uuid: None,
+                source: None,
+                source_info: None,
+            },
+            None,
+        )
+        .unwrap();
+    store.save().unwrap();
+    let service = Service::new(deps(root.join("home")));
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    )
+    .unwrap();
+    let default = root.join("SECS_export").join("2024-01-02 room");
+    let shown = || {
+        let Response::ExportFolderGet(folder) = call(&service, Request::ExportFolderGet).unwrap()
+        else {
+            panic!()
+        };
+        (PathBuf::from(folder.folder), folder.stored)
+    };
+    assert_eq!(shown(), (default.clone(), false));
+    let result = exported(export(
+        &service,
+        ExportKind::BeforeAfterMdat,
+        Path::new(""),
+        None,
+        Some(MdatScope::Measurements),
+    ));
+    assert_eq!(Path::new(&result.folder).parent(), Some(default.as_path()));
+
+    let error = call(
+        &service,
+        Request::ExportFolderSet(ExportFolderSetParams {
+            folder: "out".into(),
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(error.params["reason"], "relative_folder");
+    assert_eq!(error.params["field"], "folder");
+    assert_eq!(shown(), (default, false));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn unnamed_filter_exports_preserve_unrelated_files_in_existing_folders() {
     let root = root();
