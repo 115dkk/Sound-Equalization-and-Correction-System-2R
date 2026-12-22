@@ -324,6 +324,37 @@ fn failed_source_write_puts_the_previous_wav_back_td352() {
     assert!(!new_wav.exists());
 }
 
+/// The old WAV cannot be read back here (it is over the size limit), so the new
+/// samples cannot be undone.
+#[test]
+fn a_measurement_that_cannot_be_put_back_leaves_the_project_td352() {
+    let (_directory, path, mut store, _roles) = setup();
+    let roles = ["L".to_owned(), "R".to_owned()];
+    store.record(result("R", 1, "one"), Some(&roles)).unwrap();
+    let without_l = store.entry_for(1).unwrap();
+    assert!(
+        store
+            .record(result("L", 1, "two"), Some(&roles))
+            .unwrap()
+            .done
+    );
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let file = fs::File::create(&wav).unwrap();
+    file.set_len(MAX_IR_BYTES + 1).unwrap();
+    drop(file);
+    fs::create_dir(source_path(&wav)).unwrap();
+
+    let mut again = result("L", 1, "three");
+    again.source_info = Some(SourceInfo::default());
+    let error = store.record(again, Some(&roles)).unwrap_err();
+
+    // The project changed: neither samples nor a t0 are left for the role, so
+    // a later save cannot join the old t0 to the new samples.
+    assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
+    assert!(!wav.exists());
+    assert_eq!(store.entry_for(1).unwrap(), without_l);
+}
+
 #[test]
 fn start_position_and_clear_position_forget_the_sources_of_that_position() {
     let (_directory, _path, mut store, roles) = setup();

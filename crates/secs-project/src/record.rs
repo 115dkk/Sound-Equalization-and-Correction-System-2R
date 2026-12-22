@@ -186,8 +186,9 @@ pub enum RecordError {
     /// they were.
     #[error("{0}")]
     Invalid(#[source] ProjectError),
-    /// The measurement is in the project (or, if the old WAV could not be put
-    /// back, in its folder), but the project file was not written.
+    /// The project changed but its file was not written: the measurement is in
+    /// it or, when its source could not be written and the old WAV not put
+    /// back, the position no longer has one for the role.
     #[error("{0}")]
     SaveFailed(#[source] ProjectError),
 }
@@ -458,10 +459,14 @@ impl MeasurementStore {
         if let Err(error) = save_source(&path, result.source_info.as_ref()) {
             // The entry still holds the old t0 and level, which must not meet
             // the new samples (audit #266 TD-352).
-            return Err(match put_back(&path, previous) {
-                Ok(()) => RecordError::Invalid(error),
-                Err(_) => RecordError::SaveFailed(error),
-            });
+            if put_back(&path, previous).is_ok() {
+                return Err(RecordError::Invalid(error));
+            }
+            // Until the next save the project file on disk pairs the old t0
+            // with whatever this WAV holds, and a missing file is an error.
+            let _ = fs::remove_file(&path);
+            self.forget(&result.role, result.pos);
+            return Err(RecordError::SaveFailed(error));
         }
         // A miss costs the next `ir_of` one file read; an error here would
         // have to undo both files.
@@ -543,6 +548,34 @@ impl MeasurementStore {
         Ok(self
             .entry_for(result.pos)
             .expect("recorded entry has a valid position"))
+    }
+
+    /// Takes one role's measurement out of its position.
+    fn forget(&mut self, role: &str, pos: i64) {
+        let entry = measurement_values_mut(&mut self.project)
+            .iter_mut()
+            .find(|entry| pos_of(entry) == Some(pos))
+            .and_then(PyJson::object_mut);
+        if let Some(entry) = entry {
+            for key in [
+                "uuid",
+                "ir",
+                "spl_db",
+                "t0",
+                "spl_offset",
+                "snr_db",
+                "source",
+            ] {
+                if let Some(values) = value_for_mut(entry, key).and_then(PyJson::object_mut) {
+                    values.retain(|(name, _)| name != role);
+                }
+            }
+            set_value(entry, "done", PyJson::Bool(false));
+        }
+        let key = (pos, role.to_owned());
+        self.project.measurement_calibration.remove(&key);
+        self.snr_db.remove(&key);
+        self.remove_source(&key);
     }
 
     /// Removes a position's entries and SNR values; `false` if it had none.
