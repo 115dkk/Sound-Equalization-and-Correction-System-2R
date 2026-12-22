@@ -196,22 +196,6 @@ fn side_mdat_job_reports_sidecar_warnings_td183() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Saves the open project and returns its side mdat job's events and result.
-fn save_side_mdat(service: &Service) -> (Arc<Events>, secs_types::ipc::ExportResult) {
-    let events = Arc::new(Events::default());
-    call_ok(
-        service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        events.clone(),
-    );
-    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
-    let JobResult::Export(result) = finished_result(events.wait(job, Duration::from_secs(30)))
-    else {
-        panic!("a side mdat job returns an export result")
-    };
-    (events, result)
-}
-
 fn new_project(service: &Service, path: &Path) {
     call_ok(
         service,

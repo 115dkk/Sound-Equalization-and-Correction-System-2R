@@ -88,11 +88,7 @@ fn low_limit_edits_persist_and_mark_results_stale() {
         Arc::new(NoEvents),
     );
     assert!(read_results(&initial).calibration.unwrap().stale);
-    call_ok(
-        &initial,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&initial);
     let reopened = service();
     open(&reopened, &path);
     let Response::CalibrationSettingsGet(settings) = call_ok(
@@ -136,11 +132,7 @@ fn dip_limit_edits_persist_and_mark_results_stale() {
         Arc::new(NoEvents),
     );
     assert!(read_results(&initial).calibration.unwrap().stale);
-    call_ok(
-        &initial,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&initial);
     let reopened = service();
     open(&reopened, &path);
     let Response::CalibrationSettingsGet(settings) = call_ok(
@@ -186,11 +178,7 @@ fn main_delay_off_edits_persist_and_mark_results_stale() {
     let summary = read_results(&initial).calibration.unwrap();
     assert!(summary.stale);
     assert_eq!(summary.stale_reason.as_deref(), Some("settings"));
-    call_ok(
-        &initial,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&initial);
     let reopened = service();
     open(&reopened, &path);
     let Response::CalibrationSettingsGet(settings) = call_ok(
@@ -243,11 +231,7 @@ fn lf_align_and_mode_decay_edits_persist_and_mark_results_stale() {
     let summary = read_results(&initial).calibration.unwrap();
     assert!(summary.stale);
     assert_eq!(summary.stale_reason.as_deref(), Some("settings"));
-    call_ok(
-        &initial,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&initial);
 
     let reopened = service();
     open(&reopened, &path);
@@ -317,11 +301,7 @@ fn removed_input_hp_is_only_a_note_until_the_saved_project_is_reopened() {
         serde_json::to_vec(&baseline).unwrap(),
         serde_json::to_vec(&migrated).unwrap()
     );
-    call_ok(
-        &opened,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&opened);
     let saved = fs::read_to_string(&path).unwrap();
     assert!(!saved.contains("input_hp_hz"));
     let reopened = deterministic_service();
@@ -435,11 +415,7 @@ fn analytic_derivative_edits_persist_and_mark_results_stale() {
     let calibration = results.calibration.unwrap();
     assert!(calibration.stale);
     assert_eq!(calibration.stale_reason.as_deref(), Some("settings"));
-    call_ok(
-        &initial,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&initial);
 
     let reopened = service();
     open(&reopened, &path);
@@ -1194,11 +1170,7 @@ fn room_dba_mimo_runs_and_becomes_stale_after_recalibration() {
     );
     assert_eq!(Path::new(&live.folder), folder);
     let live_bytes = snapshot_relative_files(&folder, &live.files);
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
     let reopened = deterministic_service();
     open(&reopened, &path);
     let reopened_results = read_results(&reopened);
@@ -1242,11 +1214,7 @@ fn room_dba_mimo_runs_and_becomes_stale_after_recalibration() {
                 expected_stale.then_some("settings")
             );
             assert_eq!(result.mimo.unwrap().stale, expected_stale);
-            call_ok(
-                current,
-                Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-                Arc::new(NoEvents),
-            );
+            save_side_mdat(current);
             let reloaded = Service::new(Deps::default());
             open(&reloaded, &path);
             let result = read_results(&reloaded);

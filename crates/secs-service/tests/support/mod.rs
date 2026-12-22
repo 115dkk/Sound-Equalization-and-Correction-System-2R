@@ -397,6 +397,29 @@ pub(crate) fn finished_result(event: JobEvent) -> JobResult {
     }
 }
 
+/// Saves the open project and returns its side mdat job's events and result.
+/// The job writes beside the project after the save has answered, so a test
+/// that removes its folder has to wait for it.
+pub(crate) fn save_side_mdat(service: &Service) -> (Arc<Events>, secs_types::ipc::ExportResult) {
+    let events = Arc::new(Events::default());
+    call_ok(
+        service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        events.clone(),
+    );
+    (events.clone(), side_mdat_written(&events))
+}
+
+/// The result of the side mdat job a save reported to `events`.
+pub(crate) fn side_mdat_written(events: &Events) -> secs_types::ipc::ExportResult {
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobResult::Export(result) = finished_result(events.wait(job, Duration::from_secs(120)))
+    else {
+        panic!("a side mdat job returns an export result")
+    };
+    result
+}
+
 pub(crate) fn export_and_wait(
     service: &Service,
     kind: ExportKind,

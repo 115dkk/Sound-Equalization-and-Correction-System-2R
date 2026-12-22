@@ -162,11 +162,7 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
         }),
         Arc::new(NoEvents),
     );
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
     let reopened = deterministic_service();
     open(&reopened, &path);
     assert!(read_results(&reopened).calibration.unwrap().stale);
@@ -481,15 +477,17 @@ fn save_as_preserves_reopened_cached_results_and_export() {
 
     open(&service, &source);
     assert!(read_results(&service).calibration.is_some());
+    let save_events = Arc::new(Events::default());
     let Response::ProjectSave(info) = call_ok(
         &service,
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
             path: Some(target.to_string_lossy().into_owned()),
         }),
-        Arc::new(NoEvents),
+        save_events.clone(),
     ) else {
         panic!("save as must succeed");
     };
+    side_mdat_written(&save_events);
     assert_eq!(info.path, target.to_string_lossy());
     assert!(read_results(&service).calibration.is_some());
     export_and_wait(
@@ -617,11 +615,7 @@ fn removing_a_speaker_marks_live_and_cached_calibration_stale() {
     let live = read_results(&service).calibration.unwrap();
     assert!(live.stale);
     assert_eq!(live.stale_reason.as_deref(), Some("config"));
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
 
     let reopened = Service::new(Deps::default());
     open(&reopened, &path);
@@ -704,11 +698,7 @@ fn convolution_export_with_subs_and_mimo_reopens_byte_identically() {
         }),
         Arc::new(NoEvents),
     );
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
 
     let export = export_and_wait(
         &service,
@@ -869,11 +859,7 @@ fn gpu_reports_survive_cache_and_fallback_exports() {
             assert_eq!(summary.compute.detail, None);
             previous_paths = Some(paths);
         }
-        call_ok(
-            &service,
-            Request::ProjectSave(secs_types::ipc::ProjectSaveParams::default()),
-            Arc::new(NoEvents),
-        );
+        save_side_mdat(&service);
         let reopened = Service::new(deps.clone());
         open(&reopened, &path);
         let Response::Results(cached) = call_ok(&reopened, Request::Results, Arc::new(NoEvents))
