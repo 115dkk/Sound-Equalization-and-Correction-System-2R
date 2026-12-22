@@ -276,6 +276,31 @@ pub(crate) enum MimoView<'a> {
     Cached(&'a CachedResults),
 }
 
+impl<'a> MimoView<'a> {
+    pub(crate) fn paths(self) -> Option<&'a MimoPaths> {
+        match self {
+            Self::Live(result) => Some(&result.run.paths),
+            Self::Cached(cache) => cache.mimo_paths.as_ref(),
+        }
+    }
+
+    /// The responses with the paths applied, which the cache does not keep.
+    pub(crate) fn applied(self) -> Option<&'a Vec<(String, Vec<secs_engine::C>)>> {
+        match self {
+            Self::Live(result) => Some(&result.run.applied),
+            Self::Cached(_) => None,
+        }
+    }
+
+    /// How the paths were computed.
+    pub(crate) fn compute(self) -> Option<&'a secs_types::compute::ComputeReport> {
+        match self {
+            Self::Live(result) => Some(&result.summary.compute),
+            Self::Cached(cache) => cache.mimo.as_ref().map(|summary| &summary.compute),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MimoVerdict<'a> {
     pub decision: MimoExportDecision,
@@ -452,11 +477,10 @@ impl ResultBook {
             (None, Some(cache)) => &cache.calibration_chain,
             (None, None) => return Ok(None),
         };
-        let mimo = match self.mimo(project, compute).exported() {
-            Some(MimoView::Live(result)) => Some(&result.run.paths),
-            Some(MimoView::Cached(cache)) => cache.mimo_paths.as_ref(),
-            None => None,
-        };
+        let mimo = self
+            .mimo(project, compute)
+            .exported()
+            .and_then(MimoView::paths);
         let known = if mimo.is_some() {
             &self.design_ids.with_mimo
         } else {
@@ -624,10 +648,6 @@ impl ResultBook {
 
     pub(crate) fn subs(&self) -> Option<&CalibrationRun> {
         self.subs.as_ref()
-    }
-
-    pub(crate) fn cached(&self) -> Option<&CachedResults> {
-        self.cached.as_ref()
     }
 
     pub(crate) fn replace_cache(&mut self, cached: CachedResults) {

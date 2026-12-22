@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use secs_camilla::{DesignLabels, Device, DeviceValue, Options as CamillaOptions};
-use secs_export::{ExportError, ExportRun};
+use secs_export::{ExportError, ExportRun, MdatScope};
 use secs_filters::FiltersError;
+use secs_types::calibration::{CalibrationSettings, SampleRatePolicy, mode_tag};
 use secs_types::ipc::{
     CamillaCaptureDevice, CamillaDevices, CamillaPlaybackDevice, ErrorCode, ExportKind,
     ExportParams, ExportResult as IpcExportResult, IpcError, JobResult, JobStarted, Notice,
@@ -14,12 +15,13 @@ use secs_types::ipc::{
 use crate::{
     EventSink, Service,
     export_plan::{
-        DesignSource, Destination, ExportPlan, ExportPurpose, LastExportRecord, ManifestMeta,
-        MimoSelection,
+        DesignChain, DesignMdatExport, Destination, ExportContent, ExportPlan, ExportPurpose,
+        FilterExport, FilterFormat, LastExportRecord, ManifestMeta, MdatDesign, MdatItems,
     },
+    export_run::ExportDescription,
     lock,
-    results::{MimoView, ProjectKeys},
-    session,
+    results::{MimoView, ProjectKeys, RunView},
+    session::{self, ProjectSnapshot},
 };
 
 #[derive(Debug)]
@@ -29,7 +31,7 @@ pub(crate) struct ExportResult {
     pub notes: Vec<Notice>,
     pub folder: String,
     pub stale: bool,
-    pub main_config: Option<std::path::PathBuf>,
+    pub main_config: Option<PathBuf>,
     pub design_id: Option<String>,
 }
 
@@ -48,239 +50,488 @@ impl ExportResult {
 /// What a writer put in its folder.
 struct Written {
     /// The paths the export reports, in the writer's order.
-    reported: Vec<std::path::PathBuf>,
+    reported: Vec<PathBuf>,
     /// Every file of a filter bundle relative to the folder, helper files
     /// included, for the design record. An mdat has no record.
-    bundle: Vec<std::path::PathBuf>,
+    bundle: Vec<PathBuf>,
+    /// The configuration a CamillaDSP apply loads.
+    main_config: Option<PathBuf>,
+    /// What the design record of a filter bundle says besides its files.
+    manifest: Option<crate::design_export::DesignMetadata>,
 }
 
-impl Written {
-    fn mdat(path: std::path::PathBuf) -> Self {
-        Self {
-            reported: vec![path],
-            bundle: Vec::new(),
-        }
-    }
-}
-
+/// The settled parts of a plan that every kind finishes with.
 struct ExportFinish {
     kind: ExportKind,
-    staging: std::path::PathBuf,
-    final_folder: std::path::PathBuf,
-    index_root: Option<std::path::PathBuf>,
-    explicit_unnamed: bool,
-    replace_named: bool,
-    written: Written,
+    destination: Destination,
     output_rate: u32,
     notes: Vec<Notice>,
+    compute: Option<secs_types::compute::ComputeReport>,
     stale: bool,
-    main_config: Option<std::path::PathBuf>,
-    manifest: Option<crate::design_export::DesignMetadata>,
-    compute_report: Option<secs_types::compute::ComputeReport>,
     record: Option<LastExportRecord>,
-    includes_mimo: bool,
 }
 
-struct FinishDeps<'a> {
+/// What an export job takes from the service.
+struct ExportDeps {
+    session: Arc<std::sync::Mutex<crate::Session>>,
+    uuid: crate::UuidSource,
+    clock: Arc<dyn Fn() -> crate::LocalTime + Send + Sync>,
+    clock_offset_seconds: Arc<dyn Fn() -> i32 + Send + Sync>,
+    log: crate::LogSink,
+}
+
+/// One running export. Every writer prepares its files first, which can be
+/// cancelled, and stores them through [`commit_write`].
+struct ExportJob<'a> {
+    deps: &'a ExportDeps,
+    job: &'a crate::jobs::JobContext,
     ctx: &'a secs_compute::Context,
-    session: &'a Arc<std::sync::Mutex<crate::Session>>,
-    clock: &'a Arc<dyn Fn() -> crate::LocalTime + Send + Sync>,
-    clock_offset_seconds: &'a Arc<dyn Fn() -> i32 + Send + Sync>,
-    log: &'a crate::LogSink,
+    /// The folder the writer puts its files in.
+    folder: &'a Path,
 }
 
-struct ConvolutionWriter {
-    prepared: Option<secs_graph::files::PreparedBundle>,
-}
-
-impl ConvolutionWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        design_name: Option<&str>,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: Some(
-                secs_filters::prepare_convolution(graph, run, options, design_name, ctx)
+impl ExportJob<'_> {
+    fn write_filter(
+        &self,
+        kind: ExportKind,
+        export: FilterExport,
+        output_rate: u32,
+    ) -> Result<Written, IpcError> {
+        let FilterExport {
+            format,
+            chain,
+            mimo,
+            description,
+            manifest,
+        } = export;
+        let graph = secs_graph::ExportGraph::build(
+            chain.get(),
+            mimo.as_ref(),
+            secs_graph::LfeChoice::DOLBY,
+        )
+        .map_err(export_error)?;
+        // The graph has its own copy of both.
+        drop((chain, mimo));
+        let run = description.filters(graph.chain(), graph.mimo());
+        let options = |extra_rates| secs_filters::Options {
+            output_rate,
+            extra_rates,
+        };
+        let mut bypass_config = None;
+        let mut written = match format {
+            FilterFormat::CamillaDsp { devices } => {
+                let labels = description.camilla();
+                bypass_config = Some(format!("configs/secs_{}_bypass.yml", labels.mode));
+                self.write_camilla(&graph, devices.as_ref(), labels, &manifest, output_rate)?
+            }
+            FilterFormat::FilterText => self.install(
+                secs_filters::prepare_filter_text(&graph, &run, &options(Vec::new()), self.ctx)
                     .map_err(filter_error)?,
-            ),
+            )?,
+            FilterFormat::EqualizerApo { outputs } => self.install(
+                secs_filters::prepare_eqapo(
+                    &graph,
+                    &run,
+                    &options(Vec::new()),
+                    outputs.as_deref(),
+                    self.ctx,
+                )
+                .map_err(filter_error)?,
+            )?,
+            FilterFormat::Convolution {
+                extra_rates,
+                design_name,
+            } => self.install(
+                secs_filters::prepare_convolution(
+                    &graph,
+                    &run,
+                    &options(extra_rates),
+                    design_name.as_deref(),
+                    self.ctx,
+                )
+                .map_err(filter_error)?,
+            )?,
+        };
+        written.manifest = Some(crate::design_export::DesignMetadata {
+            design_name: manifest.display_design_name,
+            project_name: manifest.project_name,
+            app_version: manifest.app_version,
+            created_utc: manifest.created_utc,
+            export_kind: kind,
+            mode: description.mode().to_owned(),
+            latency_ms: description.latency_ms(),
+            output_rate,
+            output_rate_auto: manifest.output_rate_auto,
+            graph,
+            bypass_config,
+        });
+        Ok(written)
+    }
+
+    fn write_camilla(
+        &self,
+        graph: &secs_graph::ExportGraph,
+        devices: Option<&CamillaDevices>,
+        labels: secs_camilla::RunLabels,
+        manifest: &ManifestMeta,
+        output_rate: u32,
+    ) -> Result<Written, IpcError> {
+        let (capture, playback) = camilla_options(
+            devices,
+            graph.chain().mains.len() + usize::from(!graph.chain().subs.is_empty()),
+            graph.chain().mains.len() + graph.chain().subs.len(),
+        );
+        let name = format!("secs_{}", labels.mode);
+        let options = CamillaOptions {
+            capture,
+            playback,
+            output_rate,
+            design: Some(DesignLabels {
+                project_name: manifest.project_name.clone(),
+                design_name: manifest.display_design_name.clone(),
+                design_id: manifest.design_id.clone(),
+                bypass: false,
+            }),
+            headroom: true,
+            labels: true,
+            bypass: true,
+            note: labels.note,
+            latency_ms: Some(labels.latency_ms),
+            mode: labels.mode,
+            ..CamillaOptions::default()
+        };
+        let config_dir = self.folder.join("configs");
+        let prepared = secs_camilla::prepare_config(
+            graph,
+            self.folder,
+            &config_dir,
+            &name,
+            &format!("{name}_"),
+            &options,
+            self.ctx,
+            &|_| {},
+        )
+        .map_err(export_error)?;
+        let mut written = self.install(prepared.into_bundle())?;
+        // The writer leaves an `in.raw` that is already there, which may be the
+        // user's own signal by now. The configuration reads it all the same, so
+        // it stays among the bundle's files.
+        let input = PathBuf::from("in.raw");
+        let reads_input =
+            devices.is_none_or(|devices| matches!(devices.capture, CamillaCaptureDevice::File));
+        if reads_input && !written.bundle.contains(&input) {
+            written.bundle.push(input);
+        }
+        written.main_config = Some(config_dir.join(format!("{name}.yml")));
+        Ok(written)
+    }
+
+    fn install(&self, prepared: secs_graph::files::PreparedBundle) -> Result<Written, IpcError> {
+        let bundle = prepared
+            .files()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        let installed = commit_write(self.job, || {
+            secs_graph::files::install_bundle(self.folder, prepared, self.ctx, &|_, _| Ok(()))
+                .map_err(export_error)
+        })?;
+        log_leftover_backup(&self.deps.log, installed.leftover_backup);
+        Ok(Written {
+            reported: installed.files,
+            bundle,
+            main_config: None,
+            manifest: None,
         })
     }
 
-    fn write(
-        mut self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
+    fn write_design_mdat(
+        &self,
+        export: DesignMdatExport,
+        now_ms: i64,
     ) -> Result<Written, IpcError> {
-        install_writer_bundle(
-            self.prepared
-                .take()
-                .expect("convolution writer was prepared"),
-            folder,
-            log,
-            ctx,
+        let DesignMdatExport {
+            items,
+            design,
+            project,
+            spl_offset,
+        } = export;
+        project.log_source_warnings(self.job);
+        let (design, settings, mimo) = match design {
+            MdatDesign::Live {
+                design,
+                settings,
+                mimo,
+            } => (design, settings, mimo),
+            MdatDesign::Replay {
+                sample_rate_policy,
+                mimo,
+                description,
+            } => {
+                let (design, settings) = self.replay(&project, sample_rate_policy)?;
+                let mimo = mimo
+                    .map(|paths| {
+                        let applied = design
+                            .mimo_responses(&paths)
+                            .map_err(super::calibration::engine_error)?;
+                        Ok::<_, IpcError>(description.mimo_responses(paths, applied))
+                    })
+                    .transpose()?;
+                (Arc::new(design), settings, mimo)
+            }
+        };
+        let run = ExportRun {
+            design: &design,
+            settings: &settings,
+        };
+        let label = settings.label();
+        let (name, items) = match items {
+            MdatItems::Staged => {
+                self.job
+                    .report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
+                let items = match &mimo {
+                    Some(mimo) => secs_export::stage_items_mimo(&run, mimo, Some(&label)),
+                    None => secs_export::stage_items(&run, Some(&label)),
+                };
+                (
+                    secs_export::staged_mdat_filename(&label),
+                    items.map_err(export_error)?,
+                )
+            }
+            MdatItems::BeforeAfter(scope) => {
+                let originals = (scope == MdatScope::All)
+                    .then(|| project.load_originals(self.job, self.ctx.budget()))
+                    .transpose()?;
+                let originals = originals
+                    .as_ref()
+                    .map_or(&[][..], |loaded| loaded.values.as_slice());
+                let sources = project
+                    .sources
+                    .iter()
+                    .map(|(position, roles)| {
+                        let roles = roles.iter();
+                        let roles = roles.map(|(role, source)| (role.clone(), (**source).clone()));
+                        (*position, roles.collect())
+                    })
+                    .collect::<secs_export::Sources>();
+                self.job
+                    .report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
+                let items = secs_export::rew_mdat_items(
+                    Some(&run),
+                    scope,
+                    originals,
+                    mimo.as_ref(),
+                    Some(&sources),
+                );
+                (
+                    secs_export::rew_mdat_filename(scope, &label),
+                    items.map_err(rew_export_error)?,
+                )
+            }
+        };
+        self.write_mdat(&name, &items, spl_offset, now_ms)
+    }
+
+    /// Calculates a cached design again from the stored measurements.
+    fn replay(
+        &self,
+        project: &ProjectSnapshot,
+        sample_rate_policy: SampleRatePolicy,
+    ) -> Result<(secs_engine::Design, CalibrationSettings), IpcError> {
+        let loaded = project.load_measurements(self.job, self.ctx.budget())?;
+        self.job
+            .cancel()
+            .check()
+            .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
+        let planned_keys = ProjectKeys::of(&project.project);
+        session::commit(
+            &self.deps.session,
+            project.ticket,
+            self.job,
+            session::Finality::Streaming,
+            |open| {
+                let project = open.project();
+                let settings = secs_project::calibration_from_project(project);
+                let current_keys = ProjectKeys::of(project);
+                if planned_keys != current_keys
+                    || !open
+                        .results
+                        .inputs_unchanged_since(&current_keys, &settings)
+                {
+                    return Err(IpcError::new(
+                        ErrorCode::StaleInputs,
+                        "project changed while computing",
+                    ));
+                }
+                Ok(((), false))
+            },
+        )?;
+        let mut settings = secs_project::calibration_from_project(&loaded.project);
+        settings.sample_rate_policy = sample_rate_policy;
+        let groups = super::calibration::project_groups(&loaded.project);
+        let inverted = loaded.project.config.inverted_mains();
+        let view = secs_engine::ProjectView {
+            groups: &groups,
+            project_xo: &loaded.project.xo,
+            target: &loaded.project.target,
+            inverted: &inverted,
+        };
+        let calibration = secs_engine::calibrate(
+            &secs_engine::CalibrationRequest {
+                view: &view,
+                irs: &loaded.values,
+                settings: &settings,
+                subs_only: false,
+            },
+            self.ctx,
+        )
+        .map_err(super::calibration::engine_error)?;
+        Ok((calibration.design, settings))
+    }
+
+    fn write_measurements(
+        &self,
+        project: &ProjectSnapshot,
+        now_ms: i64,
+    ) -> Result<Written, IpcError> {
+        let originals = project.load_originals(self.job, self.ctx.budget())?;
+        let scope = MdatScope::Measurements;
+        let items = secs_export::rew_mdat_items(None, scope, &originals.values, None, None)
+            .map_err(rew_export_error)?;
+        self.write_mdat(
+            &secs_export::rew_mdat_filename(scope, ""),
+            &items,
+            None,
+            now_ms,
         )
     }
-}
 
-struct EqapoWriter {
-    prepared: secs_graph::files::PreparedBundle,
-}
-
-impl EqapoWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        outputs: Option<&[(String, usize)]>,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: secs_filters::prepare_eqapo(graph, run, options, outputs, ctx)
-                .map_err(filter_error)?,
-        })
-    }
-
-    fn write(
-        self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<Written, IpcError> {
-        install_writer_bundle(self.prepared, folder, log, ctx)
-    }
-}
-
-struct FilterTextWriter {
-    prepared: secs_graph::files::PreparedBundle,
-}
-
-impl FilterTextWriter {
-    fn prepare(
-        graph: &secs_graph::ExportGraph,
-        run: &secs_filters::FilterRun<'_>,
-        options: &secs_filters::Options,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        Ok(Self {
-            prepared: secs_filters::prepare_filter_text(graph, run, options, ctx)
-                .map_err(filter_error)?,
-        })
-    }
-
-    fn write(
-        self,
-        folder: &Path,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<Written, IpcError> {
-        install_writer_bundle(self.prepared, folder, log, ctx)
-    }
-}
-
-fn install_writer_bundle(
-    prepared: secs_graph::files::PreparedBundle,
-    folder: &Path,
-    log: &crate::LogSink,
-    ctx: &secs_compute::Context,
-) -> Result<Written, IpcError> {
-    let bundle = prepared
-        .files()
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect();
-    let installed = secs_graph::files::install_bundle(folder, prepared, ctx, &|_, _| Ok(()))
-        .map_err(export_error)?;
-    log_leftover_backup(log, installed.leftover_backup);
-    Ok(Written {
-        reported: installed.files,
-        bundle,
-    })
-}
-
-struct BeforeAfterMdatWriter {
-    destination: std::path::PathBuf,
-    bytes: Vec<u8>,
-}
-
-impl BeforeAfterMdatWriter {
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        run: Option<&ExportRun<'_>>,
-        scope: secs_export::MdatScope,
-        originals: &[secs_export::Original],
-        folder: &Path,
-        mimo: Option<&secs_export::MimoResponses>,
-        sources: Option<&secs_export::Sources>,
+    fn write_mdat(
+        &self,
+        name: &str,
+        items: &[secs_mdat::MeasurementInput],
         spl_offset: Option<f64>,
         now_ms: i64,
-        uuid: &crate::UuidSource,
-        job: &crate::jobs::JobContext,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        if run.is_some() {
-            job.report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
-        }
-        let items = secs_export::rew_mdat_items(run, scope, originals, mimo, sources)
+    ) -> Result<Written, IpcError> {
+        let bytes = mdat_bytes(items, spl_offset, now_ms, &self.deps.uuid, self.ctx)
             .map_err(rew_export_error)?;
-        let label = run.map(|run| run.settings.label()).unwrap_or_default();
-        let bytes = mdat_bytes(&items, spl_offset, now_ms, uuid, ctx).map_err(rew_export_error)?;
-        Ok(Self {
-            destination: folder.join(secs_export::rew_mdat_filename(scope, &label)),
-            bytes,
+        let destination = self.folder.join(name);
+        commit_write(self.job, || {
+            std::fs::create_dir_all(self.folder).map_err(export_error)?;
+            write_mdat_file(&destination, &bytes, self.ctx)
+        })?;
+        Ok(Written {
+            reported: vec![destination],
+            bundle: Vec::new(),
+            main_config: None,
+            manifest: None,
         })
     }
 
-    fn write(self, ctx: &secs_compute::Context) -> Result<std::path::PathBuf, IpcError> {
-        if let Some(parent) = self.destination.parent() {
-            std::fs::create_dir_all(parent).map_err(export_error)?;
+    fn finish(&self, finish: ExportFinish, written: Written) -> Result<ExportResult, IpcError> {
+        let ExportFinish {
+            kind,
+            destination,
+            output_rate,
+            mut notes,
+            compute,
+            stale,
+            record,
+        } = finish;
+        let Written {
+            reported: mut paths,
+            mut bundle,
+            mut main_config,
+            manifest,
+        } = written;
+        let staging = destination.staging.as_path();
+        let final_folder = destination.final_folder.as_path();
+        if let Some(path) = write_compute_provenance(staging, compute.as_ref())? {
+            paths.push(path);
+            bundle.push(COMPUTE_PROVENANCE.into());
         }
-        write_mdat(&self.destination, &self.bytes, ctx)?;
-        Ok(self.destination)
+        let mut design_id = None;
+        if let Some(metadata) = &manifest {
+            let (manifest_path, id) =
+                crate::design_export::write_manifest(staging, &bundle, metadata, self.ctx)
+                    .map_err(export_error)?;
+            paths.push(manifest_path);
+            design_id = Some(id);
+        }
+        if destination.replaces_folder() {
+            crate::design_export::replace_folder_with_log(staging, final_folder, &self.deps.log)
+                .map_err(export_error)?;
+            for path in paths.iter_mut().chain(&mut main_config) {
+                if let Ok(relative) = path.strip_prefix(staging) {
+                    *path = final_folder.join(relative);
+                }
+            }
+        }
+        if let Some(base) = &destination.index_root {
+            let rebuilt = if destination.explicit_unnamed {
+                crate::design_export::rebuild_index_selected_with_log(
+                    base,
+                    final_folder,
+                    &self.deps.log,
+                )
+            } else {
+                crate::design_export::rebuild_index_with_log(base, &self.deps.log)
+            };
+            // The bundle is already installed, and the next export builds the
+            // index again (docs/DEVIATIONS.md F21): a folder that may not be
+            // written beside the chosen one, such as C:\, is not a failed export.
+            if let Err(error) = rebuilt {
+                let path = crate::design_export::index_path(base);
+                (self.deps.log)(
+                    crate::LogLevel::Warn,
+                    "export",
+                    &format!("could not write design index {}: {error}", path.display()),
+                );
+                notes.push(Notice {
+                    code: "design_index_failed".into(),
+                    params: [
+                        ("path".into(), path.to_string_lossy().into_owned()),
+                        ("error".into(), error.to_string()),
+                    ]
+                    .into(),
+                });
+            }
+        }
+        let result = ExportResult {
+            files: paths
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+            output_rate,
+            notes,
+            folder: final_folder.to_string_lossy().into_owned(),
+            stale,
+            main_config,
+            design_id: design_id.clone(),
+        };
+        if let Some(record) = record {
+            lock(&self.deps.session).record_export(secs_types::local_api::LastExport {
+                kind,
+                folder: result.folder.clone(),
+                mimo: record.includes_mimo,
+                mode: record.mode,
+                design_name: record.design_name,
+                design_id,
+                time: (self.deps.clock)()
+                    .shift_seconds((self.deps.clock_offset_seconds)().saturating_neg())
+                    .rfc3339_utc(),
+            });
+        }
+        Ok(result)
     }
 }
 
-struct StagedMdatWriter {
-    destination: std::path::PathBuf,
-    bytes: Vec<u8>,
-}
-
-impl StagedMdatWriter {
-    #[allow(clippy::too_many_arguments)]
-    fn prepare(
-        run: &ExportRun<'_>,
-        folder: &Path,
-        mimo: Option<&secs_export::MimoResponses>,
-        spl_offset: Option<f64>,
-        now_ms: i64,
-        uuid: &crate::UuidSource,
-        job: &crate::jobs::JobContext,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, IpcError> {
-        let label = run.settings.label();
-        job.report_progress(secs_types::rules::stage::EXPORT_RESPONSES, 0, 0);
-        let items = match mimo {
-            Some(mimo) => secs_export::stage_items_mimo(run, mimo, Some(&label)),
-            None => secs_export::stage_items(run, Some(&label)),
-        }
-        .map_err(export_error)?;
-        let bytes = mdat_bytes(&items, spl_offset, now_ms, uuid, ctx).map_err(rew_export_error)?;
-        Ok(Self {
-            destination: folder.join(secs_export::staged_mdat_filename(&label)),
-            bytes,
-        })
-    }
-
-    fn write(self, ctx: &secs_compute::Context) -> Result<std::path::PathBuf, IpcError> {
-        if let Some(parent) = self.destination.parent() {
-            std::fs::create_dir_all(parent).map_err(export_error)?;
-        }
-        write_mdat(&self.destination, &self.bytes, ctx)?;
-        Ok(self.destination)
-    }
+fn commit_write<T>(
+    job: &crate::jobs::JobContext,
+    write: impl FnOnce() -> Result<T, IpcError>,
+) -> Result<T, IpcError> {
+    job.begin_commit()?;
+    write()
 }
 
 /// Builds an mdat of `items`. Every measurement and mdat of the process draws
@@ -313,7 +564,7 @@ pub(crate) fn mdat_bytes(
 /// The count is the bytes handed to the file: `write_atomic` syncs once after
 /// the last chunk and renames, as it did for the whole buffer (a sync per
 /// chunk would only slow the save).
-fn write_mdat(
+fn write_mdat_file(
     destination: &Path,
     bytes: &[u8],
     ctx: &secs_compute::Context,
@@ -339,191 +590,6 @@ fn write_mdat(
         Ok(())
     })
     .map_err(export_error)
-}
-
-struct CamillaWriter<'a> {
-    graph: &'a secs_graph::ExportGraph,
-    folder: &'a Path,
-    devices: Option<&'a CamillaDevices>,
-    output_rate: u32,
-    project_name: Option<String>,
-    design_name: String,
-    design_id: String,
-    labels: secs_camilla::RunLabels,
-    prepared: Option<secs_camilla::PreparedConfig>,
-    main_config: std::path::PathBuf,
-}
-
-impl CamillaWriter<'_> {
-    fn prepare(&mut self, ctx: &secs_compute::Context) -> Result<(), IpcError> {
-        let (capture, playback) = camilla_options(
-            self.devices,
-            self.graph.chain().mains.len() + usize::from(!self.graph.chain().subs.is_empty()),
-            self.graph.chain().mains.len() + self.graph.chain().subs.len(),
-        );
-        let mut options = CamillaOptions {
-            capture,
-            playback,
-            output_rate: self.output_rate,
-            design: Some(DesignLabels {
-                project_name: self.project_name.clone(),
-                design_name: self.design_name.clone(),
-                design_id: self.design_id.clone(),
-                bypass: false,
-            }),
-            headroom: true,
-            labels: true,
-            bypass: true,
-            ..CamillaOptions::default()
-        };
-        options.note = self.labels.note.clone();
-        options.latency_ms = Some(self.labels.latency_ms);
-        options.mode = self.labels.mode.clone();
-        let name = format!("secs_{}", options.mode);
-        self.main_config = self.folder.join("configs").join(format!("{name}.yml"));
-        let config_dir = self.folder.join("configs");
-        self.prepared = Some(
-            secs_camilla::prepare_config(
-                self.graph,
-                self.folder,
-                &config_dir,
-                &name,
-                &format!("{name}_"),
-                &options,
-                ctx,
-                &|_| {},
-            )
-            .map_err(export_error)?,
-        );
-        Ok(())
-    }
-
-    fn write(
-        self,
-        log: &crate::LogSink,
-        ctx: &secs_compute::Context,
-    ) -> Result<(Written, std::path::PathBuf), IpcError> {
-        let mut written = install_writer_bundle(
-            self.prepared
-                .expect("CamillaDSP writer was prepared")
-                .into_bundle(),
-            self.folder,
-            log,
-            ctx,
-        )?;
-        // The writer leaves an `in.raw` that is already there, which may be the
-        // user's own signal by now. The configuration reads it all the same, so
-        // it stays among the bundle's files.
-        let input = std::path::PathBuf::from("in.raw");
-        let reads_input = self
-            .devices
-            .is_none_or(|devices| matches!(devices.capture, CamillaCaptureDevice::File));
-        if reads_input && !written.bundle.contains(&input) {
-            written.bundle.push(input);
-        }
-        Ok((written, self.main_config))
-    }
-}
-
-fn commit_write<T>(
-    job: &crate::jobs::JobContext,
-    write: impl FnOnce() -> Result<T, IpcError>,
-) -> Result<T, IpcError> {
-    job.begin_commit()?;
-    write()
-}
-
-fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<ExportResult, IpcError> {
-    let Written {
-        reported: mut paths,
-        mut bundle,
-    } = finish.written;
-    if let Some(path) = write_compute_provenance(&finish.staging, finish.compute_report.as_ref())? {
-        paths.push(path);
-        bundle.push(COMPUTE_PROVENANCE.into());
-    }
-    let mut written_design_id = None;
-    if let Some(metadata) = finish.manifest.as_ref() {
-        let (manifest_path, design_id) =
-            crate::design_export::write_manifest(&finish.staging, &bundle, metadata, deps.ctx)
-                .map_err(export_error)?;
-        paths.push(manifest_path);
-        written_design_id = Some(design_id);
-    }
-    if finish.replace_named {
-        crate::design_export::replace_folder_with_log(
-            &finish.staging,
-            &finish.final_folder,
-            deps.log,
-        )
-        .map_err(export_error)?;
-        for path in &mut paths {
-            if let Ok(relative) = path.strip_prefix(&finish.staging) {
-                *path = finish.final_folder.join(relative);
-            }
-        }
-        if let Some(path) = &mut finish.main_config
-            && let Ok(relative) = path.strip_prefix(&finish.staging)
-        {
-            *path = finish.final_folder.join(relative);
-        }
-    }
-    if let Some(base) = &finish.index_root {
-        let rebuilt = if finish.explicit_unnamed {
-            crate::design_export::rebuild_index_selected_with_log(
-                base,
-                &finish.final_folder,
-                deps.log,
-            )
-        } else {
-            crate::design_export::rebuild_index_with_log(base, deps.log)
-        };
-        // The bundle is already installed, and the next export builds the
-        // index again (docs/DEVIATIONS.md F21): a folder that may not be
-        // written beside the chosen one, such as C:\, is not a failed export.
-        if let Err(error) = rebuilt {
-            let path = crate::design_export::index_path(base);
-            (deps.log)(
-                crate::LogLevel::Warn,
-                "export",
-                &format!("could not write design index {}: {error}", path.display()),
-            );
-            finish.notes.push(Notice {
-                code: "design_index_failed".into(),
-                params: [
-                    ("path".into(), path.to_string_lossy().into_owned()),
-                    ("error".into(), error.to_string()),
-                ]
-                .into(),
-            });
-        }
-    }
-    let result = ExportResult {
-        files: paths
-            .into_iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect(),
-        output_rate: finish.output_rate,
-        notes: finish.notes,
-        folder: finish.final_folder.to_string_lossy().into_owned(),
-        stale: finish.stale,
-        main_config: finish.main_config,
-        design_id: written_design_id.clone(),
-    };
-    if let Some(record) = finish.record {
-        lock(deps.session).record_export(secs_types::local_api::LastExport {
-            kind: finish.kind,
-            folder: result.folder.clone(),
-            mimo: record.includes_mimo || finish.includes_mimo,
-            mode: record.mode,
-            design_name: record.design_name,
-            design_id: written_design_id,
-            time: (deps.clock)()
-                .shift_seconds((deps.clock_offset_seconds)().saturating_neg())
-                .rfc3339_utc(),
-        });
-    }
-    Ok(result)
 }
 
 fn log_leftover_backup(log: &crate::LogSink, leftover: Option<(std::path::PathBuf, String)>) {
@@ -622,10 +688,118 @@ fn extra_rates_for(rates: &[u32], output_rate: u32, auto: bool) -> Result<Vec<u3
     Ok(out)
 }
 
+fn no_calibration() -> IpcError {
+    IpcError::new(ErrorCode::EngineInput, "calibration must run before export")
+}
+
+/// Refuses parameters that do not apply to the kind or cannot be used, and
+/// returns the design name and the extra rates to write.
+fn check_params(
+    params: &ExportParams,
+    output_rate: u32,
+    output_rate_auto: bool,
+) -> Result<(Option<String>, Vec<u32>), IpcError> {
+    let facts = crate::export_folder::kind_facts(params.kind);
+    let refused = |detail: &str, reason: &str| {
+        IpcError::new(ErrorCode::InvalidRequest, detail).with_param("reason", reason)
+    };
+    crate::export_folder::refuse_relative(&params.folder)?;
+    let design_name = crate::design_export::validate_design_name(params.design_name.as_deref())
+        .map_err(|reason| refused("invalid design name", &reason))?;
+    if design_name.is_some() && !facts.needs_design_name {
+        return Err(refused(
+            "design_name only applies to filter exports",
+            "design_name",
+        ));
+    }
+    if let Some(devices) = &params.camilla_devices {
+        if !facts.accepts_camilla_devices {
+            return Err(refused(
+                "camilla_devices only applies to CamillaDSP",
+                "camilla_devices",
+            ));
+        }
+        if matches!(&devices.capture, CamillaCaptureDevice::Asio { device } if device.trim().is_empty())
+            || matches!(&devices.playback, CamillaPlaybackDevice::Asio { device } if device.trim().is_empty())
+        {
+            return Err(refused(
+                "invalid CamillaDSP device options",
+                "camilla_asio_device",
+            ));
+        }
+        if matches!(
+            &devices.capture,
+            CamillaCaptureDevice::Wasapi {
+                exclusive: true,
+                loopback: true,
+                ..
+            }
+        ) {
+            return Err(refused(
+                "invalid CamillaDSP device options",
+                "camilla_wasapi_loopback_exclusive",
+            ));
+        }
+    }
+    if params.mdat_scope.is_some() && !facts.accepts_mdat_scope {
+        return Err(refused("mdat_scope only applies to REW mdat", "mdat_scope"));
+    }
+    if !params.extra_rates.is_empty() && !facts.accepts_extra_rates {
+        return Err(refused(
+            "extra_rates only applies to convolution export",
+            "extra_rates",
+        ));
+    }
+    let extra_rates = extra_rates_for(&params.extra_rates, output_rate, output_rate_auto)?;
+    Ok((design_name, extra_rates))
+}
+
+/// Plans an mdat of the original measurements. It has no design, so the
+/// project's own mode stands in the export record.
+fn plan_measurements(
+    kind: ExportKind,
+    purpose: ExportPurpose,
+    project: ProjectSnapshot,
+    folder: PathBuf,
+    explicit: bool,
+    now_ms: i64,
+) -> Result<ExportPlan, IpcError> {
+    if project
+        .records()
+        .iter()
+        .all(|record| record.ir.values().all(String::is_empty))
+    {
+        return Err(rew_export_error(ExportError::NoMeasurements));
+    }
+    let mode = mode_tag(secs_project::calibration_from_project(&project.project).mode);
+    Ok(ExportPlan {
+        kind,
+        purpose,
+        content: ExportContent::Measurements(Box::new(project)),
+        destination: Destination {
+            staging: folder.clone(),
+            staging_is_ours: false,
+            final_folder: folder,
+            index_root: None,
+            explicit_unnamed: explicit,
+        },
+        record: (purpose == ExportPurpose::Export).then(|| LastExportRecord {
+            mode: mode.to_owned(),
+            includes_mimo: false,
+            design_name: None,
+        }),
+        output_rate: 48_000,
+        output_rate_notes: Vec::new(),
+        compute: None,
+        stale: false,
+        now_ms,
+    })
+}
+
 impl Service {
     pub(crate) fn plan_export(
         &self,
-        mut params: ExportParams,
+        params: ExportParams,
         purpose: ExportPurpose,
     ) -> Result<ExportPlan, IpcError> {
         let (ticket, output_rate_choice) = {
@@ -651,210 +825,32 @@ impl Service {
                 )
                 .with_param("reason", "tutorial"));
             }
-            crate::export_folder::refuse_relative(&params.folder)?;
-            let requested_design_name = crate::design_export::validate_design_name(
-                params.design_name.as_deref(),
-            )
-            .map_err(|reason| {
-                IpcError::new(ErrorCode::InvalidRequest, "invalid design name")
-                    .with_param("reason", reason)
-            })?;
-            if requested_design_name.is_some() && !facts.needs_design_name {
-                return Err(IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    "design_name only applies to filter exports",
-                )
-                .with_param("reason", "design_name"));
-            }
-            if params.camilla_devices.is_some() && !facts.accepts_camilla_devices {
-                return Err(IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    "camilla_devices only applies to CamillaDSP",
-                )
-                .with_param("reason", "camilla_devices"));
-            }
-            if let Some(devices) = &params.camilla_devices {
-                let invalid_asio = matches!(&devices.capture, CamillaCaptureDevice::Asio { device } if device.trim().is_empty())
-                    || matches!(&devices.playback, CamillaPlaybackDevice::Asio { device } if device.trim().is_empty());
-                let invalid_loopback = matches!(
-                    &devices.capture,
-                    CamillaCaptureDevice::Wasapi {
-                        exclusive: true,
-                        loopback: true,
-                        ..
-                    }
-                );
-                if invalid_asio || invalid_loopback {
-                    return Err(IpcError::new(
-                        ErrorCode::InvalidRequest,
-                        "invalid CamillaDSP device options",
-                    )
-                    .with_param(
-                        "reason",
-                        if invalid_asio {
-                            "camilla_asio_device"
-                        } else {
-                            "camilla_wasapi_loopback_exclusive"
-                        },
-                    ));
-                }
-            }
-            if params.mdat_scope.is_some() && !facts.accepts_mdat_scope {
-                return Err(IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    "mdat_scope only applies to REW mdat",
-                )
-                .with_param("reason", "mdat_scope"));
-            }
-            if !params.extra_rates.is_empty() && !facts.accepts_extra_rates {
-                return Err(IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    "extra_rates only applies to convolution export",
-                )
-                .with_param("reason", "extra_rates"));
-            }
-            params.extra_rates =
-                extra_rates_for(&params.extra_rates, output_rate, output_rate_auto)?;
-            let mdat_scope = params.mdat_scope.unwrap_or_default();
-            let project = open.project();
-            let project_keys = ProjectKeys::of(project);
-            let eqapo_outputs = if facts.collects_eqapo_outputs {
-                eqapo_outputs(project)
+            let (design_name, extra_rates) = check_params(&params, output_rate, output_rate_auto)?;
+            let scope = params.mdat_scope.unwrap_or_default();
+            let explicit = !params.folder.is_empty();
+            let base = if explicit {
+                PathBuf::from(&params.folder)
             } else {
-                None
+                self.resolved_export_base_for(open)?
             };
-
-            if facts.accepts_mdat_scope
-                && mdat_scope == secs_export::MdatScope::Measurements
-            {
-                if open
-                    .store()
-                    .records()
-                    .iter()
-                    .all(|record| record.ir.values().all(String::is_empty))
-                {
-                    return Err(IpcError::new(
-                        ErrorCode::EngineInput,
-                        "there are no measurements to export",
-                    )
-                    .with_param("reason", "no_measurements"));
-                }
-                let snapshot = session::ProjectSnapshot::of(ticket, open);
-                let final_folder = if params.folder.is_empty() {
-                    crate::export_folder::measurement_mdat_folder(
-                        &self.resolved_export_base_for(open)?,
-                        now,
-                    )
+            if scope == MdatScope::Measurements {
+                let folder = if explicit {
+                    base
                 } else {
-                    Path::new(&params.folder).to_path_buf()
+                    crate::export_folder::measurement_mdat_folder(&base, now)
                 };
-                let description = crate::export_run::ExportDescription::measurements(
-                    secs_project::calibration_from_project(project).mode,
-                    now,
-                );
-                let mode = description.mode().to_owned();
-                return Ok(ExportPlan {
-                    kind: params.kind,
-                    purpose,
-                    source: DesignSource::Measurements {
-                        snapshot: Arc::new(snapshot),
-                    },
-                    mimo: None,
-                    description,
-                    destination: Destination {
-                        staging: final_folder.clone(),
-                        staging_is_ours: false,
-                        final_folder,
-                        index_root: None,
-                        explicit_unnamed: !params.folder.is_empty(),
-                    },
-                    manifest: ManifestMeta {
-                        project_name: None,
-                        app_version: self.deps.app_version.to_string(),
-                        created_utc: None,
-                        display_design_name: String::new(),
-                        output_rate_auto: false,
-                        design_id: None,
-                    },
-                    record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                        mode,
-                        includes_mimo: false,
-                        design_name: None,
-                    }),
-                    output_rate: 48_000,
-                    output_rate_notes: Vec::new(),
-                    extra_rates: Vec::new(),
-                    eqapo_outputs: None,
-                    camilla_devices: None,
-                    mdat_scope,
-                    originals: None,
-                    source_sidecars: None,
-                    project_keys,
-                    ticket,
-                    stale: false,
-                    spl_offset: None,
-                    now_ms,
-                });
+                let project = ProjectSnapshot::of(ticket, open);
+                return plan_measurements(params.kind, purpose, project, folder, explicit, now_ms);
             }
 
-            let stale = {
-                let calibration = open.results.calibration(project);
-                if calibration.is_none() {
-                    return Err(IpcError::new(
-                        ErrorCode::EngineInput,
-                        "calibration must run before export",
-                    ));
-                }
-                calibration.is_some_and(crate::results::RunView::stale)
-            };
-            let live = open.results.live_calibration();
-            let cached = open.results.cached();
-            let mdat = facts.is_mdat;
-            let source = if let Some(run) = live {
-                DesignSource::Live {
-                    design: run.shared_design(),
-                    settings: Arc::new(run.settings.clone()),
-                }
-            } else {
-                let cached = cached.ok_or_else(|| {
-                    IpcError::new(ErrorCode::Internal, "run cache disappeared")
-                })?;
-                let chain = Arc::new(cached.calibration_chain.clone());
-                if mdat {
-                    DesignSource::Replay {
-                        snapshot: Arc::new(session::ProjectSnapshot::of(ticket, open)),
-                        chain,
-                        sample_rate_policy: cached.labels.sample_rate_policy,
-                    }
-                } else {
-                    DesignSource::Cached { chain }
-                }
-            };
-            let description = crate::export_run::describe(&open.results, project, compute_key, now)?;
-            let mimo = match open.results.mimo(project, compute_key).exported() {
-                Some(MimoView::Live(result)) => Some(MimoSelection {
-                    paths: Arc::new(result.run.paths.clone()),
-                    applied: mdat.then(|| Arc::new(result.run.applied.clone())),
-                    compute: result.summary.compute.clone(),
-                }),
-                Some(MimoView::Cached(cache)) => Some(MimoSelection {
-                    paths: Arc::new(
-                        cache
-                            .mimo_paths
-                            .clone()
-                            .expect("exported cached MIMO has paths"),
-                    ),
-                    applied: None,
-                    compute: cache
-                        .mimo
-                        .as_ref()
-                        .expect("exported cached MIMO has summary")
-                        .compute
-                        .clone(),
-                }),
-                None => None,
-            };
-            let includes_mimo = mimo.is_some() && facts.is_filter;
+            let project = open.project();
+            let calibration = open
+                .results
+                .calibration(project)
+                .ok_or_else(no_calibration)?;
+            let description =
+                crate::export_run::describe(&open.results, project, compute_key, now)?;
+            let mimo = open.results.mimo(project, compute_key).exported();
             if let Some(block) = open.results.export_block(project, compute_key, params.kind) {
                 return Err(IpcError::new(
                     ErrorCode::ExportScope,
@@ -862,114 +858,129 @@ impl Service {
                 )
                 .with_param("reason", block.name()));
             }
-            let project_name =
-                (!project.name.trim().is_empty()).then(|| project.name.trim().to_owned());
-            let display_design_name = requested_design_name
-                .clone()
-                .unwrap_or_else(|| description.label().to_owned());
-            let created_utc = facts.writes_manifest
-                .then(|| crate::design_export::created_utc(now_ms).map_err(export_error))
-                .transpose()?;
-            let design_id = facts.writes_manifest
-                .then(|| open.results.design_id(project, compute_key).map_err(export_error))
-                .transpose()?
-                .flatten();
-            let explicit =
-                (!params.folder.is_empty()).then(|| Path::new(&params.folder).to_path_buf());
-            let explicit_unnamed = explicit.is_some() && requested_design_name.is_none();
-            let default_base = if explicit.is_none() {
-                Some(self.resolved_export_base_for(open)?)
-            } else {
-                None
-            };
-            let base = explicit
-                .clone()
-                .or(default_base.clone())
-                .unwrap_or_default();
-            let final_folder = if let Some(name) = requested_design_name.as_deref() {
-                crate::design_export::named_folder(&base, params.kind, name)
-            } else if let Some(explicit) = explicit {
-                explicit
-            } else {
-                let base = default_base.as_deref().expect("resolved export base");
-                crate::export_folder::kind_folder(
-                    base,
-                    params.kind,
-                    if facts.is_mdat {
-                        mimo.is_some()
-                    } else {
-                        includes_mimo
-                    },
-                    description.mode(),
-                    now,
-                )
-            };
-            let staging = if requested_design_name.is_some() {
-                crate::design_export::staging_folder(&final_folder)
-            } else {
-                final_folder.clone()
-            };
-            let index_root = if facts.writes_manifest && purpose == ExportPurpose::Export {
-                if requested_design_name.is_some() {
-                    Some(base)
-                } else if let Some(base) = default_base {
-                    Some(base)
-                } else {
-                    final_folder.parent().map(Path::to_path_buf)
-                }
-            } else {
-                None
-            };
-            let snapshot = mdat.then(|| session::ProjectSnapshot::of(ticket, open));
             // The exported result's own mode: the project's setting may have
             // changed since, and a stale result can still be exported.
-            let mode = description.mode().to_owned();
+            let mode = description.mode();
+            let filter = |format, description: ExportDescription| {
+                let project_name = project.name.trim();
+                let manifest = ManifestMeta {
+                    project_name: (!project_name.is_empty()).then(|| project_name.to_owned()),
+                    app_version: self.deps.app_version.to_string(),
+                    created_utc: crate::design_export::created_utc(now_ms).map_err(export_error)?,
+                    display_design_name: design_name
+                        .clone()
+                        .unwrap_or_else(|| description.label().to_owned()),
+                    output_rate_auto,
+                    design_id: open
+                        .results
+                        .design_id(project, compute_key)
+                        .map_err(export_error)?
+                        .ok_or_else(no_calibration)?,
+                };
+                Ok::<_, IpcError>(ExportContent::Filter(Box::new(FilterExport {
+                    format,
+                    chain: match calibration {
+                        RunView::Live { run, .. } => DesignChain::Live(run.shared_design()),
+                        RunView::Cached { cache, .. } => {
+                            DesignChain::Cached(cache.calibration_chain.clone())
+                        }
+                    },
+                    mimo: mimo.and_then(MimoView::paths).cloned(),
+                    description,
+                    manifest,
+                })))
+            };
+            let mdat = |items, description: ExportDescription| {
+                let paths = mimo.and_then(MimoView::paths).cloned();
+                ExportContent::Design(Box::new(DesignMdatExport {
+                    items,
+                    design: match calibration {
+                        RunView::Live { run, .. } => MdatDesign::Live {
+                            design: run.shared_design(),
+                            settings: run.settings.clone(),
+                            mimo: paths
+                                .zip(mimo.and_then(MimoView::applied).cloned())
+                                .map(|(paths, applied)| description.mimo_responses(paths, applied)),
+                        },
+                        RunView::Cached { cache, .. } => MdatDesign::Replay {
+                            sample_rate_policy: cache.labels.sample_rate_policy,
+                            mimo: paths,
+                            description,
+                        },
+                    },
+                    project: ProjectSnapshot::of(ticket, open),
+                    spl_offset: secs_project::project_spl_offset(project),
+                }))
+            };
+            let content = match params.kind {
+                ExportKind::CamillaDsp => filter(
+                    FilterFormat::CamillaDsp {
+                        devices: params.camilla_devices,
+                    },
+                    description,
+                )?,
+                ExportKind::FilterText => filter(FilterFormat::FilterText, description)?,
+                ExportKind::EqualizerApo => filter(
+                    FilterFormat::EqualizerApo {
+                        outputs: eqapo_outputs(project),
+                    },
+                    description,
+                )?,
+                ExportKind::Convolution => filter(
+                    FilterFormat::Convolution {
+                        extra_rates,
+                        design_name: design_name.clone(),
+                    },
+                    description,
+                )?,
+                ExportKind::StagedMdat => mdat(MdatItems::Staged, description),
+                ExportKind::BeforeAfterMdat => mdat(MdatItems::BeforeAfter(scope), description),
+            };
+            let final_folder = match design_name.as_deref() {
+                Some(name) => crate::design_export::named_folder(&base, params.kind, name),
+                None if explicit => base.clone(),
+                None => {
+                    crate::export_folder::kind_folder(&base, params.kind, mimo.is_some(), mode, now)
+                }
+            };
+            let explicit_unnamed = explicit && design_name.is_none();
+            let index_root = if !facts.writes_manifest || purpose != ExportPurpose::Export {
+                None
+            } else if explicit_unnamed {
+                final_folder.parent().map(Path::to_path_buf)
+            } else {
+                Some(base)
+            };
             Ok(ExportPlan {
                 kind: params.kind,
                 purpose,
-                source,
-                mimo,
-                description,
+                content,
                 destination: Destination {
-                    staging,
+                    staging: if design_name.is_some() {
+                        crate::design_export::staging_folder(&final_folder)
+                    } else {
+                        final_folder.clone()
+                    },
                     // An apply passes the staging folder it named as `folder`.
-                    staging_is_ours: requested_design_name.is_some()
-                        || purpose == ExportPurpose::Apply,
+                    staging_is_ours: design_name.is_some() || purpose == ExportPurpose::Apply,
                     final_folder,
                     index_root,
                     explicit_unnamed,
                 },
-                manifest: ManifestMeta {
-                    project_name,
-                    app_version: self.deps.app_version.to_string(),
-                    created_utc,
-                    display_design_name,
-                    output_rate_auto,
-                    design_id,
-                },
-                record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                    mode,
-                    includes_mimo: open.results.mimo(project, compute_key).exported().is_some(),
-                    design_name: requested_design_name,
+                record: (purpose == ExportPurpose::Export).then(|| LastExportRecord {
+                    mode: mode.to_owned(),
+                    includes_mimo: mimo.is_some(),
+                    design_name,
                 }),
                 output_rate,
-                output_rate_notes: output_rate_notes.clone(),
-                extra_rates: params.extra_rates.clone(),
-                eqapo_outputs,
-                camilla_devices: params.camilla_devices.clone(),
-                mdat_scope,
-                originals: (facts.accepts_mdat_scope
-                    && mdat_scope == secs_export::MdatScope::All)
-                    .then(|| session::ProjectSnapshot::of(ticket, open)),
-                source_sidecars: snapshot,
-                project_keys,
-                ticket,
-                stale,
-                spl_offset: secs_project::project_spl_offset(project),
+                output_rate_notes,
+                compute: mimo.and_then(MimoView::compute).cloned(),
+                stale: calibration.stale(),
                 now_ms,
             })
         })
     }
+
     pub(crate) fn start_export<F>(
         &self,
         plan: ExportPlan,
@@ -979,402 +990,60 @@ impl Service {
     where
         F: FnOnce(ExportResult) -> Result<JobResult, IpcError> + Send + 'static,
     {
-        let job_kind = plan.purpose.job_kind();
-        let uuid = self.deps.uuid.clone();
-        let session_for_design = self.session.clone();
-        let completion_clock = self.deps.clock.clone();
-        let completion_offset = self.deps.clock_offset_seconds.clone();
-        let log = self.deps.log.clone();
-        self.start_job(job_kind, events, move |job| {
+        let deps = ExportDeps {
+            session: self.session.clone(),
+            uuid: self.deps.uuid.clone(),
+            clock: self.deps.clock.clone(),
+            clock_offset_seconds: self.deps.clock_offset_seconds.clone(),
+            log: self.deps.log.clone(),
+        };
+        self.start_job(plan.purpose.job_kind(), events, move |job| {
             let ExportPlan {
                 kind,
                 purpose: _,
-                source,
-                mimo: selection,
-                description,
+                content,
                 destination,
-                manifest,
                 record,
                 output_rate,
                 output_rate_notes,
-                extra_rates,
-                eqapo_outputs,
-                camilla_devices,
-                mdat_scope,
-                originals,
-                source_sidecars,
-                project_keys,
-                ticket,
+                compute,
                 stale,
-                spl_offset,
                 now_ms,
             } = plan;
+            let folder = destination.staging.clone();
             // Dropped last, after `complete` has installed the folder or failed.
-            let _staging = destination.staging_is_ours.then(|| {
-                crate::design_export::StagingGuard::new(destination.staging.clone(), log.clone())
-            });
+            let _staging = destination
+                .staging_is_ours
+                .then(|| crate::design_export::StagingGuard::new(folder.clone(), deps.log.clone()));
             job.cancel()
                 .check()
                 .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
             let ctx = super::calibration::compute_context(&job, false);
-
-            if let DesignSource::Measurements { snapshot } = source {
-                let originals = snapshot.load_originals(&job, ctx.budget())?;
-                if originals.values.is_empty() {
-                    return Err(IpcError::new(
-                        ErrorCode::EngineInput,
-                        "there are no measurements to export",
-                    )
-                    .with_param("reason", "no_measurements"));
-                }
-                let folder = destination.staging.as_path();
-                let writer = BeforeAfterMdatWriter::prepare(
-                    None,
-                    mdat_scope,
-                    &originals.values,
-                    folder,
-                    None,
-                    None,
-                    None,
-                    now_ms,
-                    &uuid,
-                    &job,
-                    &ctx,
-                )?;
-                let result = finish_export(
-                    ExportFinish {
-                        kind,
-                        staging: folder.to_owned(),
-                        final_folder: destination.final_folder,
-                        index_root: destination.index_root,
-                        explicit_unnamed: destination.explicit_unnamed,
-                        replace_named: false,
-                        written: Written::mdat(commit_write(&job, || writer.write(&ctx))?),
-                        output_rate: 48_000,
-                        notes: Vec::new(),
-                        stale: false,
-                        main_config: None,
-                        manifest: None,
-                        compute_report: None,
-                        record,
-                        includes_mimo: false,
-                    },
-                    FinishDeps {
-                        ctx: &ctx,
-                        session: &session_for_design,
-                        clock: &completion_clock,
-                        clock_offset_seconds: &completion_offset,
-                        log: &log,
-                    },
-                )?;
-                return complete(result);
-            }
-
-            let facts = crate::export_folder::kind_facts(kind);
-            let mdat = facts.is_mdat;
-            let replay = matches!(source, DesignSource::Replay { .. });
-            let (mut live_values, replay_snapshot, cached_sample_rate_policy, export_chain) =
-                match source {
-                    DesignSource::Live { design, settings } => {
-                        let chain = Arc::new(design.signal_chain().clone());
-                        (
-                            mdat.then(|| (design, Arc::unwrap_or_clone(settings))),
-                            None,
-                            None,
-                            chain,
-                        )
-                    }
-                    DesignSource::Cached { chain } => (None, None, None, chain),
-                    DesignSource::Replay {
-                        snapshot,
-                        chain,
-                        sample_rate_policy,
-                    } => (None, Some(snapshot), Some(sample_rate_policy), chain),
-                    DesignSource::Measurements { .. } => unreachable!(),
-                };
-            let sources = source_sidecars
-                .as_ref()
-                .map(|snapshot| {
-                    snapshot.log_source_warnings(&job);
-                    snapshot
-                        .sources
-                        .iter()
-                        .map(|(position, roles)| {
-                            (
-                                *position,
-                                roles
-                                    .iter()
-                                    .map(|(role, source)| (role.clone(), source.as_ref().clone()))
-                                    .collect(),
-                            )
-                        })
-                        .collect::<secs_export::Sources>()
-                })
-                .unwrap_or_default();
-
-            let (mimo_paths, mimo_applied, compute_report) =
-                selection.map_or((None, None, None), |selection| {
-                    (
-                        Some(selection.paths),
-                        selection.applied,
-                        Some(selection.compute),
-                    )
-                });
-            let mut mimo = if mdat {
-                match (mimo_paths.as_ref(), mimo_applied) {
-                    (Some(paths), Some(applied)) => Some(
-                        description
-                            .mimo_responses((**paths).clone(), Arc::unwrap_or_clone(applied)),
-                    ),
-                    _ => None,
-                }
-            } else {
-                None
+            let export = ExportJob {
+                deps: &deps,
+                job: &job,
+                ctx: &ctx,
+                folder: &folder,
             };
-            let cached_mimo_paths = replay
-                .then(|| mimo_paths.as_ref().map(|paths| (**paths).clone()))
-                .flatten();
-            let export_mimo = facts
-                .is_filter
-                .then(|| mimo_paths.map(Arc::unwrap_or_clone))
-                .flatten();
-            let includes_mimo = export_mimo.is_some();
-            let folder_includes_mimo =
-                mimo.is_some() || includes_mimo || cached_mimo_paths.is_some();
-            let export_graph = facts
-                .writes_manifest
-                .then(|| {
-                    secs_graph::ExportGraph::build(
-                        &export_chain,
-                        export_mimo.as_ref(),
-                        secs_graph::LfeChoice::DOLBY,
-                    )
-                    .map_err(export_error)
-                })
-                .transpose()?;
-            let requested_design_name = record
-                .as_ref()
-                .and_then(|record| record.design_name.clone());
-            let folder = destination.staging.as_path();
-            let final_destination = destination.final_folder;
-            let registry_base = destination.index_root;
-            let explicit_unnamed = destination.explicit_unnamed;
-            let mut main_config = None;
-            let written = match kind {
-                ExportKind::CamillaDsp => {
-                    let graph = export_graph
-                        .as_ref()
-                        .expect("a filter export has one validated graph");
-                    let mut writer = CamillaWriter {
-                        graph,
-                        folder,
-                        devices: camilla_devices.as_ref(),
-                        output_rate,
-                        project_name: manifest.project_name.clone(),
-                        design_name: manifest.display_design_name.clone(),
-                        design_id: manifest.design_id.clone().expect("filter export design id"),
-                        labels: description.camilla(),
-                        prepared: None,
-                        main_config: std::path::PathBuf::new(),
-                    };
-                    writer.prepare(&ctx)?;
-                    let (written, config) = commit_write(&job, || writer.write(&log, &ctx))?;
-                    main_config = Some(config);
-                    written
-                }
-                ExportKind::FilterText | ExportKind::EqualizerApo | ExportKind::Convolution => {
-                    let graph = export_graph
-                        .as_ref()
-                        .expect("a filter export has one validated graph");
-                    let run = description.filters(graph.chain(), graph.mimo());
-                    let options = secs_filters::Options {
-                        output_rate,
-                        extra_rates,
-                    };
-                    match kind {
-                        ExportKind::FilterText => {
-                            let writer = FilterTextWriter::prepare(graph, &run, &options, &ctx)?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
-                        }
-                        ExportKind::EqualizerApo => {
-                            let writer = EqapoWriter::prepare(
-                                graph,
-                                &run,
-                                &options,
-                                eqapo_outputs.as_deref(),
-                                &ctx,
-                            )?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
-                        }
-                        ExportKind::Convolution => {
-                            let writer = ConvolutionWriter::prepare(
-                                graph,
-                                &run,
-                                &options,
-                                requested_design_name.as_deref(),
-                                &ctx,
-                            )?;
-                            commit_write(&job, || writer.write(folder, &log, &ctx))?
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-                kind => {
-                    let (design, settings) = if let Some(values) = live_values.take() {
-                        values
-                    } else {
-                        let loaded = replay_snapshot
-                            .ok_or_else(|| {
-                                IpcError::new(ErrorCode::Internal, "replay snapshot disappeared")
-                            })?
-                            .load_measurements(&job, ctx.budget())?;
-                        job.cancel()
-                            .check()
-                            .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
-                        session::commit(
-                            &session_for_design,
-                            ticket,
-                            &job,
-                            session::Finality::Streaming,
-                            |open| {
-                                let project = open.project();
-                                let settings = secs_project::calibration_from_project(project);
-                                let current_keys = ProjectKeys::of(project);
-                                if project_keys != current_keys
-                                    || !open
-                                        .results
-                                        .inputs_unchanged_since(&current_keys, &settings)
-                                {
-                                    return Err(IpcError::new(
-                                        ErrorCode::StaleInputs,
-                                        "project changed while computing",
-                                    ));
-                                }
-                                Ok(((), false))
-                            },
-                        )?;
-                        let mut settings = secs_project::calibration_from_project(&loaded.project);
-                        if let Some(policy) = cached_sample_rate_policy {
-                            settings.sample_rate_policy = policy;
-                        }
-                        let groups = super::calibration::project_groups(&loaded.project);
-                        let inverted = loaded.project.config.inverted_mains();
-                        let view = secs_engine::ProjectView {
-                            groups: &groups,
-                            project_xo: &loaded.project.xo,
-                            target: &loaded.project.target,
-                            inverted: &inverted,
-                        };
-                        let calibration = secs_engine::calibrate(
-                            &secs_engine::CalibrationRequest {
-                                view: &view,
-                                irs: &loaded.values,
-                                settings: &settings,
-                                subs_only: false,
-                            },
-                            &ctx,
-                        )
-                        .map_err(super::calibration::engine_error)?;
-                        let design = calibration.design;
-                        drop(loaded);
-                        if let Some(paths) = cached_mimo_paths.as_ref() {
-                            mimo = Some(
-                                description.mimo_responses(
-                                    paths.clone(),
-                                    design
-                                        .mimo_responses(paths)
-                                        .map_err(super::calibration::engine_error)?,
-                                ),
-                            );
-                        }
-                        (Arc::new(design), settings)
-                    };
-                    let originals = originals
-                        .map(|snapshot| snapshot.load_originals(&job, ctx.budget()))
-                        .transpose()?;
-                    let original_values = originals
-                        .as_ref()
-                        .map_or(&[][..], |loaded| loaded.values.as_slice());
-                    let run = ExportRun {
-                        design: &design,
-                        settings: &settings,
-                    };
-                    if kind == ExportKind::StagedMdat {
-                        let writer = StagedMdatWriter::prepare(
-                            &run,
-                            folder,
-                            mimo.as_ref(),
-                            spl_offset,
-                            now_ms,
-                            &uuid,
-                            &job,
-                            &ctx,
-                        )?;
-                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
-                    } else {
-                        let writer = BeforeAfterMdatWriter::prepare(
-                            Some(&run),
-                            mdat_scope,
-                            original_values,
-                            folder,
-                            mimo.as_ref(),
-                            Some(&sources),
-                            spl_offset,
-                            now_ms,
-                            &uuid,
-                            &job,
-                            &ctx,
-                        )?;
-                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
-                    }
+            let written = match content {
+                ExportContent::Filter(filter) => export.write_filter(kind, *filter, output_rate)?,
+                ExportContent::Design(mdat) => export.write_design_mdat(*mdat, now_ms)?,
+                ExportContent::Measurements(project) => {
+                    export.write_measurements(&project, now_ms)?
                 }
             };
-            let manifest_metadata =
-                manifest
-                    .design_id
-                    .is_some()
-                    .then(|| crate::design_export::DesignMetadata {
-                        design_name: manifest.display_design_name,
-                        project_name: manifest.project_name,
-                        app_version: manifest.app_version,
-                        created_utc: manifest.created_utc.expect("filter export timestamp"),
-                        export_kind: kind,
-                        mode: description.mode().to_owned(),
-                        latency_ms: description.latency_ms(),
-                        output_rate,
-                        output_rate_auto: manifest.output_rate_auto,
-                        graph: export_graph.expect("a manifest export has one validated graph"),
-                        bypass_config: facts.accepts_camilla_devices.then(|| {
-                            format!("configs/secs_{}_bypass.yml", description.camilla().mode)
-                        }),
-                    });
-            let result = finish_export(
+            complete(export.finish(
                 ExportFinish {
                     kind,
-                    staging: folder.to_owned(),
-                    final_folder: final_destination,
-                    index_root: registry_base,
-                    explicit_unnamed,
-                    replace_named: requested_design_name.is_some(),
-                    written,
+                    destination,
                     output_rate,
                     notes: output_rate_notes,
+                    compute,
                     stale,
-                    main_config,
-                    manifest: manifest_metadata,
-                    compute_report,
                     record,
-                    includes_mimo: folder_includes_mimo,
                 },
-                FinishDeps {
-                    ctx: &ctx,
-                    session: &session_for_design,
-                    clock: &completion_clock,
-                    clock_offset_seconds: &completion_offset,
-                    log: &log,
-                },
-            )?;
-            complete(result)
+                written,
+            )?)
         })
     }
 }
