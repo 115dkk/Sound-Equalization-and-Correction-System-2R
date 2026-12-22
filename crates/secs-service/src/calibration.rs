@@ -375,6 +375,7 @@ fn compute_and_commit_mimo(
     )
     .map_err(|error| engine_error(error).with_param("stage", "mimo"))?;
     gpu_failure.record_run(&run.compute);
+    let fallback = crate::compute::fallback_notice(&run.compute);
     session::commit_results(
         session,
         ticket,
@@ -383,14 +384,7 @@ fn compute_and_commit_mimo(
         CacheOwner::Mimo,
         |open| {
             let mut summary = summarize_mimo(&run);
-            let service_notices = (run.compute.fallbacks > 0)
-                .then(|| Notice {
-                    code: "compute_fallback".into(),
-                    params: [("count".into(), run.compute.fallbacks.to_string())].into(),
-                })
-                .into_iter()
-                .collect();
-            summary.notices = service_notices;
+            summary.notices = fallback.iter().cloned().collect();
             open.results.commit_mimo(MimoResult {
                 summary,
                 settings_key: settings.mimo_key(),
@@ -401,6 +395,11 @@ fn compute_and_commit_mimo(
             Ok(((), false))
         },
     )?;
+    // Only a committed run reports its fallback: a job that is cancelled or
+    // refused at the commit leaves no result the message could be about.
+    if let Some(notice) = fallback {
+        job.log(notice);
+    }
     Ok(())
 }
 

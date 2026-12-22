@@ -73,9 +73,13 @@ export type Method = Request["method"];
 type DialogMethod = Extract<Method, `dialog_${string}`>;
 type Stage = { stage: string | null; total: number; ticks?: number; reports?: number[] };
 type Log = { atTick: number; code: string; params: Record<string, string> };
+/** The reasons a running GPU backend can fail with (secs-gpu `reason`); a device_failure disables it until restart. */
+type GpuFallbackReason = Extract<ComputeReason, "device_failure" | "insufficient_memory" | "runtime_unavailable" | "unsupported_platform" | "no_device">;
+/** What a job stores when it ends; `log` sends a log the service sends after its commit. */
+type Complete = (log: (code: string, params: Record<string, string>) => void) => JobResult;
 type SimJob = {
   id: JobId; kind: JobKind; stages: Stage[]; stageIndex: number; done: number;
-  ticks: number; logs: Log[]; cancelRequested: boolean; complete: () => JobResult;
+  ticks: number; logs: Log[]; cancelRequested: boolean; complete: Complete;
   /** The job fails with this when it ends, as the service fails one its input does not allow. */
   error?: IpcError | undefined;
   /**
@@ -96,7 +100,7 @@ export type MockService = {
   clearFailures: () => void;
   failJobs: (kind: JobKind, code: ErrorCode, detail?: string, params?: Record<string, string>) => void;
   /** Causes the next FIR GPU MIMO run to fall back to CPU with this reason (defaults to `"device_failure"`). */
-  failNextGpuFallback: (reason?: ComputeReason) => void;
+  failNextGpuFallback: (reason?: GpuFallbackReason) => void;
   /**
    * The level monitor fails on its next tick while a burst plays, once: the
    * native monitor opens its output only to play (#120). A monitor started
@@ -318,7 +322,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     );
   const availableCompute = clone(options.computeStatus ?? fx.computeStatus);
   let gpuFailed = false;
-  let nextGpuFallbackReason: ComputeReason | null = null;
+  let nextGpuFallbackReason: GpuFallbackReason | null = null;
   const computeStatus = (): ComputeStatus => {
     const base = {
       ...availableCompute,
@@ -567,7 +571,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     let result: JobResult | null = null;
     // A completion may still refuse (관리 hands over to a service that is not there): the job fails with that error.
     if (status === "succeeded") {
-      try { result = clone(job.complete()); }
+      try { result = clone(job.complete((code, params) => events.emit({ event: "log", job: job.id, code, params }))); }
       catch (thrown) {
         if (!(thrown instanceof MockError)) throw thrown;
         status = "failed";
@@ -631,7 +635,7 @@ export function createMockService(options: MockOptions = {}): MockService {
   const tick = () => { for (const job of [...jobs.values()]) step(job); };
   const busy = () => [...jobs.values()].some((job) => !isMonitorJob(job.kind) || job.cancelRequested);
   /** `then`: stages that follow the kind's own, reached through `phase` (the combined calibrate). */
-  const start = (kind: JobKind, complete: () => JobResult, error?: IpcError, then?: { stages: Stage[]; phase: Omit<NonNullable<SimJob["phase"]>, "at"> }, exportKind?: ExportParams["kind"]) => {
+  const start = (kind: JobKind, complete: Complete, error?: IpcError, then?: { stages: Stage[]; phase: Omit<NonNullable<SimJob["phase"]>, "at"> }, exportKind?: ExportParams["kind"]) => {
     if ([...jobs.values()].some((job) => jobGroup(job.kind) === jobGroup(kind))) throw new MockError(ipcError("job_busy", `a ${kind} job is running`));
     const id = nextJob++;
     const own = plan(kind, exportKind);
@@ -751,7 +755,7 @@ export function createMockService(options: MockOptions = {}): MockService {
   const warnings = (): Notice[] => Object.entries(settings.subs_manual).flatMap(([role, sub]) => sub.hp_hz > 0 && sub.lp_hz > 0 && sub.lp_hz < 2 * sub.hp_hz
     ? [{ code: "sub_narrow_band", params: { role, hp_hz: String(sub.hp_hz), lp_hz: String(sub.lp_hz) } }] : []);
   /** A MIMO result on the current correction, from these settings (a `mimo` run, or the MIMO part of `calibrate`). */
-  const commitMimo = (s: CalibrationSettings, selectedAtStart: ComputeStatus) => {
+  const commitMimo = (s: CalibrationSettings, selectedAtStart: ComputeStatus, log: Parameters<Complete>[0]) => {
     const inputs = config.speakers.filter((speaker) => !speaker.role.startsWith("SW")).length;
     const supports = config.speakers.filter((speaker) => speaker.role.startsWith("SW")).length;
     const supportCount = inputs * supports;
@@ -768,8 +772,9 @@ export function createMockService(options: MockOptions = {}): MockService {
         stage: gpu ? "ideal_fir_sweep" : null, accelerated_systems: gpu ? 11 : 0, cpu_systems: gpu ? 0 : 11, fallbacks: 0, reason: s.mimo_fir ? selectedAtStart.reason : "iir_reference",
       };
     if (compute.fallbacks > 0 && compute.reason === "device_failure") gpuFailed = true;
+    const fallbackNotice = fallbackReason !== null ? { code: "compute_fallback", params: { count: String(compute.fallbacks), reason: fallbackReason } } : null;
     mimoRun = { mimoKey: mimoKey(s), identity: identityOfStatus(selectedAtStart), calibrationGeneration, baseStale: false };
-    results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
+    results = { ...results, mimo: { ...clone(fx.mimoSummary), compute, notices: fallbackNotice ? [fallbackNotice] : [], fsiso: s.fsiso, kind: s.mimo_fir ? "fir" : "iir",
       fir_taps_by_rate: s.mimo_fir ? recordedFirTaps(3, supportCount) : [],
       support_count: supportCount, fir_taps_total: s.mimo_fir ? 3 * supportCount : 0, input_count: supports > 0 ? inputs : 0,
       scorecard: results.calibration?.scorecard.map((score) => ({ role: score.role, after_mimo: supports > 0
@@ -779,6 +784,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         after_mimo_db: supports > 0 ? fx.lateAt(role, position)[2] : after_db })) ?? [] },
       mimo_export: supportCount > 0 ? "included" : "no_supports" };
     syncMimoStale();
+    if (fallbackNotice) log(fallbackNotice.code, fallbackNotice.params);
   };
   // Mock-only design values: compact wire summaries carry roles, not DSP filters.
   const resultSubs = () => results.calibration?.sub_roles.map((role, i) => ({
@@ -1036,7 +1042,7 @@ export function createMockService(options: MockOptions = {}): MockService {
           const failure = jobFailures.get("mimo");
           return failure ? { ...failure, params: { ...failure.params, stage: "mimo" } } : undefined;
         };
-        return { method: req.method, data: start("calibrate", () => { commitMimo(captured, selectedAtStart); return { kind: "calibration" }; }, error, { stages: plan("mimo").stages, phase: { commit, next } }) };
+        return { method: req.method, data: start("calibrate", (log) => { commitMimo(captured, selectedAtStart, log); return { kind: "calibration" }; }, error, { stages: plan("mimo").stages, phase: { commit, next } }) };
       }
       case "recommend_xo":
         needProject();
@@ -1061,8 +1067,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           matches: correctionKey(captured) === calibratedKey,
         });
         if (refusal) throw new MockError(refusal);
-        return { method: req.method, data: start("mimo", () => {
-          commitMimo(captured, selectedAtStart);
+        return { method: req.method, data: start("mimo", (log) => {
+          commitMimo(captured, selectedAtStart, log);
           return { kind: "mimo" };
         }) };
       }

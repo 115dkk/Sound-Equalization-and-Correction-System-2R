@@ -6,13 +6,37 @@ use secs_engine::AccelerationSelection;
 use secs_types::compute::{
     ComputeBackend, ComputePreference, ComputeReason, ComputeReport, ComputeStatus,
 };
-use secs_types::ipc::{ErrorCode, IpcError};
+use secs_types::ipc::{ErrorCode, IpcError, Notice};
 use serde::{Deserialize, Serialize};
 
 use crate::Service;
 
 fn device_failed(report: &ComputeReport) -> bool {
     report.fallbacks > 0 && report.reason == Some(ComputeReason::DeviceFailure)
+}
+
+fn reason_param(reason: ComputeReason) -> String {
+    serde_json::to_value(reason)
+        .expect("compute reason serializes")
+        .as_str()
+        .expect("compute reason is a string")
+        .to_owned()
+}
+
+/// What a run says when it recomputed inputs on the CPU: how many, and why.
+/// `None` when the run used the device it was given throughout.
+pub(crate) fn fallback_notice(report: &ComputeReport) -> Option<Notice> {
+    (report.fallbacks > 0).then(|| Notice {
+        code: "compute_fallback".into(),
+        params: [("count".into(), report.fallbacks.to_string())]
+            .into_iter()
+            .chain(
+                report
+                    .reason
+                    .map(|reason| ("reason".into(), reason_param(reason))),
+            )
+            .collect(),
+    })
 }
 
 /// Shared with running jobs, never restored from the project's results.
@@ -136,13 +160,7 @@ impl Service {
                 ErrorCode::ComputeUnavailable,
                 "no supported GPU is available",
             )
-            .with_param(
-                "reason",
-                serde_json::to_value(selection.status.reason)
-                    .expect("compute reason serializes")
-                    .as_str()
-                    .expect("compute reason is a string"),
-            ));
+            .with_param("reason", reason_param(selection.status.reason)));
         }
         Ok(selection)
     }

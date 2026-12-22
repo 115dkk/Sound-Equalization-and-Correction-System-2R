@@ -911,9 +911,10 @@ export const computeErrorView: CalibrateView = {
 export const gpuFallbackView: CalibrateView = {
   ...gpuView,
   compute: { ...gpuView.compute, status: { ...fx.gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false } },
-  results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
-    ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
-  } } }),
+  results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary,
+    compute: { ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1 },
+    notices: [{ code: "compute_fallback", params: { count: "1", reason: "device_failure" } }],
+  } }),
 };
 
 export const gpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "gpu", status: {

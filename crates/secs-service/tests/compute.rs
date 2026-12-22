@@ -5,7 +5,7 @@ mod support;
 use secs_engine::{AccelerationSelection, CpuRidgeBackend, RidgeBackend};
 use secs_service::{Deps, NoEvents, Service};
 use secs_types::{compute::*, ipc::*};
-use std::{fs, sync::Arc};
+use std::{collections::BTreeMap, fs, sync::Arc};
 
 fn call(service: &Service, request: Request) -> Response {
     match service.call(request, Arc::new(NoEvents)) {
@@ -19,6 +19,20 @@ fn status(service: &Service) -> ComputeStatus {
         panic!()
     };
     status
+}
+
+/// The `compute_fallback` logs one job sent before it finished.
+fn fallback_logs(events: &support::Events, id: JobId) -> Vec<BTreeMap<String, String>> {
+    support::lock(&events.values)
+        .iter()
+        .take_while(|event| !matches!(event, JobEvent::Finished { job, .. } if *job == id))
+        .filter_map(|event| match event {
+            JobEvent::Log { job, code, params } if *job == id && code == "compute_fallback" => {
+                Some(params.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn fake_gpu(preference: ComputePreference) -> AccelerationSelection {
@@ -222,6 +236,14 @@ fn calibration_gpu_failure_survives_project_and_preference_changes() {
     assert!(result.compute.fallbacks > 0);
     assert_eq!(result.compute.reason, Some(ComputeReason::DeviceFailure));
     assert!(!result.stale);
+    // The job itself says that it fell back (audit #266 TD-330), before it finishes.
+    assert_eq!(
+        fallback_logs(&events, started.job),
+        [BTreeMap::from([
+            ("count".into(), result.compute.fallbacks.to_string()),
+            ("reason".into(), "device_failure".into()),
+        ])]
+    );
     let disabled = ComputeStatus {
         selected: ComputeBackend::Cpu,
         reason: ComputeReason::DeviceFailure,
@@ -238,6 +260,8 @@ fn calibration_gpu_failure_survives_project_and_preference_changes() {
         panic!()
     };
     support::finished_result(events.wait(next.job, std::time::Duration::from_secs(120)));
+    // This run used no GPU, so it has nothing to report.
+    assert!(fallback_logs(&events, next.job).is_empty());
     let next = support::read_results(&service).mimo.unwrap();
     assert!(!next.stale);
     assert_eq!(next.compute.backend, ComputeBackend::Cpu);

@@ -244,6 +244,7 @@
   "jobs.log.measurement.source.budget": "Measurement details exceeded the read limit, so this file was not read ({entry}).",
   "jobs.log.mdat_duplicate_roles": "More than one measurement is assigned to a channel. Keep one per channel.",
   "jobs.log.mdat_nothing_selected": "There is nothing to import. Choose at least one measurement.",
+  "jobs.log.compute_fallback": "Inputs recomputed on the CPU after a GPU calculation problem: {count}",
   "jobs.log.unknown": "Unknown notice",
   "error.invalid_request": "The app could not handle the request.",
   "error.invalid_request.next": "Restart the app. If it happens again, report it with the text under Details.",

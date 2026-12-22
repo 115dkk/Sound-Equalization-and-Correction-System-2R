@@ -150,6 +150,13 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     }
   });
 
+  it("warns with the number of inputs a GPU failure sent back to the CPU", () => {
+    const { text, known } = logText(t, "compute_fallback", { count: "3", reason: "device_failure" });
+    expect(known).toBe(true);
+    expect(text).toContain("3");
+    expect(WARNING_LOGS.has("compute_fallback")).toBe(true);
+  });
+
   it.each(JOB_STAGES)("has translated text for $id in both catalogs, never a measurement role fallback", ({ id, measure_phase }) => {
     const key = `jobs.stage.${id}`;
     expect(Object.hasOwn(ko, key)).toBe(true);
