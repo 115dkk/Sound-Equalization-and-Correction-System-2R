@@ -558,6 +558,124 @@ fn fixed_guard_bounds_bundle_and_bus_without_highpass() {
 }
 
 #[test]
+fn a_manual_limit_keeps_a_boost_below_it_that_does_not_leak() {
+    // audit #266 TD-286: the target steps up at a manual limit, so the fitter
+    // puts boosts just below it against cuts beside them. The pair does not
+    // leak; without its boosts it is a hole.
+    let pair = [(98.0, 4.0, 6.0), (95.0, 4.0, -7.0)];
+    assert!(max_below(&response::peq_response(design_freqs(), &pair), 100.0) <= 0.5);
+    let comb = [(1, spectrum(0.0))];
+    for (mode, low_limit, kept) in [
+        (Mode::Zero, LowLimit::Manual { hz: 100.0 }, true),
+        (Mode::Mixed, LowLimit::Manual { hz: 100.0 }, true),
+        (Mode::Zero, LowLimit::Auto, false),
+        (Mode::Mixed, LowLimit::Auto, false),
+    ] {
+        let settings = CalibrationSettings {
+            mode,
+            low_limit,
+            rc_hi: Some(500.0),
+            ..Default::default()
+        };
+        let (_, config) = inputs(0.0, None, &settings);
+        let out = rc::correction(
+            &RcInput {
+                bus_rolloff_hz: Some(100.0),
+                role: "L",
+                comb: &comb,
+                main_position: 1,
+                level_db: 0.0,
+                setup: &Setup::new(&config),
+                config: &config,
+                tuning: &Tuning::default(),
+                positions: &[1],
+            },
+            config.phase_frac,
+            &mut |request| {
+                // The PEQ-only mode fits its upper half apart.
+                if request.lo < 400.0 {
+                    pair.to_vec()
+                } else {
+                    vec![]
+                }
+            },
+        );
+        assert_eq!(out.peq[0].2 == 6.0, kept, "{mode:?} {low_limit:?}");
+        assert_eq!(out.peq[1], pair[1], "{mode:?} {low_limit:?}");
+    }
+}
+
+#[test]
+fn a_manual_limit_cuts_no_hole_at_its_edge() {
+    // audit #266 TD-286: `room` has a dip just above these limits. The guard
+    // may only take boost away, so a main falls below 0 dB hardly further than
+    // with the correction range alone, where the crossover PEQ is unbounded.
+    // Before, L fell by 25.9 dB at 147 Hz and R by 43.7 dB at 175 Hz (Mixed),
+    // and C by 51.5 dB at 24 Hz (Zero).
+    let case = super::cases::load(&crate::tests::Oracle, "room");
+    let base: CalibrationSettings = serde_json::from_value(case.settings.clone()).unwrap();
+    let view = ProjectView {
+        groups: &case.config.groups,
+        project_xo: &case.config.xo,
+        target: &case.config.target,
+        inverted: &[],
+    };
+    let mut failures = Vec::new();
+    for (mode, hz, bound) in [
+        (Mode::Mixed, 150.0, 6.0),
+        (Mode::Mixed, 60.0, 6.0),
+        (Mode::Zero, 25.0, 10.0),
+    ] {
+        let settings = CalibrationSettings {
+            mode,
+            low_limit: LowLimit::Manual { hz },
+            rc_hi: Some(2000.0),
+            ..base.clone()
+        };
+        let run = |guard: bool| {
+            let mut inputs = engine_inputs(&view, &case.measurements, &settings).unwrap();
+            if !guard {
+                inputs.config.low_guard = crate::input::LowGuard::Off;
+            }
+            let ctx = Context::serial();
+            crate::design(
+                &DesignRequest {
+                    measurements: &inputs.measurements,
+                    config: &inputs.config,
+                    tuning: &case.tuning,
+                    subs_only: false,
+                    adapter_notes: &[],
+                },
+                &ctx,
+                &*crate::design::production_fitters(&ctx),
+            )
+            .unwrap()
+        };
+        let (edge, guarded) = (run(false), run(true));
+        for (edge, guarded) in edge.mains.iter().zip(&guarded.mains) {
+            assert!(max_below(&guarded.response, hz) <= 0.5 + 1e-10);
+            let db = |h: C| 20.0 * response::magnitude(h).max(1e-30).log10();
+            let (at, deeper) = design_freqs()
+                .iter()
+                .zip(edge.response.iter().zip(guarded.response.iter()))
+                .filter(|(f, _)| (20.0..=4.0 * hz).contains(*f))
+                .map(|(&f, (&edge, &guarded))| (f, db(edge).min(0.0) - db(guarded)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            let line = format!(
+                "{mode:?} {hz} Hz {}: {deeper:.2} dB deeper at {at:.1} Hz",
+                guarded.role
+            );
+            eprintln!("{line}");
+            if deeper > bound {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
 fn low_limit_bounds_the_crossover_peq_of_the_mains() {
     // audit #266 TD-286. L is a BW4 high-pass at 100 Hz: -10 dB at
     // 100 / 9^(1/8) Hz. The sub is flat, so the main RC, which corrects the

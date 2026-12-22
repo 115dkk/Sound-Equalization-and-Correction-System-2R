@@ -24,21 +24,20 @@ fn total_filter(main: &MainChannel) -> Vec<C> {
 }
 
 /// Rotation above 300 Hz that a manual limit may leave through the sub bus.
-/// `room` measures up to 17.5 degrees in Mixed and 37.5 in Linear.
+/// `room` measures up to 17.5 degrees in Mixed and 37.4 in Linear.
 const ROTATION_DEG: f64 = 45.0;
+/// How far the channels may differ in that rotation. `room` measures up to
+/// 6.8 degrees (Mixed, 2 kHz upper limit, 150 Hz, at 300 Hz).
+const SPREAD_DEG: f64 = 8.0;
 
-/// How far the channels may differ in that rotation, in degrees, and the group
-/// delay it may leave, in ms. `room` stays within 3.4 degrees and 0.36 ms while
-/// the limit is at or below the 80 Hz crossover. 150 Hz also takes boost from
-/// the crossover PEQ of each main, at 86 and 154 Hz (audit #266 TD-286). The
-/// input PEQ refits around that, which reaches 300 Hz: up to 16.9 degrees
-/// (Linear) and 1.83 ms (Mixed, 2 kHz upper limit). Part of it is the deep cut
-/// a manual limit can leave at its own edge, an open problem of the response
-/// guard that ADR 0064's supplement describes.
-fn guarded_bounds(low_limit: LowLimit) -> (f64, f64) {
-    match low_limit {
-        LowLimit::Manual { hz } if hz > 80.0 => (20.0, 2.0),
-        _ => (8.0, 0.5),
+/// The group delay a manual limit may leave between 300 Hz and 1 kHz, in ms.
+/// `room` measures up to 0.47 ms, and 0.56 ms in one case: the low limit at
+/// 150 Hz also lowers the boost each main's crossover PEQ has at 154 Hz (audit
+/// #266 TD-286), and up to 2 kHz the input PEQ refits around it.
+fn guarded_gd_ms(rc_hi: Option<f64>, low_limit: LowLimit) -> f64 {
+    match (rc_hi, low_limit) {
+        (Some(2000.0), LowLimit::Manual { hz: 150.0 }) => 0.7,
+        _ => 0.5,
     }
 }
 
@@ -124,7 +123,7 @@ fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
             }
             (phase, gd)
         };
-        let (spread_deg, guarded_gd_ms) = guarded_bounds(low_limit);
+        let guarded_gd_ms = guarded_gd_ms(rc_hi, low_limit);
         let mut guarded_phase = Vec::new();
         for (i, baseline) in reference.mains.iter().enumerate() {
             let label = format!("{mode:?} hi={rc_hi:?} {low_limit:?} {}", baseline.role);
@@ -165,7 +164,7 @@ fn check_room(mode: Mode, rc_hi: Option<f64>, gd_limit_ms: f64) {
             let spread = values.clone().fold(f64::NEG_INFINITY, f64::max)
                 - values.fold(f64::INFINITY, f64::min);
             assert!(
-                guarded_phase.is_empty() || spread < spread_deg,
+                guarded_phase.is_empty() || spread < SPREAD_DEG,
                 "{mode:?} hi={rc_hi:?} {low_limit:?} spread={spread} at {hz} Hz"
             );
         }

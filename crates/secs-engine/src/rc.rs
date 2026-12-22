@@ -34,8 +34,9 @@ pub struct RcInput<'a> {
     pub bus_rolloff_hz: Option<f64>,
 }
 
-// Only a measured roll-off changes the main PEQ fitter's seed interval.
-// A fixed lower limit already enters the RC target through rc_lo (ADR 0064).
+// Only a measured roll-off shapes the main PEQ fit itself: where it seeds and
+// which centres may boost (ADR 0022). A manual limit enters the RC target
+// through rc_lo and then bounds the fitted response (ADR 0064).
 fn fit_rolloff(input: &RcInput<'_>, rolloff: Option<f64>) -> Option<f64> {
     rolloff.filter(|_| input.config.low_guard == crate::input::LowGuard::Measured)
 }
@@ -802,6 +803,8 @@ struct FirPreparation {
     m: Vec<C>,
     u: Vec<C>,
     nb: Vec<bool>,
+    /// Where a refitted band may not have its centre and boost.
+    no_boost_centres: Vec<bool>,
     g: Vec<f64>,
     lo_fir: f64,
     rolloff: Option<f64>,
@@ -937,6 +940,11 @@ fn prepare_correction(
     });
     let mut notes = Vec::new();
     let mut nb = no_boost_mask(input);
+    // A manual limit puts a step in the target, up to `boost_max_db` high, so
+    // the fitter stacks boosts just below it against cuts beside them. Taking
+    // the boost from every band centred there left the cuts alone, up to 50 dB
+    // deep (audit #266 TD-286). The response guard finds what really leaks.
+    let gd_centres = matches!(c.low_guard, crate::input::LowGuard::Fixed(_)).then(|| nb.clone());
     let channel_rolloff = (c.low_guard == crate::input::LowGuard::Measured || s.lf_align)
         .then(|| crate::low_protect::rolloff(input.comb, input.main_position, None))
         .flatten();
@@ -1066,7 +1074,7 @@ fn prepare_correction(
             fitter,
         ));
         ctx.cancel().check()?;
-        if let Some(hz) = rolloff {
+        if let Some(hz) = fit_rolloff(input, rolloff) {
             crate::low_protect::clamp_centres(&mut peq, hz);
         }
         let mut design_db = design_db;
@@ -1107,8 +1115,10 @@ fn prepare_correction(
             fitter,
         );
         ctx.cancel().check()?;
-        if let Some(hz) = rolloff {
+        if let Some(hz) = fit_rolloff(input, rolloff) {
             crate::low_protect::clamp_centres(&mut peq, hz);
+        }
+        if let Some(hz) = rolloff {
             protection = crate::low_protect::limit(
                 &mut peq,
                 &vec![C::new(1.0, 0.0); BINS],
@@ -1186,6 +1196,7 @@ fn prepare_correction(
         p,
         m,
         u,
+        no_boost_centres: gd_centres.unwrap_or_else(|| nb.clone()),
         nb,
         g,
         lo_fir,
@@ -1421,9 +1432,13 @@ fn finish_correction(
             fitter,
         );
         ctx.cancel().check()?;
-        let nb_float: Vec<_> = nb.iter().map(|b| if *b { 1.0 } else { 0.0 }).collect();
+        let no_boost: Vec<_> = prepared
+            .no_boost_centres
+            .iter()
+            .map(|b| if *b { 1.0 } else { 0.0 })
+            .collect();
         for (hz, _, gain) in &mut peq {
-            if interp(*hz, f, &nb_float) > 0.5 {
+            if interp(*hz, f, &no_boost) > 0.5 {
                 *gain = gain.min(0.0);
             }
         }
