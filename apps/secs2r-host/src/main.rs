@@ -883,14 +883,42 @@ impl TransitionPlatform for RealTransitionPlatform<'_> {
         })
     }
 
-    fn log(&mut self, line: &secs_types::ipc::HostLogLine) -> Result<(), IpcError> {
-        record(self.core, self.paths, line.clone())
+    fn log(&mut self, line: &secs_types::ipc::HostLogLine) {
+        let _ = record(self.core, self.paths, line.clone());
     }
 }
 
+/// Runs a transition no client waits for. [`transitions::drive`] has logged
+/// its failures, and none of them may end the service.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn drive_transition(
+    state: &mut TransitionState,
+    effects: Vec<transitions::Effect>,
+    core: &mut Core,
+    child: &mut Option<secs_sys::host::ManagedChild>,
+    watcher: &mut Option<secs_sys::host::ConfigWatcher>,
+    config_sender: &mpsc::Sender<()>,
+    work_sender: &mpsc::Sender<HostWorkResult>,
+    paths: &Paths,
+) -> Result<(), IpcError> {
+    let _ = drive_request(
+        state,
+        effects,
+        core,
+        child,
+        watcher,
+        config_sender,
+        work_sender,
+        paths,
+    );
+    Ok(())
+}
+
+/// Runs a client's transition and returns its first failure for the answer.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn drive_request(
     state: &mut TransitionState,
     effects: Vec<transitions::Effect>,
     core: &mut Core,
@@ -909,7 +937,10 @@ fn drive_transition(
         work_sender,
         paths,
     };
-    transitions::drive(state, effects, &mut platform)
+    let result = transitions::drive(state, effects, &mut platform);
+    // A refused release puts the previous targets back.
+    core.managed = state.managed.clone();
+    result
 }
 
 #[cfg(windows)]
@@ -950,7 +981,7 @@ fn handle_request(
                 },
             );
             *transition_state = next;
-            drive_transition(
+            drive_request(
                 transition_state,
                 effects,
                 core,
@@ -967,7 +998,7 @@ fn handle_request(
             let (next, effects) =
                 transitions::decide(transition_state, TransitionInput::StopManaging);
             *transition_state = next;
-            drive_transition(
+            drive_request(
                 transition_state,
                 effects,
                 core,

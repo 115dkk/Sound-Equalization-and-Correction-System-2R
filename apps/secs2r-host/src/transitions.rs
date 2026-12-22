@@ -158,6 +158,13 @@ pub enum Input {
 #[derive(Debug, Clone)]
 pub enum Effect {
     SaveState(HostManaged),
+    /// Saves a state that manages less. When the save fails, `previous` comes
+    /// back and nothing after it runs: a target still in the state file would
+    /// return at the next start of the service.
+    SaveRelease {
+        managed: HostManaged,
+        previous: Box<State>,
+    },
     ReplaceWatcher(Option<ManagedEqApo>),
     RepairEqapo {
         session: u32,
@@ -262,7 +269,7 @@ pub trait Platform {
     fn set_camilla_state(&mut self, state: ManagedProcessState);
     fn clear_camilla_status(&mut self);
     fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError>;
-    fn log(&mut self, line: &HostLogLine) -> Result<(), IpcError>;
+    fn log(&mut self, line: &HostLogLine);
 }
 
 pub fn managed_after_update(
@@ -421,7 +428,10 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             next.other_user = false;
             next.repair_attempts = 0;
             next.clear_repair_retry();
-            effects.push(Effect::SaveState(next.managed.clone()));
+            effects.push(Effect::SaveRelease {
+                managed: next.managed.clone(),
+                previous: Box::new(state.clone()),
+            });
             effects.push(Effect::ReplaceWatcher(None));
             effects.push(Effect::ClearCamillaStatus);
             // The platform stop also cancels a pending real restart deadline,
@@ -687,6 +697,10 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
     (next, effects)
 }
 
+fn failure_line(event: &str, error: &IpcError) -> HostLogLine {
+    event_line(event, [("detail".into(), error.detail.clone())])
+}
+
 fn repair_succeeded_line(repaired: RepairRecord) -> HostLogLine {
     HostLogLine {
         timestamp: secs_service::utc_rfc3339(SystemTime::now()),
@@ -711,51 +725,88 @@ fn repair_failed_line(error: &IpcError, attempt: u8) -> HostLogLine {
     }
 }
 
+/// Runs every effect in order. A failed one is logged and the ones after it
+/// still run, so a full disk or a locked file never leaves a target half
+/// managed. Returns the first failure for the client whose request caused it;
+/// the service itself goes on (audit #266 TD-294).
 pub fn drive(
     state: &mut State,
     effects: Vec<Effect>,
     platform: &mut impl Platform,
 ) -> Result<(), IpcError> {
     let mut effects = VecDeque::from(effects);
+    let mut first_failure = None;
     while let Some(effect) = effects.pop_front() {
-        match effect {
-            Effect::SaveState(managed) => platform.save_state(&managed)?,
+        let mut follow_up = |state: &mut State, input: Input| {
+            let (next, follow_up) = decide(state, input);
+            *state = next;
+            for effect in follow_up.into_iter().rev() {
+                effects.push_front(effect);
+            }
+        };
+        let result = match effect {
+            Effect::SaveState(managed) => platform
+                .save_state(&managed)
+                .inspect_err(|error| platform.log(&failure_line("state_save_failed", error))),
+            Effect::SaveRelease { managed, previous } => {
+                if let Err(error) = platform.save_state(&managed) {
+                    *state = *previous;
+                    platform.log(&failure_line("state_save_failed", &error));
+                    return Err(error);
+                }
+                Ok(())
+            }
             Effect::ReplaceWatcher(target) => {
                 if let Err(error) = platform.replace_watcher(target.as_ref()) {
-                    let (next, follow_up) = decide(
-                        state,
-                        Input::WatcherFailed {
-                            detail: error.detail,
-                        },
-                    );
-                    *state = next;
-                    for effect in follow_up.into_iter().rev() {
-                        effects.push_front(effect);
-                    }
+                    let detail = error.detail;
+                    follow_up(state, Input::WatcherFailed { detail });
                 }
+                Ok(())
             }
-            Effect::RepairEqapo { session } => platform.repair_eqapo(session)?,
-            Effect::SetCamillaState(state) => platform.set_camilla_state(state),
+            Effect::RepairEqapo { session } => {
+                if let Err(error) = platform.repair_eqapo(session) {
+                    let result = Err(error);
+                    follow_up(state, Input::RepairFinished { result });
+                }
+                Ok(())
+            }
+            Effect::SetCamillaState(state) => {
+                platform.set_camilla_state(state);
+                Ok(())
+            }
             Effect::StopChild => {
                 // The real adapter takes ownership of the child before stop can
                 // fail, so the transition must forget it on both outcomes.
                 state.running_child_session = None;
-                platform.stop_child()?;
+                platform
+                    .stop_child()
+                    .inspect_err(|error| platform.log(&failure_line("stop_failed", error)))
             }
-            Effect::ClearCamillaStatus => platform.clear_camilla_status(),
-            Effect::FinishCurrentTakeover | Effect::StopStartedChild => {
-                return Err(IpcError::new(
-                    ErrorCode::ApplyFailed,
-                    "takeover work effects require the completed work result",
-                ));
+            Effect::ClearCamillaStatus => {
+                platform.clear_camilla_status();
+                Ok(())
             }
-            Effect::LaunchChild { session, target } => {
-                platform.launch_child(session, &target)?;
+            Effect::FinishCurrentTakeover | Effect::StopStartedChild => Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                "takeover work effects require the completed work result",
+            )),
+            Effect::LaunchChild { session, target } => platform
+                .launch_child(session, &target)
+                .inspect_err(|error| {
+                    let detail = error.detail.clone();
+                    let now = Instant::now();
+                    follow_up(state, Input::LaunchFailed { detail, now });
+                }),
+            Effect::Log(line) => {
+                platform.log(&line);
+                Ok(())
             }
-            Effect::Log(line) => platform.log(&line)?,
+        };
+        if let Err(error) = result {
+            first_failure.get_or_insert(error);
         }
     }
-    Ok(())
+    first_failure.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -771,7 +822,9 @@ mod tests {
         repair_calls: usize,
         repair_sessions: Vec<u32>,
         stops: usize,
+        fail_save: bool,
         fail_stop: bool,
+        fail_launch: bool,
         fail_watcher: bool,
         logs: Vec<HostLogLine>,
         camilla_states: Vec<ManagedProcessState>,
@@ -780,6 +833,9 @@ mod tests {
 
     impl Platform for FakePlatform {
         fn save_state(&mut self, managed: &HostManaged) -> Result<(), IpcError> {
+            if self.fail_save {
+                return Err(IpcError::new(ErrorCode::ApplyFailed, "save failed"));
+            }
             self.saved_states.push(managed.clone());
             Ok(())
         }
@@ -816,13 +872,15 @@ mod tests {
         }
 
         fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError> {
+            if self.fail_launch {
+                return Err(IpcError::new(ErrorCode::ApplyFailed, "launch failed"));
+            }
             self.launches.push((session, target.exe_path.clone()));
             Ok(())
         }
 
-        fn log(&mut self, line: &HostLogLine) -> Result<(), IpcError> {
+        fn log(&mut self, line: &HostLogLine) {
             self.logs.push(line.clone());
-            Ok(())
         }
     }
 
@@ -1457,6 +1515,92 @@ mod tests {
 
         assert!(drive(&mut state, effects, &mut platform).is_err());
         assert_eq!(state.running_child_session, None);
+    }
+
+    fn manage(exe: &str) -> Input {
+        Input::SetManaged {
+            update: HostManaged {
+                camilla: Some(camilla(exe)),
+                ..HostManaged::default()
+            },
+            requester_session: 7,
+            requester_sid: "sid-a".into(),
+            managing_session: Some(7),
+        }
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_and_the_target_still_starts_td294() {
+        let mut platform = FakePlatform {
+            fail_save: true,
+            ..FakePlatform::default()
+        };
+        let (mut state, effects) = decide(
+            &State::new(HostManaged::default(), None),
+            manage("camilladsp.exe"),
+        );
+
+        let error = drive(&mut state, effects, &mut platform).unwrap_err();
+
+        assert_eq!(error.detail, "save failed");
+        assert_eq!(platform.launches.len(), 1);
+        assert!(platform.logs.iter().any(
+            |line| line.event == "state_save_failed" && line.fields["detail"] == "save failed"
+        ));
+    }
+
+    #[test]
+    fn a_failed_stop_does_not_keep_the_new_target_from_starting_td294() {
+        let mut platform = FakePlatform {
+            fail_stop: true,
+            ..FakePlatform::default()
+        };
+        let (mut state, effects) =
+            decide(&State::new(managed_camilla(), Some(7)), manage("newer.exe"));
+
+        assert!(drive(&mut state, effects, &mut platform).is_err());
+
+        assert_eq!(platform.launches, [(7, "newer.exe".to_owned())]);
+        assert!(platform.logs.iter().any(|line| line.event == "stop_failed"));
+    }
+
+    #[test]
+    fn a_launch_that_never_ran_can_be_asked_for_again_td294() {
+        let mut platform = FakePlatform {
+            fail_launch: true,
+            ..FakePlatform::default()
+        };
+        let (mut state, effects) = decide(
+            &State::new(HostManaged::default(), None),
+            manage("camilladsp.exe"),
+        );
+        assert!(drive(&mut state, effects, &mut platform).is_err());
+        assert_eq!(state.pending_takeover, None);
+        assert!(state.restart_due.is_some(), "the service must try again");
+
+        platform.fail_launch = false;
+        let (next, effects) = decide(&state, manage("camilladsp.exe"));
+        state = next;
+        drive(&mut state, effects, &mut platform).unwrap();
+
+        assert_eq!(platform.launches.len(), 1);
+    }
+
+    #[test]
+    fn management_that_cannot_be_forgotten_on_disk_goes_on_td294() {
+        let mut platform = FakePlatform {
+            fail_save: true,
+            ..FakePlatform::default()
+        };
+        let before = State::new(managed_camilla(), Some(7));
+        let (mut state, effects) = decide(&before, Input::StopManaging);
+
+        assert!(drive(&mut state, effects, &mut platform).is_err());
+
+        assert_eq!(state.managed, managed_camilla());
+        assert_eq!(state.running_child_session(), Some(7));
+        assert_eq!(platform.stops, 0);
+        assert_eq!(platform.camilla_status_clears, 0);
     }
 
     #[test]
