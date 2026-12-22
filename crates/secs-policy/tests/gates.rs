@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 mod common;
 
-use common::{read_toml, repo_root, workspace_member_dirs};
+use common::{included_paths, read_toml, repo_root, rust_files, workspace_member_dirs};
 
 #[derive(Clone)]
 struct FirstPartyCrate {
@@ -104,36 +104,6 @@ fn workspace_members_are_all_covered_by_policy_gates() {
             "{dir} must be covered by policy gates"
         );
     }
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-
-    while let Some(current) = stack.pop() {
-        let entries =
-            fs::read_dir(&current).unwrap_or_else(|error| panic!("{}: {error}", current.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| {
-                panic!(
-                    "{}: failed to read directory entry: {error}",
-                    current.display()
-                )
-            });
-            let path = entry.path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|name| name == "target") {
-                    continue;
-                }
-                stack.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-    }
-
-    files.sort();
-    files
 }
 
 fn direct_rust_files(dir: &Path, roots: &mut Vec<PathBuf>) {
@@ -889,71 +859,6 @@ fn gpu_native_dependencies_stay_in_isolation() {
     }
 }
 
-/// `CARGO_MANIFEST_DIR` in a path that [`included_paths`] returns.
-const CRATE_DIR: &str = "$CARGO_MANIFEST_DIR";
-
-/// Reads the path expression at the start of `text`: a string literal,
-/// `env!("CARGO_MANIFEST_DIR")`, or a `concat!` of these. Returns the path and
-/// what follows it, or `None` for anything else.
-fn path_expression(text: &str) -> Option<(String, &str)> {
-    let text = text.trim_start();
-    if let Some(rest) = text.strip_prefix('"') {
-        let (literal, rest) = rest.split_once('"')?;
-        return (!literal.contains('\\')).then(|| (literal.to_owned(), rest));
-    }
-    if let Some(rest) = text.strip_prefix("env!(") {
-        let (name, rest) = path_expression(rest)?;
-        let rest = rest.trim_start().strip_prefix(')')?;
-        return (name == "CARGO_MANIFEST_DIR").then(|| (CRATE_DIR.to_owned(), rest));
-    }
-    let mut rest = text.strip_prefix("concat!(")?;
-    let mut path = String::new();
-    loop {
-        rest = rest.trim_start();
-        if let Some(rest) = rest.strip_prefix(')') {
-            return Some((path, rest));
-        }
-        let (part, tail) = path_expression(rest)?;
-        path.push_str(&part);
-        let tail = tail.trim_start();
-        rest = tail.strip_prefix(',').unwrap_or(tail);
-    }
-}
-
-/// Every file a source names to the compiler, as (line, path). The path is
-/// `None` when the gate cannot read the expression, which is a violation too:
-/// skipping it once hid four reads outside the crate (audit #266 TD-287).
-fn included_paths(source: &str) -> Vec<(usize, Option<String>)> {
-    let mut found = Vec::new();
-    for opening in ["include_str!", "include_bytes!", "include!", "#[path"] {
-        for (at, _) in source.match_indices(opening) {
-            let line_start = source[..at].rfind('\n').map_or(0, |end| end + 1);
-            let commented = source[line_start..at].trim_start().starts_with("//");
-            let inside_a_name = source[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
-            if commented || inside_a_name {
-                continue;
-            }
-            let argument = source[at + opening.len()..].trim_start();
-            let argument = if opening == "#[path" {
-                argument.strip_prefix('=')
-            } else {
-                argument.strip_prefix(['(', '[', '{'])
-            };
-            let path = argument.and_then(path_expression).and_then(|(path, rest)| {
-                let rest = rest.trim_start();
-                let rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
-                rest.starts_with([')', ']', '}']).then_some(path)
-            });
-            found.push((source[..at].matches('\n').count() + 1, path));
-        }
-    }
-    found.sort_unstable();
-    found
-}
-
 /// Whether the manifest's `include` list packages `path`. The published crates
 /// use exact names and `folder/**`; another pattern needs a rule here first.
 fn packaged(include: &[String], path: &str) -> bool {
@@ -1008,6 +913,53 @@ fn packaged_follows_the_include_list_not_the_crate_folder() {
 }
 
 #[test]
+fn named_files_follows_a_source_outside_src() {
+    // A `#[path]` file travels with the package, so what it reads counts too.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("named_files");
+    for (path, text) in [
+        (
+            "src/lib.rs",
+            "#[path = \"../examples/case.rs\"]\nmod case;\ninclude_str!(PATH);\n",
+        ),
+        (
+            "examples/case.rs",
+            "include_str!(\"../data.txt\");\ninclude_str!(\"../../named_files_outside.txt\");\n",
+        ),
+        ("examples/unnamed.rs", "include_str!(\"missing.txt\");\n"),
+        ("data.txt", ""),
+        ("../named_files_outside.txt", ""),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found: Vec<_> = common::named_files(&dir)
+        .into_iter()
+        .map(|(place, file)| (place, file.ok()))
+        .collect();
+    let inside = |file: &str| Some(Some(file.to_owned()));
+    let place = str::to_owned;
+    assert_eq!(
+        found,
+        [
+            (
+                place("src/lib.rs:1 (../examples/case.rs)"),
+                inside("examples/case.rs")
+            ),
+            (place("src/lib.rs:3"), None),
+            (
+                place("examples/case.rs:1 (../data.txt)"),
+                inside("data.txt")
+            ),
+            (
+                place("examples/case.rs:2 (../../named_files_outside.txt)"),
+                Some(None)
+            ),
+        ]
+    );
+}
+
+#[test]
 fn published_crate_sources_read_nothing_outside_the_crate() {
     let mut violations = Vec::new();
     let workspace = read_toml(&repo_root().join("Cargo.toml"));
@@ -1024,37 +976,13 @@ fn published_crate_sources_read_nothing_outside_the_crate() {
             .map(|pattern| pattern.as_str().expect("include pattern").to_owned())
             .collect();
 
-        let crate_dir = krate
-            .dir
-            .canonicalize()
-            .unwrap_or_else(|error| panic!("{}: {error}", krate.dir.display()));
-        for source in rust_files(&krate.dir.join("src")) {
-            let code = fs::read_to_string(&source)
-                .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
-            for (line, path) in included_paths(&code) {
-                let problem = match &path {
-                    None => Some("a path this gate cannot read".to_owned()),
-                    Some(path) => {
-                        let full = path.strip_prefix(CRATE_DIR).map_or_else(
-                            || source.parent().expect("source folder").join(path),
-                            |rest| krate.dir.join(rest.trim_start_matches('/')),
-                        );
-                        match full.canonicalize() {
-                            Err(error) => Some(format!("{path}: {error}")),
-                            Ok(full) => {
-                                let inside = full.strip_prefix(&crate_dir).is_ok_and(|inside| {
-                                    let inside = inside.to_string_lossy().replace('\\', "/");
-                                    packaged(&include, &inside)
-                                });
-                                (!inside).then(|| format!("{path} is not in the package"))
-                            }
-                        }
-                    }
-                };
-                if let Some(problem) = problem {
-                    violations.push(format!("{}:{line}: {problem}", relative_path(&source)));
-                }
-            }
+        for (place, file) in common::named_files(&krate.dir) {
+            let problem = match file {
+                Err(error) => error,
+                Ok(Some(inside)) if packaged(&include, &inside) => continue,
+                Ok(_) => "not in the package".to_owned(),
+            };
+            violations.push(format!("{}: {place}: {problem}", krate.name));
         }
     }
 
