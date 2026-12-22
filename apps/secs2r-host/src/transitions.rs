@@ -473,8 +473,14 @@ fn resume_for_owner(state: &mut State, effects: &mut Vec<Effect>, session_id: u3
     schedule_repair(state, effects, session_id);
 }
 
-/// Another user took the session over: management waits, logged once per takeover.
+/// Another user took the session over: the managed CamillaDSP waits, logged once
+/// per takeover.
 fn yield_to_other_user(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
+    // Nothing waits. Without management there is no owner either, so the only
+    // user of the computer would look like another one at every logon.
+    if state.managed.camilla.is_none() {
+        return;
+    }
     if !state.other_user {
         state.other_user = true;
         effects.push(Effect::Log(log_line(
@@ -503,6 +509,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             let previous_camilla = next.managed.camilla.clone();
             let previous_eqapo = next.managed.eqapo.clone();
             next.managed = managed_after_update(state, &update, requester_session, &requester_sid);
+            // Only the console's user may ask, and that user is the owner now.
+            next.other_user = false;
             next.repair_error = None;
             next.repair_attempts = 0;
             next.clear_repair_retry();
@@ -1894,6 +1902,74 @@ mod tests {
             },
         );
         assert_eq!(logged(&effects, "other_user")["session"], "9");
+    }
+
+    #[test]
+    fn a_user_who_keeps_no_camilla_waiting_is_not_another_user_td300() {
+        // Without management no user owns it, so nobody matches the owner.
+        for managed in [HostManaged::default(), managed_eqapo()] {
+            for input in [
+                Input::Session {
+                    event: SessionEvent::Logon,
+                    session_id: 8,
+                    owner_matches: false,
+                },
+                Input::Console {
+                    event: ConsoleEvent::Connect,
+                    session_id: 8,
+                    user: SessionUser::Other,
+                },
+            ] {
+                let (next, effects) = decide(&State::new(managed.clone(), None), input);
+
+                assert!(!next.other_user);
+                assert!(
+                    !effects.iter().any(|effect| matches!(
+                        effect,
+                        Effect::Log(line) if line.event == "other_user"
+                    )),
+                    "{effects:?}"
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::SetCamillaState(_))),
+                    "{effects:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_owner_is_no_longer_the_other_user_td300() {
+        let take_console = |state: &State, session_id| {
+            decide(
+                state,
+                Input::Console {
+                    event: ConsoleEvent::Connect,
+                    session_id,
+                    user: SessionUser::Other,
+                },
+            )
+        };
+        let (state, _) = take_console(&State::new(managed_camilla(), Some(7)), 8);
+        assert!(state.other_user);
+        let (state, _) = decide(
+            &state,
+            Input::SetManaged {
+                update: HostManaged {
+                    camilla: Some(camilla("camilladsp.exe")),
+                    ..HostManaged::default()
+                },
+                requester_session: 8,
+                requester_sid: "sid-b".into(),
+                managing_session: Some(8),
+            },
+        );
+        assert!(!state.other_user);
+
+        let (_, effects) = take_console(&state, 7);
+        assert_eq!(logged(&effects, "other_user")["session"], "7");
     }
 
     #[test]
