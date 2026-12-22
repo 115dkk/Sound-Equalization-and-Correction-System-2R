@@ -18,26 +18,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-
-def strict_json(raw):
-    """json.loads that refuses duplicate keys and NaN or Infinity."""
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("Duplicate JSON key")
-            result[key] = value
-        return result
-
-    def invalid_constant(value):
-        raise ValueError("Non-finite JSON constant")
-
-    return json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid_constant)
+# Every workflow that runs this file checks out the whole repository, so the
+# shared helpers come from the same commit (main's, in trusted/, for a real
+# review). The retry's tests are in .github/scripts/test_http.py, which ci.yml
+# runs for every pull request.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _http import header, retry, strict_json  # noqa: E402
 
 
 def read_limited(path, limit, message):
@@ -45,34 +37,6 @@ def read_limited(path, limit, message):
         raw = stream.read(limit + 1)
     require(len(raw) <= limit, message)
     return raw
-
-
-def _header(headers, name):
-    return headers.get(name) if headers is not None else None
-
-
-def _retry_delay(error, attempt, headers=None):
-    headers = error.headers if headers is None else headers
-    reset = _header(headers, "x-ratelimit-reset")
-    # GitHub sends the reset time of the hourly window with nearly every
-    # answer, so it decides the wait only when the window is spent; a 5xx with
-    # requests left is retried like any other.
-    if reset is not None and _header(headers, "x-ratelimit-remaining") == "0":
-        try:
-            remaining = float(reset) - time.time()
-        except (TypeError, ValueError):
-            remaining = 0
-        if remaining > 120:
-            raise error
-        if remaining > 0:
-            return remaining + 1
-    retry_after = _header(headers, "Retry-After")
-    if retry_after is not None:
-        try:
-            return min(60.0, max(0.0, float(retry_after)))
-        except (TypeError, ValueError):
-            pass
-    return float(2 ** attempt)
 
 
 MAX_RESULT_BYTES = 60_000
@@ -155,11 +119,15 @@ def code(text):
 
 
 def _retryable(error):
+    if not isinstance(error, urllib.error.HTTPError):
+        # A dropped connection is raised from reading the response, not as
+        # URLError (RemoteDisconnected is both an HTTPException and a ConnectionError).
+        return isinstance(error, (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError))
     if error.code in RETRY_CODES:
         return True
     return (error.code == 403
-            and (_header(error.headers, "x-ratelimit-remaining") == "0"
-                 or _header(error.headers, "Retry-After") is not None))
+            and (header(error.headers, "x-ratelimit-remaining") == "0"
+                 or header(error.headers, "Retry-After") is not None))
 
 
 def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
@@ -168,7 +136,7 @@ def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
     verb = method or ("POST" if data is not None else "GET")
     graphql_query = path == "/graphql" and isinstance(data, dict) and isinstance(data.get("query"), str)
     graphql_mutation = graphql_query and data["query"].lstrip().startswith("mutation")
-    retry = verb == "GET" or (graphql_query and not graphql_mutation)
+    reads = verb == "GET" or (graphql_query and not graphql_mutation)
     headers = {
         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
         "Accept": accept or "application/vnd.github+json",
@@ -177,26 +145,17 @@ def api(path, data=None, method=None, accept=None, sleeper=time.sleep):
     if data is not None:
         headers["Content-Type"] = "application/json"
     body = None if data is None else json.dumps(data).encode()
-    for attempt in range(4):
+
+    def send():
         request = urllib.request.Request(
             "https://api.github.com" + path, data=body, headers=headers, method=verb,
         )
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                raw = response.read(MAX_API_RESPONSE_BYTES + 1)
-            require(len(raw) <= MAX_API_RESPONSE_BYTES, "API response exceeds byte budget")
-            return strict_json(raw)
-        except urllib.error.HTTPError as error:
-            if not retry or attempt == 3 or not _retryable(error):
-                raise
-            sleeper(_retry_delay(error, attempt))
-        # A dropped connection is raised from reading the response, not as
-        # URLError (RemoteDisconnected is both an HTTPException and a ConnectionError).
-        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError):
-            if not retry or attempt == 3:
-                raise
-            sleeper(float(2 ** attempt))
-    raise AssertionError("unreachable")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read(MAX_API_RESPONSE_BYTES + 1)
+        require(len(raw) <= MAX_API_RESPONSE_BYTES, "API response exceeds byte budget")
+        return strict_json(raw)
+
+    return retry(send, retryable=_retryable, attempts=4 if reads else 1, sleep=sleeper)
 
 
 def trigger(event):

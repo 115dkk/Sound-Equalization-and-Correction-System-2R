@@ -3,11 +3,37 @@ from __future__ import annotations
 
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 import urllib.error
 
 import _http as http
+
+
+def http_error(code, headers=None):
+    return urllib.error.HTTPError(
+        "https://api.example.test", code, "refused", headers or {}, io.BytesIO(),
+    )
+
+
+class RetryDelayTests(unittest.TestCase):
+    def test_spent_rate_limit_waits_for_its_reset(self):
+        reset = str(int(time.time()) + 30)
+        error = http_error(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset})
+        self.assertGreaterEqual(http.retry_delay(error, 0), 29)
+        far = http_error(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(time.time()) + 600)})
+        with self.assertRaises(urllib.error.HTTPError):
+            http.retry_delay(far, 0)
+
+    def test_a_server_error_with_requests_left_is_retried(self):
+        # GitHub sends the window's reset time with nearly every answer; only
+        # a spent window waits for it.
+        far = str(int(time.time()) + 600)
+        error = http_error(503, {"x-ratelimit-remaining": "100", "x-ratelimit-reset": far})
+        self.assertEqual(http.retry_delay(error, 2), 4.0)
+        error = http_error(403, {"x-ratelimit-remaining": "100", "x-ratelimit-reset": far, "Retry-After": "1"})
+        self.assertEqual(http.retry_delay(error, 0), 1.0)
 
 
 class RetryTests(unittest.TestCase):

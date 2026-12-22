@@ -54,7 +54,7 @@ PR 본문은 앞에서 20,000자까지, 바뀐 파일은 3,000개까지 받습�
 
 ## 오프라인 검사
 
-저장소 루트에서 실행하십시오. `astra-review-tests.yml`은 리뷰 도구나 워크플로가 바뀌면 첫 번째 명령을 실행합니다. 두 번째 명령은 기존 CI의 검사입니다.
+저장소 루트에서 실행하십시오. `astra-review-tests.yml`은 리뷰 도구나 워크플로가 바뀌면 첫 번째 명령을 실행합니다. 두 번째 명령은 기존 CI의 검사입니다. 리뷰 도구가 함께 쓰는 `.github/scripts/_http.py`의 재시도 테스트는 두 번째 명령에 있으며, 기존 CI가 PR마다 실행합니다.
 
 ```sh
 python3 -m unittest discover -s .github/astra-review/tests -p 'test_*.py' -v
