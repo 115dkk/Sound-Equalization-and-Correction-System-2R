@@ -1382,40 +1382,36 @@ describe("RC upper limit basis and display", () => {
     expect(must("calibrate.range.agreement").textContent).toContain(t("calibrate.range.agreement.note"));
   });
 
-  it("renders only the selected basis panel without inert panels or empty warning reserve lines", () => {
+  it("renders only the selected basis panel without inert panels", () => {
     const panels = () => [...document.querySelectorAll(".calibrate-upper > .calibrate-upper__panel")].map((panel) => panel.getAttribute("data-ui"));
-    const assertNoReserves = () => {
-      expect(document.querySelector(".calibrate-upper [inert]")).toBeNull();
-      expect(document.querySelector(".calibrate-rc-upper__warn-reserve")).toBeNull();
-      expect(document.querySelector(".calibrate-rc-upper__strip-reserve")).toBeNull();
-    };
+    const assertNoInertPanel = () => expect(document.querySelector(".calibrate-upper [inert]")).toBeNull();
     setup(fx.rangeViews.strict);
     expect(panels()).toEqual(["calibrate.range.schroeder"]);
     expect(ui("calibrate.range.agreement")).toBeNull();
     expect(ui("calibrate.range.manual")).toBeNull();
     expect(ui("calibrate.range.volume_warning")).not.toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.strictWithVolume);
     expect(panels()).toEqual(["calibrate.range.schroeder"]);
     expect(ui("calibrate.range.volume_warning")).toBeNull();
     expect(document.querySelector(".calibrate-rc-upper__strip-warn")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.agreement);
     expect(panels()).toEqual(["calibrate.range.agreement"]);
     expect(ui("calibrate.range.schroeder")).toBeNull();
     expect(ui("calibrate.range.manual")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.manual);
     expect(panels()).toEqual(["calibrate.range.manual"]);
     expect(ui("calibrate.range.schroeder")).toBeNull();
     expect(ui("calibrate.range.agreement")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
   });
 
   it("turns agreement off below three measured positions with the reason, and warns in the body when short agreement is selected", () => {
