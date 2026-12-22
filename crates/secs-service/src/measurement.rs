@@ -796,17 +796,7 @@ impl Service {
         }
         let executable_path =
             secs_rew::launch::find_rew_exe().map(|p| p.to_string_lossy().into_owned());
-        info.running |= self
-            .deps
-            .process
-            .process_names()
-            .unwrap_or_default()
-            .iter()
-            .any(|name| {
-                secs_rew::launch::REW_PROCESS_NAMES
-                    .iter()
-                    .any(|rew| name.eq_ignore_ascii_case(rew))
-            });
+        info.running |= secs_rew::launch::rew_process_running(self.deps.process.as_ref());
         let devices = |items: Vec<secs_rew::DeviceInfo>| {
             items
                 .into_iter()

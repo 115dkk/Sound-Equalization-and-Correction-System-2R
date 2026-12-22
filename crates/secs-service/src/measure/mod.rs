@@ -1,5 +1,4 @@
 //! Measurement adapters. This is a Rust service seam, not the IPC schema.
-#[allow(dead_code)]
 mod native;
 mod rew;
 pub mod sample;
