@@ -780,6 +780,9 @@ impl Service {
 
     /// Parses and handles an untyped request. Malformed input cannot cross the seam.
     pub fn call_value(&self, request: serde_json::Value, events: Arc<dyn EventSink>) -> Envelope {
+        if let Some(error) = retired_setting(&request) {
+            return Envelope::Err(error);
+        }
         match serde_json::from_value::<Request>(request) {
             Ok(request) => self.call(request, events),
             Err(error) => {
@@ -806,6 +809,18 @@ impl Service {
             settings_notice: self.settings_notice.clone(),
         }
     }
+}
+
+/// Refuses a calibration setting that no longer exists. serde passes over keys it
+/// does not know, so the caller would be told `ok` while what it asked for, a
+/// low-end limit for example, is off (audit #266 TD-276).
+fn retired_setting(request: &serde_json::Value) -> Option<IpcError> {
+    let settings = request["params"]["settings"].as_object()?;
+    let (retired, replacement) = secs_types::calibration::RETIRED_SETTINGS
+        .into_iter()
+        .find(|(retired, _)| settings.contains_key(*retired))?;
+    let detail = format!("the setting {retired} was replaced by {replacement}");
+    Some(IpcError::invalid(retired, detail).with_param("replacement", replacement))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

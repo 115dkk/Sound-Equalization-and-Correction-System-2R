@@ -1106,3 +1106,53 @@ fn call_and_wait_takes_only_the_saves_own_job_for_its_end_td324() {
     drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// ADR 0064 put three settings into `low_limit`. A caller that still sends one
+/// of them would be told `ok` and lose its low-end protection.
+#[cfg(feature = "engine")]
+#[test]
+fn a_retired_calibration_setting_is_refused_with_its_replacement_td276() {
+    use sound_equalization_and_correction_system_rust_api::types::calibration::CalibrationSettings;
+    use sound_equalization_and_correction_system_rust_api::types::ipc::ProjectNewParams;
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, Error, ErrorCode, Request, Secs,
+    };
+
+    let root = temp_root("retired-setting");
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::new();
+    engine
+        .call(Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: true,
+            tutorial: false,
+        }))
+        .unwrap();
+    let settings = serde_json::to_value(CalibrationSettings::default()).unwrap();
+    let send = |method: &str, settings: &serde_json::Value| {
+        engine.call_json(serde_json::json!({
+            "method": method, "params": {"settings": settings, "subs_only": false},
+        }))
+    };
+    for method in ["calibration_settings_set", "calibrate", "mimo"] {
+        for (key, value) in [
+            ("rc_lo", serde_json::json!(40.0)),
+            ("low_protect", serde_json::json!(true)),
+            ("input_hp_hz", serde_json::Value::Null),
+        ] {
+            let mut old = settings.clone();
+            old[key] = value;
+            let Err(Error::Api(error)) = send(method, &old) else {
+                panic!("{method} took the retired setting {key}")
+            };
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert_eq!(error.params["field"], key);
+            assert_eq!(error.params["replacement"], "low_limit");
+        }
+    }
+    send("calibration_settings_set", &settings).unwrap();
+    drop(engine);
+    std::fs::remove_dir_all(root).unwrap();
+}

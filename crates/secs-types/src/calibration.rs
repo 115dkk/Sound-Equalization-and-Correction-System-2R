@@ -1039,6 +1039,16 @@ calibration_settings! {
     }
 }
 
+/// Settings that no longer exist, each with the one that took its place. The
+/// service refuses a request that still sends one. Every setting that is removed
+/// gets an entry; project files have their own migration. ADR 0064 replaced
+/// these three.
+pub const RETIRED_SETTINGS: [(&str, &str); 3] = [
+    ("rc_lo", "low_limit"),
+    ("low_protect", "low_limit"),
+    ("input_hp_hz", "low_limit"),
+];
+
 /// Whether an edit belongs to the scalar declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Applied {
@@ -1743,6 +1753,15 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert!(keyed.is_disjoint(&excluded));
         assert_eq!(fields, keyed.union(&excluded).copied().collect());
+    }
+
+    #[test]
+    fn retired_settings_are_gone_and_their_replacements_are_not_td276() {
+        let settings = serde_json::to_value(CalibrationSettings::default()).unwrap();
+        for (retired, replacement) in RETIRED_SETTINGS {
+            assert!(settings.get(retired).is_none(), "{retired} is a setting");
+            assert!(settings.get(replacement).is_some(), "{replacement} is not");
+        }
     }
 
     #[test]
