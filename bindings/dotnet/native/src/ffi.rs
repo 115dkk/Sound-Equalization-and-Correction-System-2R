@@ -48,6 +48,10 @@ pub unsafe extern "C" fn secs_engine_new(
 }
 
 /// Frees an embedded engine handle. Unknown handles are ignored.
+///
+/// The engine's jobs are cancelled. This waits up to three seconds for a
+/// measurement to leave its device and for a save to write its mdat file.
+/// Other handles stay usable meanwhile.
 #[unsafe(no_mangle)]
 pub extern "C" fn secs_engine_free(engine: u64) {
     core::guard(|| core::engine_free(engine), |_| ());

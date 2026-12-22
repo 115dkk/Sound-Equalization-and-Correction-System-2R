@@ -343,7 +343,9 @@ fn get<T>(table: &Mutex<HashMap<u64, Arc<T>>>, handle: u64) -> Option<Arc<T>> {
 }
 
 fn remove<T>(table: &Mutex<HashMap<u64, Arc<T>>>, handle: u64) {
-    lock(table).remove(&handle);
+    // Two statements: in one, the value would end before the lock does.
+    let removed = lock(table).remove(&handle);
+    drop(removed);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -433,6 +435,33 @@ mod tests {
         assert_eq!(lock(&table).len(), 1024);
         assert_eq!(take_result(&table, newest, &mut buffer), 0);
         assert!(buffer.starts_with(br#"{"ok":true,"data":1024}"#));
+    }
+
+    /// Dropping an engine waits up to three seconds for its device and save
+    /// jobs, and every other call of the table's handles needs the table.
+    #[test]
+    fn freeing_a_handle_leaves_the_table_open_while_its_value_ends_td322() {
+        use std::sync::mpsc;
+
+        struct SlowToEnd(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Drop for SlowToEnd {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+                lock(&self.1).recv().unwrap();
+            }
+        }
+        let (ending, ended) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let table = Mutex::new(HashMap::new());
+        let handle = insert(&table, Arc::new(SlowToEnd(ending, Mutex::new(released))));
+        let open = std::thread::scope(|scope| {
+            scope.spawn(|| remove(&table, handle));
+            ended.recv().unwrap();
+            let open = table.try_lock().is_ok();
+            release.send(()).unwrap();
+            open
+        });
+        assert!(open, "the table was locked while the value ended");
     }
 
     #[test]

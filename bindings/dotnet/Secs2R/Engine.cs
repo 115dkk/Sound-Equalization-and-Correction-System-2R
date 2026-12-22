@@ -64,7 +64,11 @@ public sealed class Engine : IDisposable
         return new EventStream(Subscribe(), cancellationToken);
     }
 
-    /// <summary>Releases the embedded engine handle. Calling this method more than once is harmless.</summary>
+    /// <summary>
+    /// Releases the embedded engine and cancels its jobs. This waits up to three seconds for a
+    /// measurement to leave its device and for a save to write its mdat file. Calling this method
+    /// more than once is harmless.
+    /// </summary>
     public void Dispose()
     {
         FreeHandle();

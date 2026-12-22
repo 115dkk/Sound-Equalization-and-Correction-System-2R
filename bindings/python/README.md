@@ -26,7 +26,7 @@ info = engine.call({"method": "bootstrap"})
 print(info["data"]["version"])
 ```
 
-Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine.
+Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine. Dropping an engine waits up to three seconds for a measurement to leave its device and for a save to write its mdat file; other Python threads keep running meanwhile.
 
 ## Typed calculation notes
 

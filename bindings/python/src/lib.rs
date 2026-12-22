@@ -20,7 +20,24 @@ create_exception!(_secs2r, SecsError, PyException);
 
 #[pyclass(name = "Engine", module = "secs2r._secs2r")]
 struct Engine {
-    inner: RustEngine,
+    /// `None` only while the object ends.
+    inner: Option<RustEngine>,
+}
+
+impl Engine {
+    fn inner(&self) -> &RustEngine {
+        self.inner.as_ref().expect("the engine is there until drop")
+    }
+}
+
+/// The end of an engine can wait seconds for its device and save jobs. Python
+/// drops the object with the interpreter lock held, which would stop every
+/// other thread for that long.
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let inner = self.inner.take();
+        Python::try_attach(|py| py.detach(|| drop(inner)));
+    }
 }
 
 #[pymethods]
@@ -33,23 +50,23 @@ impl Engine {
             Some(path) => builder.app_settings_path(path).build(),
             None => builder.build(),
         };
-        Self { inner }
+        Self { inner: Some(inner) }
     }
 
     fn call(&self, py: Python<'_>, request: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let request = python_to_json(py, request)?;
-        call_json(py, &self.inner, request)
+        call_json(py, self.inner(), request)
     }
 
     fn wait_job(&self, py: Python<'_>, job_id: u64, timeout: f64) -> PyResult<Py<PyAny>> {
-        wait_job(py, &self.inner, job_id, timeout)
+        wait_job(py, self.inner(), job_id, timeout)
     }
 
     #[pyo3(signature = (timeout=None))]
     fn events(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Events> {
         let timeout = event_timeout(timeout)?;
         let subscription = self
-            .inner
+            .inner()
             .subscribe()
             .map_err(|error| secs_error(py, error))?;
         Ok(Events::new(subscription, timeout))
