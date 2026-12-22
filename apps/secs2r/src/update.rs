@@ -420,33 +420,40 @@ impl<R: Runtime> TauriUpdates<R> {
         Some((inner.update.take()?, inner.bytes.take()?))
     }
 
-    fn install(&self, update: Update, bytes: Vec<u8>, restart: bool) {
-        match update.restart_after_install(restart).install(bytes) {
+    fn install(&self, restart: bool) {
+        let result = self
+            .take_install()
+            .ok_or_else(|| "no downloaded release is available".to_owned())
+            .and_then(|(update, bytes)| {
+                if restart {
+                    let _ = self
+                        .app
+                        .state::<Arc<Service>>()
+                        .shutdown(Duration::from_secs(3));
+                }
+                update
+                    .restart_after_install(restart)
+                    .install(bytes)
+                    .map_err(|error| error.to_string())
+            });
+        match result {
             Ok(()) if restart => self.app.restart(),
             Ok(()) => {}
-            Err(error) => (self.log)(LogLevel::Error, &format!("update install failed: {error}")),
+            Err(cause) => {
+                let _ = self.dispatch(UpdateEvent::InstallFailed(UpdateFailure {
+                    reason: "Could not install the update",
+                    cause: format!("update install failed: {cause}"),
+                }));
+            }
         }
     }
 
     fn start_install(&self, restart: bool) {
-        let Some((update, bytes)) = self.take_install() else {
-            (self.log)(
-                LogLevel::Error,
-                "update install failed: no downloaded release is available",
-            );
-            return;
-        };
         if restart {
             let this = self.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let _ = this
-                    .app
-                    .state::<Arc<Service>>()
-                    .shutdown(Duration::from_secs(3));
-                this.install(update, bytes, true);
-            });
+            tauri::async_runtime::spawn_blocking(move || this.install(true));
         } else {
-            self.install(update, bytes, false);
+            self.install(false);
         }
     }
 
@@ -523,68 +530,187 @@ impl<R: Runtime> UpdateAdapter for TauriUpdates<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secs_types::ipc::UpdateStep;
     use std::time::Instant;
+
+    /// The updater of a mock app with the app's own updater settings, the
+    /// lines it logs, and the config folder to remove afterwards.
+    struct Fixture {
+        app: tauri::App<tauri::test::MockRuntime>,
+        updates: TauriUpdates<tauri::test::MockRuntime>,
+        lines: Arc<Mutex<Vec<String>>>,
+        dir: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let config: serde_json::Value =
+                serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+            // The mock context carries no plugin section; give the updater the
+            // app's own configuration (public key, endpoints).
+            let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+            context
+                .config_mut()
+                .plugins
+                .0
+                .insert("updater".into(), config["plugins"]["updater"].clone());
+            let app = tauri::test::mock_builder()
+                .plugin(tauri_plugin_updater::Builder::new().build())
+                .build(context)
+                .expect("mock app");
+            let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+            let sink = lines.clone();
+            let dir = std::env::temp_dir().join(format!(
+                "secs2r-update-{name}-{}-{}",
+                std::process::id(),
+                Instant::now().elapsed().as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let updates = TauriUpdates::new(
+                app.handle().clone(),
+                &dir,
+                Arc::new(move |_level, text| lock(&sink).push(text.to_owned())),
+            )
+            .with_endpoint("https://127.0.0.1:1/latest.json");
+            Self {
+                app,
+                updates,
+                lines,
+                dir,
+            }
+        }
+
+        /// The first phase other than `working`.
+        fn settled(&self, working: impl Fn(&UpdatePhase) -> bool) -> UpdatePhase {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let phase = self.updates.status().phase;
+                if !working(&phase) {
+                    return phase;
+                }
+                assert!(Instant::now() < deadline, "still {phase:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        /// Brings the machine to `Ready` without a download.
+        fn make_ready(&self) {
+            self.updates
+                .step(UpdateEvent::Start {
+                    policy: UpdatePolicy::Auto,
+                    notice: None,
+                })
+                .unwrap();
+            let commands = self.updates.step(UpdateEvent::Tick).unwrap();
+            let [UpdateCommand::Check { generation }] = commands.as_slice() else {
+                panic!("expected one check command, got {commands:?}");
+            };
+            let commands = self
+                .updates
+                .step(UpdateEvent::CheckResult {
+                    generation: *generation,
+                    result: Ok(Some(FoundRelease {
+                        version: "99.0.0".into(),
+                        notes: "Changes".into(),
+                        previous: None,
+                    })),
+                })
+                .unwrap();
+            let [UpdateCommand::Download { generation, .. }] = commands.as_slice() else {
+                panic!("expected one download command, got {commands:?}");
+            };
+            self.updates
+                .step(UpdateEvent::DownloadResult {
+                    generation: *generation,
+                    result: Ok(()),
+                })
+                .unwrap();
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
 
     /// The real updater, a mock app and a closed port: the connection error
     /// reaches the log with its cause while the screen's reason stays fixed
     /// (audit #186 TD-164).
     #[test]
     fn check_failure_logs_its_cause_td164() {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        // The mock context carries no plugin section; give the updater the
-        // app's own configuration (public key, endpoints).
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context
-            .config_mut()
-            .plugins
-            .0
-            .insert("updater".into(), config["plugins"]["updater"].clone());
-        let app = tauri::test::mock_builder()
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            .build(context)
-            .expect("mock app");
-        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
-        let sink = lines.clone();
-        let dir = std::env::temp_dir().join(format!(
-            "secs2r-update-td164-{}-{}",
-            std::process::id(),
-            Instant::now().elapsed().as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let updates = TauriUpdates::new(
-            app.handle().clone(),
-            &dir,
-            Arc::new(move |_level, text| lock(&sink).push(text.to_owned())),
-        )
-        .with_endpoint("https://127.0.0.1:1/latest.json");
+        let fixture = Fixture::new("td164");
 
-        let status = updates.check().unwrap();
+        let status = fixture.updates.check().unwrap();
         assert_eq!(status.phase, UpdatePhase::Checking);
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let phase = loop {
-            let phase = updates.status().phase;
-            if !matches!(phase, UpdatePhase::Checking) {
-                break phase;
-            }
-            assert!(Instant::now() < deadline, "the check never settled");
-            std::thread::sleep(Duration::from_millis(50));
-        };
         assert_eq!(
-            phase,
+            fixture.settled(|phase| matches!(phase, UpdatePhase::Checking)),
             UpdatePhase::Failed {
+                step: UpdateStep::Check,
                 reason: "Could not check for updates".into()
             }
         );
-        let lines = lock(&lines);
+        let lines = lock(&fixture.lines);
         assert!(
             lines
                 .iter()
                 .any(|line| line.starts_with("update check failed: ") && line.contains("127.0.0.1")),
             "the connection error must reach the log with its cause: {lines:?}"
         );
-        drop(lines);
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An install the updater refuses (here bytes its signature does not
+    /// cover; for a user a dismissed password prompt) leaves the running app
+    /// able to check again (audit #266 TD-297, TD-312).
+    #[test]
+    fn a_failed_install_leaves_the_updater_usable_td312() {
+        for downloaded in [true, false] {
+            let fixture = Fixture::new("td312");
+            fixture
+                .app
+                .manage(Arc::new(Service::new(secs_service::Deps::default())));
+            fixture.make_ready();
+            if downloaded {
+                let update = fixture
+                    .app
+                    .updater_builder()
+                    .target("test")
+                    .build()
+                    .unwrap()
+                    .restore_update(serde_json::json!({
+                        "version": "99.0.0",
+                        "platforms": {
+                            "test": { "url": "https://127.0.0.1:1/setup", "signature": "none" }
+                        }
+                    }))
+                    .unwrap()
+                    .expect("a newer release");
+                let mut inner = lock(&fixture.updates.shared.inner);
+                inner.update = Some(update);
+                inner.bytes = Some(b"not the signed package".to_vec());
+            }
+
+            fixture.updates.restart().unwrap();
+
+            assert_eq!(
+                fixture.settled(|phase| matches!(phase, UpdatePhase::Installing { .. })),
+                UpdatePhase::Failed {
+                    step: UpdateStep::Install,
+                    reason: "Could not install the update".into()
+                }
+            );
+            assert_eq!(
+                lock(&fixture.lines)
+                    .iter()
+                    .filter(|line| line.starts_with("update install failed: "))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                fixture.updates.check().unwrap().phase,
+                UpdatePhase::Checking
+            );
+        }
     }
 
     #[test]

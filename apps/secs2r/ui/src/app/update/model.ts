@@ -4,6 +4,7 @@
 import type { Locale, MessageKey } from "../../i18n";
 import type { Translate } from "../../i18n/react";
 import type { UpdatePhase } from "../../ipc/bindings/UpdatePhase";
+import type { UpdateStep } from "../../ipc/bindings/UpdateStep";
 
 /**
  * A filled dot in a state colour (dimmed for off), or a spinner while the
@@ -29,6 +30,12 @@ const TONE: Record<UpdatePhase["kind"], UpdateTone> = {
 
 export const phaseTone = (phase: UpdatePhase): UpdateTone => TONE[phase.kind];
 
+const FAILED_TEXT = {
+  check: "update.phase.failed.check",
+  download: "update.phase.failed.download",
+  install: "update.phase.failed.install",
+} as const satisfies Record<UpdateStep, MessageKey>;
+
 /** The phase as a noun phrase ("1.2.0 받는 중", "다음 실행 때 1.2.0 적용"). */
 export function phaseText(t: Translate, phase: UpdatePhase): string {
   switch (phase.kind) {
@@ -50,7 +57,7 @@ export function phaseText(t: Translate, phase: UpdatePhase): string {
     case "installing":
       return t("update.phase.installing", { version: phase.version });
     case "failed":
-      return t("update.phase.failed");
+      return t(FAILED_TEXT[phase.step]);
   }
 }
 

@@ -1,5 +1,6 @@
 use secs_types::ipc::{
     IpcError, PendingUpdate, UpdateInstall, UpdateNotice, UpdatePhase, UpdatePolicy, UpdateStatus,
+    UpdateStep,
 };
 
 use crate::LogLevel;
@@ -43,6 +44,8 @@ pub enum UpdateEvent {
         generation: u64,
         result: Result<(), UpdateFailure>,
     },
+    /// The install the machine asked for did not happen; the app keeps running.
+    InstallFailed(UpdateFailure),
     Restart,
     DismissNotice,
     SetPolicy(UpdatePolicy),
@@ -127,8 +130,9 @@ impl UpdateMachine {
         }]
     }
 
-    fn fail(&mut self, failure: UpdateFailure) -> Vec<UpdateCommand> {
+    fn fail(&mut self, step: UpdateStep, failure: UpdateFailure) -> Vec<UpdateCommand> {
         self.status.phase = UpdatePhase::Failed {
+            step,
             reason: failure.reason.into(),
         };
         vec![UpdateCommand::Log {
@@ -205,7 +209,7 @@ impl UpdateMachine {
                     }
                     Err(failure) => {
                         self.found = None;
-                        Ok(self.fail(failure))
+                        Ok(self.fail(UpdateStep::Check, failure))
                     }
                 }
             }
@@ -238,10 +242,19 @@ impl UpdateMachine {
                     || total.is_some_and(|total| total > MAX_DOWNLOAD_BYTES);
                 if exceeds_total || exceeds_cap {
                     self.next_generation();
-                    self.status.phase = UpdatePhase::Failed {
-                        reason: "The update is larger than allowed".into(),
-                    };
-                    return Ok(vec![UpdateCommand::Cancel]);
+                    let expected = total.map_or_else(|| "unknown".into(), |t| t.to_string());
+                    let mut commands = vec![UpdateCommand::Cancel];
+                    commands.extend(self.fail(
+                        UpdateStep::Download,
+                        UpdateFailure {
+                            reason: "The update is larger than allowed",
+                            cause: format!(
+                                "update download failed: {received} bytes received, \
+                                 {expected} announced, at most {MAX_DOWNLOAD_BYTES} allowed"
+                            ),
+                        },
+                    ));
+                    return Ok(commands);
                 }
                 if let UpdatePhase::Downloading {
                     received: current,
@@ -275,7 +288,7 @@ impl UpdateMachine {
                         previous: release.previous,
                     })])
                 }
-                Err(failure) => Ok(self.fail(failure)),
+                Err(failure) => Ok(self.fail(UpdateStep::Download, failure)),
             },
             UpdateEvent::Restart => {
                 if !matches!(self.status.phase, UpdatePhase::Ready { .. }) {
@@ -290,6 +303,12 @@ impl UpdateMachine {
                     .map_or_else(String::new, |release| release.version.clone());
                 self.status.phase = UpdatePhase::Installing { version };
                 Ok(vec![UpdateCommand::Install { restart: true }])
+            }
+            // Taken after `Exit` too: the app is closing, but the log is the
+            // only place an install that failed on the way out can be seen.
+            UpdateEvent::InstallFailed(failure) => {
+                self.found = None;
+                Ok(self.fail(UpdateStep::Install, failure))
             }
             UpdateEvent::DismissNotice => {
                 self.status.notice = None;
@@ -685,6 +704,7 @@ mod tests {
         assert_eq!(
             machine.status().phase,
             UpdatePhase::Failed {
+                step: UpdateStep::Check,
                 reason: "Could not check for updates".into()
             }
         );
@@ -695,6 +715,55 @@ mod tests {
                 line,
             } if line.contains("connection refused at 127.0.0.1:1")
         )));
+    }
+
+    fn install_failure() -> UpdateEvent {
+        UpdateEvent::InstallFailed(UpdateFailure {
+            reason: "Could not install the update",
+            cause: "update install failed: authentication was dismissed".into(),
+        })
+    }
+
+    #[test]
+    fn a_failed_install_is_shown_logged_and_can_be_tried_again_td297() {
+        let (mut machine, _) = ready(UpdateInstall::OnRequest);
+        assert_eq!(
+            machine.step(UpdateEvent::Restart).unwrap(),
+            vec![UpdateCommand::Install { restart: true }]
+        );
+
+        assert_eq!(
+            machine.step(install_failure()).unwrap(),
+            vec![UpdateCommand::Log {
+                level: LogLevel::Error,
+                line: "update install failed: authentication was dismissed".into(),
+            }]
+        );
+        assert_eq!(
+            machine.status().phase,
+            UpdatePhase::Failed {
+                step: UpdateStep::Install,
+                reason: "Could not install the update".into(),
+            }
+        );
+        assert!(matches!(
+            machine.step(UpdateEvent::Check).unwrap().as_slice(),
+            [UpdateCommand::Check { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_failed_install_on_exit_is_still_logged_td312() {
+        let (mut machine, _) = ready(UpdateInstall::OnExit);
+        machine.step(UpdateEvent::Exit).unwrap();
+
+        assert!(matches!(
+            machine.step(install_failure()).unwrap().as_slice(),
+            [UpdateCommand::Log {
+                level: LogLevel::Error,
+                ..
+            }]
+        ));
     }
 
     #[test]
@@ -811,10 +880,23 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(commands, vec![UpdateCommand::Cancel]);
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [
+                    UpdateCommand::Cancel,
+                    UpdateCommand::Log {
+                        level: LogLevel::Error,
+                        line,
+                    },
+                ] if line.contains(&(MAX_DOWNLOAD_BYTES + 1).to_string())
+            ),
+            "the refused size must reach the log: {commands:?}"
+        );
         assert_eq!(
             machine.status().phase,
             UpdatePhase::Failed {
+                step: UpdateStep::Download,
                 reason: "The update is larger than allowed".into()
             }
         );
@@ -830,6 +912,7 @@ mod tests {
         assert_eq!(
             machine.status().phase,
             UpdatePhase::Failed {
+                step: UpdateStep::Download,
                 reason: "The update is larger than allowed".into()
             }
         );

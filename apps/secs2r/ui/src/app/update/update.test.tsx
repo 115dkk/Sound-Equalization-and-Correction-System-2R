@@ -48,7 +48,7 @@ const PHASES: Record<string, UpdatePhase> = {
   ready_on_request: { kind: "ready", version: "1.2.0", install: "on_request" },
   installing: { kind: "installing", version: "1.2.0" },
   portable: { kind: "portable", version: "1.2.0", url: URL },
-  failed: { kind: "failed", reason: "Could not check for updates" },
+  failed: { kind: "failed", step: "check", reason: "Could not check for updates" },
 };
 
 function makeApi(status: Partial<UpdateStatus> = {}, view: Partial<Omit<UpdateView, "status">> = {}) {
@@ -223,6 +223,26 @@ describe("update badge", () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(need("settings.updates.state").dataset.state).toBe("failed");
     expect(ui("update.badge")).toBeNull();
+  });
+
+  it("says within a second that the install after 지금 설치 failed, and offers another try", async () => {
+    const { mock, session } = live(updateStates.readyOnRequest);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await settle();
+    fireEvent.click(need("update.restart"));
+    await settle();
+    expect(need("update.badge").dataset.state).toBe("installing");
+    mock.setUpdateStatus({ ...updateStates.readyOnRequest, phase: { kind: "failed", step: "install", reason: "Could not install the update" } });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(need("update.badge").textContent).toContain("업데이트 설치 실패");
+    fireEvent.click(need("update.badge.retry"));
+    await settle();
+    expect(mock.calls.some((call) => call.method === "update_check")).toBe(true);
+  });
+
+  it.each([["check", "업데이트 확인 실패"], ["download", "업데이트 받기 실패"], ["install", "업데이트 설치 실패"]] as const)("names the step that failed: %s", (step, text) => {
+    renderWith(<UpdateBadge api={makeApi({ phase: { kind: "failed", step, reason: "cause" } }, { userAction: true }).api} />);
+    expect(need("update.badge").querySelector(".update-badge__text")!.textContent).toBe(text);
   });
 });
 
