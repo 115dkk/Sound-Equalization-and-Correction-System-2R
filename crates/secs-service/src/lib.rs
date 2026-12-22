@@ -392,9 +392,10 @@ impl ApplyAdapter for NoApplyAdapter {
 
 /// Factories supplied by an application at the operating-system boundary.
 ///
-/// P23a uses the memory probe for compute budgets. P23c connects the typed
-/// audio, REW transport, and process seams to measurement handlers; injecting
-/// them here keeps platform crates out of this service.
+/// The service itself depends on no platform crate. Measurement and level
+/// requests make their audio backend and REW transport here, one for each
+/// operation, and look REW up in the process list; a calculation sizes its
+/// memory budget with the probe.
 #[derive(Clone)]
 pub struct Deps {
     /// Product version shown to users and written into exported files
@@ -686,7 +687,7 @@ impl EventSink for ObservedEvents {
 }
 
 #[cfg(test)]
-mod app_effect_tests {
+mod project_error_tests {
     /// TD-208: the mapping itself, so the registration holds on every OS (the
     /// ACL round trip stays a Windows-only integration test).
     #[test]
