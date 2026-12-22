@@ -848,6 +848,7 @@ function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRu
   }
   const hint = OUTCOME_HINT[kind];
   const fallback = rateFallback(run);
+  const indexFailed = run.notes.find((note) => note.code === "design_index_failed");
   return (
     <div className="export-item__outcome export-done" data-ui={id} role="status">
       <div className="export-outcome">
@@ -878,6 +879,16 @@ function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRu
           {t("export.rate.written", { rate: rateText(number, run.rate) })}
         </p>
       ) : null}
+      {indexFailed && (
+        // The files are all there; only designs.json beside them is missing until the next export.
+        <ErrorNotice
+          id={`${id}.index_failed`}
+          tone="warning"
+          cause={t("export.index_failed", { path: indexFailed.params.path ?? "" })}
+          next={t("export.index_failed.next")}
+          detail={indexFailed.params.error ?? ""}
+        />
+      )}
       {hint && (
         // What to do with the folder: Equalizer APO's files go into its own config folder; the convolution IR's guide says which file goes where.
         <p className="export-done__hint" data-ui={`${id}.hint`}>

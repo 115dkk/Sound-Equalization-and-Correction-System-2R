@@ -464,6 +464,40 @@ fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
 }
 
 #[test]
+fn a_design_index_that_cannot_be_written_is_a_note_not_a_failed_export_td404() {
+    let root = root();
+    let parent = root.join("parent");
+    let index = parent.join("designs.json");
+    fs::create_dir_all(&index).unwrap();
+    let service = calibrated_without_subs(&root);
+
+    // The explicit folder's index is beside it; a named export's is in the base.
+    for (folder, name) in [(parent.join("out"), None), (parent.clone(), Some("living"))] {
+        let result = exported(export(
+            &service,
+            ExportKind::FilterText,
+            &folder,
+            name,
+            None,
+        ));
+        assert!(Path::new(&result.folder).join("secs-design.json").is_file());
+        let note = result
+            .notes
+            .iter()
+            .find(|note| note.code == "design_index_failed")
+            .unwrap_or_else(|| panic!("no note in {:?}", result.notes));
+        assert_eq!(note.params["path"], index.to_string_lossy());
+        assert!(!note.params["error"].is_empty());
+        let last = service
+            .status()
+            .last_export
+            .expect("the export is recorded");
+        assert_eq!(last.folder, result.folder);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_last_export_records_the_mode_of_the_exported_result_td403() {
     let root = root();
     let service = calibrated_without_subs(&root);

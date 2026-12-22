@@ -415,6 +415,11 @@ fn record_files(
     Ok(out)
 }
 
+/// The design index of the exports below `base`.
+pub(crate) fn index_path(base: &Path) -> PathBuf {
+    base.join(INDEX_NAME)
+}
+
 #[cfg(test)]
 pub(crate) fn rebuild_index(base: &Path) -> Result<PathBuf, DesignExportError> {
     rebuild_index_with_log(base, &crate::Deps::default().log)
@@ -683,7 +688,7 @@ fn rebuild_index_from(
     fs::create_dir_all(base)?;
     let mut entries = Vec::new();
     if let Some(selected) = selected {
-        if let Ok(bytes) = fs::read(base.join(INDEX_NAME))
+        if let Ok(bytes) = fs::read(index_path(base))
             && let Ok(existing) = serde_json::from_slice::<Vec<DesignIndexEntry>>(&bytes)
         {
             for entry in existing {
@@ -720,7 +725,7 @@ fn rebuild_index_from(
     });
     let mut bytes = serde_json::to_vec_pretty(&entries)?;
     bytes.push(b'\n');
-    let path = base.join(INDEX_NAME);
+    let path = index_path(base);
     secs_types::fs::write_atomic_bytes(&path, &bytes)?;
     Ok(path)
 }

@@ -1549,6 +1549,8 @@
   "export.rate.fallback.unread": "Default playback device rate unavailable · saved at 48 kHz",
   "export.rate.fallback.unsupported": "Default playback device rate {rate} unsupported · saved at 48 kHz",
   "export.rate.fallback.next": "If your DSP uses another rate, change 'Output rate' under 'Export DSP' and export again.",
+  "export.index_failed": "The list of exported designs could not be written ({path}).",
+  "export.index_failed.next": "All exported files are saved. The list is rebuilt at the next export.",
   "export.outcome.equalizer_apo.hint": "Rename the existing Equalizer APO config.txt to keep a backup, then copy the exported config.txt and secs_{mode} folder into its config folder. See 'EqAPO 적용 방법.txt' for setup steps.",
   "export.outcome.convolution.hint": "Each input/output pair has one WAV file. See '컨볼루션 적용 방법.txt' for the channel assignments.",
   "export.status.exporting.camilla_dsp": "Saving CamillaDSP configuration",

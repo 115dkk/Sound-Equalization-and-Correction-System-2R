@@ -437,15 +437,33 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
         }
     }
     if let Some(base) = &finish.index_root {
-        if finish.explicit_unnamed {
+        let rebuilt = if finish.explicit_unnamed {
             crate::design_export::rebuild_index_selected_with_log(
                 base,
                 &finish.final_folder,
                 deps.log,
             )
-            .map_err(export_error)?;
         } else {
-            crate::design_export::rebuild_index_with_log(base, deps.log).map_err(export_error)?;
+            crate::design_export::rebuild_index_with_log(base, deps.log)
+        };
+        // The bundle is already installed, and the next export builds the
+        // index again (docs/DEVIATIONS.md F21): a folder that may not be
+        // written beside the chosen one, such as C:\, is not a failed export.
+        if let Err(error) = rebuilt {
+            let path = crate::design_export::index_path(base);
+            (deps.log)(
+                crate::LogLevel::Warn,
+                "export",
+                &format!("could not write design index {}: {error}", path.display()),
+            );
+            finish.notes.push(Notice {
+                code: "design_index_failed".into(),
+                params: [
+                    ("path".into(), path.to_string_lossy().into_owned()),
+                    ("error".into(), error.to_string()),
+                ]
+                .into(),
+            });
         }
     }
     let result = ExportResult {

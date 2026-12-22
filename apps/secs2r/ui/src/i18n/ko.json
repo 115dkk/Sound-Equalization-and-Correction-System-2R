@@ -1549,6 +1549,8 @@
   "export.rate.fallback.unread": "기본 재생 장치의 레이트 확인 불가 · 출력 레이트 48 kHz로 저장",
   "export.rate.fallback.unsupported": "기본 재생 장치의 레이트 {rate} 미지원 · 출력 레이트 48 kHz로 저장",
   "export.rate.fallback.next": "DSP가 다른 레이트를 쓰면 '내보낼 DSP'의 '출력 레이트'를 바꾼 뒤 다시 내보내십시오.",
+  "export.index_failed": "내보낸 설계의 목록 파일을 쓰지 못했습니다({path}).",
+  "export.index_failed.next": "내보낸 파일은 모두 저장되었습니다. 목록은 다음에 내보낼 때 다시 만듭니다.",
   "export.outcome.equalizer_apo.hint": "Equalizer APO의 기존 config.txt를 다른 이름으로 보관한 뒤, 내보낸 config.txt와 secs_{mode} 폴더를 config 폴더에 복사하십시오. 적용 순서는 'EqAPO 적용 방법.txt'를 확인하십시오.",
   "export.outcome.convolution.hint": "입력·출력 쌍마다 WAV 파일이 하나씩 있습니다. 파일별 적용 채널은 '컨볼루션 적용 방법.txt'에 나와 있습니다.",
   "export.status.exporting.camilla_dsp": "CamillaDSP 설정 저장 중",
