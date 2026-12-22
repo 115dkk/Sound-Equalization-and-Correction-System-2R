@@ -1,7 +1,8 @@
 // Screenshots every gallery specimen (docs/DESIGN.md, the gallery) in each
 // theme, language, accent and skin, one PNG per data-gallery-id, and fails when
-// the gallery throws, logs an error, draws no specimen, or draws text under
-// the 13 px caption floor (CLAUDE.md, screen rules). ci.yml's gallery job
+// the gallery throws, logs an error, draws no specimen, draws text under the
+// 13 px caption floor (CLAUDE.md, screen rules), or crowds the compute control
+// (docs/perf/gpu-ui-review.md). ci.yml's gallery job
 // runs it on the output of `npm run build:gallery` and keeps the PNGs as a
 // run artifact.
 //
@@ -100,6 +101,20 @@ try {
       FLOOR_PX,
     );
     for (const line of small) problems.push(`${label}: text under ${FLOOR_PX} px in ${line}`);
+
+    // The compute control's hit areas are 40 px, taller than the kit's, and
+    // its texts wrap instead of widening the card.
+    const crowded = await page.$$eval(".calibrate-compute", (nodes) =>
+      nodes.flatMap((node) => {
+        const owner = node.closest("[data-gallery-id]")?.getAttribute("data-gallery-id");
+        const low = [...node.querySelectorAll("select, button, summary")]
+          .map((control) => control.getBoundingClientRect().height)
+          .filter((height) => height > 0 && height < 40)
+          .map((height) => `a control ${height} px high in ${owner}`);
+        return node.scrollWidth > node.clientWidth ? [...low, `the compute control overflows in ${owner}`] : low;
+      }),
+    );
+    for (const line of crowded) problems.push(`${label}: ${line}`);
 
     for (const id of ids) {
       const specimen = page.locator(`[data-gallery-id="${id}"]`);
