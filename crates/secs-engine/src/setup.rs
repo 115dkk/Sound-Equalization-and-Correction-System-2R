@@ -75,9 +75,7 @@ impl Setup {
                 .iter()
                 .filter(|r| {
                     sub_manual.iter().any(|(role, m)| {
-                        role == *r
-                            && m.mode == SubMode::Bundle
-                            && (if m.bundle.is_empty() { "A" } else { &m.bundle }) == name
+                        role == *r && m.mode == SubMode::Bundle && m.bundle_name() == name
                     })
                 })
                 .cloned()

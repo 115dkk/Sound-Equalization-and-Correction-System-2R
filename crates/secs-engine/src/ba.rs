@@ -471,7 +471,7 @@ fn manual_plan(input: &BaInput<'_>) -> Option<ManualPlan> {
         match RoleMap::get_from(&input.setup.sub_manual, r) {
             Some(m) if m.mode == SubMode::Fixed => p.fixed.push(r.clone()),
             Some(m) if m.mode == SubMode::Bundle => {
-                let name = if m.bundle.is_empty() { "A" } else { &m.bundle };
+                let name = m.bundle_name();
                 if let Some(rs) = RoleMap::get_mut_from(&mut p.bundles, name) {
                     rs.push(r.clone());
                 } else {
@@ -895,8 +895,7 @@ impl SubAlignment {
                 match RoleMap::get_from(&input.setup.sub_manual, role) {
                     Some(m) if m.mode == SubMode::Fixed => ProtectGroup::Individual,
                     Some(m) if m.mode == SubMode::Bundle => {
-                        let name = if m.bundle.is_empty() { "A" } else { &m.bundle };
-                        ProtectGroup::Bundle(name.to_owned())
+                        ProtectGroup::Bundle(m.bundle_name().to_owned())
                     }
                     _ => ProtectGroup::Auto,
                 }
@@ -1600,7 +1599,7 @@ pub fn sub_mode_label(role: &str, setup: &Setup, layout_info: &[(String, LayoutI
         SubMode::Auto => "auto".into(),
         SubMode::Fixed => "fixed".into(),
         SubMode::Bundle => {
-            let name = if m.bundle.is_empty() { "A" } else { &m.bundle };
+            let name = m.bundle_name();
             if let Some(info) = RoleMap::get_from(layout_info, name) {
                 let kind = match info.kind {
                     LayoutKind::Multi => "multi",
