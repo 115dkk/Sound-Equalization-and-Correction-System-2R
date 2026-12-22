@@ -24,8 +24,9 @@
 # does not collect every screenshot ever taken; issues of older runs lose
 # their images.
 #
-# Pull requests from forks are skipped: their token can neither push the
-# branch nor open the issue.
+# A pull request from a fork gets the tour and the specimens too, kept as run
+# artifacts, so 'Screen tour' judges it like any other. Only publish is
+# skipped: a fork's token can neither push the branch nor open the issue.
 name: ui-gallery
 
 on:
@@ -75,8 +76,7 @@ jobs:
       !cancelled() &&
       (github.event_name == 'workflow_dispatch' ||
        (needs.changes.result == 'success' &&
-        needs.changes.outputs.ui == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository))
+        needs.changes.outputs.ui == 'true'))
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -116,6 +116,9 @@ jobs:
   publish:
     name: branch and review issue
     needs: shots
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     permissions:
       contents: write
