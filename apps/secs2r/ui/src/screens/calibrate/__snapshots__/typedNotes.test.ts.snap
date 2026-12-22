@@ -14,14 +14,13 @@ exports[`typed note text parity (en) > joins phase-band evidence to the strength
 
 exports[`typed note text parity (en) > keeps MIMO excluded_supports text 1`] = `
 [
-  "Unknown notice",
-  "Unknown notice",
+  "Subs not used as MIMO supports: Rrs·Ltf",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO fir_budget text 1`] = `
 [
-  "Unknown notice",
+  "FIR supports: 2, 16,000 taps in total at 48,000 Hz",
 ]
 `;
 
@@ -45,20 +44,20 @@ exports[`typed note text parity (en) > keeps MIMO iir_seed_fallback text 1`] = `
 
 exports[`typed note text parity (en) > keeps MIMO insufficient_positions text 1`] = `
 [
-  "Unknown notice",
+  "MIMO was not calculated. Measured positions: 2, required: 3 or more.",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO support_limit text 1`] = `
 [
-  "Unknown notice",
+  "Supports per input limited to 4.",
 ]
 `;
 
 exports[`typed note text parity (en) > keeps MIMO support_ranges text 1`] = `
 [
-  "Unknown notice",
-  "Unknown notice",
+  "MIMO support bands: Rrs 25–150 Hz",
+  "Speakers without a usable support band: Ltf",
 ]
 `;
 
@@ -112,8 +111,8 @@ exports[`typed note text parity (en) > keeps empty collections and optional evid
   "Shorten room ringing (Rrs): target T60 0.31 s, no room mode eligible for a cut",
   "Align treble phase (Rrs): no range left above the upper limit, so the rotation remains",
   "Align bass arrival (Ltf): phase correction strength 67%, partial alignment due to delay and pre-ringing limits",
-  "Low-end protection (Ltf + Rtf): boost still exceeds the limit at some frequencies below 31 Hz. · Boost bands reduced: 2 · Protective cuts added: 1",
-  "Low-end protection (Ltf + Rtf): no boost below 31 Hz",
+  "Low limit (Ltf + Rtf): boost still exceeds the limit at some frequencies below 31 Hz. · Boost bands reduced: 2 · Protective cuts added: 1",
+  "Low limit (Ltf + Rtf): no boost below 31 Hz",
   "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)",
   "Disabled Ltf support.",
 ]
@@ -175,7 +174,7 @@ exports[`typed note text parity (en) > keeps long_mode_boost text 1`] = `
 
 exports[`typed note text parity (en) > keeps low_protect text 1`] = `
 [
-  "Low-end protection (Ltf + Rtf): no boost below 31 Hz, 25 Hz high-pass · Boost bands reduced: 2 · Protective cuts added: 1",
+  "Low limit (Ltf + Rtf): no boost below 31 Hz, 25 Hz high-pass · Boost bands reduced: 2 · Protective cuts added: 1",
 ]
 `;
 
@@ -261,14 +260,13 @@ exports[`typed note text parity (ko) > joins phase-band evidence to the strength
 
 exports[`typed note text parity (ko) > keeps MIMO excluded_supports text 1`] = `
 [
-  "알 수 없는 알림",
-  "알 수 없는 알림",
+  "MIMO 서포트로 쓰지 않은 서브: Rrs·Ltf",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO fir_budget text 1`] = `
 [
-  "알 수 없는 알림",
+  "FIR 서포트 2개, 모두 16,000탭(48,000 Hz 기준)",
 ]
 `;
 
@@ -292,20 +290,20 @@ exports[`typed note text parity (ko) > keeps MIMO iir_seed_fallback text 1`] = `
 
 exports[`typed note text parity (ko) > keeps MIMO insufficient_positions text 1`] = `
 [
-  "알 수 없는 알림",
+  "측정 위치가 2곳이라 MIMO를 계산하지 않았습니다. 3곳 이상 필요합니다.",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO support_limit text 1`] = `
 [
-  "알 수 없는 알림",
+  "입력마다 서포트를 4개까지만 사용했습니다.",
 ]
 `;
 
 exports[`typed note text parity (ko) > keeps MIMO support_ranges text 1`] = `
 [
-  "알 수 없는 알림",
-  "알 수 없는 알림",
+  "MIMO 서포트 대역: Rrs 25~150 Hz",
+  "서포트로 쓸 저역이 없는 스피커: Ltf",
 ]
 `;
 
@@ -359,8 +357,8 @@ exports[`typed note text parity (ko) > keeps empty collections and optional evid
   "방 울림 줄이기(Rrs): 목표 T60 0.31초, 컷을 적용할 룸 모드 없음",
   "고역 위상 맞추기(Rrs): 상한 위에 위상을 맞출 구간이 없어 회전 유지",
   "저음 도착 맞추기(Ltf): 위상 보정 강도 67 %, 지연·앞울림 한도로 도착을 완전히 맞추지 못함",
-  "극저역 보호: Ltf + Rtf 채널의 31 Hz 아래 일부 주파수가 부스트 한도를 넘습니다. · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
-  "극저역 보호(Ltf + Rtf): 31 Hz 아래 부스트 안 함",
+  "저역 하한: Ltf + Rtf 채널의 31 Hz 아래 일부 주파수가 부스트 한도를 넘습니다. · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
+  "저역 하한(Ltf + Rtf): 31 Hz 아래 부스트 안 함",
   "서브 버스 PEQ 반영 후 BA 평가값 1.50 → 1.50 (낮을수록 좋음 · 첫 결과 유지)",
   "Ltf 서포트를 껐습니다.",
 ]
@@ -422,7 +420,7 @@ exports[`typed note text parity (ko) > keeps long_mode_boost text 1`] = `
 
 exports[`typed note text parity (ko) > keeps low_protect text 1`] = `
 [
-  "극저역 보호(Ltf + Rtf): 31 Hz 아래 부스트 안 함, 25 Hz 하이패스 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
+  "저역 하한(Ltf + Rtf): 31 Hz 아래 부스트 안 함, 25 Hz 하이패스 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
 ]
 `;
 

@@ -1434,6 +1434,7 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
     "calibrate.mimo.early",
   ];
   const mimoAdvancedCount = mimoRowIds.filter((id) => rowShown(id, view)).length;
+  const notes = mimo ? noteLines(t, number, [...mimo.notes, ...mimo.notices], true) : [];
   const state = (): ReactNode => {
     if (view.running === "mimo" || view.runningMimo || view.failure?.job === "mimo") return null;
     if (!result) return <p className="calibrate-hint" data-ui="calibrate.mimo.reason">{t("calibrate.mimo.needs_result")}</p>;
@@ -1501,11 +1502,11 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
           </div>
           {state()}
           {/* The MIMO run's own notes (guard reductions and the like), collapsed like the verdict's calculation notes. */}
-          {mimo && (mimo.notes.length > 0 || mimo.notices.length > 0) && (
+          {notes.length > 0 && (
             <details className="ui-details calibrate-notes" data-ui="calibrate.mimo.notes">
-              <summary>{t("calibrate.verdict.notes", { count: mimo.notes.length + mimo.notices.length })}</summary>
+              <summary>{t("calibrate.verdict.notes", { count: notes.length })}</summary>
               <ul>
-                {noteLines(t, number, [...mimo.notes, ...mimo.notices], true).map((line, i) => (
+                {notes.map((line, i) => (
                   <li key={i}>{line}</li>
                 ))}
               </ul>

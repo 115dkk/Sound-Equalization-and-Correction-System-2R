@@ -47,11 +47,19 @@ type SessionCall = <M extends Request["method"]>(
   context?: CallContext,
 ) => Promise<ResponseOf<M>>;
 /**
- * `ownsFailure`: the caller shows this request's typed failure where it was
- * asked (the open project dialog), so it is not also a global notice.
+ * `ownsFailure`: called with this request's typed failure when it arrives, and
+ * true when the caller shows it where it was asked (the open project dialog),
+ * so it is not also a global notice. The panel can close before the answer,
+ * and the notice is then the only place left to show it.
+ * `keepsErrors`: nobody asked for this request (a poll, a read or a write that
+ * follows another request, the status stream), so its success leaves the
+ * global notice up and withdraws only the one its own earlier failure raised.
+ * The automatic refresh's calculations (`background`) count as such without it.
  */
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure?: boolean };
-
+export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & RequestContext;
+/** For a request the user did not ask for. */
+const AUTOMATIC: RequestContext = { keepsErrors: true };
 
 export function createSession(ipc: Ipc) {
   let pending = 0;
@@ -77,8 +85,8 @@ export function createSession(ipc: Ipc) {
   // Wait for session work already started, not service jobs or future timer/events.
   // A tracked task must never await this barrier (it would wait for itself).
   const settled = (): Promise<void> => pending === 0 ? Promise.resolve() : new Promise((resolve) => waiters.add(resolve));
-  function createResource<T>(read: () => Promise<T>, failed: (error: unknown) => void) {
-    const store = resource(read, failed);
+  function createResource<T>(read: () => Promise<T>, failed: (error: unknown) => void, answered?: () => void) {
+    const store = resource(read, failed, answered);
     return { ...store, load: () => track(() => store.load()) };
   }
   /**
@@ -88,13 +96,13 @@ export function createSession(ipc: Ipc) {
    * says a read is in flight, so the screen can tell a first read from a
    * reread of the value it still draws.
    */
-  function createShownResource<T>(read: () => Promise<T>, failed: (error: unknown) => void) {
+  function createShownResource<T>(read: () => Promise<T>, failed: (error: unknown) => void, answered?: () => void) {
     let shown = 0;
     let stale = true;
     let reads = 0;
     const store = createResource(async () => {
       try { return await read(); } catch (error) { stale = true; throw error; }
-    }, failed);
+    }, failed, answered);
     const reading = createStore(false);
     async function readNow() {
       stale = false;
@@ -134,14 +142,32 @@ export function createSession(ipc: Ipc) {
   const tutorialReady = createStore(false);
   let tutorialStart: Promise<void> | null = null;
   let errorId = 0;
-  let appSettingsFailure: number | null = null;
   const report = (error: unknown) => {
     const value = error instanceof IpcFailure ? error.error : internalError(String(error));
     if (value.code !== "project_not_open") errors.set({ id: ++errorId, error: value });
   };
-  const read = <M extends Request["method"]>(request: Extract<Request, { method: M }>) => createResource(() => ipc.request(request), report);
+  /** The global notice as one read or automatic request uses it: what works again withdraws the notice its own failure raised, and a newer one stays. */
+  function ownNotice() {
+    let raised: number | null = null;
+    return {
+      raise(error: unknown) {
+        const before = errorId;
+        report(error);
+        raised = errorId === before ? null : errorId;
+      },
+      withdraw() {
+        if (raised !== null && errors.getSnapshot()?.id === raised) errors.set(null);
+        raised = null;
+      },
+    };
+  }
+  const automaticNotices = new Map<Request["method"], ReturnType<typeof ownNotice>>();
+  /** A resource's `failed` and `answered`. */
+  const noticed = () => { const notice = ownNotice(); return [notice.raise, notice.withdraw] as const; };
+  const read = <M extends Request["method"]>(request: Extract<Request, { method: M }>) => createResource(() => ipc.request(request), ...noticed());
   const curveState = createStore<{ params: ResultCurvesParams; curves: ResultCurvesResult | null; pending: ResultCurvesParams | null } | null>(null);
   let curveVersion = 0;
+  const curveNotice = ownNotice();
   const resultCurves = { ...curveState, load: () => refreshCurves(curveParams()) };
   let computeVersion = 0;
   let applyVersion = 0;
@@ -161,36 +187,29 @@ export function createSession(ipc: Ipc) {
     measurementSettings: createStore<import("../ipc/bindings/MeasureConfigResult").MeasureConfigResult | null>(null),
     records: read({ method: "measurement_records" }),
     // 측정·가져오기 alone draws every position's curves (TD-237).
-    curves: createShownResource(() => ipc.request({ method: "measurement_curves", params: { positions: null, roles: null } }), report),
+    curves: createShownResource(() => ipc.request({ method: "measurement_curves", params: { positions: null, roles: null } }), ...noticed()),
     levels: read({ method: "levels_get" }), settings: read({ method: "calibration_settings_get" }),
     micCalibration: read({ method: "mic_calibration_get" }),
     modeSpec: createResource(async (): Promise<import("../ipc/bindings/ModeSpecResult").ModeSpecResult> => {
       const settings = stores.settings.getSnapshot();
       if (!settings) throw new Error("calibration settings have not loaded");
       return ipc.request({ method: "mode_spec", params: { mode: settings.mode, ultra_ms: settings.ultra_ms, mimo_fir: settings.mimo_fir } });
-    }, report),
+    }, ...noticed()),
     target: read({ method: "target_get" }), results: read({ method: "results" }),
     resultCurves,
     lines: read({ method: "result_lines" }), subWarnings: read({ method: "sub_warnings" }), rew: read({ method: "rew_info" }),
     folder: read({ method: "export_folder_get" }),
     monitor: level,
-    // Read while a target is set to 적용, and once at 파일만 for what the service still
-    // manages (the export screen asks), never at startup: it probes CamillaDSP's
-    // websocket and Equalizer APO's install.
+    // Read only while 내보내기 is on show (useExportScreen): with a target set to 적용 or 관리,
+    // and once at 파일만 for what the service still manages. Never at startup: it probes
+    // CamillaDSP's websocket and Equalizer APO's install.
     applyStatus: createResource(async () => {
       const ticket = ++applyVersion;
       host.set({ applyChecking: true });
       try { return await ipc.request({ method: "apply_status" }); }
       finally { if (ticket === applyVersion) host.set({ applyChecking: false }); }
-    }, report),
-    // The settings-failed screen retries this read: once it succeeds, the
-    // notice its own earlier failure raised is withdrawn (a newer one stays).
-    appSettings: createResource(async () => {
-      const value = await ipc.request({ method: "app_settings_get" });
-      if (appSettingsFailure !== null && errors.getSnapshot()?.id === appSettingsFailure) errors.set(null);
-      appSettingsFailure = null;
-      return value;
-    }, (error) => { report(error); appSettingsFailure = errors.getSnapshot()?.id ?? null; }),
+    }, ...noticed()),
+    appSettings: read({ method: "app_settings_get" }),
   };
   const autoRefreshGpuKey = () => {
     const compute = stores.appSettings.getSnapshot()?.compute ?? null;
@@ -284,6 +303,7 @@ export function createSession(ipc: Ipc) {
         if (context?.calibrateOnFailure) pendingStart.context.calibrateOnFailure = true;
       }
       if (pendingStart?.context.background && autoRefresh) pendingStart.context.autoRefreshRevision = autoRefresh.revision;
+      const keepsErrors = context?.keepsErrors || pendingStart?.context.background;
       if (refreshInputs.includes(request.method)) autoRefresh?.changed();
       const xoWasIncluded = stores.settings.getSnapshot()?.xo_rec_include !== false;
       const edit = request.method === "target_set_points" ? "targetEdit" : request.method === "calibration_settings_edit" && (request as Extract<Request, { method: "calibration_settings_edit" }>).params.edit.kind === "xo" ? "xoEdit" : null;
@@ -296,7 +316,8 @@ export function createSession(ipc: Ipc) {
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
         if (epoch !== jobs.epoch) return data;
-        errors.set(null);
+        if (keepsErrors) automaticNotices.get(request.method)?.withdraw();
+        else errors.set(null);
         if (source.method === "calibration_settings_edit" || source.method === "calibration_settings_set") {
           const settings = source.data;
           const includeEdit = source.method === "calibration_settings_edit" && source.request.params.edit.kind === "xo_rec_include";
@@ -333,7 +354,12 @@ export function createSession(ipc: Ipc) {
           // 연결·점검 shows a refused REW executable path at its field (TD-221).
           const rewExecutable = request.method === "measure_configure" && error instanceof IpcFailure && error.error.params.field === "rew_executable";
           if (rewExecutable) host.set({ rewExecutableError: error.error });
-          if (!(micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure) || !(error instanceof IpcFailure)) report(error);
+          const shown = error instanceof IpcFailure && (micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure?.(error.error));
+          if (!shown && keepsErrors) {
+            const notice = automaticNotices.get(request.method) ?? ownNotice();
+            automaticNotices.set(request.method, notice);
+            notice.raise(error);
+          } else if (!shown) report(error);
         }
         throw error;
       } finally {
@@ -383,7 +409,7 @@ export function createSession(ipc: Ipc) {
   function writer<T>(deps: WriterDeps<T>, projectBundle: boolean, queue?: ReturnType<typeof createWriterQueue>): Writer<T> {
     const ordered = createWriter(deps, queue);
     return {
-      edit(patch) {
+      edit(patch, context) {
         const epoch = jobs.epoch;
         if (projectBundle) pendingProjectEdits++;
         const work = track(async () => {
@@ -391,7 +417,7 @@ export function createSession(ipc: Ipc) {
             return await ordered.edit((latest) => {
               if (projectBundle && epoch !== jobs.epoch) throw new Error("the project was replaced before this edit was sent");
               return typeof patch === "function" ? patch(latest) : patch;
-            });
+            }, context);
           } finally { if (projectBundle) pendingProjectEdits--; }
         });
         return projectBundle ? trackProjectEdit(work, epoch) : work;
@@ -411,30 +437,30 @@ export function createSession(ipc: Ipc) {
   const writers = {
     /** app_settings_set replaces the whole object, which the compute choice, display settings and recent projects share. */
     app: writer<AppSettings>({
-      latest: async () => {
+      latest: async (context) => {
         if (!stores.appSettings.getSnapshot()) return null;
         // External clients can save between notifications. Read inside the
         // ordered writer, so queued UI edits also use the current settings.
-        const latest = await call({ method: "app_settings_get" });
+        const latest = await call({ method: "app_settings_get" }, context);
         stores.appSettings.set(latest);
         return latest;
       },
-      write: async (settings) => {
-        const accepted = await call({ method: "app_settings_set", params: { settings } });
+      write: async (settings, context) => {
+        const accepted = await call({ method: "app_settings_set", params: { settings } }, context);
         stores.appSettings.set(accepted);
         return accepted;
       },
     }, false, appQueue),
     /** apply_settings_set replaces AppSettings.apply as a whole: levels and the CamillaDSP address, built from the latest stored value. */
     apply: writer<ApplySettings>({
-      latest: async () => {
+      latest: async (context) => {
         if (!stores.appSettings.getSnapshot()) return null;
-        const latest = await call({ method: "app_settings_get" });
+        const latest = await call({ method: "app_settings_get" }, context);
         stores.appSettings.set(latest);
         return latest.apply;
       },
-      write: async (settings) => {
-        const accepted = await call({ method: "apply_settings_set", params: settings });
+      write: async (settings, context) => {
+        const accepted = await call({ method: "apply_settings_set", params: settings }, context);
         const current = stores.appSettings.getSnapshot();
         if (current) stores.appSettings.set({ ...current, apply: accepted });
         return accepted;
@@ -446,9 +472,9 @@ export function createSession(ipc: Ipc) {
         const dsp = stores.dsp.getSnapshot();
         return dsp ? { ...dsp.fields, preset: null } : null;
       },
-      write: async ({ preset, ...fields }) => {
+      write: async ({ preset, ...fields }, context) => {
         const epoch = jobs.epoch;
-        const accepted = await call({ method: "dsp_set", params: preset === null ? { preset: null, fields } : { preset, fields: null } });
+        const accepted = await call({ method: "dsp_set", params: preset === null ? { preset: null, fields } : { preset, fields: null } }, context);
         if (epoch === jobs.epoch) stores.dsp.set(accepted);
         return { ...accepted.fields, preset: null };
       },
@@ -456,16 +482,16 @@ export function createSession(ipc: Ipc) {
     /** Start delay and timing reference; an arrangement change answers an undo token and stays a direct call. */
     layout: writer<LayoutEdit>({
       latest: layoutParams,
-      write: async ({ start_delay, timing }) => {
-        await call({ method: "layout_set", params: { count: null, start_delay, timing, confirm: false } });
+      write: async ({ start_delay, timing }, context) => {
+        await call({ method: "layout_set", params: { count: null, start_delay, timing, confirm: false } }, context);
         return layoutParams();
       },
     }, true),
     /** The method is the one the service last answered when the edit is sent. */
     measurement: writer<MeasureConfigureParams>({
       latest: measurementParams,
-      write: async (params) => {
-        await call({ method: "measure_configure", params });
+      write: async (params, context) => {
+        await call({ method: "measure_configure", params }, context);
         return measurementParams();
       },
     }, true),
@@ -520,16 +546,18 @@ export function createSession(ipc: Ipc) {
         await call({ method: "project_new", params: { path: "", preset: "7.1.4", sub_count: 3, sample: true, tutorial: true } });
         epoch++;
       }
+      // project_new answered the user; what follows it leaves up the notice of a read that failed with it.
+      const context = prepareExisting ? undefined : AUTOMATIC;
       if (epoch !== jobs.epoch || !stores.project.getSnapshot()?.tutorial) return;
       const systemQuest = !quest || quest.startsWith("system.");
       // No device or REW is opened as a side effect of a tutorial card.
-      const configured = await writers.measurement.edit({ method: systemQuest || quest === "connect.retry" ? "none" : "mock" });
+      const configured = await writers.measurement.edit({ method: systemQuest || quest === "connect.retry" ? "none" : "mock" }, context);
       if (epoch !== jobs.epoch) return;
       // The request reported its failure; the tutorial is not ready and can be started again.
       if (!configured) throw new IpcFailure(errors.getSnapshot()?.error ?? internalError("tutorial measurement settings were not saved", true));
       const config = stores.config.getSnapshot();
       const index = systemQuest && config ? wrongOutput(config) : null;
-      if (index !== null) await call({ method: "config_set_speaker", params: { index, role: null, size: null, band_index: 0, out: 16, pol: null } });
+      if (index !== null) await call({ method: "config_set_speaker", params: { index, role: null, size: null, band_index: 0, out: 16, pol: null } }, context);
       if (epoch === jobs.epoch) tutorialReady.set(true);
     }).finally(() => { tutorialStart = null; });
     return tutorialStart;
@@ -547,11 +575,11 @@ export function createSession(ipc: Ipc) {
     curveState.set({ params: previous?.params ?? params, curves: previous?.curves ?? null, pending: params });
     try {
       const curves = await ipc.request({ method: "result_curves", params });
-      if (ticket === curveVersion) curveState.set({ params, curves, pending: null });
+      if (ticket === curveVersion) { curveState.set({ params, curves, pending: null }); curveNotice.withdraw(); }
     } catch (error) {
       if (ticket === curveVersion) {
         curveState.set({ params, curves: null, pending: null });
-        report(error);
+        curveNotice.raise(error);
       }
     }
   }); }
@@ -592,7 +620,7 @@ export function createSession(ipc: Ipc) {
     }, staleMeterMs);
   }
   async function startMonitor() {
-    const started = await call({ method: "level_monitor_start", params: { role: null } });
+    const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
     if (monitoring) armMeterTimer();
@@ -600,7 +628,7 @@ export function createSession(ipc: Ipc) {
   async function stopMonitor() {
     clearMeterTimer();
     if (monitoring) {
-      const stopped = await call({ method: "level_monitor_stop" });
+      const stopped = await call({ method: "level_monitor_stop" }, AUTOMATIC);
       if (stopped && isActiveJob(stopped.status)
           && !jobs.getSnapshot().jobs.some((job) => job.job === stopped.job && !isActiveJob(job.status))) {
         const finished = await new Promise<boolean>((resolve) => {
@@ -706,7 +734,7 @@ export function createSession(ipc: Ipc) {
     const keys = [...new Set(plans.flatMap((plan) => plan.resources))];
     await Promise.all([
       reload(keys),
-      call({ method: "measure_config_get" }).catch(() => {}),
+      call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {}),
       jobs.readSnapshots({ external: true }).catch(report),
     ]);
     if (replacesProject && replacementVersion === projectVersion) pendingProjectReplacement = false;
@@ -747,11 +775,11 @@ export function createSession(ipc: Ipc) {
         await reload(PROJECT_RESOURCES.filter((key) => key !== "measurementSettings" && key !== "applyStatus"));
         // A window reloaded over a project the service still holds reads its
         // stored method, as opening it does; call() reports a failure.
-        await call({ method: "measure_config_get" }).catch(() => {});
+        await call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {});
       }
       ready.set(true);
       if (hasExternalJobs()) externalBatch?.push("jobs");
-      run(() => call({ method: "status_watch_start" }));
+      run(() => call({ method: "status_watch_start" }, AUTOMATIC));
     });
     return startPromise;
   }

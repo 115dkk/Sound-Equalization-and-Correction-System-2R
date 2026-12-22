@@ -186,11 +186,8 @@ function guardText(t: Translate, number: FormatNumber, cause: GuardCause, action
 }
 
 /** A typed engine note reads its own values and lists, never Notice.params. */
-export function noteTexts(t: Translate, number: FormatNumber, note: Note): (string | null)[] {
+export function noteTexts(t: Translate, number: FormatNumber, note: Note): string[] {
   const signed = (value: number, digits = 1) => signedNumber(number, value, digits);
-  // Some MIMO codes have no catalog sentence today. Keep the existing unknown
-  // notice rather than adding copy as part of this wire-only change.
-  const catalog = (key: string, params: MessageParams = {}) => isMessageKey(key) ? t(key, params) : null;
   switch (note.code) {
     case "polarity_reversed":
       return [t("notice.polarity_reversed", { code: roleCode(note.role), compared: number(note.compared), opposite: number(note.opposite), confidence: number(note.confidence, 2) })];
@@ -288,15 +285,23 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): (stri
       const mimo = note.note;
       switch (mimo.code) {
         case "iir_seed_fallback": return [t("notice.mimo_iir_seed_fallback", { code: roleCode(mimo.support) })];
-        case "insufficient_positions": return [catalog("notice.mimo_insufficient_positions", { measured: number(mimo.measured), required: number(MIMO_MIN_POSITIONS) })];
-        case "excluded_supports": return mimo.roles.map((role) => catalog("notice.mimo_support_excluded", { code: roleCode(role) }));
-        case "support_ranges": return mimo.ranges.map(({ role, value }) => catalog("notice.mimo_support_range", { code: roleCode(role), enabled: String(value !== null), lo_hz: value === null ? "" : number(value.lo_hz), hi_hz: value === null ? "" : number(value.hi_hz) }));
+        case "insufficient_positions": return [t("notice.mimo_insufficient_positions", { measured: number(mimo.measured), required: number(MIMO_MIN_POSITIONS) })];
+        case "excluded_supports": return mimo.roles.length === 0 ? [] : [t("notice.mimo_support_excluded", { codes: mimo.roles.map(roleCode).join("·") })];
+        case "support_ranges": {
+          // Every design names all its mains and subs: the bands share one line, and so do the speakers without one.
+          const bands = mimo.ranges.flatMap(({ role, value }) => value === null ? [] : [t("notice.mimo_support_range.band", { code: roleCode(role), lo: number(value.lo_hz), hi: number(value.hi_hz) })]);
+          const without = mimo.ranges.flatMap(({ role, value }) => value === null ? [roleCode(role)] : []);
+          return [
+            ...(bands.length === 0 ? [] : [t("notice.mimo_support_range", { bands: bands.join(", ") })]),
+            ...(without.length === 0 ? [] : [t("notice.mimo_support_range.none", { codes: without.join("·") })]),
+          ];
+        }
         case "guard_reduced": return [guardText(t, number, mimo.cause, t("notice.mimo_guard_reduced", { code: roleCode(mimo.role), gain_db: signed(mimo.gain_db) }))];
         case "guard_disabled": return [guardText(t, number, mimo.cause, mimo.support
           ? t("notice.mimo_guard_disabled_support", { code: roleCode(mimo.role), support: roleCode(mimo.support) })
           : t("notice.mimo_guard_disabled", { code: roleCode(mimo.role) }))];
-        case "support_limit": return [catalog("notice.mimo_support_limit", { max_supports: number(mimo.max_supports) })];
-        case "fir_budget": return [catalog("notice.mimo_fir_budget", { support_count: number(mimo.support_count), taps_total: number(mimo.taps_total), sample_rate_hz: number(DESIGN_RATE) })];
+        case "support_limit": return [t("notice.mimo_support_limit", { max_supports: number(mimo.max_supports) })];
+        case "fir_budget": return [t("notice.mimo_fir_budget", { support_count: number(mimo.support_count), taps_total: number(mimo.taps_total), sample_rate_hz: number(DESIGN_RATE) })];
         default: {
           const exhaustive: never = mimo;
           return exhaustive;
@@ -432,6 +437,9 @@ function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, ru
       break;
     case "rc_limit":
       key = rcLimit(p, params, f);
+      break;
+    case "compute_fallback":
+      params.count = f("count");
       break;
     case "rc_room_volume":
       params.volume_m3 = f("volume_m3");

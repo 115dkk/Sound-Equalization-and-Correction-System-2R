@@ -1,7 +1,6 @@
 import type { MessageKey } from "../../i18n";
 import { useT } from "../../i18n/react";
 import type { ComputeReason } from "../../ipc/bindings/ComputeReason";
-import type { ComputeReport } from "../../ipc/bindings/ComputeReport";
 import { Button, ErrorNotice, Select } from "../../ui";
 import type { CalibrateActions, CalibrateView } from "./types";
 
@@ -13,12 +12,6 @@ const REASONS: Record<ComputeReason, MessageKey> = {
   insufficient_memory: "compute.reason.insufficient_memory", device_failure: "compute.reason.device_failure",
   small_problem: "compute.reason.small_problem", iir_reference: "compute.reason.iir_reference",
 };
-
-/** Whether a MIMO compute report recorded a runtime GPU fallback (not a small CPU job, IIR reference, or already-CPU run). */
-export function isGpuFallbackReport(report: ComputeReport | null | undefined): boolean {
-  if (!report || report.reason === "small_problem" || report.reason === "iir_reference") return false;
-  return report.fallbacks > 0;
-}
 
 /** Whether the GPU has failed in the current device status (never historical results). */
 export function gpuDeviceFailed(view: Pick<CalibrateView, "compute">): boolean {

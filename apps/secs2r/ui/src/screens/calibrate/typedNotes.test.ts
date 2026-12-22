@@ -61,6 +61,17 @@ describe.each(["ko", "en"] as const)("typed note text parity (%s)", (locale) => 
   it.each(Object.entries(mimo))("keeps MIMO %s text", (_code, note) => {
     expect(render(locale, [{ code: "mimo", note }])).toMatchSnapshot();
   });
+  // Every variant is a required key of the two maps above, so a note added on the wire without a sentence fails here.
+  it.each([...Object.entries(notes), ...Object.entries(mimo).map(([code, note]) => [`mimo.${code}`, { code: "mimo", note }] as const)])("has a sentence for %s", (_code, note) => {
+    const lines = render(locale, [note as Note]);
+    expect(lines).not.toHaveLength(0);
+    expect(lines).not.toContain(translate(locale, "jobs.log.unknown"));
+  });
+  it("names the band of each MIMO support, and the speakers that have none, in one line each", () => {
+    expect(render(locale, [{ code: "mimo", note: mimo.support_ranges }])).toEqual(locale === "ko"
+      ? ["MIMO 서포트 대역: Rrs 25~150 Hz", "서포트로 쓸 저역이 없는 스피커: Ltf"]
+      : ["MIMO support bands: Rrs 25–150 Hz", "Speakers without a usable support band: Ltf"]);
+  });
   it("keeps empty collections and optional evidence", () => {
     const values: Note[] = [
       { ...notes.pair_phase, bands: [] }, { ...notes.sub_filters, filters: [] },

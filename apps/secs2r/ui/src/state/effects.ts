@@ -7,13 +7,10 @@ import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
 import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
-import type { ResultsSummary } from "../ipc/bindings/ResultsSummary";
-import { isGpuFallbackReport } from "../screens/calibrate/ComputeControl";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
 import { computeUnavailableError, sessionGpuBlocked } from "./calibration";
 
 let gpuFallbackSequence = 0;
-const resultsBeforeJob = new WeakMap<LedgerJob, ResultsSummary | null>();
 
 export type Trigger =
   | { request: Request["method"] }
@@ -100,7 +97,7 @@ export const RULES: readonly Rule[] = [
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
     beforeReload: (ctx) => { ctx.replaceProject(); },
     // Project replacement reads the stored method; tutorial setup owns writes.
-    apply: async ({ call }) => { await call({ method: "measure_config_get" }); },
+    apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
     name: "warnings.replace-position", when: requested("measure_position", "position_clear", "mdat_import"),
@@ -123,7 +120,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: "measurement.refresh", when: requested(...config, "layout_set", "undo"),
-    apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }); },
+    apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
     name: "warnings.low-snr", when: (trigger) => "log" in trigger && trigger.log === "measurement_low_snr",
@@ -135,6 +132,11 @@ export const RULES: readonly Rule[] = [
       const old = h.warnings.find((w) => w.position === position);
       host.set({ warnings: [...h.warnings.filter((w) => w.position !== position), { position, notices: [...(old?.notices ?? []), { code: event.code, params: event.params }] }] });
     },
+  },
+  {
+    // The run that recomputed inputs on the CPU says so itself, once its MIMO result is stored.
+    name: "compute.gpu_fallback", when: (trigger) => "log" in trigger && trigger.log === "compute_fallback",
+    beforeReload: ({ host }) => { host.set({ gpuFallbackEventId: ++gpuFallbackSequence }); },
   },
   {
     name: "compute.failure", when: (trigger) => "finished" in trigger && trigger.status === "failed" && ["calibrate", "mimo", "recommend_xo"].includes(trigger.finished),
@@ -175,34 +177,6 @@ export const RULES: readonly Rule[] = [
     },
   },
   {
-    name: "compute.gpu_fallback",
-    when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && ["calibrate", "mimo"].includes(trigger.finished),
-    beforeReload: ({ source, stores }) => {
-      if (!("event" in source) || source.event.event !== "finished") return;
-      resultsBeforeJob.set(source.job, stores.results.getSnapshot());
-    },
-    apply: async ({ source, stores, jobs, host }) => {
-      if (!("event" in source) || source.event.event !== "finished") return;
-      const before = resultsBeforeJob.get(source.job);
-      resultsBeforeJob.delete(source.job);
-      const ranMimo =
-        source.job.kind === "mimo" ||
-        (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !source.request.params.subs_only && source.request.params.mimo === true);
-      if (source.job.kind === "calibrate" && source.request?.method === "calibrate" && !ranMimo) return;
-      let results = stores.results.getSnapshot();
-      if (results === before) {
-        await stores.results.load();
-        if (source.job.epoch !== jobs.epoch) return;
-        results = stores.results.getSnapshot();
-        if (results === before) return;
-      }
-      const mimo = results?.mimo;
-      if (mimo && (ranMimo || !mimo.stale) && isGpuFallbackReport(mimo.compute)) {
-        host.set({ gpuFallbackEventId: ++gpuFallbackSequence });
-      }
-    },
-  },
-  {
     name: "xo.recalibrate", when: (trigger) => "finished" in trigger && trigger.finished === "recommend_xo" && ["succeeded", "failed"].includes(trigger.status),
     // Recommended settings must be reloaded before starting the full calibration.
     // The same MIMO choice 보정 계산 sends (P142): on, with three or more positions.
@@ -221,7 +195,7 @@ export const RULES: readonly Rule[] = [
         return;
       }
       try {
-        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } });
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true });
       } catch (error) {
         if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
           onAutoRefreshGpuBlocked?.();

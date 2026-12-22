@@ -13,8 +13,11 @@ export function useProjectScreen(close: () => Promise<void>) {
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
-  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234). */
-  const ask: typeof session.call = (request) => session.call(request, { ownsFailure: dialogOpen.current });
+  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234), unless it was cancelled before the answer. */
+  const ask: typeof session.call = (request) => {
+    const asked = dialogOpen.current;
+    return session.call(request, { ownsFailure: () => asked && dialogOpen.current });
+  };
   const show = (dialog: ProjectDialog | null) => {
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
@@ -35,7 +38,8 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function remember(path: string) {
     if (!path) return;
     // Built on the latest settings when sent, so a pending edit is not undone (TD-68).
-    await session.writers.app.edit((latest) => ({ recent_projects: [path, ...latest.recent_projects.filter((p) => p !== path)].slice(0, RECENT_PROJECTS_MAX) }));
+    // It follows an open or a save by itself, and leaves the notice of a read that failed with it (audit #266 TD-315).
+    await session.writers.app.edit((latest) => ({ recent_projects: [path, ...latest.recent_projects.filter((p) => p !== path)].slice(0, RECENT_PROJECTS_MAX) }), { keepsErrors: true });
   }
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();

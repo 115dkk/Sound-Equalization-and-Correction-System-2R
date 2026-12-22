@@ -964,7 +964,7 @@ describe("mock measurement graph reference (#127, U17)", () => {
   });
 });
 
-describe("mock 극저역 보호 (ADR 0022)", () => {
+describe("mock 저역 하한 (ADR 0022, 0064)", () => {
   const calibrate = async (mock: ReturnType<typeof createMockService>) => {
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();

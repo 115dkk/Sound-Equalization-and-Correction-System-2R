@@ -149,16 +149,26 @@ describe("calculation notes", () => {
     expect(lines("en", [n("mimo_iir_seed_fallback", { input: "Rb", status: "-1" })])).toEqual(["IIR support fitting for input Rrs did not converge, so the starting filters were kept."]);
   });
 
+  it("compute_fallback: how many MIMO inputs the CPU recomputed after the GPU failed", () => {
+    expect(lines("ko", [n("compute_fallback", { count: "3" })])).toEqual(["GPU 계산 중 문제가 발생한 입력 3개를 CPU로 다시 계산했습니다."]);
+    expect(lines("en", [n("compute_fallback", { count: "1" })])).toEqual(["Inputs recomputed on the CPU after a GPU calculation problem: 1"]);
+  });
+
   it("names the configured speakers calibrated without a measurement", () => {
     expect(lines("ko", [n("calibration_roles_unmeasured", { roles: "SW1,SW2" })])).toEqual(["SW1·SW2 측정이 없어 이 스피커들을 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다."]);
     expect(lines("en", [n("calibration_roles_unmeasured", { roles: "Tfl" })])).toEqual(["Ltf has no measurement, so the calibration and the exported filters leave it out."]);
   });
 
   it("has a sentence for every calibration notice code in both locales", () => {
-    const codes = ["measurement_resampled", "rc_limit", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "rc_bands", "lf_align", "mode_decay", "mode_decay_none", "hf_phase", "hf_phase_none", "dip_limit", "pair_phase", "input_hp_removed", "polarity_reversed", "polarity_split", "sub_narrow_band", "sub_high_gain", "lift_capped", "latency", "phase_strength", "phase_band", "long_mode_boost", "gd_cuts", "two_way", "sub_filters", "sub_filter_peq", "ba_cost", "ba_bus_pass", "bus_gain_anchored", "layout_fallback", "layout", "ba_manual", "low_protect", "calibration_curve_invalid", "calibration_roles_unmeasured", "mimo_iir_seed_fallback"];
+    const codes = ["measurement_resampled", "rc_limit", "rc_room_volume", "rc_no_room_volume", "rc_auto_cap", "rc_bands", "lf_align", "mode_decay", "mode_decay_none", "hf_phase", "hf_phase_none", "dip_limit", "pair_phase", "input_hp_removed", "polarity_reversed", "polarity_split", "sub_narrow_band", "sub_high_gain", "lift_capped", "latency", "phase_strength", "phase_band", "long_mode_boost", "gd_cuts", "two_way", "sub_filters", "sub_filter_peq", "ba_cost", "ba_bus_pass", "bus_gain_anchored", "layout_fallback", "layout", "ba_manual", "low_protect", "calibration_curve_invalid", "calibration_roles_unmeasured", "mimo_iir_seed_fallback", "compute_fallback"];
     for (const locale of ["ko", "en"] as const) {
       const { t, number } = words(locale);
-      for (const code of codes) expect(noticeText(t, number, n(code, {})), `${locale}: ${code}`).not.toBeNull();
+      for (const code of codes) {
+        const text = noticeText(t, number, n(code, {}));
+        expect(text, `${locale}: ${code}`).not.toBeNull();
+        // Each code fills its sentence's placeholders, even from a record without params.
+        expect(text, `${locale}: ${code}`).not.toMatch(/\{\w+\}/);
+      }
     }
   });
   it("formats the reported resampling count and target rate in both locales", () => {
@@ -298,10 +308,10 @@ describe("calculation notes", () => {
   it("reports only nonzero low-protection changes in both languages", () => {
     const base = { role: "SW1 + SW2", rolloff_hz: "22", limited: "true" };
     expect(lines("ko", [n("low_protect", { ...base, reduced: "2", cuts: "1" })])).toEqual([
-      "극저역 보호(SW1 + SW2): 22 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
+      "저역 하한(SW1 + SW2): 22 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
     ]);
     expect(lines("en", [n("low_protect", { ...base, reduced: "2", cuts: "1" })])).toEqual([
-      "Low-end protection (SW1 + SW2): no boost below 22 Hz · Boost bands reduced: 2 · Protective cuts added: 1",
+      "Low limit (SW1 + SW2): no boost below 22 Hz · Boost bands reduced: 2 · Protective cuts added: 1",
     ]);
     for (const locale of ["ko", "en"] as const) {
       expect(lines(locale, [n("low_protect", { ...base, reduced: "0", cuts: "0" })])).toEqual(lines(locale, [n("low_protect", base)]));
@@ -320,36 +330,36 @@ describe("calculation notes", () => {
   it("distinguishes inherited group sub high-pass from a sub's own roll-off in both locales", () => {
     const inherited: Note = { code: "low_protect", role: "SW2", rolloff_hz: null, hp_hz: 21, hp_from: "SW1", limited: true, reduced: 0, cuts: 0 };
     const raised: Note = { code: "low_protect", role: "SW1", rolloff_hz: 20, hp_hz: 27, hp_from: "SW2", limited: true, reduced: 0, cuts: 0 };
-    expect(lines("ko", [inherited])).toEqual(["극저역 보호(SW2): SW1 기준에 맞춘 21 Hz 하이패스"]);
-    expect(lines("en", [inherited])).toEqual(["Low-end protection (SW2): 21 Hz high-pass matched to SW1"]);
-    expect(lines("ko", [raised])).toEqual(["극저역 보호(SW1): 20 Hz 아래 부스트 안 함, 27 Hz 하이패스(SW2 기준)"]);
-    expect(lines("en", [raised])).toEqual(["Low-end protection (SW1): no boost below 20 Hz, 27 Hz high-pass (from SW2)"]);
+    expect(lines("ko", [inherited])).toEqual(["저역 하한(SW2): SW1 기준에 맞춘 21 Hz 하이패스"]);
+    expect(lines("en", [inherited])).toEqual(["Low limit (SW2): 21 Hz high-pass matched to SW1"]);
+    expect(lines("ko", [raised])).toEqual(["저역 하한(SW1): 20 Hz 아래 부스트 안 함, 27 Hz 하이패스(SW2 기준)"]);
+    expect(lines("en", [raised])).toEqual(["Low limit (SW1): no boost below 20 Hz, 27 Hz high-pass (from SW2)"]);
     expect(lines("ko", [n("low_protect", { role: "SW2", hp_hz: "21", hp_from: "SW1", limited: "true" })])).toEqual(lines("ko", [inherited]));
     expect(lines("en", [n("low_protect", { role: "SW1", rolloff_hz: "20", hp_hz: "27", hp_from: "SW2", limited: "true" })])).toEqual(lines("en", [raised]));
   });
 
-  it("states 극저역 보호 per channel: the roll-off, a sub's high-pass, and the bus that could not hold as a warning (ADR 0022)", () => {
+  it("states 저역 하한 per channel: the roll-off, a sub's high-pass, and the bus that could not hold as a warning (ADR 0022)", () => {
     // A sub with the high-pass the engine adds (the roll-off over √2), a sub keeping the user's, a main, the bus.
     expect(lines("ko", lowProtectNotes)).toEqual([
-      "극저역 보호(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스",
-      "극저역 보호(SW2): 28 Hz 아래 부스트 안 함, 25 Hz 하이패스",
-      "극저역 보호(L): 30 Hz 아래 부스트 안 함",
-      "극저역 보호: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.",
+      "저역 하한(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스",
+      "저역 하한(SW2): 28 Hz 아래 부스트 안 함, 25 Hz 하이패스",
+      "저역 하한(L): 30 Hz 아래 부스트 안 함",
+      "저역 하한: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.",
     ]);
     expect(lines("en", lowProtectNotes)).toEqual([
-      "Low-end protection (SW1): no boost below 22 Hz, 16 Hz high-pass",
-      "Low-end protection (SW2): no boost below 28 Hz, 25 Hz high-pass",
-      "Low-end protection (L): no boost below 30 Hz",
-      "Low-end protection (SW1 + SW2): boost still exceeds the limit at some frequencies below 22 Hz.",
+      "Low limit (SW1): no boost below 22 Hz, 16 Hz high-pass",
+      "Low limit (SW2): no boost below 28 Hz, 25 Hz high-pass",
+      "Low limit (L): no boost below 30 Hz",
+      "Low limit (SW1 + SW2): boost still exceeds the limit at some frequencies below 22 Hz.",
     ]);
     // The engine's roll-offs are unrounded; each role reads as the screen's code, in a group too.
-    expect(lines("ko", [n("low_protect", { role: "Lb", rolloff_hz: "31.498026247371826", limited: "true" })])).toEqual(["극저역 보호(Lrs): 31 Hz 아래 부스트 안 함"]);
-    expect(lines("ko", [n("low_protect", { role: "Tfl + Tfr", rolloff_hz: "40", limited: "false" })])).toEqual(["극저역 보호: Ltf + Rtf 채널의 40 Hz 아래 일부 주파수가 부스트 한도를 넘습니다."]);
+    expect(lines("ko", [n("low_protect", { role: "Lb", rolloff_hz: "31.498026247371826", limited: "true" })])).toEqual(["저역 하한(Lrs): 31 Hz 아래 부스트 안 함"]);
+    expect(lines("ko", [n("low_protect", { role: "Tfl + Tfr", rolloff_hz: "40", limited: "false" })])).toEqual(["저역 하한: Ltf + Rtf 채널의 40 Hz 아래 일부 주파수가 부스트 한도를 넘습니다."]);
     // Only the bus that exceeds the bound is a warning; it says what to do.
     expect(lowProtectFailures(lowProtectNotes)).toEqual([lowProtectNotes[3]]);
     const { t } = words("ko");
-    expect(t(LOW_PROTECT_NEXT)).toBe("부스트 상한을 낮추거나 RC 하한을 올린 뒤 '다시 보정하기'를 누르십시오.");
-    expect(words("en").t(LOW_PROTECT_NEXT)).toBe("Lower the boost limit or raise the RC lower limit, then press 'Correct again'.");
+    expect(t(LOW_PROTECT_NEXT)).toBe("부스트 상한을 낮춘 뒤 '다시 보정하기'를 누르십시오.");
+    expect(words("en").t(LOW_PROTECT_NEXT)).toBe("Lower the boost limit, then press 'Correct again'.");
   });
 });
 

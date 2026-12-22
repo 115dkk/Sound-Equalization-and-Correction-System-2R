@@ -39,6 +39,15 @@ describe("automatic correction refresh", () => {
     expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(false);
   });
 
+  it("leaves the notice of a failed read up when it starts by itself", async () => {
+    await withoutXo(); await enable(); await edit(4);
+    mock.failNext("target_get", "project_io", "target failed");
+    await session.stores.target.load();
+    await advance(1500);
+    expect(starts()).toHaveLength(1);
+    expect(session.errors.getSnapshot()?.error.detail).toBe("target failed");
+  });
+
   it.each([true, false])("cancels only its own %s-XO run and restarts after the last edit", async (xo) => {
     if (!xo) await withoutXo();
     await enable(); await edit(4); await advance(1500);
@@ -240,6 +249,14 @@ describe("full correction routing", () => {
     expect(session.jobs.getSnapshot().history).toContainEqual(expect.objectContaining({ job: recommendation.job, kind: "recommend_xo", type: "finished", status: "failed", error: expect.objectContaining({ code: "engine_input" }) }));
     expect(errorCount(session.jobs.getSnapshot())).toBe(1);
     await advance(3000); expect(starts()).toHaveLength(2);
+  });
+
+  it("leaves the notice of a failed read up when the recommendation goes on to the calculation by itself", async () => {
+    await startCalibration(session);
+    mock.failNext("results", "project_io", "read failed");
+    mock.drain(); await session.settled();
+    expect(starts().map((request) => request.method)).toEqual(["recommend_xo", "calibrate"]);
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
   });
 
   it("does not continue a failed recommendation from the dedicated XO button", async () => {

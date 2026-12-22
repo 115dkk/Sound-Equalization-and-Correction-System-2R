@@ -2067,12 +2067,12 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     setup(fx.lowProtectViews.unheld);
     const warning = must("calibrate.verdict.low_protect");
     expect(warning.className).toContain("ui-error--warning");
-    expect(warning.textContent).toContain("극저역 보호: SW1 + SW2 + SW3 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
-    expect(warning.textContent).toContain("부스트 상한을 낮추거나 RC 하한을 올린 뒤 '다시 보정하기'를 누르십시오.");
+    expect(warning.textContent).toContain("저역 하한: SW1 + SW2 + SW3 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
+    expect(warning.textContent).toContain("부스트 상한을 낮춘 뒤 '다시 보정하기'를 누르십시오.");
     const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
-    expect(lines).toContain("극저역 보호(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스");
-    expect(lines).toContain("극저역 보호(L): 28 Hz 아래 부스트 안 함");
-    expect(lines.filter((line) => line.startsWith("극저역 보호"))).toHaveLength(14);
+    expect(lines).toContain("저역 하한(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스");
+    expect(lines).toContain("저역 하한(L): 28 Hz 아래 부스트 안 함");
+    expect(lines.filter((line) => line.startsWith("저역 하한"))).toHaveLength(14);
     // The warning is not repeated as a note.
     expect(lines.some((line) => line.includes("SW1 + SW2"))).toBe(false);
     cleanupAll();
@@ -2082,7 +2082,7 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.verdict.notes").querySelector("summary")?.textContent).toBe("계산 메모 26개");
     cleanupAll();
     setup(fx.lowProtectViews.unheld, { locale: "en" });
-    expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit or raise the RC lower limit, then press 'Correct again'.");
+    expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit, then press 'Correct again'.");
   });
 
   it("opens the notes and the range card's 고급 from the start when asked (gallery)", () => {

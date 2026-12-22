@@ -266,7 +266,7 @@ export function Verdict({
           ? t("frame.status.calibration.stale")
           : t("calibrate.verdict.mimo.done", { kind: mimo.kind.toUpperCase(), count: mimo.support_count });
   const allNotes = [...result.notes, ...result.notices];
-  // 극저역 보호 that could not hold its boost is a warning with what to do (ADR 0022), not a note.
+  // 저역 하한 that could not hold its boost is a warning with what to do (ADR 0022), not a note.
   const unprotected = lowProtectFailures(allNotes);
   // A main whose direct sound is opposite to the others is a warning with a one-click fix (ADR 0033), not a note.
   const polarity = polarityWarnings(allNotes);
@@ -469,7 +469,7 @@ export function Scorecard({ view, actions, positionsOpen = false }: { view: Cali
   const rows = worstFirst ? [...model.rows].sort((a, b) => a.within.after - b.within.after) : model.rows;
   const channel = view.channel ?? view.lines.channels[0]?.role ?? null;
   const columns: Column<ScoreRow>[] = [
-    { key: "channel", header: t("calibrate.score.channel"), cell: (r) => <strong className="calibrate-code">{roleCode(r.role)}</strong>, width: "3rem" },
+    { key: "channel", header: t("calibrate.score.channel"), select: true, cell: (r) => <strong className="calibrate-code">{roleCode(r.role)}</strong>, width: "3rem" },
     { key: "within", header: <Head label={t("calibrate.score.within")} band={t("calibrate.verdict.within.band")} />, numeric: true, cell: (r) => <ScoreChange values={r.within} /> },
     { key: "gd", header: <Head label={t("calibrate.score.gd")} band={t("calibrate.verdict.gd.band")} />, numeric: true, cell: (r) => <ScoreChange values={r.gd} digits={1} /> },
   ];

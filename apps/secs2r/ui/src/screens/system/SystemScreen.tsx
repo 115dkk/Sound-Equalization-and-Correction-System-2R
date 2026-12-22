@@ -8,7 +8,7 @@ import { HelpTip } from "../../ui/HelpTip";
 // the timing reference) and 내보낼 DSP (U2). The start delay and the sweep
 // length are set on 측정·가져오기 only (P58). Changes that clear
 // measurements ask first and offer undo (U5).
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
 import type { Translate } from "../../i18n/react";
 import { useNumber, useT } from "../../i18n/react";
@@ -119,18 +119,6 @@ function useClearingChange(view: SystemView, actions: SystemActions) {
     request();
   };
   return { ask, dialog };
-}
-
-/** Keeps Enter and Space inside a cell control (the sheet's rows also answer to them). */
-function CellKeys({ children }: { children: ReactNode }) {
-  const keep = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-  };
-  return (
-    <div className="system-cell" onKeyDown={keep}>
-      {children}
-    </div>
-  );
 }
 
 export function SystemScreen({
@@ -380,7 +368,7 @@ function PatchTable({
       key: "role",
       header: t("system.patch.channel"),
       cell: ({ index, speaker }) => (
-        <CellKeys>
+        <div className="system-cell">
           <CellSelect
             id={`system.patch.${speaker.role}.role`}
             label={t("system.patch.channel.aria", { code: roleCode(speaker.role) })}
@@ -394,7 +382,7 @@ function PatchTable({
               </>
             }
           />
-        </CellKeys>
+        </div>
       ),
     },
     {
@@ -405,7 +393,7 @@ function PatchTable({
         roleKind(speaker.role) === "sub" ? (
           <StatusPill>{t("system.size.sub")}</StatusPill>
         ) : (
-          <CellKeys>
+          <div className="system-cell">
             <CellSelect
               id={`system.patch.${speaker.role}.size`}
               label={t("system.patch.size.aria", { code: roleCode(speaker.role) })}
@@ -416,7 +404,7 @@ function PatchTable({
               ]}
               onChange={(size) => actions.setSize(index, size)}
             />
-          </CellKeys>
+          </div>
         ),
     },
     {
@@ -433,7 +421,7 @@ function PatchTable({
               const duplicate = duplicates.has(band.out);
               const suffix = b === 0 ? "" : `.${b}`;
               return (
-                <CellKeys key={b}>
+                <div key={b} className="system-cell">
                   <div className="system-out">
                     <CellSelect
                       id={`system.patch.${speaker.role}.out${suffix}`}
@@ -447,7 +435,7 @@ function PatchTable({
                     {duplicate && <StatusPill tone="danger">{t("system.output.duplicate")}</StatusPill>}
                     {range && <StatusPill tone="danger">{t("system.output.range")}</StatusPill>}
                   </div>
-                </CellKeys>
+                </div>
               );
             })}
           </div>
@@ -462,7 +450,7 @@ function PatchTable({
           {speaker.bands.map((band, b) => {
             const inverted = band.pol === "-";
             return (
-              <CellKeys key={b}>
+              <div key={b} className="system-cell">
                 <button
                   type="button"
                   className="system-polarity"
@@ -473,7 +461,7 @@ function PatchTable({
                 >
                   {inverted ? t("system.polarity.inverted") : t("system.polarity.normal")}
                 </button>
-              </CellKeys>
+              </div>
             );
           })}
         </div>
@@ -484,7 +472,7 @@ function PatchTable({
       header: <span className="visually-hidden">{t("system.patch.remove")}</span>,
       width: "3.5rem",
       cell: ({ index, speaker }) => (
-        <CellKeys>
+        <div className="system-cell">
           <IconButton
             icon="close"
             size="sm"
@@ -492,7 +480,7 @@ function PatchTable({
             data-ui={`system.patch.${speaker.role}.remove`}
             onClick={() => actions.removeSpeaker(index)}
           />
-        </CellKeys>
+        </div>
       ),
     },
   ];
@@ -516,6 +504,7 @@ function PatchTable({
         groups={groups}
         rowKey={(row) => String(row.index)}
         selectedKey={selected === null ? null : String(selected)}
+        // By pointer only: the cells hold their own controls, and the keyboard chooses a speaker on the room map.
         onSelect={(row) => onSelect(row.index)}
         empty={t("system.patch.empty")}
       />

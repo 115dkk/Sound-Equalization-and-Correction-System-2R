@@ -877,16 +877,31 @@
   text-align: center;
 }
 
-.ui-table--selectable tbody tr[tabindex] {
+.ui-table--selectable tbody tr[data-row] {
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 
-.ui-table--selectable tbody tr[tabindex]:hover {
+.ui-table--selectable tbody tr[data-row]:hover {
   background: var(--surface-hover);
 }
 
-.ui-table--selectable tbody tr[tabindex]:focus-visible {
+/* The button is a word in the row, and the row is what it chooses: the ring goes around the row. */
+.ui-table__select {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: inherit;
+}
+
+.ui-table__select:focus-visible {
+  outline: none;
+}
+
+.ui-table--selectable tbody tr:has(.ui-table__select:focus-visible) {
+  outline: var(--focus-w) solid var(--focus-color);
   outline-offset: -2px;
 }
 

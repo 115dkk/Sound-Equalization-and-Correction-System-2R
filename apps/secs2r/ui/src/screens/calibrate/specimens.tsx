@@ -202,7 +202,7 @@ function RcBandsLines() {
   );
 }
 
-/** The 극저역 보호 line for each case: a sub's high-pass, a sub keeping the user's, a main, and the warning. */
+/** The 저역 하한 line for each case: a sub's high-pass, a sub keeping the user's, a main, and the warning. */
 function LowProtectLines() {
   const t = useT();
   const number = useNumber();
@@ -657,7 +657,7 @@ export const calibrateSpecimens: SpecimenDef[] = [
   frame("low-protect-result", "automatic low limit with an unheld sub bus boost warning and the notes open, a line per channel", () => (
     <CalibrateFrame view={fx.lowProtectViews.unheld} initial={{ notesOpen: true }} />
   )),
-  { id: "screen.calibrate.low-protect-lines", title: "보정 · the 극저역 보호 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <LowProtectLines /> },
+  { id: "screen.calibrate.low-protect-lines", title: "보정 · the 저역 하한 line for a sub's high-pass, a sub keeping the user's, a main, and the bus warning", width: 720, render: () => <LowProtectLines /> },
   // 저음 도착 맞추기, 고역 위상 맞추기 and 방 울림 줄이기 (ADR 0025, 0030): integrated under Range 고급.
   frame("lf-off", "도착 시간, 위상, 울림 off (the default) under Range 고급", () => (
     <CalibrateFrame view={fx.lfViews.off} initial={{ rangeAdvanced: true }} scrollTo="calibrate.range.lf" />

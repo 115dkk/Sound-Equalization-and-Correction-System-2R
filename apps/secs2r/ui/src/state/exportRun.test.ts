@@ -61,6 +61,19 @@ it("handles an export that finishes before its start reply only once", async () 
   } finally { off(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("keeps the notice of a failed read when the finished export opens its folder", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    startExport(session, "before_after_mdat"); await session.settled();
+    mock.failNext("export_folder_get", "project_io", "read failed");
+    mock.drain(); await session.settled();
+    expect(mock.calls.map((call) => call.method)).toContain("open_folder");
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("refreshes the default folder for another client's export without claiming its files or opening them", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);

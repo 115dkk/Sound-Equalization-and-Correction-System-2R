@@ -32,7 +32,7 @@
 |---|---|---|---|
 | 보정 진입점과 설정 검증 | `calibration.rs` | `calibration.make_engine`; 검증 규칙은 새로, ADR 0055 | P12c, P89, P199 |
 | MIMO | `mimo/` | `mimo.py`, `mimo_iir.py`; GPU와 위치별 가드·초기 구간은 새로, ADR 0008·0036·0037 | P14, P16, P17, P53, P174, P176, P177, P178 |
-| 극저역 보호 | `low_protect.rs` | 새로; ADR 0022 | P144, P153 |
+| 저역 하한(롤오프 찾기와 부스트 검사) | `low_protect.rs` | 새로; ADR 0022·0064 | P144, P153 |
 | 상대 극성 검사 | `polarity.rs` | 새로; ADR 0033 | P169 |
 | 채널 쌍의 위상 검사 | `pair_phase.rs` | 새로; ADR 0035 | P173, P175 |
 | 계산용 리샘플링 | `normalize.rs` | 새로; 편차 D39 | P60 |

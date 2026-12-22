@@ -197,5 +197,5 @@ export function logText(t: Translate, code: string, params: Record<string, strin
 export const WARNING_LOGS = new Set([
   "measurement_low_snr", "mdat_duplicate_roles", "mdat_nothing_selected",
   "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
-  "measurement.source.skipped", "measurement.source.budget",
+  "measurement.source.skipped", "measurement.source.budget", "compute_fallback",
 ]);

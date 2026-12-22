@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { LOGOS } from "../app/logo";
+import { translate } from "../i18n";
 import { createMockService } from "../ipc/mock";
 import { cpuComputeReport, gpuComputeStatus, resultsSummary } from "../ipc/fixtures";
 import type { ResultsSummary } from "../ipc/bindings/ResultsSummary";
@@ -219,6 +220,29 @@ it("keeps all modes, local device sharing and project values unchanged when eith
     }
   } finally { rendered.unmount(); mock.dispose(); }
 }, 15_000);
+
+it("follows the display settings another client saved", async () => {
+  const mock = createMockService({ tickMs: 0, project: null });
+  let emit!: (method: string) => void;
+  const rendered = render(<App ipc={{ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } }} />);
+  const html = document.documentElement;
+  try {
+    await waitFor(() => expect(document.querySelector('[data-ui="frame.rail"]')).not.toBeNull());
+    expect(html.lang).toBe("ko");
+    expect(html.dataset.theme).toBeUndefined();
+    const saved = await mock.request({ method: "app_settings_get" });
+    await mock.request({ method: "app_settings_set", params: { settings: { ...saved, language: "en", theme: "dark", skin: "rack" } } });
+    act(() => emit("app_settings_set"));
+    await waitFor(() => expect(html.dataset.theme).toBe("dark"));
+    expect(html.lang).toBe("en");
+    expect(html.dataset.skin).toBe("rack");
+    expect(ui("frame.rail").textContent).toContain(translate("en", "frame.step.calibrate"));
+  } finally {
+    rendered.unmount();
+    mock.dispose();
+    for (const key of ["theme", "skin"]) delete html.dataset[key];
+  }
+});
 
 it("shows app-wide GPU fallback toast from Export, never re-shows on dismiss/step-switch/remount, resets timer on second fallback, and ignores historical fallbacks", async () => {
   // 1) Historical project with fallbacks: 1 NEVER shows a fallback toast on startup.

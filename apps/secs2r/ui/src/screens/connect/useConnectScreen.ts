@@ -40,7 +40,8 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       cancelWait.current?.();
       session.stores.monitor.set({ playing: null, playingAll: false });
       session.run(() => Promise.all([
-        session.call({ method: "level_stop" }),
+        // Leaving the screen or changing a device asked for this, not 정지: it always succeeds, and would clear any notice (audit #266 TD-315).
+        session.call({ method: "level_stop" }, { keepsErrors: true }),
         session.monitor(false),
       ]));
     };

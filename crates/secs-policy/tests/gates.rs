@@ -1329,16 +1329,6 @@ fn engine_note_codes_are_catalog_keys() {
         ("rc_limit", "notice.rc_limit.manual"),
         ("phase_band", "notice.phase_strength"),
     ];
-    // These pre-existing MIMO metadata records have no screen sentence yet. Keep
-    // the baseline explicit so a new missing catalog key still fails this gate.
-    let unpresented = BTreeSet::from([
-        "mimo_iir_seed_fallback",
-        "mimo_insufficient_positions",
-        "mimo_support_excluded",
-        "mimo_support_range",
-        "mimo_support_limit",
-        "mimo_fir_budget",
-    ]);
     for code in codes {
         let has_key = aliases
             .iter()
@@ -1347,7 +1337,7 @@ fn engine_note_codes_are_catalog_keys() {
             })
             .unwrap_or_else(|| catalog.contains(&format!("\"notice.{code}\"")));
         assert!(
-            unpresented.contains(code) || has_key,
+            has_key,
             "missing Korean catalog key for notice record {code}"
         );
     }

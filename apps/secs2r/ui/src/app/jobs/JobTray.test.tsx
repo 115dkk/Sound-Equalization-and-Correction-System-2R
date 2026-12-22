@@ -86,6 +86,30 @@ describe("job tray", () => {
     expect(text).toContain("connection refused (os error 10061)");
   });
 
+  it("announces jobs and their stages, never the clock or the count beside them", async () => {
+    await setup();
+    // What assistive technology reads out as it changes, wherever the tray puts it.
+    const announced = () => [...tray().querySelectorAll('[aria-live]:not([aria-live="off"]), [role="status"]')].map((node) => node.textContent).join("|");
+    expect(announced()).toBe("진행 중인 작업 없음");
+    vi.useFakeTimers();
+    try {
+      await act(async () => { await mock.request({ method: "export", params: { kind: "before_after_mdat", folder: "", mdat_scope: "measurements" } }); });
+      act(() => mock.tick());
+      const before = announced();
+      expect(before).toContain("내보내기");
+      expect(before).toContain(translate("ko", `jobs.stage.${STAGE.EXPORT_PREPARE}`));
+      const row = tray().querySelector(".job-row")!.textContent;
+      act(() => mock.tick());
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(tray().querySelector(".job-row")!.textContent).not.toBe(row);
+      expect(announced()).toBe(before);
+      act(() => { mock.tick(); mock.tick(); mock.tick(); });
+      expect(announced()).toContain(translate("ko", `jobs.stage.${STAGE.EXPORT_WRITE}`));
+      act(() => mock.drain());
+      expect(announced()).toBe("진행 중인 작업 없음");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("writes the tray in English too", async () => {
     await setup("en");
     await act(async () => {
