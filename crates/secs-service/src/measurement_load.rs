@@ -9,7 +9,7 @@
 //! stage, cancellation checks between files, and memory reservation for a whole
 //! measurement set.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,17 +133,29 @@ fn measured_ir_with_curve_status_from_source(
     Ok(((samples.to_vec(), sample_rate), invalid_curve))
 }
 
-fn load_measurements_with_notices(
-    store: &mut secs_project::MeasurementStore,
-    sources: &BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
-    cancel: &secs_compute::CancelToken,
-) -> Result<MeasurementRead, IpcError> {
-    load_measurements_progress(store, sources, cancel, None)
-}
-
 fn load_measurements_progress(
     store: &mut secs_project::MeasurementStore,
     sources: &BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
+    cancel: &secs_compute::CancelToken,
+    progress: Option<&secs_compute::StageProgress<'_>>,
+) -> Result<MeasurementRead, IpcError> {
+    let mut read = read_measurements(store, sources, EVERY, cancel, progress)?;
+    read.notices
+        .extend(unmeasured_roles(store.project(), &read.measurements));
+    Ok(read)
+}
+
+/// Whether to read the measurement of a role at a position.
+type Wanted<'a> = &'a dyn Fn(i64, &str) -> bool;
+const EVERY: Wanted<'static> = &|_, _| true;
+
+/// Reads the `wanted` measurements. Whether a configured speaker is missing
+/// can be told only from the whole set, so [`unmeasured_roles`] is not asked
+/// here.
+fn read_measurements(
+    store: &mut secs_project::MeasurementStore,
+    sources: &BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
+    wanted: Wanted<'_>,
     cancel: &secs_compute::CancelToken,
     progress: Option<&secs_compute::StageProgress<'_>>,
 ) -> Result<MeasurementRead, IpcError> {
@@ -154,7 +166,7 @@ fn load_measurements_progress(
             continue;
         }
         let mut roles = Vec::new();
-        for role in record.ir.keys() {
+        for role in record.ir.keys().filter(|role| wanted(record.pos, role)) {
             // The project reader bounds each WAV to MAX_IR_BYTES but reads it in
             // one call, so cancellation is checked between files.
             if cancel.is_cancelled() {
@@ -201,42 +213,45 @@ fn load_measurements_progress(
         return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
     }
     positions.sort_by_key(|(position, _)| *position);
-    // The engine calibrates, and the exports carry, only the roles measured at
-    // the reference position, the lowest one (`secs_engine::calibrate`). A
-    // configured speaker missing there would drop out without a word, even
-    // when other positions have it (docs/DEVIATIONS.md D60).
-    if let Some((_, reference)) = positions.first() {
-        let measured = reference
-            .iter()
-            .map(|(role, _)| role.split(':').next().unwrap_or(role))
-            .collect::<std::collections::BTreeSet<_>>();
-        let missing = store
-            .project()
-            .config
-            .speakers
-            .iter()
-            .map(|speaker| speaker.role.as_str())
-            .filter(|role| !measured.contains(role))
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            notices.push(Notice {
-                code: "calibration_roles_unmeasured".into(),
-                params: [("roles".into(), missing.join(","))].into(),
-            });
-        }
-    }
     Ok(MeasurementRead {
         measurements: MeasurementSet { positions },
         notices,
     })
 }
 
-fn measurement_bytes(path: &Path, project: &Project) -> Result<u64, IpcError> {
+/// The engine calibrates, and the exports carry, only the roles measured at
+/// the reference position, the lowest one (`secs_engine::calibrate`). A
+/// configured speaker missing there would drop out without a word, even
+/// when other positions have it (docs/DEVIATIONS.md D60).
+fn unmeasured_roles(project: &Project, measurements: &MeasurementSet) -> Option<Notice> {
+    let (_, reference) = measurements.positions.first()?;
+    let measured = reference
+        .iter()
+        .map(|(role, _)| role.split(':').next().unwrap_or(role))
+        .collect::<BTreeSet<_>>();
+    let missing = project
+        .config
+        .speakers
+        .iter()
+        .map(|speaker| speaker.role.as_str())
+        .filter(|role| !measured.contains(role))
+        .collect::<Vec<_>>();
+    (!missing.is_empty()).then(|| Notice {
+        code: "calibration_roles_unmeasured".into(),
+        params: [("roles".into(), missing.join(","))].into(),
+    })
+}
+
+fn measurement_bytes(path: &Path, project: &Project, wanted: Wanted<'_>) -> Result<u64, IpcError> {
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut bytes = 0_u64;
     let store = MeasurementStore::new(path, project.clone());
     for record in store.records() {
-        for raw in record.ir.values().filter(|raw| !raw.is_empty()) {
+        for (_, raw) in record
+            .ir
+            .iter()
+            .filter(|(role, raw)| !raw.is_empty() && wanted(record.pos, role))
+        {
             let wav = PathBuf::from(raw);
             let wav = if wav.is_absolute() {
                 wav
@@ -257,11 +272,12 @@ fn measurement_bytes(path: &Path, project: &Project) -> Result<u64, IpcError> {
 fn reserve_measurements<'a>(
     path: &Path,
     project: &Project,
+    wanted: Wanted<'_>,
     cancel: &secs_compute::CancelToken,
     budget: &'a secs_compute::MemoryBudget,
 ) -> Result<secs_compute::MemoryPermit<'a>, IpcError> {
     budget
-        .acquire(measurement_bytes(path, project)?, cancel)
+        .acquire(measurement_bytes(path, project, wanted)?, cancel)
         .map_err(|error| match error {
             secs_compute::MemoryError::Cancelled => {
                 IpcError::new(ErrorCode::Cancelled, "cancelled")
@@ -292,7 +308,7 @@ impl ProjectSnapshot {
         job: &JobContext,
         budget: &secs_compute::MemoryBudget,
     ) -> Result<LoadedMeasurements, IpcError> {
-        let permit = reserve_measurements(&self.path, &self.project, job.cancel(), budget)?;
+        let permit = reserve_measurements(&self.path, &self.project, EVERY, job.cancel(), budget)?;
         let mut store = MeasurementStore::new(&self.path, self.project.clone());
         let total = store
             .records()
@@ -312,20 +328,18 @@ impl ProjectSnapshot {
         })
     }
 
-    pub(crate) fn load_measurements_with(
+    /// The measurements at the `wanted` positions and roles, and no other file.
+    pub(crate) fn load_selected(
         &self,
+        wanted: &BTreeSet<(i64, &str)>,
         cancel: &secs_compute::CancelToken,
         budget: &secs_compute::MemoryBudget,
-    ) -> Result<LoadedMeasurements, IpcError> {
-        let permit = reserve_measurements(&self.path, &self.project, cancel, budget)?;
+    ) -> Result<MeasurementSet, IpcError> {
+        let wanted = |position: i64, role: &str| wanted.contains(&(position, role));
+        let _permit = reserve_measurements(&self.path, &self.project, &wanted, cancel, budget)?;
         let mut store = MeasurementStore::new(&self.path, self.project.clone());
-        let loaded = load_measurements_with_notices(&mut store, &self.sources, cancel)?;
-        drop(permit);
-        Ok(LoadedMeasurements {
-            project: self.project.clone(),
-            values: loaded.measurements,
-            notices: loaded.notices,
-        })
+        read_measurements(&mut store, &self.sources, &wanted, cancel, None)
+            .map(|read| read.measurements)
     }
 
     pub(crate) fn records(&self) -> Vec<secs_project::MeasurementRecord> {
@@ -347,7 +361,7 @@ impl ProjectSnapshot {
             .iter()
             .map(|record| record.ir.values().filter(|path| !path.is_empty()).count())
             .sum::<usize>();
-        let permit = reserve_measurements(&self.path, &project, job.cancel(), budget)?;
+        let permit = reserve_measurements(&self.path, &project, EVERY, job.cancel(), budget)?;
         let mut originals = Vec::with_capacity(total);
         let progress = (total > 0)
             .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
@@ -490,7 +504,7 @@ mod tests {
         }
         let cancel = secs_compute::CancelToken::new();
         let unmeasured = |store: &mut MeasurementStore| {
-            load_measurements_with_notices(store, &BTreeMap::new(), &cancel)
+            load_measurements_progress(store, &BTreeMap::new(), &cancel, None)
                 .unwrap()
                 .notices
                 .into_iter()

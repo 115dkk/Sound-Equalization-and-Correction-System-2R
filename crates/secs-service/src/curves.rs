@@ -2,7 +2,7 @@
 #[path = "curves_tests.rs"]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use secs_engine::{
@@ -481,6 +481,7 @@ impl Service {
                 64 * 1024 * 1024,
             ),
             Arc::new(secs_compute::NoProgress),
+            // Not a job: the screen has no id to cancel this request with.
             secs_compute::CancelToken::new(),
         );
         let missing = entries
@@ -489,7 +490,11 @@ impl Service {
             .cloned()
             .collect::<Vec<_>>();
         if !missing.is_empty() {
-            let loaded = snapshot.load_measurements_with(context.cancel(), context.budget())?;
+            let wanted = missing
+                .iter()
+                .map(|(_, role, position)| (*position, role.as_str()))
+                .collect::<BTreeSet<_>>();
+            let loaded = snapshot.load_selected(&wanted, context.cancel(), context.budget())?;
             let inputs = missing
                 .into_iter()
                 .map(|(key, role, position)| {
@@ -497,7 +502,7 @@ impl Service {
                         IpcError::new(ErrorCode::ProjectIo, "invalid measurement position")
                             .with_param("position", position.to_string())
                     })?;
-                    let measurement = loaded.values.get(position_u32, &role).ok_or_else(|| {
+                    let measurement = loaded.get(position_u32, &role).ok_or_else(|| {
                         IpcError::new(
                             ErrorCode::ProjectIo,
                             "measurement disappeared while loading",
