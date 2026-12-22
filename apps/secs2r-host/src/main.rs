@@ -690,7 +690,7 @@ fn service_loop(
 
         let child_exit = match child.as_ref() {
             Some(running) => match running.wait(Duration::ZERO) {
-                Ok(Some(exit_code)) => Some(i32::try_from(exit_code).unwrap_or(i32::MAX)),
+                Ok(Some(exit_code)) => Some(Some(exit_code)),
                 Ok(None) => None,
                 Err(error) => {
                     record(
@@ -698,7 +698,7 @@ fn service_loop(
                         paths,
                         rules::log_line("wait_failed", [("detail".to_owned(), error.detail)]),
                     )?;
-                    Some(-1_i32)
+                    Some(None)
                 }
             },
             None => None,

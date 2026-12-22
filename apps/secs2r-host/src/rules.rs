@@ -544,7 +544,7 @@ mod tests {
             &TransitionState::new(managed(), Some(7)),
             crate::transitions::Input::ChildExited {
                 pid: Some(42),
-                exit_code: 1,
+                exit_code: Some(1),
                 now: Instant::now(),
             },
         );

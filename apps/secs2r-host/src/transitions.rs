@@ -108,7 +108,9 @@ pub enum Input {
     },
     ChildExited {
         pid: Option<u32>,
-        exit_code: i32,
+        /// Windows reports a `u32`; a crash is an NTSTATUS above `i32::MAX`.
+        /// `None` when it could not be read.
+        exit_code: Option<u32>,
         now: Instant,
     },
     PortBusy {
@@ -545,7 +547,10 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                         "pid".into(),
                         pid.map_or_else(String::new, |pid| pid.to_string()),
                     ),
-                    ("code".into(), exit_code.to_string()),
+                    (
+                        "code".into(),
+                        exit_code.map_or_else(|| "unknown".into(), |code| code.to_string()),
+                    ),
                 ],
             )));
             if had_session {
@@ -816,9 +821,22 @@ mod tests {
     fn exited(now: Instant) -> Input {
         Input::ChildExited {
             pid: Some(42),
-            exit_code: 1,
+            exit_code: Some(1),
             now,
         }
+    }
+
+    /// The fields of the one `event` line among `effects`.
+    fn logged<'a>(effects: &'a [Effect], event: &str) -> &'a BTreeMap<String, String> {
+        let lines = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Log(line) if line.event == event => Some(&line.fields),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 1, "{event} lines in {effects:?}");
+        lines[0]
     }
 
     fn launches(effects: &[Effect]) -> bool {
@@ -836,7 +854,7 @@ mod tests {
             &state,
             Input::ChildExited {
                 pid: Some(42),
-                exit_code: 7,
+                exit_code: Some(7),
                 now,
             },
         );
@@ -857,6 +875,25 @@ mod tests {
     }
 
     #[test]
+    fn exit_line_keeps_a_crash_code_as_windows_reports_it_td390() {
+        for (exit_code, expected) in [
+            (Some(0xC000_0005), "3221225477"),
+            (Some(1), "1"),
+            (None, "unknown"),
+        ] {
+            let (_, effects) = decide(
+                &State::new(managed_camilla(), Some(7)),
+                Input::ChildExited {
+                    pid: Some(42),
+                    exit_code,
+                    now: Instant::now(),
+                },
+            );
+            assert_eq!(logged(&effects, "exit")["code"], expected, "{exit_code:?}");
+        }
+    }
+
+    #[test]
     fn five_exits_within_five_minutes_give_up() {
         let now = Instant::now();
         let mut state = State::new(managed_camilla(), Some(7));
@@ -867,7 +904,7 @@ mod tests {
                 &state,
                 Input::ChildExited {
                     pid: Some(40 + second),
-                    exit_code: 1,
+                    exit_code: Some(1),
                     now: now + Duration::from_secs(u64::from(second)),
                 },
             );
@@ -946,7 +983,7 @@ mod tests {
             &state,
             Input::ChildExited {
                 pid: Some(42),
-                exit_code: 0,
+                exit_code: Some(0),
                 now: Instant::now(),
             },
         );

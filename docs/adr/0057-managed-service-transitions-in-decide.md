@@ -28,7 +28,7 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 
 | 입력 | 뜻 | 지금의 자리 |
 |---|---|---|
-| `ChildExited { pid: Option<u32>, exit_code: i32, now: Instant }` | 관리하는 CamillaDSP가 끝났음 | `main.rs:587-637` |
+| `ChildExited { pid: Option<u32>, exit_code: Option<u32>, now: Instant }` | 관리하는 CamillaDSP가 끝났음 | `main.rs:587-637` |
 | `PortBusy { reason: &'static str, detail: String, now: Instant }` | 띄우려는 포트를 남이 쥐고 있어 띄우지 못했음 | `main.rs:1177-1216`(`launch` 안의 백오프) |
 | `Console { event: ConsoleEvent, session_id: u32, owner_matches: bool }` | 빠른 사용자 전환으로 콘솔 세션이 바뀜(`ConsoleEvent::Connect`, `Disconnect`) | 없음(TD-240) |
 | `WatcherFailed { detail: String }` | 시작이나 대상 변경에서 `config.txt` 감시자를 만들지 못함 | `main.rs:410`의 `?` |
@@ -109,3 +109,4 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 
 - **재시작 횟수(TD-379).** `CountRestart` 효과와 `count_restart`를 지웠습니다. 더하기만 하던 값이라 5분 창이 아니라 누적 횟수였습니다. `HostStatus.camilla.restarts_in_window`는 상태를 보고할 때 `State`의 종료 기록에서 최근 5분의 것만 셉니다. 사용자가 관리를 다시 시작해 새로 띄우면 종료 기록을 비우므로, 포기한 뒤 다시 시작해도 첫 종료는 1초 백오프입니다.
 - **인수와 예약된 재시작(TD-293).** 인수를 예약하면 `restart_due`를 지우고, `RestartTick`은 관리하는 자식이 없을 때만 인수를 예약합니다.
+- **종료 코드(TD-390).** `ChildExited.exit_code`는 Windows가 준 `u32` 그대로이고, 읽지 못했으면 `None`이며 `exit` 줄에 `unknown`으로 적습니다. `i32`로 줄이면 접근 위반(0xC0000005) 같은 비정상 종료가 모두 2147483647이 되어 원인이 사라집니다.
