@@ -869,7 +869,7 @@ id = "ipc.compute_status"
 kind = "ipc"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes"]
+tests = ["secs-service::supported_gpu_defaults_to_auto_and_explicit_cpu_survives_reload", "secs-service::unsupported_auto_is_normal_cpu_and_explicit_gpu_has_typed_error", "secs-service::calibration_gpu_failure_survives_project_and_preference_changes", "secs-service::a_gpu_failure_is_remembered_when_the_cpu_retry_is_cancelled"]
 
 [[feature]]
 id = "ipc.open_gpu_help"
