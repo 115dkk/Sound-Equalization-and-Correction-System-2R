@@ -5,10 +5,18 @@ secs-policy finds `#[test] fn name` in a crate's sources, but a file that no
 module includes is never compiled. This check asks Cargo for the real test
 list of each crate (`cargo test -p <crate> --all-targets -- --list`)
 and fails when a referenced test is not in it. Run by ci.yml after the tests
-are built. The pure functions are unit-tested in ``test_check_feature_tests.py``.
+are built, on each OS with ``--emit-listing``; its feature-registry job judges
+the three listings together with ``--union``.
+
+Without an option it judges this machine alone, for the check before a commit.
+A test whose function is in the crate's sources but which Cargo does not list
+here belongs to another OS (``cfg(windows)`` and the like): it is named and
+left to CI. One that no source has fails.
+The pure functions are unit-tested in ``test_check_feature_tests.py``.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tomllib
@@ -82,6 +90,30 @@ def missing(wanted: dict[str, set[str]], listed: dict[str, set[str]],
     )
 
 
+def split_by_source(gone: list[str], sources: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Separate missing tests into those with a function in their crate's
+    sources (compiled on another OS) and those with none."""
+    elsewhere, absent = [], []
+    for reference in gone:
+        crate, _, name = reference.partition("::")
+        found = re.search(rf"\bfn\s+{re.escape(name)}\s*\(", sources.get(crate, ""))
+        (elsewhere if found else absent).append(reference)
+    return elsewhere, absent
+
+
+def crate_sources(crates: set[str]) -> dict[str, str]:
+    """All Rust source of each named workspace crate, joined."""
+    metadata = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
+        check=True, capture_output=True, text=True, encoding="utf-8").stdout)
+    return {
+        package["name"]: "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(Path(package["manifest_path"]).parent.rglob("*.rs")))
+        for package in metadata["packages"] if package["name"] in crates
+    }
+
+
 def cargo_listings(wanted: dict[str, set[str]]) -> tuple[dict[str, set[str]], dict[str, set[str]]] | None:
     """Ask Cargo on this machine which referenced tests it lists, and which of those are ignored."""
     listed: dict[str, set[str]] = {}
@@ -149,11 +181,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote the listing of {sum(len(n) for n in listed.values())} tests to {args.emit_listing}")
             return 0
     gone = missing(wanted, listed, ignored)
+    if gone and not args.union:
+        # An ignored test is compiled here, so no other OS can excuse it.
+        unlisted = [r for r in gone if r.partition("::")[2] not in listed.get(r.partition("::")[0], set())]
+        crates = {reference.partition("::")[0] for reference in unlisted}
+        elsewhere, _ = split_by_source(unlisted, crate_sources(crates))
+        if elsewhere:
+            print("not compiled on this OS; CI's feature registry job judges them:\n" + "\n".join(elsewhere))
+        gone = [reference for reference in gone if reference not in elsewhere]
     if gone:
         print("::error::features.toml names tests that Cargo does not run:\n" + "\n".join(gone))
         return 1
     total = sum(len(names) for names in wanted.values())
-    print(f"all {total} referenced tests are compiled and listed by Cargo")
+    skipped = 0 if args.union else len(missing(wanted, listed, ignored))
+    print(f"{total - skipped} of {total} referenced tests are compiled and listed by Cargo")
     return 0
 
 

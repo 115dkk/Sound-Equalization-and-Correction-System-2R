@@ -33,6 +33,12 @@ class CheckTest(unittest.TestCase):
         ignored = {"secs-engine": {"manual_only"}}
         self.assertEqual(c.missing(wanted, listed, ignored), ["secs-engine::manual_only"])
 
+    def test_a_test_of_another_os_is_told_from_one_that_does_not_exist(self):
+        sources = {"a": "#[cfg(windows)]\n#[test]\nfn pipe_opens() {}\nfn pipe_opens_twice() {}\n"}
+        self.assertEqual(
+            c.split_by_source(["a::pipe_opens", "a::pipe", "b::pipe_opens"], sources),
+            (["a::pipe_opens"], ["a::pipe", "b::pipe_opens"]))
+
     def test_ignored_ci_jobs_exist_in_ci_yml(self):
         workflow = pathlib.Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
         jobs = set(re.findall(r"^  ([a-z0-9-]+):$", workflow.read_text(encoding="utf-8"), re.M))
