@@ -67,6 +67,17 @@ Failures raise `SecsError` with `code`, `message`, `detail`, `params`, and `retr
 
 Both `Engine.events(timeout=None)` and `Client.events(timeout=None)` return iterators with `close()` and a `closed` property. Call `close()` from another thread to end a blocked `next()`. A finite, nonnegative timeout raises `TimeoutError` after that many seconds without an event; `None` waits indefinitely. Waiting checks Python signals every 100 ms, so `KeyboardInterrupt` can interrupt an idle iterator. Close a client iterator when finished to release its socket and reader thread.
 
+Every event has a `kind` and an `event`:
+
+```json
+{"kind": "job", "event": {"event": "finished", "job": 7, "status": "succeeded", "result": null, "error": null}}
+{"kind": "changed", "event": {"method": "project_open"}}
+{"kind": "lagged", "event": {"missed": 12}}
+{"kind": "closed", "event": {"reason": "subscription closed"}}
+```
+
+`changed` and `lagged` come only from `Client`: a request through the local API changed the application's state, or events were lost on the way. `closed` is the last event.
+
 Each public iterator has a queue with capacity 1024. When full, it drops new non-terminal events. Terminal job events, `lagged`, and `closed` evict the oldest non-terminal event instead; `dropped_events()` counts both kinds of loss. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for the iterator to make room. The local API server has a separate 256-event queue. If a client falls behind that server queue, it receives a `lagged` event with the missed count, followed by a close whose WebSocket code is 1013.
 
 ## Licence

@@ -258,12 +258,14 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Event {
     /// A service job event.
     Job(JobEvent),
-    /// A successful request changed observable state.
+    /// A request through the running app's local API changed its observable
+    /// state, whichever client sent it. Only a client delivers this.
     Changed {
         /// Stable IPC method name.
         method: String,
     },
-    /// Events were lost before this subscriber could receive them.
+    /// Events were lost before this subscriber could receive them. Only a client
+    /// delivers this; the running app then closes the subscription.
     Lagged {
         /// Number of events no longer available.
         missed: u64,

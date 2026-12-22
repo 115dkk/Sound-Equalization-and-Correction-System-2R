@@ -13,6 +13,12 @@ class SecsError(Exception):
 class _Events(Iterator[dict[str, Any]]):
     """Event iterator shared by Engine and Client, with a 1024-event queue.
 
+    Every event is a dict with two keys:
+    {"kind": "job", "event": {"event": "finished", "job": 7, ...}}
+    {"kind": "changed", "event": {"method": "project_open"}}  (Client only)
+    {"kind": "lagged", "event": {"missed": 12}}  (Client only)
+    {"kind": "closed", "event": {"reason": "subscription closed"}}
+
     A full queue drops new non-terminal events; dropped_events() counts them.
     Terminal events evict the oldest non-terminal event, also counted as dropped.
     The queue exceeds 1024 only when all queued events are terminal.

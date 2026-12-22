@@ -31,11 +31,22 @@ Long-running requests return a job identifier. Call `WaitJob` for the terminal e
 ```csharp
 await using EventStream events = engine.Events(cancellationToken);
 JsonElement started = engine.Call(calibrateRequest);
-await foreach (JsonElement jobEvent in events)
+await foreach (JsonElement publicEvent in events)
 {
-    Console.WriteLine(jobEvent.GetRawText());
+    Console.WriteLine(publicEvent.GetRawText());
 }
 ```
+
+Every event has a `kind` and an `event`:
+
+```json
+{"kind": "job", "event": {"event": "finished", "job": 7, "status": "succeeded", "result": null, "error": null}}
+{"kind": "changed", "event": {"method": "project_open"}}
+{"kind": "lagged", "event": {"missed": 12}}
+{"kind": "closed", "event": {"reason": "subscription closed"}}
+```
+
+`changed` and `lagged` come only from `Client`: a request through the local API changed the application's state, or events were lost on the way. `closed` is the last event.
 
 An `EventStream` can be enumerated once; open another one for a second reader. Each stream has a queue with capacity 1024. A full queue drops new non-terminal events. Terminal job events, `lagged`, and `closed` evict the oldest non-terminal event instead, and `EventStream.DroppedEvents` counts both kinds of loss. Only a queue containing nothing but terminal events can exceed 1024. Producers never wait for a reader to make room. When the dropped count grows, ask for the job's state with `WaitJob`. The local API server has a separate 256-event queue. Falling behind that queue produces a `lagged` event with the missed count, followed by a WebSocket close with code 1013.
 

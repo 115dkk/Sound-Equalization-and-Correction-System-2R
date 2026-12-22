@@ -57,7 +57,9 @@ public sealed class Engine : IDisposable
     /// returns reaches it, so call it before starting the job to watch.
     /// </summary>
     /// <param name="cancellationToken">Stops polling and frees the native subscription.</param>
-    /// <returns>A stream of job-event JSON values that also reports dropped events.</returns>
+    /// <returns>
+    /// A stream of public event JSON values (<c>kind</c>, <c>event</c>) that also reports dropped events.
+    /// </returns>
     public EventStream Events(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

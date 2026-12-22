@@ -84,7 +84,9 @@ public sealed class Client : IDisposable
     /// that must not wait for the connection, such as a UI thread.
     /// </summary>
     /// <param name="cancellationToken">Stops polling and frees the native subscription.</param>
-    /// <returns>A stream of server-event JSON values that also reports dropped events.</returns>
+    /// <returns>
+    /// A stream of public event JSON values (<c>kind</c>, <c>event</c>) that also reports dropped events.
+    /// </returns>
     public EventStream Events(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -96,7 +98,10 @@ public sealed class Client : IDisposable
     /// connected: every event sent after the task completes reaches it.
     /// </summary>
     /// <param name="cancellationToken">Stops waiting for the connection, and later stops polling.</param>
-    /// <returns>A task for a stream of server-event JSON values that also reports dropped events.</returns>
+    /// <returns>
+    /// A task for a stream of public event JSON values (<c>kind</c>, <c>event</c>) that also reports
+    /// dropped events.
+    /// </returns>
     public Task<EventStream> EventsAsync(CancellationToken cancellationToken = default) =>
         EventStream.OpenAsync(Subscribe, cancellationToken);
 
