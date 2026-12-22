@@ -41,6 +41,7 @@ pub enum UpdateEvent {
     Download,                                         // update_download
     DownloadProgress { generation: u64, received: u64, total: Option<u64> },
     DownloadResult { generation: u64, result: Result<(), UpdateFailure> },
+    InstallFailed(UpdateFailure),                     // Install 명령의 실패
     Restart,                                          // update_restart
     DismissNotice,
     SetPolicy(UpdatePolicy),
@@ -70,15 +71,18 @@ impl UpdateMachine {
 
 - `Start`는 정책이 `off`면 `Off`, 아니면 `Idle`로 시작하고 알림을 싣습니다. `Tick`은 정책이 `off`가 아니고 단계가 `Checking`, `Downloading`, `Ready`, `Installing`이 아닐 때만 `Check`를 냅니다.
 - `CheckResult`는 `generation`이 다르거나 `stopped`면 버립니다. 찾았으면 포터블은 `Portable { version, url }`, 아니면 `Available`이고 정책이 `auto`면 곧바로 `Downloading`과 `Download` 명령입니다. 못 찾았으면 `UpToDate`, 실패면 `Failed { reason }`와 `Log`(원인 포함)입니다.
-- `DownloadProgress`는 `received`가 `total`을 넘거나 상한 `MAX_DOWNLOAD_BYTES`(512 MiB)를 넘으면 `Cancel`과 `Failed { reason: "The update is larger than allowed" }`로 끝냅니다(TD-204). 상한은 Windows 설치본(약 30 MiB)과 AppImage(약 120 MiB)의 열 배보다 큽니다.
+- `DownloadProgress`는 `received`가 `total`을 넘거나 상한 `MAX_DOWNLOAD_BYTES`(512 MiB)를 넘으면 `Cancel`, `Failed { reason: "The update is larger than allowed" }`, `Log`로 끝냅니다(TD-204). 상한은 Windows 설치본(약 30 MiB)과 AppImage(약 120 MiB)의 열 배보다 큽니다.
 - `DownloadResult`의 성공은 `SavePending`(판, 바뀐 점, 건너뛴 판)과 `Ready { install }`이고 실패는 `Failed`와 `Log`입니다. `SavePending`이 실패했다고 adapter가 `DownloadResult`를 다시 보내면 `Failed { reason: "Could not save update details" }`입니다.
 - `SetPolicy`는 지금 `set_policy`의 네 갈래 그대로입니다. `off`는 `Cancel`, `RemovePending`, `Off`. `notify`로 바꾸는데 받는 중이면 `Cancel`과 `Available`. `auto`로 바꾸는데 `Available`이면 `Download`. `Off`에서 켜면 `Check`. `Installing`과 `stopped`에서는 정책만 바꿉니다.
 - `Restart`는 `Ready`에서만 받아 `Installing`과 `Install { restart: true }`를 냅니다. `Exit`는 `stopped = true`, `Cancel`을 내고, `Ready { install: OnExit }`면 `Install { restart: false }`를 냅니다.
+- `InstallFailed`는 adapter가 `Install`을 해내지 못했을 때(설치본 실행 실패, 관리자 암호 취소, 받은 판 없음) 보내는 사건입니다. `Failed { step: Install }`와 `Log`를 내므로 사용자는 실패한 까닭을 보고 다시 확인할 수 있습니다. `Exit` 뒤에도 받습니다. 닫을 때의 설치 실패는 앱 로그에만 남기 때문입니다(2026-12-22에 추가함, 감사 #266 TD-297, TD-312). `Failed`의 `step`은 확인, 받기, 설치 중 어디서 실패했는지이고 화면이 그 말로 보입니다.
 - `DismissNotice`는 알림을 지우고, 받은 판이 없고 설치 중이 아니면 `RemovePending`을 냅니다. 지금 `dismiss_notice`(`:473-488`)의 조건과 같습니다.
 
 ### `TauriUpdates`는 명령만 실행합니다
 
 `apps/secs2r/src/update.rs`에 남는 것은 `Mutex<UpdateMachine>`을 쥐고 `step`을 부르는 일과 명령 실행입니다. `Check { generation }`은 `updater_builder().check()`를 띄워 결과를 `CheckResult`로 되돌리고, `Download`는 `Update::download`의 진행 콜백을 `DownloadProgress`로, 끝을 `DownloadResult`로 되돌립니다. `Install`은 `update.install(bytes)`와 `app.restart()`, `SavePending`/`RemovePending`은 `update.json` 파일, `Log`는 `AppLog::line`입니다. `tauri_plugin_updater::Update`와 받은 바이트는 adapter가 들고 있고 기계는 모릅니다. `Cancel`은 `generation`을 올리고 `JoinHandle::abort`를 부르는 지금의 `cancel_locked`입니다. 6시간 주기의 조건 변수 루프(`start`, `:179-216`)는 그대로 두되 `Tick`을 보낼 뿐 단계를 보지 않습니다.
+
+Windows에서 플러그인은 설치본을 실행하기 직전에 `on_before_exit` 훅을 부르고, 실행하지 못하면(백신, 실행 정책) 앱은 계속 돕니다. 플러그인의 기본 훅은 끝나는 앱을 정리하는 함수라서 모든 창을 숨기고 알림 영역 아이콘을 지웁니다. 그러면 실패를 볼 창도 다시 시도할 자리도 없으므로, 앱은 빈 훅을 넘기고 셸은 아이콘만 숨겼다가 실패하면 다시 보입니다(2026-12-22에 추가함, 감사 #266 TD-297, TD-378).
 
 `secs2r-host-shell`의 업데이터(ADR 0020 '관리 서비스와 셸')는 이 ADR의 범위 밖입니다. 셸은 앱이 꺼진 동안 조용히 설치하는 다른 정책이고 화면 상태가 없습니다.
 
@@ -113,7 +117,7 @@ impl UpdateMachine {
 
 - ADR 0020의 정책 규칙이 한 타입에 있고 Tauri 없이 시험됩니다. 새 정책(예: 특정 판 건너뛰기)은 `step`의 가지 하나와 시험 하나입니다.
 - 실패 원인이 앱 로그에 남고, 설치본 크기가 상한을 넘으면 메모리를 다 쓰기 전에 멈춥니다.
-- 바뀌지 않는 것: `UpdateStatus`/`UpdatePhase`의 wire 모양, `update.json`의 형식, 화면과 셸.
+- 바뀌지 않는 것: `UpdateStatus`/`UpdatePhase`의 wire 모양(그 뒤 `Failed`에 `step`이 생겼습니다), `update.json`의 형식, 화면과 셸.
 - 위험: 기계와 adapter 사이의 `generation` 규약이 어긋나면 늦은 결과가 새 상태를 덮습니다. 시험이 늦은 결과를 고정하고, adapter는 모든 결과에 자기 `generation`을 실어 보냅니다.
 - 편차 항목은 없습니다. 업스트림에는 업데이터가 없습니다.
 - 다음 감사는 `TauriUpdates`가 Tauri 타입(`Update`, `JoinHandle`)을 쥐고 있는 것을 다시 지적하지 않습니다. 그것은 adapter의 몫이고 규칙은 기계에 있습니다.

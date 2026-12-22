@@ -466,6 +466,9 @@ export const HOST_LOG_EVENTS = [{
 }, {
   name: "update_self_answer",
   fields: ["version", "result"],
+}, {
+  name: "app_update_failed",
+  fields: ["detail"],
 }] as const;
 export const SCALAR_EDITS = [{
   kind: "mode",

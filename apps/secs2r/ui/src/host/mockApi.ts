@@ -18,10 +18,13 @@ type MockHostApi = HostShellApi & {
   failNext: (command: Command, error: IpcError) => void;
   /** What `status` answers from now on. */
   set: (service: ServiceState, host?: HostStatus | null, log?: HostLogLine[]) => void;
+  /** The shell adds a line of its own, which needs no service to be read. */
+  logLocally: (line: HostLogLine) => void;
 };
 
 export function createMockHostApi({ service = "not_installed", host = null, log = [] }: { service?: ServiceState; host?: HostStatus | null; log?: HostLogLine[] } = {}): MockHostApi {
   let state: { service: ServiceState; host: HostStatus | null; log: HostLogLine[] } = { service, host: service === "running" ? host ?? fx.hostIdle : null, log };
+  const own: HostLogLine[] = [];
   const failures = new Map<Command, IpcError>();
   const calls: Command[] = [];
   const trayLabelCalls: MockHostApi["trayLabelCalls"] = [];
@@ -48,9 +51,12 @@ export function createMockHostApi({ service = "not_installed", host = null, log 
       state = { service: next, host: next === "running" ? nextHost : null, log: nextLog };
     },
     status: () => call("status", () => ({ service: state.service, host: state.host })),
-    log: (lines) => call("log", () => {
-      reached();
-      return state.log.slice(-lines);
+    logLocally: (line) => {
+      own.push(line);
+    },
+    log: (lines, service) => call("log", () => {
+      if (service) reached();
+      return [...(service ? state.log : []), ...own].slice(-lines);
     }),
     install: () => call("install", () => {
       state = { ...state, service: "running", host: state.host ?? fx.hostIdle };

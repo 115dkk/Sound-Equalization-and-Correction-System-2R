@@ -289,13 +289,13 @@ pub fn listener_pid_from_netstat(text: &str, port: u16) -> Option<u32> {
 /// free port and a hung listener both time out under a short deadline.
 #[cfg(windows)]
 pub fn tcp_listener_pid(port: u16) -> Result<Option<u32>, IpcError> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let netstat = std::path::PathBuf::from(root)
         .join("System32")
         .join("NETSTAT.EXE");
-    let output = Command::new(&netstat)
+    let output = crate::process::hidden_command(&netstat)
         .args(["-ano", "-p", "TCP"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -418,10 +418,11 @@ fn pipe_call_at_impl(
 
     let deadline = Instant::now() + PIPE_TIMEOUT;
     let request = frame(request)?;
-    // The server closes its pipe instance when an accept poll times out; a
-    // client that connected in that instant finds the pipe closing before
-    // the server read anything. Only those attempts are made again: a failed
-    // write, or a pipe that ends before the first response byte.
+    // A server that hangs up before it answers is usually a service that
+    // restarts, for an update or after an error; the pipe it opens next can
+    // serve the request.
+    // Only those attempts are made again: a failed write, or a pipe that ends
+    // before the first response byte.
     loop {
         let client = PipeClient::open(
             pipe_name,
@@ -950,16 +951,13 @@ pub fn set_shell_autostart(_executable: Option<&Path>) -> Result<(), IpcError> {
 /// Starts a GUI companion without a shell and returns after process creation.
 #[cfg(windows)]
 pub fn spawn_detached(executable: &Path, args: &[&str]) -> Result<(), IpcError> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new(executable)
+    crate::process::hidden_command(executable)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|error| ipc_error(format!("start {}: {error}", executable.display())))

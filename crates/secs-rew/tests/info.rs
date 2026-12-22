@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 use secs_rew::*;
 use serde_json::{Value, json};
@@ -38,11 +37,10 @@ fn rew_info_reads_recorded_api_shapes_without_writes() {
         get("/measure/level", recorded("measure_level"), 3),
     ]);
     let mut client = RewClient::new(transport.clone());
-    client.set_pro(Some(false));
     let info = client.info();
     assert!(info.running && info.reachable);
     assert_eq!(info.version.as_deref(), Some("5.40 Beta 124 API 0.9.4"));
-    assert_eq!(info.pro, Some(false));
+    assert_eq!(info.pro, None);
     assert_eq!(info.blocking, Some(true));
     assert_eq!(info.input_calibration_file.as_deref(), Some(""));
     assert_eq!(info.sample_rate, Some(48000.0));

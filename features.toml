@@ -38,6 +38,8 @@ tests = [
   "secs-service::exit_installs_only_a_ready_on_exit_release",
   "secs-service::failures_keep_the_user_sentence_and_log_the_cause_td164",
   "secs-service::download_past_the_cap_cancels_and_fails_before_buffering_td204",
+  "secs-service::a_failed_install_is_shown_logged_and_can_be_tried_again_td297",
+  "secs-service::a_failed_install_on_exit_is_still_logged_td312",
 ]
 
 [[feature]]
@@ -70,7 +72,7 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new; ADR 0020"
-tests = ["secs-service::update_actions_reject_wrong_phases"]
+tests = ["secs-service::update_actions_reject_wrong_phases", "secs2r::a_failed_install_leaves_the_updater_usable_td312"]
 
 [[feature]]
 id = "ipc.update_notice_dismiss"
@@ -945,7 +947,7 @@ id = "sys.audio_backends"
 kind = "sys"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-sys::default_backend_enumeration_is_recoverable", "secs-sys::shared_mode_rejects_more_channels_than_mix_format", "secs-sys::callback_native_sample_conversion", "secs-sys::first_packet_discontinuity_is_start_transition_not_gap", "secs-sys::later_discontinuity_flag_is_gap", "secs-sys::position_jump_is_traced_but_not_a_gap", "secs-sys::pending_packet_keeps_gap_flag_across_reads"]
+tests = ["secs-sys::default_backend_enumeration_is_recoverable", "secs-sys::one_device_that_does_not_answer_leaves_the_others_selectable_td298", "secs-sys::shared_mode_rejects_more_channels_than_mix_format", "secs-sys::callback_native_sample_conversion", "secs-sys::first_packet_discontinuity_is_start_transition_not_gap", "secs-sys::later_discontinuity_flag_is_gap", "secs-sys::position_jump_is_traced_but_not_a_gap", "secs-sys::pending_packet_keeps_gap_flag_across_reads"]
 note = "WASAPI on Windows; cpal on macOS and Linux. Auto policy is tested in secs-audio."
 
 [[feature]]
@@ -1432,6 +1434,10 @@ tests = [
   "secs2r-host-shell::main_app_selection_prefers_portable_name",
   "secs2r-host-shell::hidden_argument_is_order_independent",
   "secs2r-host-shell::a_failed_service_update_is_offered_again_after_a_wait_td385",
+  "secs2r-host-shell::a_download_past_the_limit_is_given_up_td378",
+  "secs2r-host-shell::a_failed_app_update_is_in_the_window_log_in_time_order_td378",
+  "secs2r-host-shell::a_failed_app_update_is_read_without_the_service_td378",
+  "secs2r-host-shell::the_tray_menu_takes_the_labels_as_the_page_sends_them",
 ]
 
 # ---- Screens (M5) ----

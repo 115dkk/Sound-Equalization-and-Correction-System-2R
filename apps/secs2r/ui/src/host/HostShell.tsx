@@ -4,7 +4,8 @@
 // CamillaDSP's program and process, Equalizer APO's folder, SECS 2R's line
 // and its last repair) with the quiet 관리 끄기 at the head of that list; the
 // latest log lines, newest first, each a time and a sentence with the raw
-// line behind its disclosure; and the window's actions at the foot: 서비스
+// line behind its disclosure (without the service, the lines of the shell
+// itself, if there are any); and the window's actions at the foot: 서비스
 // 설치 while it is not installed, SECS 2R 열기, and the quiet 서비스 제거.
 // 관리 끄기 and 서비스 제거 are each asked once in one sentence.
 import { useId, useState, type ReactNode } from "react";
@@ -90,7 +91,7 @@ export function HostShellPage({ view, actions }: { view: HostShellView; actions:
         ) : (
           <ServiceNote service={service} installing={view.busy === "install"} />
         )}
-        {running && <Log lines={view.log} now={view.now} />}
+        {(running || view.log.length > 0) && <Log lines={view.log} now={view.now} />}
       </div>
       <footer className="host-shell__foot">
         <div className="host-shell__actions">

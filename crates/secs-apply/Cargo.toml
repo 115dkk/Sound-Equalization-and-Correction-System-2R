@@ -1,6 +1,6 @@
 [package]
 name = "secs-apply"
-description = "CamillaDSP application protocol, Equalizer APO configuration editing, and restart policy."
+description = "CamillaDSP application protocol and Equalizer APO configuration editing."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

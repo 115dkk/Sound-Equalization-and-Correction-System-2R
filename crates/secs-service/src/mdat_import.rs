@@ -1,7 +1,6 @@
 //! Port of wizard/step5_measure.py and mdat_loader.py (SECS 2, GPL-3.0-only).
-use crate::measure::{MeasureError, MeasurementSettings, plan_for};
+use crate::measure::MeasureError;
 use crate::measurement_file::{self, FileRow, ImportedIr, MeasurementReader};
-use secs_project::MeasurementStore;
 use secs_types::role::role_from_title;
 use std::{collections::BTreeSet, path::Path};
 
@@ -373,45 +372,4 @@ impl MeasurementReader for MdatReader {
             source_info: Some(info.source_info.clone()),
         })
     }
-}
-
-/// Upstream `load_mdat(path, assignment, position)` without its dialog:
-/// `assignment` is per row in file order (missing rows are skipped, as
-/// upstream pads it with `None`); without one every row takes its
-/// suggested role and position.
-#[deprecated(since = "0.23.0", note = "use measurement_file::import")]
-pub fn import(
-    store: &mut MeasurementStore,
-    path: &Path,
-    assignment: Option<&[Assignment]>,
-    position: Option<i64>,
-) -> Result<usize, MeasureError> {
-    let plan = plan_for(store.project(), &MeasurementSettings::default());
-    let current = store
-        .pending_positions(&plan.positions, &plan.roles)
-        .first()
-        .copied()
-        .unwrap_or(1);
-    let reader = MdatReader::read(path, &plan.roles, position, current)?;
-    let assignments = reader
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| match assignment {
-            Some(assignment) => assignment.get(i).cloned().unwrap_or(Assignment {
-                role: None,
-                position: None,
-            }),
-            None => Assignment {
-                role: row.role.clone(),
-                position: Some(row.position),
-            },
-        })
-        .collect::<Vec<_>>();
-    measurement_file::import(
-        store,
-        &reader,
-        &measurement_file::file_name(path),
-        &assignments,
-    )
 }

@@ -76,7 +76,7 @@
 
 ### 크레이트와 의존성
 
-- **`secs-apply`(새 크레이트).** 운영체제 의존성 없이 `#![forbid(unsafe_code)]`로 둡니다. CamillaDSP 웹소켓 명령과 응답 타입, `tungstenite` 위의 동기 클라이언트, `config.txt` 편집(표식 줄 더하기, 지우기, 확인)의 순수 함수, 재시작 간격 같은 관리 규칙을 담습니다. crates.io에는 올리지 않습니다.
+- **`secs-apply`(새 크레이트).** 운영체제 의존성 없이 `#![forbid(unsafe_code)]`로 둡니다. CamillaDSP 웹소켓 명령과 응답 타입, `tungstenite` 위의 동기 클라이언트, `config.txt` 편집(표식 줄 더하기, 지우기, 확인)의 순수 함수를 담습니다. 재시작 간격 같은 관리 규칙은 `apps/secs2r-host/src/transitions.rs`에 있습니다(ADR 0057). crates.io에는 올리지 않습니다.
 - **`secs-sys`.** 레지스트리 읽기, 파일 감시, 서비스 등록과 제어, 파이프와 자식 프로세스(win-custody)를 더합니다. `windows-registry`, `windows-service`, `notify`, `win-custody`는 `secs-sys`만 가집니다. unsafe 예산은 3 그대로입니다. 이 크레이트들의 unsafe는 그 크레이트 안에 있습니다.
 - `secs-service`는 '적용'을 맡는 IPC 메서드를 더하고, 운영체제 기능은 앱이 `secs-sys`로 만든 구현을 트레이트로 넘겨 씁니다(측정 장치와 같은 방식).
 - 두 앱(`secs2r-host`, `secs2r-host-shell`)은 `apps/` 아래에 있으므로 `secs-sys`에 의존할 수 있습니다.

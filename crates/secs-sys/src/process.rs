@@ -1,4 +1,8 @@
-//! Cross-platform process enumeration through sysinfo's safe interface.
+//! Child processes: enumeration through sysinfo's safe interface, and the one
+//! way this crate starts them.
+
+use std::path::Path;
+use std::process::Command;
 
 use secs_rew::{RewError, launch::ProcessProbe};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
@@ -21,6 +25,22 @@ impl ProcessProbe for OsProcessProbe {
             .map(|process| process.name().to_string_lossy().into_owned())
             .collect())
     }
+}
+
+/// A command whose console window stays hidden. The release apps are GUI
+/// programs without a console, so Windows would open a window for every
+/// console program they start, however short it runs (audit #266 TD-296).
+pub(crate) fn hidden_command(program: &Path) -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 #[cfg(test)]

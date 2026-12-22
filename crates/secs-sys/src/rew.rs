@@ -1,9 +1,11 @@
 //! REW executable discovery and launch at the operating-system boundary.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use secs_rew::launch::{Platform, find_rew_exe, launch_command};
+
+use crate::process::hidden_command;
 
 /// Structured failures from executable discovery and process spawning.
 #[derive(Debug)]
@@ -50,7 +52,7 @@ pub fn launch_with(executable: Option<&Path>) -> Result<(), RewLaunchError> {
 
 fn launch_path(exe: &Path, platform: Platform) -> Result<(), RewLaunchError> {
     let spec = launch_command(exe, platform);
-    let mut command = Command::new(&spec.program);
+    let mut command = hidden_command(&spec.program);
     command
         .args(&spec.args)
         .stdin(Stdio::null())
@@ -58,11 +60,6 @@ fn launch_path(exe: &Path, platform: Platform) -> Result<(), RewLaunchError> {
         .stderr(Stdio::null());
     if let Some(cwd) = spec.cwd {
         command.current_dir(cwd);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
     }
     let mut child = command.spawn().map_err(|error| match error.kind() {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported => {

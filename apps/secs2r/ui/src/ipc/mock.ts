@@ -254,7 +254,7 @@ export const updateStates = {
   readyOnRequest: { ...updateBase, phase: { kind: "ready", version: updateVersion, install: "on_request" } },
   available: { ...updateBase, policy: "notify", phase: { kind: "available", version: updateVersion } },
   portable: { ...updateBase, phase: { kind: "portable", version: updateVersion, url: updateUrl } },
-  failed: { ...updateBase, phase: { kind: "failed", reason: "Could not check for updates" } },
+  failed: { ...updateBase, phase: { kind: "failed", step: "check", reason: "Could not check for updates" } },
   notice: { ...updateBase, current: updateVersion, notice: updateNotice },
   skippedNotice: { ...updateBase, current: updateVersion, notice: { ...updateNotice, from: "1.0.0", skipped: true } },
 } satisfies Record<string, UpdateStatus>;
@@ -280,7 +280,7 @@ function nextPhase(method: UpdateMethod, policy: UpdatePolicy, from: UpdatePhase
     case "available": case "installing": return { kind, version };
     case "ready": return { kind, version, install: "on_exit" };
     case "portable": return { kind, version, url: updateUrl };
-    case "failed": return { kind, reason: "Could not check for updates" };
+    case "failed": return { kind, step: "check", reason: "Could not check for updates" };
     default: return { kind };
   }
 }

@@ -35,7 +35,8 @@ export function useUpdate() {
     void request("update_status");
     return () => { active.current = false; generation.current++; };
   }, [request]);
-  const busy = status?.phase.kind === "checking" || status?.phase.kind === "downloading";
+  // An install that fails leaves the app running, so it is watched like the rest.
+  const busy = ["checking", "downloading", "installing"].includes(status?.phase.kind ?? "");
   useEffect(() => {
     const timer = setInterval(() => { void refresh(); }, busy ? 1_000 : 60_000);
     return () => clearInterval(timer);

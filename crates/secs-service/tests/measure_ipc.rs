@@ -603,6 +603,7 @@ fn measuring_another_position_marks_calibration_stale() {
 }
 #[test]
 fn mdat_scan_and_import_match_direct_oracle_bytes() {
+    use secs_service::measurement_file;
     let root = root("mdat");
     let path = root.join("import.secs");
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -632,14 +633,27 @@ fn mdat_scan_and_import_match_direct_oracle_bytes() {
         .collect::<Vec<_>>();
     let project = secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
     let mut direct = secs_project::MeasurementStore::new(root.join("direct/import.secs"), project);
-    let picks = assignments
+    let mut picks = assignments
         .iter()
-        .map(|a| secs_service::mdat_import::Assignment {
+        .map(|a| measurement_file::Assignment {
             role: Some(a.role.clone()),
             position: a.position,
         })
         .collect::<Vec<_>>();
-    secs_service::mdat_import::import(&mut direct, &source, Some(&picks), Some(1)).unwrap();
+    // The third row, which the request leaves out.
+    picks.push(measurement_file::Assignment {
+        role: None,
+        position: None,
+    });
+    let roles = plan_for(direct.project(), &Default::default()).roles;
+    let reader = measurement_file::open(&source, &roles, Some(1), 1).unwrap();
+    measurement_file::import(
+        &mut direct,
+        reader.as_ref(),
+        "build_3_96000_bytes.bin",
+        &picks,
+    )
+    .unwrap();
     let expected = fs::read(root.join("direct/import.secs")).unwrap();
     let events = Arc::new(Events::default());
     let Response::MdatImport(job) = ok(
@@ -912,12 +926,7 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
             get("/spl-meter/1/levels", json!({"spl":78.5}), 3),
             get(
                 &format!("/measurements/{role}"),
-                json!({"signalToNoisedB":12.9}),
-                5,
-            ),
-            get(
-                &format!("/measurements/{role}"),
-                json!({"splOffsetdB":116.12}),
+                json!({"signalToNoisedB":12.9,"splOffsetdB":116.12}),
                 5,
             ),
         ]);

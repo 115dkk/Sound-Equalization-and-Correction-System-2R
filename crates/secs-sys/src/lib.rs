@@ -32,6 +32,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use raw_window_handle::HasWindowHandle;
+use secs_audio::{AudioError, Endpoint};
 #[cfg(any(target_os = "windows", test))]
 use secs_types::ipc::EqApoVariant;
 use secs_types::ipc::{
@@ -299,6 +300,29 @@ fn and_mask_len(width: u32, height: u32) -> usize {
 /// it.
 const STALL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The endpoints a backend could read. One that failed to answer (unplugged
+/// during the listing, a driver without a default format) is left out, so it
+/// cannot hide the devices the user means to measure with; a listing in which
+/// nothing could be read reports the first failure.
+fn collect_endpoints(
+    read: impl IntoIterator<Item = Result<Endpoint, AudioError>>,
+) -> Result<Vec<Endpoint>, AudioError> {
+    let mut endpoints = Vec::new();
+    let mut first_failure = None;
+    for endpoint in read {
+        match endpoint {
+            Ok(endpoint) => endpoints.push(endpoint),
+            Err(error) => {
+                first_failure.get_or_insert(error);
+            }
+        }
+    }
+    match first_failure {
+        Some(error) if endpoints.is_empty() => Err(error),
+        _ => Ok(endpoints),
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub mod cpal;
 pub mod wasapi;
@@ -396,6 +420,39 @@ mod tests {
             assert_eq!(and_mask_len(width, 3), 3 * row_bytes, "width {width}");
         }
         assert_eq!(and_mask_len(256, 256), 8192);
+    }
+
+    #[test]
+    fn one_device_that_does_not_answer_leaves_the_others_selectable_td298() {
+        let endpoint = |name: &str| {
+            Ok(Endpoint {
+                id: name.into(),
+                name: name.into(),
+                host_api: "test".into(),
+                max_input_channels: 0,
+                max_output_channels: 2,
+                default_samplerate: 48_000.0,
+                is_default_input: false,
+                is_default_output: false,
+            })
+        };
+        let failure = |message: &str| Err(AudioError::Backend(message.into()));
+        let names = |read: Vec<Result<Endpoint, AudioError>>| {
+            collect_endpoints(read).map(|endpoints| {
+                endpoints
+                    .into_iter()
+                    .map(|endpoint| endpoint.name)
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        assert_eq!(
+            names(vec![endpoint("DAC"), failure("gone"), endpoint("Mic")]).unwrap(),
+            ["DAC", "Mic"]
+        );
+        let error = names(vec![failure("gone"), failure("refused")]).unwrap_err();
+        assert!(error.to_string().contains("gone"), "{error}");
+        assert!(names(Vec::new()).unwrap().is_empty());
     }
 
     #[test]

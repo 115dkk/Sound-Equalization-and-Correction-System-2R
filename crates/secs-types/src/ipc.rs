@@ -3644,7 +3644,17 @@ pub enum UpdatePhase {
     /// A newer release exists, but this portable copy is replaced by hand.
     Portable { version: String, url: String },
     /// The last check, download or install failed.
-    Failed { reason: String },
+    Failed { step: UpdateStep, reason: String },
+}
+
+/// What the updater was doing when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum UpdateStep {
+    Check,
+    Download,
+    Install,
 }
 
 /// Shown once when the app starts a newer version than it ran last time.

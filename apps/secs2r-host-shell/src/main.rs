@@ -5,8 +5,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
@@ -25,8 +27,13 @@ const PORTABLE_MARKER: &str = "portable";
 const SETTINGS_FILE: &str = "settings.json";
 const PENDING_UPDATE_FILE: &str = "update.json";
 const APP_CONFIG_DIRECTORY: &str = "io.github.115dkk.secs2r";
+const TRAY_ID: &str = "main";
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// The app's own limits. Without one, a server that accepts the connection and
+/// never answers would end the scheduler for as long as the shell runs.
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// No longer than [`FIRST_UPDATE_CHECK`], so the scheduler's first round is the
 /// second try of a service that did not answer when the shell started.
 const FIRST_OFFER_RETRY: Duration = Duration::from_secs(60);
@@ -177,7 +184,7 @@ impl<P: HostPlatform> HostShell<P> {
             ),
         };
         let line = HostLogLine::new(
-            rfc3339_now(),
+            secs_sys::clock::utc_rfc3339_now(),
             HostLogEvent::UpdateSelfAnswer,
             [
                 ("version".into(), offered.to_owned()),
@@ -187,10 +194,7 @@ impl<P: HostPlatform> HostShell<P> {
             .into_iter()
             .filter(|(_, value)| !value.is_empty()),
         );
-        self.local_logs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(line);
+        self.log_locally(line);
     }
 
     fn lock_offer(&self) -> std::sync::MutexGuard<'_, UpdateOffer> {
@@ -199,12 +203,19 @@ impl<P: HostPlatform> HostShell<P> {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn log(&self, lines: u32) -> Result<Vec<HostLogLine>, IpcError> {
+    /// The latest lines: the service's while it answers (`service`), and
+    /// always the shell's own. A failed update of SECS 2R shows nowhere else,
+    /// so it does not wait for a service (audit #266 TD-378).
+    fn log(&self, lines: u32, service: bool) -> Result<Vec<HostLogLine>, IpcError> {
         let lines = clamp_log_lines(lines);
-        let mut host_lines = match self.managed.call(&HostRequest::Log { lines })? {
-            HostResponse::Log(lines) => lines,
-            HostResponse::Error(error) => return Err(error),
-            response => return Err(unexpected_response("host log", &response)),
+        let mut host_lines = if service {
+            match self.managed.call(&HostRequest::Log { lines })? {
+                HostResponse::Log(lines) => lines,
+                HostResponse::Error(error) => return Err(error),
+                response => return Err(unexpected_response("host log", &response)),
+            }
+        } else {
+            Vec::new()
         };
         host_lines.extend(
             self.local_logs
@@ -213,11 +224,30 @@ impl<P: HostPlatform> HostShell<P> {
                 .iter()
                 .cloned(),
         );
+        // The service and the shell write the same UTC form, whose text sorts
+        // by time.
+        host_lines.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
         let keep = lines as usize;
         if host_lines.len() > keep {
             host_lines.drain(..host_lines.len() - keep);
         }
         Ok(host_lines)
+    }
+
+    /// Keeps a failed update of SECS 2R for the window's log.
+    fn app_update_failed(&self, detail: String) {
+        self.log_locally(HostLogLine::new(
+            secs_sys::clock::utc_rfc3339_now(),
+            HostLogEvent::AppUpdateFailed,
+            [("detail".to_owned(), detail)],
+        ));
+    }
+
+    fn log_locally(&self, line: HostLogLine) {
+        self.local_logs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(line);
     }
 
     fn install(&self) -> Result<(), IpcError> {
@@ -322,34 +352,6 @@ fn version_is_older(installed: &str, offered: &tauri::PackageInfo) -> bool {
         .is_some_and(|installed| installed.cmp_precedence(&offered.version).is_lt())
 }
 
-fn rfc3339_now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let seconds_of_day = seconds % 86_400;
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    let hour = seconds_of_day / 3_600;
-    let minute = seconds_of_day % 3_600 / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShellUpdateSkip {
     Portable,
@@ -407,6 +409,34 @@ fn endpoint_override() -> Option<String> {
         .filter(|endpoint| !endpoint.trim().is_empty())
 }
 
+type Progress = Box<dyn FnMut(usize, Option<u64>) + Send>;
+
+/// Runs one download, and gives it up once its progress passes the app's own
+/// size limit (ADR 0058). The updater cannot be stopped from its progress
+/// callback, so the download is dropped.
+async fn download_within_limit<F>(download: impl FnOnce(Progress) -> F) -> Result<Vec<u8>, String>
+where
+    F: Future<Output = Result<Vec<u8>, String>>,
+{
+    let refused = Arc::new(AtomicBool::new(false));
+    let refuse = refused.clone();
+    let mut received = 0_u64;
+    let mut download = std::pin::pin!(download(Box::new(move |chunk, total| {
+        received = received.saturating_add(chunk as u64);
+        if secs_sys::embed::exceeds_download_limit(received, total) {
+            refuse.store(true, Ordering::Relaxed);
+        }
+    })));
+    std::future::poll_fn(|context| {
+        let result = download.as_mut().poll(context);
+        if refused.load(Ordering::Relaxed) {
+            return Poll::Ready(Err("the update is larger than allowed".to_owned()));
+        }
+        result
+    })
+    .await
+}
+
 async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let install_directory = executable
@@ -429,7 +459,17 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut builder = app.updater_builder().restart_after_install(false);
+    let shell_app = app.clone();
+    let mut builder = app
+        .updater_builder()
+        .restart_after_install(false)
+        // On Windows this runs before the installer is started, which can
+        // still fail. The plugin's own hook removes the tray icon and hides
+        // the window for good, and a shell without them cannot be reached
+        // (audit #266 TD-378). The icon still has to go before the process
+        // ends, or Windows keeps drawing it beside the new shell's.
+        .on_before_exit(move || show_tray(&shell_app, false))
+        .timeout(UPDATE_CHECK_TIMEOUT);
     if let Some(endpoint) = endpoint_override() {
         let endpoint = endpoint
             .parse()
@@ -439,13 +479,17 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     let updater = builder.build().map_err(|error| error.to_string())?;
-    let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
+    let Some(mut update) = updater.check().await.map_err(|error| error.to_string())? else {
         return Ok(());
     };
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|error| error.to_string())?;
+    update.timeout = Some(UPDATE_DOWNLOAD_TIMEOUT);
+    let bytes = download_within_limit(|progress| async {
+        update
+            .download(progress, || {})
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await?;
     if shell.platform.main_app_running() {
         return Ok(());
     }
@@ -463,7 +507,16 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
     update
         .restart_after_install(false)
         .install(&bytes)
-        .map_err(|error| error.to_string())
+        .map_err(|error| {
+            show_tray(app, true);
+            error.to_string()
+        })
+}
+
+fn show_tray(app: &AppHandle, visible: bool) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(visible);
+    }
 }
 
 fn start_update_scheduler(app: AppHandle) {
@@ -474,7 +527,8 @@ fn start_update_scheduler(app: AppHandle) {
             // read offers the service its update (audit #266 TD-385).
             let _ = app.state::<Arc<HostShell<NativeHost>>>().status();
             if let Err(error) = tauri::async_runtime::block_on(check_and_install_app_update(&app)) {
-                eprintln!("SECS 2R Host update check failed: {error}");
+                app.state::<Arc<HostShell<NativeHost>>>()
+                    .app_update_failed(error);
             }
             std::thread::sleep(UPDATE_CHECK_INTERVAL);
         }
@@ -500,10 +554,11 @@ async fn host_status(
 #[tauri::command]
 async fn host_log(
     lines: u32,
+    service: bool,
     shell: State<'_, Arc<HostShell<NativeHost>>>,
 ) -> Result<Vec<HostLogLine>, IpcError> {
     let shell = Arc::clone(shell.inner());
-    run_blocking(move || shell.log(lines)).await
+    run_blocking(move || shell.log(lines, service)).await
 }
 
 #[tauri::command]
@@ -536,7 +591,7 @@ struct TrayMenu {
     quit: MenuItem<tauri::Wry>,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 async fn tray_labels(
     open: String,
     open_app: String,
@@ -599,7 +654,7 @@ fn main() {
             let open_app = MenuItem::with_id(app, "open_app", "Open SECS 2R", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &open_app, &quit])?;
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id(TRAY_ID)
                 .tooltip("SECS 2R Host")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -668,6 +723,7 @@ fn main() {
 mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use secs_types::ipc::{HOST_PROTOCOL, HostManaged, IncludeState, ManagedProcess};
 
@@ -965,6 +1021,140 @@ mod tests {
         assert_eq!(shell.platform.actions().len(), 3);
     }
 
+    /// A server that keeps sending: every poll receives one more chunk.
+    async fn endless(mut progress: Progress, chunk: usize) -> Result<Vec<u8>, String> {
+        for _ in 0..1_000 {
+            progress(chunk, None);
+            let mut yielded = false;
+            std::future::poll_fn(|context| {
+                if std::mem::replace(&mut yielded, true) {
+                    return std::task::Poll::Ready(());
+                }
+                context.waker().wake_by_ref();
+                std::task::Poll::Pending
+            })
+            .await;
+        }
+        Ok(Vec::new())
+    }
+
+    #[test]
+    fn a_download_past_the_limit_is_given_up_td378() {
+        let chunks = Arc::new(Mutex::new(0));
+        let counted = chunks.clone();
+        let result = tauri::async_runtime::block_on(download_within_limit(|mut progress| {
+            endless(
+                Box::new(move |chunk, total| {
+                    *counted.lock().unwrap() += 1;
+                    progress(chunk, total);
+                }),
+                200 * 1024 * 1024,
+            )
+        }));
+        let error = result.unwrap_err();
+        assert!(error.contains("larger than allowed"), "{error}");
+        assert_eq!(
+            *chunks.lock().unwrap(),
+            3,
+            "stops at the chunk that passed it"
+        );
+
+        // A size the server announces is enough to refuse it.
+        let announced =
+            tauri::async_runtime::block_on(download_within_limit(|mut progress| async move {
+                progress(1, Some(1024 * 1024 * 1024));
+                Ok(vec![0])
+            }));
+        assert!(announced.is_err());
+
+        let allowed =
+            tauri::async_runtime::block_on(download_within_limit(|mut progress| async move {
+                progress(3, Some(3));
+                Ok(vec![1, 2, 3])
+            }));
+        assert_eq!(allowed.unwrap(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_failed_app_update_is_in_the_window_log_in_time_order_td378() {
+        let host_line = |timestamp: &str| {
+            HostLogLine::new(
+                timestamp.into(),
+                HostLogEvent::StateCorrupt,
+                [("detail".to_owned(), "raw".to_owned())],
+            )
+        };
+        let fake = FakeHost::new(
+            ServiceState::Running,
+            vec![Ok(HostResponse::Log(vec![
+                host_line("2020-01-01T00:00:00.5+00:00"),
+                host_line("9999-01-01T00:00:00+00:00"),
+            ]))],
+        );
+        let shell = host_shell(fake, PathBuf::from("SECS 2R").join("secs2r-host-shell.exe"));
+
+        shell.app_update_failed("connection timed out".into());
+
+        let lines = shell.log(50, true).unwrap();
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.event.as_str())
+                .collect::<Vec<_>>(),
+            ["state_corrupt", "app_update_failed", "state_corrupt"]
+        );
+        assert_eq!(
+            lines[1].fields.get("detail").map(String::as_str),
+            Some("connection timed out")
+        );
+    }
+
+    #[test]
+    fn a_failed_app_update_is_read_without_the_service_td378() {
+        let fake = FakeHost::new(ServiceState::Stopped, Vec::new());
+        let shell = host_shell(fake, PathBuf::from("SECS 2R").join("secs2r-host-shell.exe"));
+
+        shell.app_update_failed("connection timed out".into());
+
+        let lines = shell.log(50, false).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].event, "app_update_failed");
+        assert_eq!(shell.platform.actions(), [""; 0], "nothing asks the pipe");
+    }
+
+    /// Tauri expects camelCase keys unless a command says otherwise, and the
+    /// page hides a refused call behind the menu's English defaults.
+    #[test]
+    fn the_tray_menu_takes_the_labels_as_the_page_sends_them() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![tray_labels])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        let answer = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "tray_labels".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: webview.url().unwrap(),
+                body: serde_json::json!({
+                    "open": "창 열기", "open_app": "SECS 2R 열기", "quit": "끝내기"
+                })
+                .into(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            },
+        );
+        // All three labels were read; the test app has no tray menu to put
+        // them in.
+        let refused = answer.unwrap_err();
+        let refused = refused.as_str().unwrap();
+        assert!(refused.contains("state not managed"), "{refused}");
+    }
+
     #[test]
     fn pending_update_keeps_notes_and_previous_release() {
         let pending = pending_update(
@@ -1051,7 +1241,7 @@ mod tests {
         let folder = PathBuf::from("SECS 2R");
         let shell_path = folder.join("secs2r-host-shell.exe");
         let shell = host_shell(fake, shell_path.clone());
-        assert!(shell.log(0).unwrap().is_empty());
+        assert!(shell.log(0, true).unwrap().is_empty());
         shell.install().unwrap();
         assert_eq!(
             shell.platform.actions(),

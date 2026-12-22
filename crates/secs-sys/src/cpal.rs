@@ -4,7 +4,7 @@
 //! CPAL transport for macOS and Linux. Windows measures through WASAPI only
 //! (ADR 0005); this module and its `cpal` dependency are not built there.
 //!
-//! ShareMode is ignored by CPAL, but retained as request/report metadata. The
+//! ShareMode is ignored by CPAL, but retained as request/report metadata.
 //! The requested rate must be natively supported. Streams use the device's
 //! smallest supported channel count that can carry the request, map requested
 //! channels to the first device channels, and do not resample. Device ids are
@@ -29,10 +29,10 @@ use secs_audio::{
     OutputSession, PlaybackReport, ProbeResult, ShareMode, StreamSpec,
 };
 
-use crate::STALL;
 use crate::channels::{
     device_fits, frame_aligned, is_frame_aligned, narrow_frames, validate_spec, widen_frames,
 };
+use crate::{STALL, collect_endpoints};
 
 const POLL: Duration = Duration::from_millis(5);
 const PACKET_SAMPLES: usize = 1024;
@@ -204,7 +204,7 @@ impl AudioBackend for CpalBackend {
     }
 
     fn enumerate(&self) -> Result<Vec<Endpoint>, AudioError> {
-        let mut endpoints = Vec::new();
+        let mut read = Vec::new();
         for id in cpal::available_hosts() {
             // Headless Linux CI commonly exposes ALSA without a sound card. Treat
             // an unavailable host as an empty host so enumeration remains a query,
@@ -235,9 +235,9 @@ impl AudioBackend for CpalBackend {
                 let default = device
                     .default_output_config()
                     .or_else(|_| device.default_input_config())
-                    .map_err(backend_error)?;
+                    .map_err(backend_error);
                 let name = device_name(&device);
-                endpoints.push(Endpoint {
+                read.push(default.map(|default| Endpoint {
                     id: name.clone(),
                     name: name.clone(),
                     host_api: id.name().into(),
@@ -246,10 +246,10 @@ impl AudioBackend for CpalBackend {
                     default_samplerate: f64::from(default.sample_rate()),
                     is_default_input: max_input > 0 && default_input.as_ref() == Some(&name),
                     is_default_output: max_output > 0 && default_output.as_ref() == Some(&name),
-                });
+                }));
             }
         }
-        Ok(endpoints)
+        collect_endpoints(read)
     }
 
     fn probe(
@@ -342,6 +342,7 @@ struct CallbackState {
     #[cfg(not(target_os = "macos"))]
     xruns: AtomicUsize,
     discontinuity: AtomicBool,
+    armed_ns: AtomicU64,
     last_callback_ns: AtomicU64,
     cursor: AtomicUsize,
     final_ns: AtomicU64,
@@ -367,6 +368,7 @@ impl CallbackState {
             #[cfg(not(target_os = "macos"))]
             xruns: AtomicUsize::new(0),
             discontinuity: AtomicBool::new(false),
+            armed_ns: AtomicU64::new(0),
             last_callback_ns: AtomicU64::new(0),
             cursor: AtomicUsize::new(0),
             final_ns: AtomicU64::new(0),
@@ -445,6 +447,16 @@ impl CallbackState {
             );
         }
     }
+    /// Starts the stream and counts silence from there: opening and starting
+    /// one can take longer than [`STALL`] (a Bluetooth output). Both sessions
+    /// start their stream here, so neither can leave the count out. Kept apart
+    /// from `last_callback_ns`, whose 0 tells `render` that no callback has
+    /// given it a period yet.
+    fn start(&self, play: impl FnOnce() -> Result<(), cpal::Error>) -> Result<(), AudioError> {
+        play().map_err(backend_error)?;
+        self.armed_ns.store(self.now_ns(), Ordering::Release);
+        Ok(())
+    }
     fn check(&self, cancel: &CancelToken) -> Result<(), AudioError> {
         if cancel.is_cancelled() {
             return Err(AudioError::Cancelled);
@@ -452,7 +464,10 @@ impl CallbackState {
         if self.failed.load(Ordering::Acquire) {
             return Err(self.failure());
         }
-        let last = self.last_callback_ns.load(Ordering::Acquire);
+        let last = self
+            .last_callback_ns
+            .load(Ordering::Acquire)
+            .max(self.armed_ns.load(Ordering::Acquire));
         if self.now_ns().saturating_sub(last) > STALL.as_nanos() as u64 {
             return Err(backend_error("audio callbacks stalled for two seconds"));
         }
@@ -617,7 +632,7 @@ impl OutputSession for CpalOutputSession {
             state.clone(),
             self.spec
         )?;
-        stream.play().map_err(backend_error)?;
+        state.start(|| stream.play())?;
         let result = (|| {
             loop {
                 state.check(cancel)?;
@@ -784,15 +799,11 @@ struct CpalInputSession {
 impl InputSession for CpalInputSession {
     fn start(&mut self) -> Result<(), AudioError> {
         if !self.started {
-            // Restart timeout accounting at start, not at open.
-            self.state
-                .last_callback_ns
-                .store(self.state.now_ns(), Ordering::Release);
-            self.stream
+            let stream = self
+                .stream
                 .as_ref()
-                .ok_or_else(|| backend_error("input already stopped"))?
-                .play()
-                .map_err(backend_error)?;
+                .ok_or_else(|| backend_error("input already stopped"))?;
+            self.state.start(|| stream.play())?;
             self.started = true;
         }
         Ok(())
@@ -1243,6 +1254,35 @@ mod tests {
             state.check(&CancelToken::new()),
             Err(AudioError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn time_spent_opening_a_stream_is_not_a_stall_td387() {
+        let mut state = CallbackState::new();
+        state.epoch -= STALL + POLL;
+        let played = std::cell::Cell::new(false);
+        state
+            .start(|| {
+                played.set(true);
+                Ok(())
+            })
+            .unwrap();
+        assert!(played.get());
+        state.check(&CancelToken::new()).unwrap();
+
+        // From there on, silence counts.
+        state.epoch -= STALL + POLL;
+        assert!(state.check(&CancelToken::new()).is_err());
+    }
+
+    #[test]
+    fn a_late_first_callback_does_not_lengthen_the_drain_wait_td387() {
+        let mut state = CallbackState::new();
+        state.start(|| Ok(())).unwrap();
+        state.epoch -= STALL;
+        let mut dst = [0.0_f32; 3];
+        render(&mut dst, &[0.25], &state, stream_spec(1000, 1), 1, None);
+        assert_eq!(state.final_period_ns.load(Ordering::Acquire), 3_000_000);
     }
 
     #[test]

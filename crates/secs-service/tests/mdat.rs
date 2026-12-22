@@ -6,6 +6,7 @@ use secs_project::{
 };
 use secs_service::EventSink;
 use secs_service::mdat_import::*;
+use secs_service::measurement_file;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -309,7 +310,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                 .push(("array".into(), PyJson::Int("9".into())));
             let mut store = MeasurementStore::new(&target, project);
             assert_eq!(
-                import(&mut store, &source, None, None).unwrap() as u64,
+                load_mdat(&mut store, &source, None).unwrap() as u64,
                 out["import_count"].as_u64().unwrap()
             );
             if let Some(text) = out["secs"].as_str() {
@@ -348,7 +349,7 @@ fn side_mdat_bytes_match_upstream_for_every_import_case() {
             .push(("array".into(), PyJson::Int("9".into())));
         let mut store = MeasurementStore::new(&target, project);
         assert_eq!(
-            import(&mut store, &source, None, None).unwrap() as u64,
+            load_mdat(&mut store, &source, None).unwrap() as u64,
             fixture.outputs()["import_count"].as_u64().unwrap()
         );
         let mut next = 1_u128;
@@ -444,6 +445,42 @@ fn side_mdat_orders_multiple_positions_and_unplanned_roles_like_upstream() {
         fixture.blob(&fixture.outputs()["side_mdat"])
     );
 }
+/// Upstream `load_mdat` with its dialog accepted: `picks` in file order (a
+/// row they do not reach is skipped), or each row's suggested role and
+/// position.
+fn load_mdat(
+    store: &mut MeasurementStore,
+    path: &std::path::Path,
+    picks: Option<&[Assignment]>,
+) -> Result<usize, secs_service::MeasureError> {
+    let plan = secs_service::plan_for(store.project(), &Default::default());
+    let current = store
+        .pending_positions(&plan.positions, &plan.roles)
+        .first()
+        .copied()
+        .unwrap_or(1);
+    let reader = measurement_file::open(path, &plan.roles, None, current)?;
+    let mut assignments: Vec<Assignment> = match picks {
+        Some(picks) => picks.to_vec(),
+        None => reader
+            .rows()
+            .iter()
+            .map(|row| Assignment {
+                role: row.role.clone(),
+                position: Some(row.position),
+            })
+            .collect(),
+    };
+    assignments.resize(
+        reader.rows().len(),
+        Assignment {
+            role: None,
+            position: None,
+        },
+    );
+    let name = path.file_name().unwrap().to_string_lossy();
+    measurement_file::import(store, reader.as_ref(), &name, &assignments)
+}
 #[test]
 fn test_load_mdat_assigns_roles_by_title_and_preserves_other_positions() {
     let dir = TempDir::new("mdat-merge");
@@ -464,13 +501,13 @@ fn test_load_mdat_assigns_roles_by_title_and_preserves_other_positions() {
             position: Some(1),
         },
     ];
-    assert_eq!(import(&mut store, &source, Some(&picks), None).unwrap(), 3);
+    assert_eq!(load_mdat(&mut store, &source, Some(&picks)).unwrap(), 3);
     let previous = store.entry_for(2).unwrap();
     let picks = [Assignment {
         role: Some("L".into()),
         position: Some(1),
     }];
-    assert_eq!(import(&mut store, &source, Some(&picks), None).unwrap(), 1);
+    assert_eq!(load_mdat(&mut store, &source, Some(&picks)).unwrap(), 1);
     assert_eq!(store.entry_for(2).unwrap(), previous);
     assert!(store.entry_for(1).unwrap().ir.contains_key("SW1"));
     for (position, role) in [(1, "L"), (2, "R")] {
@@ -507,7 +544,7 @@ fn test_mdat_cancel_and_missing_file_leave_measurements_unchanged() {
         Project::from_preset("2.1").unwrap(),
     );
     let before = store.project().save_text();
-    assert!(import(&mut store, &root().join("missing.mdat"), None, None).is_err());
+    assert!(load_mdat(&mut store, &root().join("missing.mdat"), None).is_err());
     assert_eq!(store.project().save_text(), before);
 }
 #[test]

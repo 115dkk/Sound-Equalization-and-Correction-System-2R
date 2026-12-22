@@ -1,37 +1,6 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 use secs_rew::{RewError, launch::*};
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
-#[test]
-fn test_clean_env_drops_the_bundle_from_path() {
-    let root = std::env::current_dir().unwrap();
-    let bundle = root.join("SECS/_internal");
-    let other = root.join("Other");
-    let env = BTreeMap::from([
-        (
-            OsString::from("PATH"),
-            std::env::join_paths([bundle.clone(), bundle.join("PyQt6"), other.clone()]).unwrap(),
-        ),
-        (
-            "QT_PLUGIN_PATH".into(),
-            bundle.join("plugins").into_os_string(),
-        ),
-    ]);
-    let clean = clean_env(&env, Some(&bundle));
-    assert_eq!(
-        std::env::split_paths(&clean[&OsString::from("PATH")]).collect::<Vec<_>>(),
-        [other]
-    );
-    assert!(!clean.contains_key(&OsString::from("QT_PLUGIN_PATH")));
-}
-#[test]
-fn test_clean_env_is_untouched_outside_a_bundle() {
-    let env = BTreeMap::from([
-        ("PATH".into(), "a:b".into()),
-        ("PYTHONHOME".into(), "python".into()),
-    ]);
-    assert_eq!(clean_env(&env, None), env);
-}
+use std::{ffi::OsString, path::Path};
 #[test]
 fn test_launch_external_runs_in_the_programs_own_folder() {
     let exe = std::env::current_dir()

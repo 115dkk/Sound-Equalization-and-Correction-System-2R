@@ -7,13 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use secs_dirac::{ChannelKind, Limits, LiveProject};
-use secs_project::MeasurementStore;
 use secs_types::role::SUB_ROLES;
 use sha2::{Digest, Sha256};
 
 use crate::mdat_import;
-use crate::measure::{MeasureError, MeasurementSettings, plan_for};
-use crate::measurement_file::{self, Assignment, FileRow, ImportedIr, MeasurementReader};
+use crate::measure::MeasureError;
+use crate::measurement_file::{self, FileRow, ImportedIr, MeasurementReader};
 
 fn content_uuid(samples: &[f64], sample_rate: u32, t0_s: f64) -> String {
     let mut hasher = Sha256::new();
@@ -281,22 +280,4 @@ impl MeasurementReader for DiracReader {
             }),
         })
     }
-}
-
-/// Imports the assigned rows of the Dirac project at `path`, one
-/// assignment per row, through the measurement-file import flow.
-#[deprecated(since = "0.23.0", note = "use measurement_file::import")]
-pub fn import(
-    store: &mut MeasurementStore,
-    path: &Path,
-    assignments: &[Assignment],
-) -> Result<usize, MeasureError> {
-    let plan = plan_for(store.project(), &MeasurementSettings::default());
-    let reader = DiracReader::read(path, &plan.roles)?;
-    measurement_file::import(
-        store,
-        &reader,
-        &measurement_file::file_name(path),
-        assignments,
-    )
 }
