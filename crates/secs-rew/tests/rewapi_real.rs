@@ -533,12 +533,7 @@ fn role_script(role: &str, index: usize, pos: u32, first: bool) -> Vec<RecordedE
     s.push(get("/spl-meter/1/levels", data("spl"), 3));
     s.push(get(
         &format!("/measurements/{id}"),
-        json!({"signalToNoisedB":12.9}),
-        5,
-    ));
-    s.push(get(
-        &format!("/measurements/{id}"),
-        json!({"splOffsetdB":116.12}),
+        json!({"signalToNoisedB":12.9,"splOffsetdB":116.12}),
         5,
     ));
     s
@@ -952,12 +947,31 @@ fn test_input_calibration_file_empty_loaded_and_per_input() {
 }
 #[test]
 fn test_spl_minus_180_is_none_and_missing_snr_is_none() {
-    let (mut c, t) = client(vec![
-        get("/spl-meter/1/levels", json!({"spl":-180.0}), 3),
-        get("/measurements/abc", json!({}), 5),
-    ]);
-    assert_eq!(c.spl(1), None);
-    assert_eq!(c.snr_db("abc"), None);
+    let mut script = role_script("L", 1, 1, true);
+    for exchange in &mut script {
+        match exchange.request.path.as_str() {
+            "/spl-meter/1/levels" => exchange.response = Ok(Response::ok(json!({"spl":-180.0}))),
+            "/measurements/m001" => exchange.response = Ok(Response::ok(json!({}))),
+            _ => {}
+        }
+    }
+    let (mut c, t) = client(script);
+    c.poll_interval = Duration::ZERO;
+    let result = c
+        .record_role(
+            &test_plan(&["L"], &[1]),
+            "L",
+            1,
+            None,
+            &Arc::new(Mutex::new(None)),
+            &CancelToken::default(),
+        )
+        .result
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.spl_db, None);
+    assert_eq!(result.snr_db, None);
+    assert_eq!(result.spl_offset_db, None);
     t.assert_finished();
 }
 #[test]

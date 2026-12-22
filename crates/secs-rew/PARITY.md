@@ -10,7 +10,7 @@ P22 implementation handoff. Source is this repository's pinned SECS 2 Python tre
 - Status: `is_running`, `version`, `probe`, `hold_offline`, `pro_state`, `is_pro`, `set_pro`. The Pro hint is never inferred from `/version`.
 - Device/configuration: `driver`, `output_devices`, `input_devices`, `output_channel_names`, `input_channel_names`, `set_output_channel`, `set_timing_ref_output`, `set_blocking`, `set_sample_rate`, `set_sweep`, `set_level`, `set_repetitions`, `set_timing_reference`, `set_naming`, `set_notes`, `set_sequential_channels`, `configure`.
 - Measurement: `run_position(&MeasurementPlan, pos, Option<ProgressCallback>, &CancelToken) -> Result<Vec<MeasurementResult>, RewError>`, `start_sweep`, `abort`, `wait_for_new_measurement`, `sweep_wait_s`, `measurements_map`, `measurements`, `measurement_ids`.
-- Results: `impulse_response` returns `ImpulseResponse { ir: Vec<f32>, sample_rate, t0_s }`; `get_ir` returns `(Vec<f32>, u32)`. `MeasurementResult` includes role, position, optional UUID, name, IR, sample rate, t0, optional SPL/SNR/SPL offset. `spl`, `snr_db`, `spl_offset_db`, `measure_level_dbfs`, `input_calibration_file`, `process_result` retain upstream fallback behavior.
+- Results: `impulse_response` returns `ImpulseResponse { ir: Vec<f32>, sample_rate, t0_s }`; `get_ir` returns `(Vec<f32>, u32)`. `MeasurementResult` includes role, position, optional UUID, name, IR, sample rate, t0, optional SPL/SNR/SPL offset. `spl`, `measure_level_dbfs`, `input_calibration_file`, `process_result` retain upstream fallback behavior.
 - Callbacks: `start`, `stop`, `last_levels`, `play_pink`, `stop_generator`, `subscribe_progress`, `unsubscribe_progress`, `close`. Handlers are `Arc<dyn Fn(...) + Send + Sync>`, invoked on callback threads; they must return promptly. `callback_url` prepares a random local URL so recorded scripts can expect the exact subscriber body. Pure parsers: `parse_progress`, `level_payload`, `b64_be_f32`, `channel_name_for`.
 - `CancelToken` is clonable; cancellation returns already completed channels and emits terminal `cancelled`, matching upstream. It is checked between polls and in fake delays. A synchronous HTTP call already in progress remains bounded by its endpoint timeout, not instantaneously interrupted. An application needing immediate remote cancellation can issue `abort` from a separate client while cancelling the token.
 - `FakeRew<S: IrSource>` accepts `IrSource::impulse_response(role, pos, sample_rate)` and optional `snr_db`. The source owns sample restrictions, synthesis, position variation and resampling. Defaults retain upstream fake status, devices, 50 ms sweep and 20 ms level period. Five `running` events span 18–90%; result data is cached by fake UUID. `fake_plan` is a minimal adapter plan helper.
@@ -45,7 +45,7 @@ All line references below are `src/secs/rewapi/rew.py` in the pinned tree.
 | GET | `/measurements` | 618 |
 | POST | `/measure/command` (`SPL`, `Cancel`) | 645–646, 651 |
 | GET | `/measurements/{uuid}/impulse-response?normalised=false` | 663–664 |
-| GET | `/measurements/{uuid}` (SNR, SPL offset) | 679, 687 |
+| GET | `/measurements/{uuid}` (SNR and SPL offset from one read; upstream reads it twice, see the REW section of `docs/DEVIATIONS.md`) | 679, 687 |
 | GET | `/audio/input-cal` | 718 |
 | GET | `/spl-meter/{meter}/levels` | 736–737 |
 | POST | `/input-levels/subscribe` | 908–911 |
@@ -61,7 +61,7 @@ All line references below are `src/secs/rewapi/rew.py` in the pinned tree.
 
 Configuration order (`rew.py:596–610`): blocking → sample rate → sweep → level → (timing then repetitions for repetitions >1; repetitions then timing otherwise) → optional timing-reference output. Repetition POST is skipped when GET reports the desired value.
 
-Per-role order (`rew.py:798–836`): output → name → notes → baseline measurement IDs → SPL command → poll new measurement IDs → IR → SPL meter → SNR → SPL offset. Newest means highest measurement-list index, not lexicographically greatest UUID. Own progress subscriptions are removed even on errors. Progress relay holds a shared current-role lock; clearing it before process/done prevents late running events after completion.
+Per-role order (`rew.py:798–836`): output → name → notes → baseline measurement IDs → SPL command → poll new measurement IDs → IR → SPL meter → SNR and SPL offset. Newest means highest measurement-list index, not lexicographically greatest UUID. Own progress subscriptions are removed even on errors. Progress relay holds a shared current-role lock; clearing it before process/done prevents late running events after completion.
 
 ## Test correspondence
 

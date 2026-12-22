@@ -955,12 +955,7 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
             get("/spl-meter/1/levels", json!({"spl":78.5}), 3),
             get(
                 &format!("/measurements/{role}"),
-                json!({"signalToNoisedB":12.9}),
-                5,
-            ),
-            get(
-                &format!("/measurements/{role}"),
-                json!({"splOffsetdB":116.12}),
+                json!({"signalToNoisedB":12.9,"splOffsetdB":116.12}),
                 5,
             ),
         ]);

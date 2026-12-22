@@ -764,23 +764,15 @@ impl<T: Transport> RewClient<T> {
         let ir = self.impulse_response(uuid)?;
         Ok((ir.ir, ir.sample_rate))
     }
-    pub(crate) fn spl_offset_db(&mut self, uuid: &str) -> Option<f64> {
+    /// What REW says about one measurement, or null when it does not answer:
+    /// facts beside the IR never fail the measurement.
+    fn measurement_facts(&mut self, uuid: &str) -> Value {
         self.get_timeout(
             &format!("/measurements/{}", segment(uuid)),
             self.timeout.min(Duration::from_secs(5)),
             false,
         )
-        .ok()
-        .and_then(|d| number(&d["splOffsetdB"]))
-    }
-    pub fn snr_db(&mut self, uuid: &str) -> Option<f64> {
-        self.get_timeout(
-            &format!("/measurements/{}", segment(uuid)),
-            self.timeout.min(Duration::from_secs(5)),
-            false,
-        )
-        .ok()
-        .and_then(|d| number(&d["signalToNoisedB"]))
+        .unwrap_or_default()
     }
     pub fn measure_level_dbfs(&mut self) -> Option<f64> {
         self.get_timeout(
@@ -1100,6 +1092,8 @@ impl<T: Transport> RewClient<T> {
                 ));
             }
             let ir = self.impulse_response(&id)?;
+            let spl_db = self.spl(1);
+            let facts = self.measurement_facts(&id);
             let result = MeasurementResult {
                 role: role.to_owned(),
                 pos,
@@ -1107,10 +1101,10 @@ impl<T: Transport> RewClient<T> {
                 ir: ir.ir,
                 sample_rate: ir.sample_rate,
                 name,
-                spl_db: self.spl(1),
+                spl_db,
                 t0_s: ir.t0_s,
-                snr_db: self.snr_db(&id),
-                spl_offset_db: self.spl_offset_db(&id),
+                snr_db: number(&facts["signalToNoisedB"]),
+                spl_offset_db: number(&facts["splOffsetdB"]),
             };
             if let Some(callback) = &on_progress {
                 callback(progress(role, pos, "done", 100.0, &format!("{role} 완료")));
