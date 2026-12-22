@@ -176,11 +176,7 @@ impl Service {
                 stored: true,
             });
         }
-        let folder = default_export_folder(
-            open.map(|open| open.path.as_path()),
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        );
+        let folder = self.default_export_folder(open.map(|open| open.path.as_path()))?;
         Ok(ExportFolderResult {
             folder: folder.to_string_lossy().into_owned(),
             stored: false,
@@ -205,33 +201,32 @@ impl Service {
         if let Some(folder) = stored_folder(open.project()) {
             return Ok(PathBuf::from(folder));
         }
-        Ok(default_export_folder(
-            Some(&open.path),
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        ))
+        self.default_export_folder(Some(&open.path))
     }
-}
 
-pub(crate) fn default_export_folder(
-    project_path: Option<&Path>,
-    home: &Path,
-    now: LocalTime,
-) -> PathBuf {
-    let date = now.date();
-    match project_path {
-        Some(project) => project
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("SECS_export")
-            .join(format!(
-                "{date} {}",
-                project
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("project")
-            )),
-        None => home.join("Documents").join("SECS_export").join(date),
+    /// Beside the project, or below the user's documents without one.
+    fn default_export_folder(&self, project_path: Option<&Path>) -> Result<PathBuf, IpcError> {
+        let date = (self.deps.clock)().date();
+        Ok(match project_path {
+            Some(project) => project
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("SECS_export")
+                .join(format!(
+                    "{date} {}",
+                    project
+                        .file_stem()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("project")
+                )),
+            None => self
+                .deps
+                .host
+                .home_dir()?
+                .join("Documents")
+                .join("SECS_export")
+                .join(date),
+        })
     }
 }
 

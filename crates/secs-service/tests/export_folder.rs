@@ -533,6 +533,29 @@ fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
         assert_eq!((PathBuf::from(result.folder), result.stored), expected);
         assert_eq!(shown(), expected);
     }
+
+    // The default folder of a project is beside it, home folder or not.
+    let homeless = Service::new(Deps::default());
+    call(
+        &homeless,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    )
+    .unwrap();
+    let Response::ExportFolderSet(result) = call(
+        &homeless,
+        Request::ExportFolderSet(ExportFolderSetParams {
+            folder: String::new(),
+        }),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        Path::new(&result.folder).parent(),
+        Some(root.join("SECS_export").as_path())
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
