@@ -74,7 +74,7 @@ pub struct FilterRun<'a> {
     pub label: &'a str,
     /// Total filter latency.
     pub latency_ms: f64,
-    /// Upstream `rc_pieces(run)` strings.
+    /// RC note fragments (`secs_export::rc_pieces`, `rc_pieces_from_values`).
     pub rc_pieces: &'a [String],
     /// Caller-supplied `%Y-%m-%d %H:%M` stamp.
     pub stamp: &'a str,
@@ -86,10 +86,12 @@ pub enum FiltersError {
     /// The chosen format cannot carry the run.
     #[error("filter export scope blocked: {0:?}")]
     Scope(ExportBlock),
-    /// Validation failed before any filesystem change.
+    /// This format cannot write the design, the run's own values or the
+    /// options. Found before any filesystem change.
     #[error("invalid filter export: {0}")]
     Invalid(String),
-    /// Validation of the shared export graph failed.
+    /// The design cannot be exported, or a hand-built [`FilterPlan`] breaks a
+    /// rule every writer relies on, such as a negative delay.
     #[error(transparent)]
     Graph(#[from] GraphError),
     /// The caller cancelled a long-running calculation before installation.
