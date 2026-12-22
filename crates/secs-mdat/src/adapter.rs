@@ -1,7 +1,7 @@
 // Port of src/secs/rew_mdat/rew/adapters.py (SECS 2, GPL-3.0-only).
 use secs_jos::{ArrayData, Limits, Node, NodeId, Stream, Value};
 
-use crate::{AllocationBudget, MdatError, models::*};
+use crate::{AllocationBudget, MdatError, MeasurementLabel, models::*, source_info::source_date};
 
 pub(crate) fn node_id(value: Option<&Value>) -> Option<NodeId> {
     match value {
@@ -382,11 +382,11 @@ impl<'a> Adapter<'a, '_> {
     }
 }
 
-/// The title and notes of every `MeasData` at the top level.
+/// The label of every `MeasData` at the top level.
 pub(crate) fn labels(
     stream: &Stream,
     budget: &mut AllocationBudget,
-) -> Result<Vec<(String, String)>, MdatError> {
+) -> Result<Vec<MeasurementLabel>, MdatError> {
     let mut labels = Vec::new();
     for value in &stream.values {
         let Some(id) = object(stream, Some(value))
@@ -394,7 +394,7 @@ pub(crate) fn labels(
         else {
             continue;
         };
-        budget.charge(size_of::<(String, String)>())?;
+        budget.charge(size_of::<MeasurementLabel>())?;
         let mut text = |name| {
             let value = stream.get(id, name);
             if let Some(Node::String { value, .. }) =
@@ -404,7 +404,11 @@ pub(crate) fn labels(
             }
             Ok::<_, MdatError>(string(stream, value))
         };
-        labels.push((text("shortDesc")?, text("measNotes")?));
+        labels.push(MeasurementLabel {
+            title: text("shortDesc")?,
+            notes: text("measNotes")?,
+            date_ms: source_date(stream, id),
+        });
     }
     Ok(labels)
 }

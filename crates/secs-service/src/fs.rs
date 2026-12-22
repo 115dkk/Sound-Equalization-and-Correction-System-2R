@@ -6,6 +6,15 @@ pub(crate) fn is_link_or_junction(metadata: &std::fs::Metadata) -> bool {
     secs_graph::files::is_link_or_reparse(metadata)
 }
 
+/// What tells one version of a file from another without reading it. `None`
+/// when there is no file there.
+pub(crate) type FileIdentity = (u64, std::time::SystemTime);
+
+pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 pub(crate) fn io_failure(path: &Path, error: &std::io::Error, code: ErrorCode) -> IpcError {
     let detail = error.to_string();
     let lowercase = detail.to_ascii_lowercase();

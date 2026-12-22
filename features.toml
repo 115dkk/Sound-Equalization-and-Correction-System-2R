@@ -1167,6 +1167,8 @@ tests = [
   "secs-service::saving_after_importing_a_same_named_mdat_keeps_the_original_and_says_so_td274",
   "secs-service::a_side_mdat_upstream_wrote_is_replaced_by_the_next_save_td274",
   "secs-service::a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274",
+  "secs-service::a_side_mdat_this_project_wrote_follows_a_cleared_position_td274",
+  "secs-service::an_mdat_saved_there_while_the_side_mdat_is_built_is_kept_td274",
 ]
 upstream = "calibration.py export_before_after_mdat (deviation F19)"
 note = "new: the REW mdat carries all (default), the original measurements of every position without a result, or the computed responses; file names say which. Original items use the stored WAV and its curves, computed items carry no curves (fixes the 0.29.0 double removal)."

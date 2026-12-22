@@ -6,9 +6,11 @@
 //! measurements and the check that recognises them live together here
 //! (docs/DEVIATIONS.md F25).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
+use secs_mdat::{MeasurementLabel, SourceDate, SourceInfo};
 use secs_project::MeasurementRecord;
 
 use crate::measurement_file::MDAT_FILE_LIMIT;
@@ -28,7 +30,8 @@ pub(crate) fn notes(position: i64) -> String {
 }
 
 /// Whether saving a project with these measurements must leave the file at
-/// `path` as it is.
+/// `path` as it is. `sources` is what the project kept of the files its
+/// measurements were imported from, by position and role.
 ///
 /// Three files are kept: one with a measurement SECS did not label (REW's own,
 /// or a side mdat a sweep was added to), one that cannot be read as an mdat,
@@ -36,7 +39,11 @@ pub(crate) fn notes(position: i64) -> String {
 /// that one file is how measurements travel without their project. Nothing at
 /// `path`, or a folder there, is not a file to keep; writing over a folder
 /// fails by itself.
-pub(crate) fn must_keep(path: &Path, records: &[MeasurementRecord]) -> bool {
+pub(crate) fn must_keep(
+    path: &Path,
+    records: &[MeasurementRecord],
+    sources: &BTreeMap<u32, BTreeMap<String, Arc<SourceInfo>>>,
+) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -44,13 +51,13 @@ pub(crate) fn must_keep(path: &Path, records: &[MeasurementRecord]) -> bool {
         .ok()
         .and_then(|bytes| secs_mdat::measurement_labels(&bytes, &Default::default()).ok())
         .unwrap_or_default();
-    if labels.is_empty() || !labels.iter().all(|(title, notes)| is_ours(title, notes)) {
+    if labels.is_empty() || !labels.iter().all(is_ours) {
         return true;
     }
-    let file = crate::measurement_file::file_name(path);
-    let imported = records
-        .iter()
-        .any(|record| record.source.values().any(|source| *source == file));
+    let imported = sources
+        .values()
+        .flat_map(BTreeMap::values)
+        .any(|source| labels.iter().any(|label| is_source(label, source)));
     let written = records
         .iter()
         .flat_map(|record| {
@@ -58,19 +65,30 @@ pub(crate) fn must_keep(path: &Path, records: &[MeasurementRecord]) -> bool {
             measured.map(|(role, _)| title(role, record.pos))
         })
         .collect::<BTreeSet<_>>();
-    imported && labels.iter().any(|(title, _)| !written.contains(title))
+    imported && labels.iter().any(|label| !written.contains(&label.title))
 }
 
-fn is_ours(measurement_title: &str, measurement_notes: &str) -> bool {
-    let Some((role, position)) = measurement_title.rsplit_once("_P") else {
+/// Whether an import read `source` from the measurement with this label. A
+/// save puts the imported notes after SECS's own, so a file this project wrote
+/// holds none of its imports as they were, wherever they came from. The date
+/// is compared because SECS gives every measurement of a position the same
+/// notes.
+fn is_source(label: &MeasurementLabel, source: &SourceInfo) -> bool {
+    source.notes.as_ref() == Some(&label.notes)
+        && source.date.map(SourceDate::value) == label.date_ms.map(|date| date as f64)
+}
+
+fn is_ours(label: &MeasurementLabel) -> bool {
+    let Some((role, position)) = label.title.rsplit_once("_P") else {
         return false;
     };
     let Ok(position) = position.parse::<i64>() else {
         return false;
     };
     // Exactly the text SECS writes: words added after it are the user's.
-    measurement_title == title(role, position)
-        && measurement_notes
+    label.title == title(role, position)
+        && label
+            .notes
             .strip_prefix(&notes(position))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(SOURCE_NOTES))
 }
@@ -92,31 +110,46 @@ mod tests {
         }
     }
 
-    /// Whether an unrelated project's save keeps an mdat with these `(title, notes)`.
-    fn kept(name: &str, labels: &[(&str, &str)]) -> bool {
+    const MEASURED_MS: i64 = 1_704_164_645_000;
+
+    /// An mdat with these `(title, notes)`, measured at [`MEASURED_MS`].
+    fn mdat(labels: &[(&str, &str)]) -> Vec<u8> {
         let items = labels
             .iter()
             .map(|(title, notes)| measurement(title, notes))
             .collect::<Vec<_>>();
-        let bytes = secs_mdat::build(
+        secs_mdat::build(
             &items,
             secs_mdat::TEMPLATE,
             None,
-            0,
+            MEASURED_MS,
             &mut || 1,
             &secs_compute::Context::serial(),
         )
-        .unwrap();
-        kept_bytes(name, &bytes)
+        .unwrap()
+    }
+
+    /// Whether an unrelated project's save keeps an mdat with these `(title, notes)`.
+    fn kept(name: &str, labels: &[(&str, &str)]) -> bool {
+        kept_bytes(name, &mdat(labels))
     }
 
     fn kept_bytes(name: &str, bytes: &[u8]) -> bool {
+        kept_after_import(name, bytes, None)
+    }
+
+    /// The same for a project whose L at position 3 was imported with `source`.
+    fn kept_after_import(name: &str, bytes: &[u8], source: Option<SourceInfo>) -> bool {
         let path = std::env::temp_dir().join(format!(
             "secs-service-side-mdat-{name}-{}.mdat",
             std::process::id()
         ));
         std::fs::write(&path, bytes).unwrap();
-        let kept = must_keep(&path, &[]);
+        let sources = source
+            .map(|source| (3, BTreeMap::from([("L".to_owned(), Arc::new(source))])))
+            .into_iter()
+            .collect();
+        let kept = must_keep(&path, &[], &sources);
         std::fs::remove_file(path).unwrap();
         kept
     }
@@ -148,6 +181,26 @@ mod tests {
             )]
         ));
         assert!(kept_bytes("not-an-mdat", b"not an mdat"));
+    }
+
+    /// Every measurement SECS makes at a position carries the same notes, so
+    /// notes alone would take any side mdat for the one that was imported.
+    #[test]
+    fn only_the_file_a_measurement_came_from_is_its_source_td274() {
+        let notes = "SECS · 위치 1 · 원 측정";
+        let bytes = mdat(&[("L_P1", notes), ("R_P1", notes)]);
+        let imported = |date| SourceInfo {
+            notes: Some(notes.into()),
+            date: Some(SourceDate::Int(date)),
+            ..SourceInfo::default()
+        };
+        assert!(kept_after_import(
+            "source",
+            &bytes,
+            Some(imported(MEASURED_MS))
+        ));
+        let another = imported(MEASURED_MS - 1);
+        assert!(!kept_after_import("not-the-source", &bytes, Some(another)));
     }
 
     #[test]

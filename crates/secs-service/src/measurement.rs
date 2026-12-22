@@ -6,18 +6,12 @@ use secs_project::{Project, PyJson};
 use secs_types::ipc::SampleLoadParams;
 use secs_types::ipc::*;
 
+use crate::fs::{FileIdentity, file_identity};
 use crate::measure::{
     self, MeasureError, MeasurementSettings, Measurer, plan_for, rew_executable, store_devices,
 };
 use crate::{Deps, EventSink, Service, lock, mdat_import, measurement_file, session};
 use secs_types::role::ROLES;
-
-type FileIdentity = (u64, std::time::SystemTime);
-
-fn file_identity(path: &Path) -> Option<FileIdentity> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
-}
 
 type SharedReader = Arc<dyn measurement_file::MeasurementReader + Send + Sync>;
 

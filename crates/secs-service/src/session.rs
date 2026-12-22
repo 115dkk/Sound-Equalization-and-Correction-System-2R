@@ -901,21 +901,11 @@ fn write_side_mdat_entry(
             Vec::new(),
         )));
     }
-    if crate::side_mdat::must_keep(&work.destination, &records) {
-        let kept = Notice {
-            code: "side_mdat_kept".into(),
-            params: [(
-                "path".into(),
-                work.destination.to_string_lossy().into_owned(),
-            )]
-            .into(),
-        };
-        job.log(kept.clone());
-        return Ok(Some(side_mdat_result(
-            &work.destination,
-            Vec::new(),
-            vec![kept],
-        )));
+    let must_keep =
+        || crate::side_mdat::must_keep(&work.destination, &records, &work.originals.sources);
+    let checked = crate::fs::file_identity(&work.destination);
+    if must_keep() {
+        return Ok(Some(side_mdat_kept(&work.destination, job)));
     }
     let context = super::calibration::compute_context(job, false);
     let originals = work.originals.load_originals(job, context.budget())?;
@@ -950,6 +940,11 @@ fn write_side_mdat_entry(
     {
         return Ok(None);
     }
+    // REW may have saved to this name since the check: reading every
+    // measurement and building the file takes seconds.
+    if crate::fs::file_identity(&work.destination) != checked && must_keep() {
+        return Ok(Some(side_mdat_kept(&work.destination, job)));
+    }
     job.begin_commit()?;
     let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|error| side_mdat_error(&work.destination, error))?;
@@ -961,6 +956,16 @@ fn write_side_mdat_entry(
         vec![work.destination.to_string_lossy().into_owned()],
         Vec::new(),
     )))
+}
+
+/// Reports a file the save left alone because it is not this project's.
+fn side_mdat_kept(destination: &Path, job: &JobContext) -> secs_types::ipc::JobResult {
+    let kept = Notice {
+        code: "side_mdat_kept".into(),
+        params: [("path".into(), destination.to_string_lossy().into_owned())].into(),
+    };
+    job.log(kept.clone());
+    side_mdat_result(destination, Vec::new(), vec![kept])
 }
 
 fn side_mdat_result(

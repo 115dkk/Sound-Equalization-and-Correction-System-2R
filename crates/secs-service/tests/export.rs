@@ -226,29 +226,84 @@ fn new_project(service: &Service, path: &Path) {
     );
 }
 
-/// Imports the first `rows` suggested rows of the mdat at `path`.
-fn import_mdat(service: &Service, path: &Path, rows: usize) {
-    let path = path.to_string_lossy().into_owned();
+/// What SECS notes on an original measurement at position 1.
+const SECS_NOTES: &str = "SECS · 위치 1 · 원 측정";
+
+/// An mdat of short measurements with these `(title, notes)`.
+fn mdat_of(labels: &[(&str, &str)]) -> Vec<u8> {
+    let items = labels
+        .iter()
+        .map(|(title, notes)| secs_mdat::MeasurementInput {
+            title: (*title).into(),
+            notes: (*notes).into(),
+            sample_rate_hz: 48_000,
+            samples: vec![1.0, 0.5, 0.25],
+            start_time_s: 0.0,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        })
+        .collect::<Vec<_>>();
+    secs_mdat::build(
+        &items,
+        secs_mdat::TEMPLATE,
+        None,
+        FIXED_MS,
+        &mut || 1,
+        &secs_compute::Context::serial(),
+    )
+    .unwrap()
+}
+
+fn mdat_titles(path: &Path) -> Vec<String> {
+    secs_mdat::load(&fs::read(path).unwrap(), &Default::default())
+        .unwrap()
+        .measurements
+        .into_iter()
+        .map(|measurement| measurement.name)
+        .collect()
+}
+
+/// The rows the scan of the measurement file at `path` suggests to import.
+fn scan_file(service: &Service, path: &Path) -> Vec<secs_types::ipc::MdatAssignment> {
     let Response::MdatScan(scan) = call_ok(
         service,
-        Request::MdatScan(secs_types::ipc::MdatScanParams { path: path.clone() }),
+        Request::MdatScan(secs_types::ipc::MdatScanParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
         Arc::new(NoEvents),
     ) else {
         panic!()
     };
+    scan.suggestions
+}
+
+/// Imports these rows of the file at `path` and returns how the job ended.
+fn import_rows(
+    service: &Service,
+    path: &Path,
+    assignments: Vec<secs_types::ipc::MdatAssignment>,
+) -> JobEvent {
     let events = Arc::new(Events::default());
     let Response::MdatImport(started) = call_ok(
         service,
         Request::MdatImport(secs_types::ipc::MdatImportParams {
-            path,
-            assignments: scan.suggestions.into_iter().take(rows).collect(),
+            path: path.to_string_lossy().into_owned(),
+            assignments,
             position: 1,
         }),
         events.clone(),
     ) else {
         panic!()
     };
-    finished_result(events.wait(started.job, Duration::from_secs(30)));
+    events.wait(started.job, Duration::from_secs(30))
+}
+
+/// Imports the first `rows` suggested rows of the mdat at `path`.
+fn import_mdat(service: &Service, path: &Path, rows: usize) {
+    let mut assignments = scan_file(service, path);
+    assignments.truncate(rows);
+    finished_result(import_rows(service, path, assignments));
 }
 
 #[test]
@@ -324,12 +379,7 @@ fn a_side_mdat_upstream_wrote_is_replaced_by_the_next_save_td274() {
 
     assert_eq!(result.files, [side_mdat.to_string_lossy()]);
     assert!(result.notes.is_empty());
-    let titles = secs_mdat::load(&fs::read(&side_mdat).unwrap(), &Default::default())
-        .unwrap()
-        .measurements
-        .into_iter()
-        .map(|measurement| measurement.name)
-        .collect::<Vec<_>>();
+    let titles = mdat_titles(&side_mdat);
     let stored = stored_titles_and_rates(&path)
         .into_iter()
         .map(|(_, title, _)| title)
@@ -345,24 +395,7 @@ fn a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274(
     fs::create_dir_all(&root).unwrap();
     let path = root.join("room.secs");
     let moved = path.with_extension("mdat");
-    let bytes = secs_mdat::build(
-        &["L_P1", "R_P1"].map(|title| secs_mdat::MeasurementInput {
-            title: title.into(),
-            notes: "SECS · 위치 1 · 원 측정".into(),
-            sample_rate_hz: 48_000,
-            samples: vec![1.0, 0.5, 0.25],
-            start_time_s: 0.0,
-            spl_offset_db: None,
-            source_info: None,
-            computed: false,
-        }),
-        secs_mdat::TEMPLATE,
-        None,
-        FIXED_MS,
-        &mut || 1,
-        &secs_compute::Context::serial(),
-    )
-    .unwrap();
+    let bytes = mdat_of(&[("L_P1", SECS_NOTES), ("R_P1", SECS_NOTES)]);
     fs::write(&moved, &bytes).unwrap();
     let service = service();
     new_project(&service, &path);
@@ -377,6 +410,84 @@ fn a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274(
     assert_eq!(result.files, [moved.to_string_lossy()]);
     assert!(result.notes.is_empty());
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A file this project's save wrote stays its side mdat, whatever file its
+/// measurements were imported from.
+#[test]
+fn a_side_mdat_this_project_wrote_follows_a_cleared_position_td274() {
+    // A REW file of the same name in another folder, with and without notes of
+    // its own, and a side mdat that was moved here without its project.
+    let second = SECS_NOTES.replace('1', "2");
+    for (name, folder, notes) in [
+        ("rew", "rew", ["", ""]),
+        ("noted", "rew", ["mic at the sofa", "mic at the sofa"]),
+        ("moved", "", [SECS_NOTES, second.as_str()]),
+    ] {
+        let root = temp_root(&format!("side-mdat-cleared-{name}"));
+        let source = root.join(folder).join("room.mdat");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let labels = [
+            ("L_P1", notes[0]),
+            ("R_P1", notes[0]),
+            ("L_P2", notes[1]),
+            ("R_P2", notes[1]),
+        ];
+        fs::write(&source, mdat_of(&labels)).unwrap();
+        let path = root.join("room.secs");
+        let side_mdat = path.with_extension("mdat");
+        let service = service();
+        new_project(&service, &path);
+        import_mdat(&service, &source, usize::MAX);
+        let (_, result) = save_side_mdat(&service);
+        assert!(result.notes.is_empty(), "{name}: {:?}", result.notes);
+        assert_eq!(mdat_titles(&side_mdat), ["L_P1", "R_P1", "L_P2", "R_P2"]);
+
+        call_ok(
+            &service,
+            Request::PositionClear(secs_types::ipc::PositionClearParams { position: 2 }),
+            Arc::new(NoEvents),
+        );
+        let (_, result) = save_side_mdat(&service);
+
+        assert!(result.notes.is_empty(), "{name}: {:?}", result.notes);
+        assert_eq!(mdat_titles(&side_mdat), ["L_P1", "R_P1"], "{name}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// REW can save to the same name while the side mdat is being built.
+#[test]
+fn an_mdat_saved_there_while_the_side_mdat_is_built_is_kept_td274() {
+    for own_file_first in [false, true] {
+        let root = temp_root("side-mdat-raced");
+        fs::create_dir_all(&root).unwrap();
+        let (path, _) = write_case(&root, "room");
+        let destination = path.with_extension("mdat");
+        if own_file_first {
+            fs::write(&destination, mdat_of(&[("L_P1", SECS_NOTES)])).unwrap();
+        }
+        // The builder asks for its first uuid after the file there was checked.
+        let raced = destination.clone();
+        let service = Service::new(Deps {
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                fs::write(&raced, b"measured in REW").unwrap();
+                Ok(1)
+            }))),
+            ..Deps::default()
+        });
+        open(&service, &path);
+
+        let (_, result) = save_side_mdat(&service);
+
+        assert!(
+            fs::read(&destination).unwrap() == b"measured in REW",
+            "the file REW saved was overwritten"
+        );
+        assert!(result.files.is_empty());
+        assert_eq!(result.notes[0].code, "side_mdat_kept");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]

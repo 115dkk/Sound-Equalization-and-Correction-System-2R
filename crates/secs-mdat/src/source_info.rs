@@ -148,6 +148,14 @@ fn float_array(
     }
 }
 
+/// A measurement's date. Zero is a file without one.
+pub(crate) fn source_date(stream: &Stream, measurement: NodeId) -> Option<i64> {
+    match stream.get(measurement, "sourceFileDate") {
+        Some(Value::Long(value)) if *value > 0 => Some(*value),
+        _ => None,
+    }
+}
+
 /// Copy one measurement's source information, charging `budget` before every
 /// string and array copy. Several measurements may reference the same
 /// calibration array; each copy is charged.
@@ -160,12 +168,10 @@ pub fn extract(
     // A fixed 4 KiB covers the field-name keys, boxed values, CalInfo records
     // and their vector growth; strings and arrays are charged as copied.
     budget.charge(4096)?;
-    let mut info = SourceInfo::default();
-    if let Some(Value::Long(value)) = stream.get(measurement, "sourceFileDate")
-        && *value > 0
-    {
-        info.date = Some(SourceDate::Int(*value));
-    }
+    let mut info = SourceInfo {
+        date: source_date(stream, measurement).map(SourceDate::Int),
+        ..SourceInfo::default()
+    };
     if !notes.is_empty() {
         budget.charge(notes.len())?;
         info.notes = Some(notes.to_owned());
