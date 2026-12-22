@@ -21,7 +21,7 @@ v0.24.3(`8648b6a`)을 기준으로 쓴 리소스 최적화 패치를 v0.25.1(`cd
 | headroom·내보내기 복사 | `secs-filters`, `secs-service` | 입력마다 반복하던 서브 응답을 재사용하고, 내보내기 종류에 필요한 데이터만 복사합니다. | 비트 동등 |
 | 공통 출력 필터(F13) | `secs-camilla`, `secs-filters` | bass bus EQ, 같은 XO의 LP, 같은 support의 HP·LP·지연, 서브 고정 필터를 합산 뒤 한 번만 겁니다. | 전달함수 동등 |
 | 저율 FIR 보관 | `secs-types`, `mimo/run.rs`, 내보내기, 캐시 | `FirLowRate`(600 Hz, 100탭)를 보관하고 WAV를 쓸 때 48 kHz 8,000탭으로 펼칩니다. 캐시는 v5입니다. | 전달함수 동등 |
-| IIR 연산자 풀이(D41) | `secs-dsp/optimize/operator.rs`, `mimo/iir.rs` | 공개 API로 고를 때만 `Jv`·`Jᵀv`와 잘린 CG로 신뢰 영역 부분문제를 풉니다. | 선택형 |
+| IIR 연산자 풀이(D41) | `secs-dsp/optimize/operator.rs`, `mimo/iir.rs` | 엔진의 시험과 성능 비교에서만 고릅니다. `Jv`·`Jᵀv`와 잘린 CG로 신뢰 영역 부분문제를 풀며, 출하 빌드에는 없습니다. | 시험용 |
 | 행렬 컨볼루션·다중 레이트(D42) | `secs-dsp/{convolution,multirate}.rs`, `secs-filters/playback.rs` | 스트리밍 참조 소비자와 `render_mimo` 예제입니다. 다중 레이트는 고를 때만 씁니다. | 선택형 |
 
 `mimo/solve.rs`의 정칙화 탐색과 삼중대각화는 바꾸지 않았습니다. 연산자 풀이의 CG는 고른 IIR 신뢰 영역 부분문제에만 쓰고 FIR 정칙화 탐색을 대체하지 않습니다.
@@ -168,24 +168,9 @@ CamillaDSP와 APO 설정은 최종 서브 고정 HP·LP·PEQ를 기본 서브 �
 
 CamillaDSP 지연은 원래 전체 지연을 먼저 정수 샘플로 반올림한 뒤 공통 최솟값과 나머지로 나눕니다. `delay_ms * 48000 / 1000`의 계산 순서도 그대로입니다. `delay_ms * 48`로 줄이면 반 샘플 경계에서 한 샘플이 달라지는 사례가 있습니다. APO는 엔진 안의 시간 반올림을 가정하지 않도록 직렬화한 ms 문자열이 같은 지연만 공유합니다.
 
-## 7. IIR 연산자 풀이 쓰기
+## 7. IIR 연산자 풀이
 
-`design_mimo_iir`는 지금처럼 조밀한 풀이를 씁니다. 연산자 풀이는 공개 API로만 고를 수 있고, 앱 설정이나 IPC로는 켜지지 않습니다.
-
-```rust
-use secs_engine::{IirSolveOptions, IirSolver, design_mimo_iir_with_options};
-
-let options = IirSolveOptions {
-    solver: IirSolver::MatrixFree {
-        max_cg_iterations: 64,
-        cg_rtol: 1e-3,
-    },
-    dense_fallback: false,
-};
-let result = design_mimo_iir_with_options(
-    &design, &measurements, &config, &ideal, &request, &tuning, &options, &context,
-)?;
-```
+`design_mimo_iir`는 지금처럼 조밀한 풀이를 씁니다. 연산자 풀이는 엔진의 시험과 성능 비교에서만 고를 수 있습니다. ADR 0046이 엔진의 공개 표면을 줄이면서 `IirSolver`와 `design_mimo_iir_with_options`는 `test-support` 기능 뒤로 갔고, `IirSolver::MatrixFree`와 그 구현도 같은 조건에서만 컴파일됩니다(2026-12-22, 감사 #266 TD-342). 고르는 방법은 `crates/secs-engine/src/mimo/iir.rs`의 `iir_matrix_free_solve_is_reachable_and_reduces_the_same_objective`에 있습니다(`max_cg_iterations: 64`, `cg_rtol: 1e-3`, `dense_fallback: false`).
 
 Coleman–Li 척도, 경계, 반사·Cauchy 후보 선택은 그대로이고, 신뢰 영역 부분문제를 전처리한 잘린 CG로 풉니다. 미분은 기존 중앙차분(h=10⁻⁴)입니다. 잔차×변수 Jacobian과 변수×변수 Gram은 만들지 않지만, 반복곱의 임시 벡터와 support별 복소 미분은 필요합니다. 늘 더 빠르다는 보장은 없습니다.
 

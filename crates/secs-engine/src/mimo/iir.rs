@@ -1,14 +1,17 @@
 //! Port of SECS 2 `src/secs/mimo_iir.py` (GPL-3.0).
-//! Default joint TRF accumulates position blocks; the opt-in solver applies
-//! Jv/Jᵀv directly. Neither stacks a dense residual Jacobian (ADR 0007).
+//! The joint TRF accumulates position blocks. The operator solver applies
+//! Jv/Jᵀv directly; only tests and measurements build it (D41). Neither stacks
+//! a dense residual Jacobian (ADR 0007).
 
 use std::{cell::RefCell, f64::consts::PI};
 
 use faer::{Accum, Mat, Par, linalg::matmul::matmul};
 use secs_compute::Context;
+#[cfg(any(test, feature = "test-support"))]
+use secs_dsp::optimize::{JacobianOperator, OperatorOptions};
 use secs_dsp::{
     DspError, fft, optimize,
-    optimize::{JacobianOperator, NormalEquations, NormalOptions, OperatorOptions, XScale},
+    optimize::{NormalEquations, NormalOptions, XScale},
     pairwise_sum, response,
 };
 
@@ -76,13 +79,14 @@ pub struct MimoIir {
     pub notes: Vec<Note>,
 }
 
-/// Joint IIR optimizer. The matrix-free path is explicit because an iterative
-/// trust-region subproblem follows a different numerical trajectory.
+/// Joint IIR optimizer. The matrix-free path follows a different numerical
+/// trajectory, so nothing outside this crate's tests and measurements may pick
+/// it, and the shipped library does not contain it (D41, audit #266 TD-342).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum IirSolver {
     #[default]
     Dense,
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    #[cfg(any(test, feature = "test-support"))]
     MatrixFree {
         max_cg_iterations: usize,
         cg_rtol: f64,
@@ -124,6 +128,7 @@ impl Default for IirSolveOptions {
 
 impl IirSolveOptions {
     fn validate(&self) -> Result<(), EngineError> {
+        #[cfg(any(test, feature = "test-support"))]
         if let IirSolver::MatrixFree {
             max_cg_iterations,
             cg_rtol,
@@ -517,9 +522,11 @@ pub(crate) struct Objective<'a> {
     z: Vec<C>,
     cache: Vec<Parts>,
     derivatives: IirDerivatives,
+    #[cfg(any(test, feature = "test-support"))]
     operator: Option<OperatorState>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 struct OperatorState {
     /// Per support, parameter and frequency. Retained independently of trial
     /// response caches, so a rejected residual cannot change Jv or Jᵀv.
@@ -578,6 +585,7 @@ impl<'a> Objective<'a> {
             z: frequency_z(&pb.f),
             cache: (0..pb.roles.len()).map(|_| Parts::default()).collect(),
             derivatives: IirDerivatives::CentralDifference,
+            #[cfg(any(test, feature = "test-support"))]
             operator: None,
         }
     }
@@ -672,6 +680,7 @@ pub(crate) fn solve_joint_with_options(
         .collect();
     let mut objective = Objective::new(pb, t, ctx, pols);
     objective.derivatives = options.derivatives;
+    #[cfg(any(test, feature = "test-support"))]
     if let IirSolver::MatrixFree {
         max_cg_iterations,
         cg_rtol,
@@ -1616,6 +1625,7 @@ impl NormalEquations for Objective<'_> {
 /// Adjoint of the normalized real inverse transform after truncation to n.
 /// Interior bins carry both conjugate frequencies (2/nf); DC and an even
 /// Nyquist bin carry one (1/nf), with imaginary endpoint derivatives ignored.
+#[cfg(any(test, feature = "test-support"))]
 fn inverse_adjoint(time: &[f64], nf: usize) -> Vec<C> {
     let mut padded = time.to_vec();
     padded.resize(nf, 0.0);
@@ -1634,6 +1644,7 @@ fn inverse_adjoint(time: &[f64], nf: usize) -> Vec<C> {
     spectrum
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl JacobianOperator for Objective<'_> {
     fn residual(&mut self, x: &[f64]) -> Vec<f64> {
         NormalEquations::residual(self, x)
