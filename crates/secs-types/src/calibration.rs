@@ -1099,7 +1099,7 @@ impl CalibrationSettings {
                 ));
             }
         }
-        self.rc_bands.sort_by(|a, b| a.lo_hz.total_cmp(&b.lo_hz));
+        self.rc_bands = valid_rc_bands(&self.rc_bands);
         for (role, sub) in &self.subs_manual {
             for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
                 if hz != 0.0 {

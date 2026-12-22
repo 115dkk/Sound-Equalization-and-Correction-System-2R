@@ -2173,7 +2173,7 @@ kind = "engine"
 milestone = "M5"
 status = "implemented"
 upstream = "new; ADR 0024 (D48)"
-tests = ["secs-engine::rc_band_set_sorts_merges_overlaps_and_touching_edges", "secs-engine::rc_bands_empty_masks_are_bit_identical_and_extra_ramps_use_max", "secs-engine::rc_bands_fir_corrects_high_bump_not_gap_and_retains_boost_cap", "secs-engine::rc_bands_zero_peq_centres_stay_in_the_union", "secs-engine::rc_bands_fir_excess_phase_moves_high_gd_toward_reference", "secs-project::rc_bands_round_trip_filter_sort_trim_and_clear", "secs-service::result_curves_use_stored_then_run_extra_rc_bands", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
+tests = ["secs-engine::rc_band_set_sorts_merges_overlaps_and_touching_edges", "secs-engine::rc_bands_empty_masks_are_bit_identical_and_extra_ramps_use_max", "secs-engine::rc_bands_fir_corrects_high_bump_not_gap_and_retains_boost_cap", "secs-engine::rc_bands_zero_peq_centres_stay_in_the_union", "secs-engine::rc_bands_fir_excess_phase_moves_high_gd_toward_reference", "secs-project::rc_bands_round_trip_filter_sort_trim_and_clear", "secs-project::a_file_and_a_request_keep_the_same_extra_bands", "secs-service::result_curves_use_stored_then_run_extra_rc_bands", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code"]
 
 [[feature]]
 id = "calibration.edit_rc_bands"

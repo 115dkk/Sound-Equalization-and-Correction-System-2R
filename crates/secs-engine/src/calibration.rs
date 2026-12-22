@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use secs_types::{
-    calibration::{CalibrationSettings, LowLimit, RcBand, SubEntry, mode_params, rc_band_is_valid},
+    calibration::{CalibrationSettings, LowLimit, SubEntry, mode_params, valid_rc_bands},
     chain::BandType,
     rules::CALIBRATION_LIMITS,
     target::TargetCurve,
@@ -265,7 +265,11 @@ pub fn engine_inputs(
             peq_bands: mode.peq_bands,
             max_latency_ms: Some(mode.max_latency_ms),
             rc_range: (rc_lo, settings.rc_hi),
-            rc_bands: rc_bands(&settings.rc_bands),
+            // Settings a request carries reach here unchecked.
+            rc_bands: valid_rc_bands(&settings.rc_bands)
+                .iter()
+                .map(|band| (band.lo_hz, band.hi_hz))
+                .collect(),
             low_guard,
             lf_align: settings.lf_align,
             mode_decay: settings.mode_decay,
@@ -286,21 +290,6 @@ pub fn engine_inputs(
         },
         notes,
     })
-}
-
-/// The extra bands a calculation uses (ADR 0024). Settings a request carries
-/// reach here unchecked, so this applies the project reader's rule: a band
-/// must be finite with `20 <= lo < hi <= 20000`, the rest are dropped, and the
-/// first four by lower edge are kept.
-fn rc_bands(bands: &[RcBand]) -> Vec<(f64, f64)> {
-    let mut bands: Vec<_> = bands
-        .iter()
-        .filter(|band| rc_band_is_valid(band))
-        .map(|band| (band.lo_hz, band.hi_hz))
-        .collect();
-    bands.sort_by(|left, right| left.0.total_cmp(&right.0));
-    bands.truncate(CALIBRATION_LIMITS.rc_bands_max.1 as usize);
-    bands
 }
 
 pub(crate) fn resolve_xo(
