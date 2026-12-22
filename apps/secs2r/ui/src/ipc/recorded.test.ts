@@ -259,6 +259,26 @@ describe("recorded MIMO decisions", () => {
       .toBe(decided({ mimo_on: true, enough_positions: false, has_result: false, stale: false, has_supports: false }));
   }));
 
+  // The commit of a job stores the settings it ran on, and the service answers from the stored ones.
+  it.each([false, true])("decides on the settings a calibration stores (subs only: %s)", (subs_only) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: 3 } }); mock.drain();
+    const settings = { ...await mock.request({ method: "calibration_settings_get" }), mimo_on: true };
+    await mock.request({ method: "calibrate", params: { settings, subs_only } }); mock.drain();
+    expect((await mock.request({ method: "calibration_settings_get" })).mimo_on).toBe(true);
+    expect((await mock.request({ method: "results" })).mimo_export)
+      .toBe(decided({ mimo_on: true, enough_positions: true, has_result: false, stale: false, has_supports: false }));
+  }));
+
+  it("leaves the correction and its MIMO behind when a subs-only run stores other correction settings", () => withMock(async (mock) => {
+    await computed(mock);
+    const settings = { ...await mock.request({ method: "calibration_settings_get" }), boost_max_db: 4 };
+    await mock.request({ method: "calibrate", params: { settings, subs_only: true } }); mock.drain();
+    const results = await mock.request({ method: "results" });
+    expect(results).toMatchObject({ calibration: { stale: true, stale_reason: "settings" }, mimo: { stale: true } });
+    expect(results.mimo_export).toBe(decided({ mimo_on: true, enough_positions: true, has_result: true, stale: true, has_supports: true }));
+  }));
+
   it("counts the positions the correction ran on, not the ones measured since", () => withMock(async (mock) => {
     await computed(mock);
     await mock.request({ method: "position_clear", params: { position: 3 } });

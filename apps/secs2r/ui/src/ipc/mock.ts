@@ -1010,19 +1010,25 @@ export function createMockService(options: MockOptions = {}): MockService {
         // The service's recorded summary of a calibration on these settings (ADR 0052); only whether
         // the inputs changed while it ran is this session's.
         const commit = () => {
+          // The job's settings are stored first: the service decides MIMO on the stored ones.
+          const stored = correctionKey(settings);
+          if (req.params.settings && same(settings, projectSettingsAtStart)) settings = clone(captured);
+          subsOnly = req.params.subs_only;
+          if (req.params.subs_only) {
+            // The correction stays, so other correction settings leave it behind.
+            if (correctionKey(settings) !== stored) dirty();
+            else decideMimo();
+            return;
+          }
           const key = recordedEngineKey(captured);
           const recordedResult = recordedCalibration(key).results;
           const summary = recordedResult.calibration!;
           if (revision !== inputRevision) { summary.stale = true; summary.stale_reason = results.calibration?.stale_reason ?? "settings"; }
-          if (!req.params.subs_only) {
-            calibrationGeneration++;
-            results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
-            liveRun = { key: correctionKey(captured), positions };
-            resultKey = key;
-            decideMimo();
-          }
-          if (req.params.settings && same(settings, projectSettingsAtStart)) settings = clone(captured);
-          subsOnly = req.params.subs_only;
+          calibrationGeneration++;
+          results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
+          liveRun = { key: correctionKey(captured), positions };
+          resultKey = key;
+          decideMimo();
         };
         const error = recordedState(RECORDED_CALIBRATION_REFUSALS, { rc_hi: captured.rc_hi, rc_hi_basis: captured.rc_hi_basis, positions });
         if (!withMimo) return { method: req.method, data: start("calibrate", () => { commit(); return { kind: "calibration" }; }, error) };
