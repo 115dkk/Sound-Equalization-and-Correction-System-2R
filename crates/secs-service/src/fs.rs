@@ -32,6 +32,17 @@ pub(crate) fn io_failure(path: &Path, error: &std::io::Error, code: ErrorCode) -
     .with_param("path", path.to_string_lossy())
 }
 
+/// A file that could not be read. `reason` picks the sentence about access to
+/// a file; the code's own is about writing to a folder.
+pub(crate) fn read_failed(path: &Path, error: std::io::Error) -> IpcError {
+    let error = IpcError::io(ErrorCode::ProjectIo, path, error);
+    if error.code == ErrorCode::PermissionDenied {
+        error.with_param("reason", "permission_denied")
+    } else {
+        error
+    }
+}
+
 /// The largest settings or target-curve file the service reads or writes.
 pub(crate) const SMALL_FILE_LIMIT: u64 = 1024 * 1024;
 
@@ -39,7 +50,7 @@ pub(crate) const SMALL_FILE_LIMIT: u64 = 1024 * 1024;
 pub(crate) fn read_small(path: &Path) -> Result<Vec<u8>, IpcError> {
     use std::io::Read as _;
 
-    let failed = |error| IpcError::io(ErrorCode::ProjectIo, path, error);
+    let failed = |error| read_failed(path, error);
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(failed)?

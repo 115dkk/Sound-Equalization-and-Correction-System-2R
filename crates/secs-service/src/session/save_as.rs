@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -67,7 +67,8 @@ impl SaveAs {
             copied: Copied::new(),
         };
         copy.staged_project = unique_sibling(destination, "tmp").map_err(failed)?;
-        sync_tree(&source_irs, &copy.staged_irs, &mut copy.copied).map_err(failed)?;
+        sync_tree(&source_irs, &copy.staged_irs, &mut copy.copied)
+            .map_err(|error| error.of_save(destination))?;
         Ok(copy)
     }
 
@@ -91,7 +92,8 @@ impl SaveAs {
         let failed = |error| write_failed(&self.destination, error);
         let destination_irs = self.destination.with_extension("irs");
         let source_irs = self.source.with_extension("irs");
-        sync_tree(&source_irs, &self.staged_irs, &mut self.copied).map_err(failed)?;
+        sync_tree(&source_irs, &self.staged_irs, &mut self.copied)
+            .map_err(|error| error.of_save(&self.destination))?;
         let mut project = open.project().clone();
         rewrite_ir_directory(&mut project, &self.source, &self.destination);
         MeasurementStore::new(&self.staged_project, project.clone())
@@ -177,6 +179,27 @@ fn write_failed(destination: &Path, error: io::Error) -> ServiceError {
     ServiceError::ProjectWrite {
         path: destination.to_owned(),
         source: error.into(),
+    }
+}
+
+/// Which side of a copy failed: what to look at is another file, and a denied
+/// one lacks another permission.
+#[derive(Debug)]
+enum CopyError {
+    Read(PathBuf, io::Error),
+    Write(io::Error),
+}
+
+impl CopyError {
+    fn read(path: &Path) -> impl Fn(io::Error) -> Self {
+        move |error| Self::Read(path.to_owned(), error)
+    }
+
+    fn of_save(self, destination: &Path) -> ServiceError {
+        match self {
+            Self::Read(path, source) => ServiceError::ProjectRead { path, source },
+            Self::Write(error) => write_failed(destination, error),
+        }
     }
 }
 
@@ -267,18 +290,20 @@ fn remove_path(path: &Path) -> io::Result<()> {
 /// in `copied` as they are now: everything the first time, and after that only
 /// what was written, added or removed since. Files may come and go meanwhile,
 /// as the temporary files of a running job do.
-fn sync_tree(source: &Path, destination: &Path, copied: &mut Copied) -> io::Result<()> {
+fn sync_tree(source: &Path, destination: &Path, copied: &mut Copied) -> Result<(), CopyError> {
     if !source.is_dir() {
         return Ok(());
     }
     let mut present = BTreeSet::new();
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
-        fs::create_dir_all(destination.join(&folder))?;
-        for entry in fs::read_dir(source.join(&folder))? {
-            let entry = entry?;
+        fs::create_dir_all(destination.join(&folder)).map_err(CopyError::Write)?;
+        let from = source.join(&folder);
+        for entry in fs::read_dir(&from).map_err(CopyError::read(&from))? {
+            let entry = entry.map_err(CopyError::read(&from))?;
             let relative = folder.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
+            let kind = entry.file_type().map_err(CopyError::read(&entry.path()))?;
+            if kind.is_dir() {
                 folders.push(relative);
                 continue;
             }
@@ -291,21 +316,26 @@ fn sync_tree(source: &Path, destination: &Path, copied: &mut Copied) -> io::Resu
                 Ok(()) => {
                     present.insert(relative);
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(CopyError::Read(_, error)) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
     }
     for gone in copied.extract_if(.., |path, _| !present.contains(path)) {
-        remove_path(&destination.join(gone.0))?;
+        remove_path(&destination.join(gone.0)).map_err(CopyError::Write)?;
     }
     Ok(())
 }
 
-fn copy_changed(from: &Path, to: &Path, relative: &Path, copied: &mut Copied) -> io::Result<()> {
+fn copy_changed(
+    from: &Path,
+    to: &Path,
+    relative: &Path,
+    copied: &mut Copied,
+) -> Result<(), CopyError> {
     // Read before copying: a write during the copy then shows as a change.
-    let metadata = fs::metadata(from)?;
-    let modified = metadata.modified()?;
+    let metadata = fs::metadata(from).map_err(CopyError::read(from))?;
+    let modified = metadata.modified().map_err(CopyError::read(from))?;
     let now = (metadata.len(), modified);
     if copied.get(relative) == Some(&Some(now)) {
         return Ok(());
@@ -313,8 +343,21 @@ fn copy_changed(from: &Path, to: &Path, relative: &Path, copied: &mut Copied) ->
     let settled = modified.elapsed().is_ok_and(|age| age > COARSEST_MODIFIED);
     copied.insert(relative.to_owned(), settled.then_some(now));
     // Not `fs::copy`: on Windows it can keep a job from replacing the file
-    // while it is copied, and it would carry a read-only mark along.
-    io::copy(&mut fs::File::open(from)?, &mut fs::File::create(to)?).map(drop)
+    // while it is copied, and it would carry a read-only mark along. Not
+    // `io::copy`: its error does not say which side failed.
+    let mut source = fs::File::open(from).map_err(CopyError::read(from))?;
+    let mut copy = fs::File::create(to).map_err(CopyError::Write)?;
+    let mut buffer = vec![0; 1024 * 1024];
+    loop {
+        match source.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(length) => copy
+                .write_all(&buffer[..length])
+                .map_err(CopyError::Write)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(CopyError::read(from)(error)),
+        }
+    }
 }
 
 fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
@@ -490,6 +533,22 @@ mod tests {
         fs::write(&there, b"untouched").unwrap();
         sync_tree(&source, &destination, &mut copied).unwrap();
         assert_eq!(fs::read(&there).unwrap(), b"untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_measurement_that_cannot_be_read_is_named_not_the_destination_td208() {
+        let root = Root::new("unreadable");
+        drop(root.project("room"));
+        // Unreadable for every user, root included: a link to itself.
+        let broken = root.0.join("room.irs/R_P1.wav");
+        std::os::unix::fs::symlink(&broken, &broken).unwrap();
+
+        let copied = SaveAs::copy(&root.0.join("room.secs"), &root.0.join("copy.secs"));
+
+        let error = secs_types::ipc::IpcError::from(copied.unwrap_err());
+        assert_eq!(error.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(error.params["path"], broken.to_string_lossy());
     }
 
     #[test]

@@ -1516,7 +1516,7 @@ id = "ipc.project_save"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410", "secs-service::a_denied_read_is_told_from_a_denied_write_td208"]
 
 [[feature]]
 id = "ipc.project_info"

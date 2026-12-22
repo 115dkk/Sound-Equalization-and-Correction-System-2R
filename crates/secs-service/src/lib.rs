@@ -581,6 +581,13 @@ pub(crate) enum ServiceError {
         #[source]
         source: secs_project::ProjectError,
     },
+    /// A file of the open project that Save As could not copy.
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     /// Saving over an existing project failed after it was set aside, and it
     /// could not be put back.
     #[error(
@@ -646,6 +653,7 @@ impl From<ServiceError> for IpcError {
             // No `reason`: the reasons' sentences are about opening a file, and
             // the codes' own sentences about writing one.
             ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::ProjectRead { path, source } => fs::read_failed(&path, source),
             ServiceError::SaveRollback {
                 ref path,
                 ref backups,
@@ -729,6 +737,26 @@ mod app_effect_tests {
         )));
         assert_eq!(full.code, secs_types::ipc::ErrorCode::ProjectIo);
         assert_eq!(full.params["path"], path.to_string_lossy());
+    }
+
+    /// The screen's sentence for a denied folder tells the user to allow
+    /// writing to it, so a denied read says what it is by its reason.
+    #[test]
+    fn a_denied_read_is_told_from_a_denied_write_td208() {
+        let path = std::path::PathBuf::from("locked/room.irs/L_P1.wav");
+        let read = |kind| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectRead {
+                path: path.clone(),
+                source: std::io::Error::from(kind),
+            })
+        };
+        let denied = read(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        assert_eq!(denied.params["reason"], "permission_denied");
+        let broken = read(std::io::ErrorKind::Other);
+        assert_eq!(broken.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert!(!broken.params.contains_key("reason"));
     }
 }
 
