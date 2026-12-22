@@ -656,6 +656,32 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.rangeRejection).toBeNull();
   });
 
+  it("asks for a tab's curves once however often the tab is chosen, and again after a read that failed or a preview", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    const a = result.current.actions;
+    const requests = () => mock.calls.filter((call) => call.method === "result_curves").length;
+    await perform(() => a.selectTab("gd"));
+    const first = requests();
+    // The tutorial's cards choose their tab every 3.6 seconds (quests.ts onTab).
+    await perform(() => { a.selectTab("gd"); a.selectTab("gd"); });
+    await perform(() => a.selectTab("gd"));
+    expect(requests()).toBe(first);
+    // Two presses before the answer are one request too.
+    await perform(() => { a.selectTab("xo"); a.selectTab("xo"); });
+    expect(requests()).toBe(first + 1);
+    const group = result.current.view!.xoGroup!;
+    await perform(() => a.previewXo(group, 95));
+    await perform(() => a.selectTab("xo"));
+    expect(requests()).toBe(first + 3);
+    expect(session.host.getSnapshot().previewHz).toBeNull();
+    mock.failNext("result_curves", "internal", "no curves");
+    await perform(() => a.selectTab("spl"));
+    expect(result.current.view?.curves).toBeNull();
+    await perform(() => a.selectTab("spl"));
+    expect(requests()).toBe(first + 5);
+    expect(result.current.view?.curves).not.toBeNull();
+  });
+
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
