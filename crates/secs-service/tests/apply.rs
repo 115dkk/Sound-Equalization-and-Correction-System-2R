@@ -1343,7 +1343,7 @@ fn a_level_lowered_while_an_apply_runs_keeps_the_design_from_the_service_td291()
             apply_camilla(&service, events.clone())
         };
 
-        match (events.wait(job.job), result) {
+        match (events.wait(job.job, JOB_TIMEOUT), result) {
             (
                 JobEvent::Finished {
                     status: JobStatus::Succeeded,
