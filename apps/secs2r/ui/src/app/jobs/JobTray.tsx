@@ -49,12 +49,17 @@ export function JobTray({ api, defaultOpen = false }: { api: JobsApi; defaultOpe
         </div>
       )}
       <div className="job-tray__bar">
-        <div className="job-tray__running" aria-live="polite">
-          {active.length === 0 ? (
-            <span className="job-tray__idle">{t("jobs.idle")}</span>
-          ) : (
-            active.map((job) => <JobRow key={job.id} job={job} now={api.now} onCancel={() => api.cancel(job.id)} />)
-          )}
+        <div className="job-tray__running">
+          {/* The rows' clocks and counts change every second, so only the jobs and their stages are announced: this one
+              element stays mounted, seen while nothing runs and read out beside the rows while something does. */}
+          <span role="status" className={active.length === 0 ? "job-tray__idle" : "visually-hidden"}>
+            {active.length === 0
+              ? t("jobs.idle")
+              : active.map((job) => [t(JOB_NAME[job.kind]), stageText(t, job.kind, job.stage)].filter(Boolean).join(" · ")).join(", ")}
+          </span>
+          {active.map((job) => (
+            <JobRow key={job.id} job={job} now={api.now} onCancel={() => api.cancel(job.id)} />
+          ))}
         </div>
         <button
           type="button"
