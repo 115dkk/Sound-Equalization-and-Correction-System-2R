@@ -140,6 +140,8 @@ impl SpeakerConfig {
                 used.insert(band.out);
                 warnings.push(crate::MigrationWarning {
                     code: "config.band.out.outside",
+                    // The screen reads the three values back out of this
+                    // text (`projectWarnings.ts`, audit #266 TD-426).
                     entry: format!(
                         "role {}, band {}, output {original}",
                         speaker.role, band.band

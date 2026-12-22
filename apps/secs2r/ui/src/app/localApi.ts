@@ -56,7 +56,8 @@ export type LocalApiState =
 /**
  * The listener's text for a taken port (`secs_local_api::LocalApiError::PortBusy`,
  * "local API port 4712 is busy"). The status carries the failure only as
- * text, so this pattern is the one place that reads it.
+ * text, so this pattern is the one place that reads it; secs-local-api's
+ * tests pin the sentence.
  */
 const PORT_BUSY = /\bport (\d+) is busy\b/;
 
