@@ -459,7 +459,48 @@ impl Service {
         let session = self.session.clone();
         self.start_job(JobKind::SampleLoad, events, move |ctx| {
             let total = (roles.len() * positions.len()) as u64;
-            let mut done = 0;
+            if let Some(role) = roles.first() {
+                ctx.report_progress(role, 0, total);
+            }
+            // The responses are made before the commit, which can no longer be
+            // cancelled once it starts writing them.
+            let mut prepared = Vec::with_capacity(positions.len());
+            for position in positions {
+                let mut results = Vec::with_capacity(roles.len());
+                for role in &roles {
+                    ctx.cancel()
+                        .check()
+                        .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
+                    let (ir, sample_rate, t0_s) = if embedded {
+                        measure::sample::ir(role, 1)
+                            .unwrap_or_else(|_| (measure::sample::fallback_ir(role), 48_000, 0.0))
+                    } else {
+                        (
+                            measure::sample::position_variation(
+                                &measure::sample::fallback_ir(role),
+                                u32::try_from(position).unwrap_or(u32::MAX),
+                            ),
+                            48_000,
+                            0.0,
+                        )
+                    };
+                    results.push(secs_project::MeasurementResult {
+                        role: role.clone(),
+                        pos: position,
+                        ir,
+                        sample_rate,
+                        t0_s,
+                        spl_db: None,
+                        spl_offset_db: None,
+                        snr_db: None,
+                        uuid: Some(format!("sample-{role}-{position}")),
+                        // Upstream sets `source` only for mdat imports.
+                        source: None,
+                        source_info: None,
+                    });
+                }
+                prepared.push((position, results));
+            }
             let info = session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
                 let existing = secs_project::measured_positions(open.project());
                 let mut store = open.store_mut();
@@ -468,54 +509,16 @@ impl Service {
                         store.clear_position(position);
                     }
                 }
-                for position in positions {
+                let mut done = 0;
+                for (position, results) in prepared {
                     store.start_position(position);
-                    for role in &roles {
-                        if ctx.cancel().is_cancelled() {
-                            drop(store);
-                            return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
-                        }
-                        let (ir, sample_rate, t0_s) = if embedded {
-                            measure::sample::ir(role, 1).unwrap_or_else(|_| {
-                                (measure::sample::fallback_ir(role), 48_000, 0.0)
-                            })
-                        } else {
-                            (
-                                measure::sample::position_variation(
-                                    &measure::sample::fallback_ir(role),
-                                    u32::try_from(position).unwrap_or(u32::MAX),
-                                ),
-                                48_000,
-                                0.0,
-                            )
-                        };
-                        store
-                            .record(
-                                secs_project::MeasurementResult {
-                                    role: role.clone(),
-                                    pos: position,
-                                    ir,
-                                    sample_rate,
-                                    t0_s,
-                                    spl_db: None,
-                                    spl_offset_db: None,
-                                    snr_db: None,
-                                    uuid: Some(format!("sample-{role}-{position}")),
-                                    // Upstream sets `source` only for mdat imports.
-                                    source: None,
-                                    source_info: None,
-                                },
-                                Some(&roles),
-                            )
-                            .map_err(|error| {
-                                measure_error(
-                                    error.into(),
-                                    "record",
-                                    secs_audio::SharePreference::Auto,
-                                )
-                            })?;
+                    for result in results {
+                        let role = result.role.clone();
+                        store.record(result, Some(&roles)).map_err(|error| {
+                            measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
+                        })?;
                         done += 1;
-                        ctx.report_progress(role, done, total);
+                        ctx.report_progress(&role, done, total);
                     }
                 }
                 drop(store);

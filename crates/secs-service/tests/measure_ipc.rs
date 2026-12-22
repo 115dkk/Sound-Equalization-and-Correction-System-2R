@@ -1888,6 +1888,62 @@ fn sample_load_positions_stop_at_the_largest_layout() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Cancels its job at the first progress it reports.
+#[derive(Debug)]
+struct CancelFirstProgress {
+    service: Arc<Service>,
+    events: Events,
+}
+impl EventSink for CancelFirstProgress {
+    fn send(&self, event: JobEvent) {
+        if let JobEvent::Progress { job, .. } = event {
+            call(&self.service, Request::JobCancel(JobCancelParams { job }));
+        }
+        self.events.send(event);
+    }
+}
+
+#[test]
+fn a_sample_load_cancelled_while_it_prepares_keeps_the_measurements_td405() {
+    let root = root("sample-load-cancel");
+    let path = root.join("room.secs");
+    let service = Arc::new(Service::new(Deps::default()));
+    new(&service, &path);
+    sample_load(&service, Some(2), Arc::new(Events::default()));
+    let before = fs::read(&path).unwrap();
+
+    let events = Arc::new(CancelFirstProgress {
+        service: service.clone(),
+        events: Events::default(),
+    });
+    let Response::SampleLoad(started) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams {
+            positions: Some(17),
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.events.wait(started.job, Duration::from_secs(180));
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    let Response::ProjectInfo(info) = call(&service, Request::ProjectInfo) else {
+        panic!()
+    };
+    assert_eq!(info.positions, [1, 2]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn rew_driver_and_devices_stay_while_a_measurement_runs() {
     let root = root("rew-busy");
