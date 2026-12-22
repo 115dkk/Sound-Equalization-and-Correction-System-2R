@@ -745,6 +745,107 @@ fn registry_violations_name_a_repeated_id_and_an_unknown_milestone() {
     );
 }
 
+/// The `#[test]` functions under a crate's directory, ignored ones included.
+fn test_functions(dir: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for file in rust_files(dir) {
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("{}: {error}", relative_path(&file)));
+        let code = strip_comments_and_literals(&source);
+        for (index, _) in code.match_indices("#[test]") {
+            let Some((_, rest)) = code[index..].split_once("fn ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|&character| is_identifier_character(character))
+                .collect();
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// The statuses docs/DEVIATIONS.md defines above its first table.
+const LEDGER_STATUSES: [&str; 5] = ["계획", "적용", "보류", "닫힘", "철회"];
+
+/// A row's evidence is a code span: `crate::test`, `crate::{one,other}` or
+/// `crate::module::test`. A span whose last segment is a type names no test.
+fn ledger_violations(ledger: &str, tests: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
+    let mut violations = Vec::new();
+    for line in ledger.lines() {
+        let mut cells = line.trim().split('|').map(str::trim);
+        let Some(id) = cells.nth(1).filter(|id| {
+            id.starts_with(|first: char| first.is_ascii_uppercase())
+                && id[1..].starts_with(|second: char| second.is_ascii_digit())
+        }) else {
+            continue;
+        };
+        let status = cells.nth_back(1).unwrap_or_default();
+        if !LEDGER_STATUSES.contains(&status) {
+            violations.push(format!("{id}: status '{status}' is not one of the five"));
+        }
+        for span in line.split('`').skip(1).step_by(2) {
+            let Some((name, path)) = span.split_once("::") else {
+                continue;
+            };
+            let Some(known) = tests.get(name) else {
+                continue;
+            };
+            let group = path
+                .strip_prefix('{')
+                .and_then(|path| path.strip_suffix('}'));
+            let last = path.rsplit("::").next().unwrap_or(path);
+            for test in group.unwrap_or(last).split(',').map(str::trim) {
+                if !test.starts_with(|first: char| first.is_ascii_uppercase())
+                    && !known.contains(test)
+                {
+                    violations.push(format!("{id}: no test {name}::{test}"));
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn deviation_ledger_names_existing_tests_and_defined_statuses() {
+    let tests = first_party_crates()
+        .into_iter()
+        .map(|krate| (krate.name, test_functions(&krate.dir)))
+        .collect();
+    let ledger = fs::read_to_string(repo_root().join("docs/DEVIATIONS.md")).unwrap();
+    let violations = ledger_violations(&ledger, &tests);
+    assert!(
+        violations.is_empty(),
+        "docs/DEVIATIONS.md:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn ledger_violations_read_groups_paths_and_statuses() {
+    let tests = BTreeMap::from([(
+        "secs-x".to_owned(),
+        BTreeSet::from(["one".to_owned(), "two".to_owned()]),
+    )]);
+    let ledger = "\
+| 번호 | 업스트림 동작 | 바꾸는 동작 | 출처 | 상태 |
+|---|---|---|---|---|
+| D1 | `a::b` | `secs-x::{one,gone}` | `a.py:1` | 적용 |
+| F2 | | `secs-x::inner::two`, `secs-x::inner::lost` | | 계획 |
+| U3 | | `secs-x::inner::Type`, `other::missing` | | 구현(P1) |
+";
+    assert_eq!(
+        ledger_violations(ledger, &tests),
+        [
+            "D1: no test secs-x::gone",
+            "F2: no test secs-x::lost",
+            "U3: status '구현(P1)' is not one of the five",
+        ]
+    );
+}
+
 fn has_identifier_boundaries(code: &str, start: usize, length: usize) -> bool {
     let bytes = code.as_bytes();
     let before_ok =

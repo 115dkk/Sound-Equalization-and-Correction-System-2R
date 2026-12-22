@@ -406,6 +406,17 @@ status = "implemented"
 tests = ["secs-policy::upstream_tree_is_present"]
 note = "CI also checks the Python tree is byte-identical to UPSTREAM.toml's commit (.github/scripts/upstream.py)"
 
+[[feature]]
+id = "policy.documents"
+kind = "policy"
+milestone = "M6"
+status = "implemented"
+tests = [
+  "secs-policy::deviation_ledger_names_existing_tests_and_defined_statuses",
+  "secs-policy::ledger_violations_read_groups_paths_and_statuses",
+]
+note = "docs/DEVIATIONS.md names only tests that exist and uses only the five statuses it defines (audit #266 TD-307)"
+
 # ---- App shell and IPC (M0) ----
 
 [[feature]]
