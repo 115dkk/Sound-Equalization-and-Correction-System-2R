@@ -797,7 +797,8 @@ fn repair_failed_line(error: &IpcError, attempt: u8) -> HostLogLine {
 /// Runs every effect in order. A failed one is logged and the ones after it
 /// still run, so a full disk or a locked file never leaves a target half
 /// managed. Returns the first failure for the client whose request caused it;
-/// the service itself goes on (audit #266 TD-294).
+/// the service itself goes on (audit #266 TD-294). Once a release is saved it
+/// has taken place: what fails after it is only logged.
 pub fn drive(
     state: &mut State,
     effects: Vec<Effect>,
@@ -805,6 +806,7 @@ pub fn drive(
 ) -> Result<(), IpcError> {
     let mut effects = VecDeque::from(effects);
     let mut first_failure = None;
+    let mut released = false;
     while let Some(effect) = effects.pop_front() {
         let mut follow_up = |state: &mut State, input: Input| {
             let (next, follow_up) = decide(state, input);
@@ -823,6 +825,7 @@ pub fn drive(
                     platform.log(&failure_line(HostLogEvent::StateSaveFailed, &error));
                     return Err(error);
                 }
+                released = true;
                 Ok(())
             }
             Effect::ReplaceWatcher(target) => {
@@ -879,7 +882,10 @@ pub fn drive(
             first_failure.get_or_insert(error);
         }
     }
-    first_failure.map_or(Ok(()), Err)
+    match first_failure {
+        Some(error) if !released => Err(error),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -1590,8 +1596,11 @@ mod tests {
         let (next, effects) = decide(&state, Input::StopManaging);
         state = next;
 
-        assert!(drive(&mut state, effects, &mut platform).is_err());
+        // Management ended when the state was saved, and dropping the child's
+        // job ends the process: an error would say that nothing changed.
+        drive(&mut state, effects, &mut platform).unwrap();
         assert_eq!(state.running_child_session, None);
+        assert!(platform.logs.iter().any(|line| line.event == "stop_failed"));
     }
 
     fn manage(exe: &str) -> Input {
