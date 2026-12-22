@@ -12,7 +12,7 @@
 - 기능을 더하면 `features.toml`에 등록하고, `implemented`로 표시할 때는 실제로 있는 테스트를 가리킵니다. 화면이 부르는 IPC 메서드는 `ipc.<메서드>`로 등록합니다.
 - IPC 타입은 `secs-types`에서만 정의합니다. 바꾼 뒤 `cargo test -p secs-types`로 `apps/secs2r/ui/src/ipc/bindings/`를 다시 생성해 함께 커밋합니다.
 - 병렬은 map만 쓰고 부동소수점 누적은 원래 순서로 합니다. faer는 `std` 기능 없이, `Par::Seq`로 씁니다(ADR 0007).
-- 화면은 make-interfaces-feel-better 규칙을 따릅니다. 문장은 하십시오체(서술은 -ㅂ니다, 지시는 -십시오), 상태와 라벨은 명사구, 효과를 말하는 라벨, 화면마다 채운 기본 동작 하나, UI 글자 14px 하한. 화면의 새 문구는 키를 정하고 `ko`와 `en` 카탈로그를 함께 고칩니다.
+- 화면은 make-interfaces-feel-better 규칙을 따릅니다. 문장은 하십시오체(서술은 -ㅂ니다, 지시는 -십시오), 상태와 라벨은 명사구, 효과를 말하는 라벨, 화면마다 채운 기본 동작 하나, UI 글자 14px 하한(캡션은 13px, ADR 0003). 화면의 새 문구는 키를 정하고 `ko`와 `en` 카탈로그를 함께 고칩니다.
 - 다른 저장소에서 코드를 가져오면 파일 머리에 출처와 라이선스를 적고 `docs/THIRD_PARTY.md`에 더합니다.
 - crates.io 크레이트 16개(ADR 0016)는 자기 디렉터리 밖의 파일을 읽지 않습니다. `crates/secs-service/UPSTREAM.toml`, `crates/secs-mdat/data/template_1.mdat`, 크레이트마다의 `LICENSE`(루트 `LICENSE-AGPL`, ADR 0023)는 원본의 사본이므로, 업스트림을 병합해 원본이 바뀌면 사본도 함께 고쳐야 합니다(`secs-policy` publishing 게이트가 확인합니다). 라이브러리 판은 릴리스 게이트가 올리므로 손으로 고치지 않습니다.
 
@@ -22,7 +22,7 @@
 
 ## 검사
 
-커밋 전에 아래를 통과시킵니다. CI(`ci.yml`)가 같은 것을 Linux, Windows, macOS에서 돌립니다. Linux에서는 Tauri용 패키지(`libwebkit2gtk-4.1-dev` 등, `ci.yml`의 `LINUX_DEPS`)가 필요합니다.
+커밋 전에 아래를 통과시켜야 합니다. CI(`ci.yml`)는 `cargo test`를 Linux, Windows, macOS에서, 나머지는 Linux에서 돌립니다(clippy는 Windows 대상도 검사하고, macOS 전용 코드는 검사하지 않습니다). `check_feature_tests.py`는 다른 운영체제에서만 컴파일되는 시험의 이름을 알리고 넘어가며, 최종 판정은 CI의 `feature registry` 잡이 합니다. Linux에서는 Tauri용 패키지(`libwebkit2gtk-4.1-dev` 등, `ci.yml`의 `LINUX_DEPS`)가 필요합니다.
 
 ```sh
 cargo fmt --all -- --check
