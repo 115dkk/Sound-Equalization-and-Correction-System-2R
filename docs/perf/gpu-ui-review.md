@@ -48,10 +48,16 @@ Qt와 game-writing은 이 React 설정 화면에 해당하지 않습니다.
 - IIR CPU와 FIR 가속 장치 상태를 ko/en·light/dark로 추가 확인하고, 부모가 두 한국어 화면을 독립 이미지 검토했습니다.
 - 최종 revision에서 부모가 12상태×2언어×2테마의 48캡처를 다시 생성했습니다. 자동 스타일·넘침·대비·포커스 검사에서 문제 0개였습니다.
 - 재현: 갤러리 빌드 뒤 `npm run gallery:shots`. GPU 견본을 포함한 모든 견본을
-  찍고, 계산 장치 영역의 40px 높이와 가로 넘침을 확인합니다. CI의 갤러리
-  잡도 같은 스크립트를 돌립니다. 이 검토에 쓴 `scripts/gpu-shots.mjs`는 부르는
-  곳이 없어 2026-12-22에 지웠습니다(감사 #266 TD-429). 대비는
-  `src/styles/contrast.test.ts`가 스킨과 테마마다 확인합니다.
+  찍고, 계산 장치 영역의 40px 높이와 가로 넘침을 설치 안내를 펼친 채로
+  확인합니다. 그 영역이 갤러리에 하나도 없으면 실패합니다. CI의 갤러리 잡도
+  같은 스크립트를 돌립니다. 이 검토에 쓴 `scripts/gpu-shots.mjs`는 부르는 곳이
+  없어 2026-12-22에 지웠습니다(감사 #266 TD-429).
+- 그 스크립트가 렌더된 화면에서 재던 나머지는 옮기지 않았습니다. 대비와 포커스
+  링의 색은 `src/styles/contrast.test.ts`가 스킨과 테마마다, 14px 글자 하한은
+  `src/styles/tokens.test.ts`가 토큰에서 확인합니다. 견본별 단추와 선택 상태는
+  `src/screens/calibrate`의 `ComputeControl.test.tsx`와
+  `CalibrateScreen.test.tsx`가 확인합니다. 포커스한 선택란에 링이 실제로
+  그려지는지는 이제 자동으로 확인하지 않습니다.
 - 설치 안내의 typed IPC와 Host의 고정 URL·opener 연결을 테스트했습니다.
   실제 Tauri 창에서 외부 브라우저가 열리는 클릭은 별도 수동 검증하지 않았습니다.
 
