@@ -55,6 +55,10 @@ You may pass `token` directly or use `token_path` for another token file. Like `
 
 The application updates itself and this package does not, so the two are often of different versions. `call`, `status`, `wait_job`, and `events` return the application's JSON unchanged, including fields, codes, and event kinds that are newer than this package. Skip the ones your program does not know.
 
+## Errors
+
+Failures raise `SecsError` with `code`, `message`, `detail`, `params`, and `retryable`. Use `code` for program logic; `params` names details such as the rejected `field`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
+
 ## Stopping event iteration
 
 Both `Engine.events(timeout=None)` and `Client.events(timeout=None)` return iterators with `close()` and a `closed` property. Call `close()` from another thread to end a blocked `next()`. A finite, nonnegative timeout raises `TimeoutError` after that many seconds without an event; `None` waits indefinitely. Waiting checks Python signals every 100 ms, so `KeyboardInterrupt` can interrupt an idle iterator. Close a client iterator when finished to release its socket and reader thread.

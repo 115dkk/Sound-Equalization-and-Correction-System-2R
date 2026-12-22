@@ -68,7 +68,7 @@ The application updates itself and this package does not, so the two are often o
 
 ## Errors
 
-Engine, client, transport, protocol, and binding errors throw `SecsException`. Its `Code` is stable for program logic; `Message`, `Detail`, and `Retryable` carry the error text and retry guidance.
+Engine, client, transport, protocol, and binding errors throw `SecsException`. Its `Code` is stable for program logic, and `Params` names details such as the rejected `field`; `Message`, `Detail`, and `Retryable` carry the error text and retry guidance. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `Params["http_status"]`; `"401"` is a wrong token, so read the token file again.
 
 ## What is not included
 

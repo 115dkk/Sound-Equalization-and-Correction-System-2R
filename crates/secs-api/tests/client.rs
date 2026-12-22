@@ -209,3 +209,47 @@ fn events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271() 
         assert_eq!(subscription.receiver.recv_timeout(WAIT).unwrap(), event);
     }
 }
+
+#[test]
+fn a_refusal_that_is_not_an_envelope_is_a_transport_error_td279() {
+    let client = app(Vec::new(), |_, _| Some((502, json!("bad gateway"))));
+    assert_eq!(
+        client.status_json(),
+        Err(Error::Transport("HTTP status 502".into()))
+    );
+}
+
+/// The WebSocket library hands over only the part of the body that came with
+/// the head of the answer.
+#[test]
+fn a_refused_subscription_waits_for_the_rest_of_its_reason_td279() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        let body = json!({"ok": false, "error": {
+            "code": "invalid_request", "detail": "why", "params": {}, "retryable": false,
+        }})
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 401 Test\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        for part in body.as_bytes().chunks(40) {
+            std::thread::sleep(Duration::from_millis(30));
+            stream.write_all(part).unwrap();
+        }
+        stream
+    });
+    let Err(Error::Api(error)) = Client::new(port, "token").subscribe() else {
+        panic!("a refusal of the app is an API error")
+    };
+    assert_eq!(
+        (error.detail.as_str(), &*error.params["http_status"]),
+        ("why", "401")
+    );
+    server.join().unwrap();
+}

@@ -80,6 +80,8 @@ Both adapters expose a public subscription queue with capacity 1024. Full queues
 
 The app updates itself, so a program built with a fixed version of this crate meets newer apps. The JSON functions work with an app of any version: `call_json`, `wait_job_json`, `Client::status_json`, and `EventReceiver::recv_json_timeout` give every field, code, and event kind as the app sent it. The typed functions need an answer to fit this crate's types. When it does not, they return `Error::Protocol` with both versions in the message, although the app has already handled the request; an event that does not fit arrives as `Event::Unrecognized { raw }` and the subscription goes on.
 
+An app that is not running is `Error::Transport`. A request the app refuses before handling it is `Error::Api` with the HTTP status in `params["http_status"]`; `401` means that the token file must be read again.
+
 ## Version policy
 
 This public crate follows its own 0.x release line. A minor release in the 0.x line may contain incompatible public API changes. The internal `secs-*` crates are pinned to exactly the same library version and carry no compatibility promise; depend on this crate instead.

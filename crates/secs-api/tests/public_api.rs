@@ -245,11 +245,24 @@ fn client_status_call_authentication_and_changed_event() {
     assert_eq!(response, direct);
     assert!(matches!(response, Response::Bootstrap(_)));
 
+    // The server says why it refuses, on every path (audit #266 TD-279).
+    let refused = |error: Error, status: &str, detail: &str| {
+        let Error::Api(error) = error else {
+            panic!("a refusal of the app is an API error: {error}")
+        };
+        assert_eq!(error.params["http_status"], status);
+        assert_eq!(error.detail, detail);
+    };
     let wrong = Client::new(server.port(), "wrong");
-    assert!(matches!(
-        wrong.status(),
-        Err(Error::Transport(message)) if message.contains("401")
-    ));
+    let missing = "bearer token is missing or invalid";
+    refused(wrong.status().unwrap_err(), "401", missing);
+    refused(wrong.subscribe().unwrap_err(), "401", missing);
+    let oversized = serde_json::json!({"method": "x".repeat(1024 * 1024)});
+    refused(
+        client.call_json(oversized).unwrap_err(),
+        "413",
+        "request body exceeds 1 MiB",
+    );
 
     let events = client.subscribe().unwrap();
     let project = root.join("client.secs");

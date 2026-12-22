@@ -132,12 +132,15 @@ pub use secs_types::ipc::{ErrorCode, IpcError, JobEvent, JobId, Request, Respons
 /// An error returned by the embedded engine or local-API client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// A structured error returned by the SECS service.
+    /// A structured error returned by the SECS service, or by the running app
+    /// when it refuses a request before the service sees it. A refusal carries
+    /// the HTTP status in `params["http_status"]`: `401` is a wrong token.
     Api(IpcError),
     /// A structured error of a running app whose [`ErrorCode`] this crate does
     /// not know, because the app has another version.
     UnknownApi(WireError),
-    /// An HTTP, WebSocket, file, or socket operation failed.
+    /// An HTTP, WebSocket, file, or socket operation failed, for example
+    /// because the app is not running.
     Transport(String),
     /// A peer returned data that does not follow the local-API protocol.
     Protocol(String),
@@ -896,6 +899,7 @@ pub use engine::{Engine, EngineBuilder};
 #[cfg(feature = "client")]
 mod client {
     use std::fs;
+    use std::io::Read;
     use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1047,13 +1051,17 @@ mod client {
             stream
                 .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
                 .map_err(socket_error)?;
+            let refusal = stream.try_clone().map_err(socket_error)?;
             let (socket, _) = tungstenite::client::client_with_config(
                 request,
                 MaybeTlsStream::Plain(stream),
                 None,
             )
             .map_err(|error| match error {
-                tungstenite::HandshakeError::Failure(error) => websocket_error(error),
+                tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) => {
+                    refused_upgrade(*response, refusal)
+                }
+                tungstenite::HandshakeError::Failure(error) => Error::Transport(error.to_string()),
                 tungstenite::HandshakeError::Interrupted(_) => {
                     Error::Transport("event socket handshake timed out".into())
                 }
@@ -1312,7 +1320,7 @@ mod client {
                     }
                     Err(error) => {
                         self.finished = true;
-                        return Some(Err(websocket_error(error)));
+                        return Some(Err(Error::Transport(error.to_string())));
                     }
                 }
             }
@@ -1353,15 +1361,56 @@ mod client {
 
     fn read_response(mut response: ureq::http::Response<ureq::Body>) -> Result<String> {
         let status = response.status().as_u16();
-        if !(200..300).contains(&status) {
-            return Err(Error::Transport(format!("HTTP status {status}")));
-        }
-        response
+        let body = response
             .body_mut()
             .with_config()
             .limit(BODY_LIMIT)
-            .read_to_string()
-            .map_err(|error| Error::Transport(error.to_string()))
+            .read_to_string();
+        if !(200..300).contains(&status) {
+            return Err(refusal(status, body.unwrap_or_default().as_bytes()));
+        }
+        body.map_err(|error| Error::Transport(error.to_string()))
+    }
+
+    /// The error of an answer with a failure status. The app explains itself in
+    /// an error envelope, and `params.http_status` tells a wrong token from a
+    /// malformed request, which have the same code. Any other body comes from
+    /// something that is not the app.
+    fn refusal(status: u16, body: &[u8]) -> Error {
+        let error = serde_json::from_slice::<WireEnvelope>(body)
+            .ok()
+            .and_then(|envelope| api_error(&envelope.error?));
+        let http_status = ("http_status".to_owned(), status.to_string());
+        match error {
+            Some(Error::Api(mut error)) => {
+                error.params.extend([http_status]);
+                Error::Api(error)
+            }
+            Some(Error::UnknownApi(mut error)) => {
+                error.params.extend([http_status]);
+                Error::UnknownApi(error)
+            }
+            _ => Error::Transport(format!("HTTP status {status}")),
+        }
+    }
+
+    /// The error of a refused WebSocket upgrade. tungstenite hands over the
+    /// part of the body that arrived with the head; `stream` has the rest.
+    fn refused_upgrade(
+        response: tungstenite::http::Response<Option<Vec<u8>>>,
+        stream: TcpStream,
+    ) -> Error {
+        let status = response.status().as_u16();
+        let length: u64 = response
+            .headers()
+            .get("content-length")
+            .and_then(|length| length.to_str().ok()?.parse().ok())
+            .unwrap_or(0);
+        let mut body = response.into_body().unwrap_or_default();
+        let missing = length.min(BODY_LIMIT).saturating_sub(body.len() as u64);
+        // Whatever arrives before the socket's read timeout has to do.
+        let _ = stream.take(missing).read_to_end(&mut body);
+        refusal(status, &body)
     }
 
     fn decode_envelope(text: &str) -> Result<Value> {
@@ -1410,15 +1459,6 @@ mod client {
             app.unwrap_or("unknown"),
             env!("CARGO_PKG_VERSION")
         ))
-    }
-
-    fn websocket_error(error: tungstenite::Error) -> Error {
-        match error {
-            tungstenite::Error::Http(response) => {
-                Error::Transport(format!("HTTP status {}", response.status().as_u16()))
-            }
-            other => Error::Transport(other.to_string()),
-        }
     }
 
     #[cfg(target_os = "windows")]
