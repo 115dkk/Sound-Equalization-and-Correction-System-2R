@@ -211,7 +211,7 @@ describe("automatic correction refresh", () => {
 
   it("clears timers on dispose and does not carry an old project's debounce to a new empty project", async () => {
     await enable(); await edit(4);
-    const fresh: Request = { method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } };
+    const fresh: Request = { method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } };
     await session.call(fresh); await advance(2000); expect(starts()).toEqual([]);
     mock.setResults(resultsSummary); await edit(5);
     session.dispose(); await session.settled(); await advance(2000); expect(starts()).toEqual([]);
@@ -308,7 +308,7 @@ describe("full correction routing", () => {
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo_rec_include", on: true } } });
     expect(session.host.getSnapshot().xoRecTurnedOffByEdit).toBe(false);
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "xo", group: "프론트", hz: 90 } } });
-    await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
     expect(session.host.getSnapshot().xoRecTurnedOffByEdit).toBe(false);
   });
 

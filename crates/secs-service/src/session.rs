@@ -337,6 +337,10 @@ impl Session {
         tutorial: bool,
         app_data: &Path,
     ) -> Result<ProjectInfo, ServiceError> {
+        // A tutorial writes into its own folder and only reports `path` back.
+        if !tutorial {
+            refuse_empty_path(&path)?;
+        }
         let sample = sample || tutorial;
         let selected_preset = if sample { "7.1.4" } else { preset };
         let mut project = Project::from_preset(selected_preset)?;
@@ -437,6 +441,7 @@ impl Session {
         if let Some(path) = path
             && path != open.path
         {
+            refuse_empty_path(&path)?;
             let next = prepare_save_as(open, &path)?;
             open.path = path;
             open.store = next.finish();
@@ -690,6 +695,18 @@ pub(crate) fn info(open: &OpenProject) -> ProjectInfo {
             })
             .collect(),
     }
+}
+
+/// An empty path fails only at the final rename, as a missing file, after the
+/// project was already prepared.
+fn refuse_empty_path(path: &Path) -> Result<(), ServiceError> {
+    if path.as_os_str().is_empty() {
+        return Err(ServiceError::InvalidField {
+            field: "path",
+            detail: "a project needs a file path".into(),
+        });
+    }
+    Ok(())
 }
 
 struct PreparedSaveAs {

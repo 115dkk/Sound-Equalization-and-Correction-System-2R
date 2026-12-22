@@ -586,6 +586,66 @@ fn a_new_tutorial_removes_folders_no_running_instance_holds_td402() {
 }
 
 #[test]
+fn a_project_without_a_path_is_refused_and_the_open_one_stays_td313() {
+    let root = temp_root("new-without-path");
+    let service = Service::new(Deps {
+        app_data_path: root.join("app-data"),
+        ..Deps::default()
+    });
+    let create = |tutorial| {
+        service.call(
+            Request::ProjectNew(ProjectNewParams {
+                path: String::new(),
+                preset: "2.0".into(),
+                sub_count: 0,
+                sample: false,
+                tutorial,
+            }),
+            Arc::new(NoEvents),
+        )
+    };
+    assert!(matches!(create(true), Envelope::Ok(_)));
+    let Envelope::Err(error) = create(false) else {
+        panic!("a project that cannot be saved must not be created")
+    };
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(error.params["field"], "path");
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert!(info.tutorial);
+
+    let path = root.join("room.secs");
+    new_project(&service, &path);
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(String::new()),
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("a project cannot be saved as nothing")
+    };
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(error.params["field"], "path");
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn new_project(service: &Service, path: &Path) {
+    call_ok(
+        service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+}
+
+#[test]
 fn tutorial_projects_block_save_without_writing() {
     let root = temp_root("tutorial");
     fs::create_dir_all(&root).unwrap();

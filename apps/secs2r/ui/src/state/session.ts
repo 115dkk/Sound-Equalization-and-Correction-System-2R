@@ -535,7 +535,9 @@ export function createSession(ipc: Ipc) {
   }
   function ensureSaved() { return track(async () => {
     const guard = projectGuard();
-    if (stores.project.getSnapshot()?.path) return true;
+    const project = stores.project.getSnapshot();
+    // A tutorial measures into its own folder and cannot be saved.
+    if (project?.path || project?.tutorial) return true;
     const path = await call({ method: "dialog_save_project", params: { suggested: "" } });
     if (!path || !guard.alive()) return false;
     await call({ method: "project_save", params: { path } }); return true;

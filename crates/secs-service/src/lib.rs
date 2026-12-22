@@ -561,6 +561,8 @@ pub(crate) enum ServiceError {
     TutorialBlocked,
     #[error("{0}")]
     InvalidRequest(String),
+    #[error("{detail}")]
+    InvalidField { field: &'static str, detail: String },
     #[error("project I/O: {0}")]
     Project(#[from] secs_project::ProjectError),
     #[error("project I/O: {0}")]
@@ -610,6 +612,7 @@ impl From<ServiceError> for IpcError {
             ServiceError::InvalidRequest(detail) => {
                 IpcError::new(ErrorCode::InvalidRequest, detail)
             }
+            ServiceError::InvalidField { field, detail } => IpcError::invalid(field, detail),
             ServiceError::Project(source) => {
                 IpcError::new(ErrorCode::ProjectIo, source.to_string())
             }

@@ -841,6 +841,8 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "project_info": return { method: req.method, data: needProject() };
       case "project_new": {
         const p = req.params;
+        // The service saves a new project at once; only a tutorial has no file of its own.
+        if (!p.tutorial && !p.path) throw new MockError(ipcError("invalid_request", "a project needs a file path", { field: "path" }));
         const sample = p.sample || p.tutorial;
         reset({ ...fx.emptyProject, path: p.path, name: basename(p.path).replace(/\.secs$/i, ""), preset: sample ? "7.1.4" : p.preset, sub_count: sample ? 3 : p.sub_count, tutorial: p.tutorial, dirty: false }, true);
         if (sample) layout = { ...layout, count: 1 };

@@ -291,7 +291,7 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.xoGroup).toBe("프론트");
     await perform(() => result.current.actions.selectXoGroup("센터"));
     expect(result.current.view?.xoGroup).toBe("센터");
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
     await perform(() => result.current.actions.selectTab("xo"));
     expect(result.current.view?.xoGroup).toBeNull();
   });
@@ -362,7 +362,7 @@ describe("useCalibrateScreen", () => {
 
   it("keeps the preview channel list empty without position-one measurements", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
     expect(result.current.view).toMatchObject({ positions: [], measuredRoles: [], channel: null });
     await perform(() => session.configure({ method: "mock" }));
     await perform(() => session.call({ method: "measure_position", params: { position: 2 } }));

@@ -184,7 +184,7 @@ describe("useExportScreen", () => {
     expect(reopened.result.current.view?.designName).toBe("Cinema");
     await perform(() => session.call(method === "project_open"
       ? { method, params: { path: "/projects/cinema.secs" } }
-      : { method, params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+      : { method, params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
     expect(reopened.result.current.view).toMatchObject({ designName: "", camillaDevices: devices });
   });
 
@@ -216,7 +216,7 @@ describe("useExportScreen", () => {
     // The run keeps what the service answered (the recorded export's rate).
     expect(result.current.view?.runs.convolution).toMatchObject({ status: "done", rate: 48000 });
     // Kept for the session, across projects.
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
     expect(result.current.view?.extraRates).toEqual([192000, 44100]);
     // The rate is chosen on 시스템.
     await perform(result.current.actions.goToSystem);

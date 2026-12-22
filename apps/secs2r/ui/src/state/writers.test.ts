@@ -246,7 +246,7 @@ describe("session writers", () => {
       expect(session.hasPendingProjectEdits()).toBe(true);
       await reached;
       const queued = session.writers.dsp.edit({ fir_budget: 12345 });
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       const replacement = session.stores.dsp.getSnapshot();
       release();
       expect(await Promise.all([first, queued])).toEqual([true, false]);
