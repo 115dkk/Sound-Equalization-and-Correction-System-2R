@@ -229,6 +229,60 @@ mod tests {
         );
     }
 
+    /// The status each preference gets once the GPU has failed, for the
+    /// screen's mock (ADR 0052, audit #266 TD-282). The status before that is
+    /// the device policy's answer (secs-gpu), not the service's.
+    #[test]
+    fn statuses_after_a_gpu_failure_are_recorded_for_every_preference() {
+        let records: Vec<_> = [
+            ComputePreference::Auto,
+            ComputePreference::Cpu,
+            ComputePreference::Gpu,
+        ]
+        .into_iter()
+        .map(|preference| {
+            let service = Service::new(crate::Deps {
+                acceleration: Arc::new(|preference| {
+                    let cpu = preference == ComputePreference::Cpu;
+                    AccelerationSelection {
+                        status: ComputeStatus {
+                            preference,
+                            selected: if cpu {
+                                ComputeBackend::Cpu
+                            } else {
+                                ComputeBackend::Cuda
+                            },
+                            reason: match preference {
+                                ComputePreference::Auto => ComputeReason::Recommended,
+                                ComputePreference::Cpu => ComputeReason::UserCpu,
+                                ComputePreference::Gpu => ComputeReason::UserGpu,
+                            },
+                            gpu_available: true,
+                            ..Default::default()
+                        },
+                        backend: (!cpu).then(|| {
+                            Arc::new(secs_engine::CpuRidgeBackend) as Arc<dyn secs_engine::RidgeBackend>
+                        }),
+                    }
+                }),
+                compute_override: Some(preference),
+                ..Default::default()
+            });
+            service.gpu_failure.record_run(&ComputeReport {
+                fallbacks: 1,
+                reason: Some(ComputeReason::DeviceFailure),
+                ..Default::default()
+            });
+            let status = service.acceleration().status;
+            serde_json::json!({
+                "params": { "preference": preference, "gpu_failed": true },
+                "data": { "selected": status.selected, "reason": status.reason, "gpu_available": status.gpu_available },
+            })
+        })
+        .collect();
+        crate::recorded_answers::check("compute_status", &serde_json::json!(records));
+    }
+
     #[test]
     fn cache_identity_tracks_policy_and_device_but_not_availability_of_unused_devices() {
         let cpu = cpu_selection(ComputePreference::Cpu).status;

@@ -1,0 +1,35 @@
+[
+  {
+    "params": {
+      "preference": "auto",
+      "gpu_failed": true
+    },
+    "data": {
+      "selected": "cpu",
+      "reason": "device_failure",
+      "gpu_available": false
+    }
+  },
+  {
+    "params": {
+      "preference": "cpu",
+      "gpu_failed": true
+    },
+    "data": {
+      "selected": "cpu",
+      "reason": "user_cpu",
+      "gpu_available": false
+    }
+  },
+  {
+    "params": {
+      "preference": "gpu",
+      "gpu_failed": true
+    },
+    "data": {
+      "selected": "cpu",
+      "reason": "device_failure",
+      "gpu_available": false
+    }
+  }
+]

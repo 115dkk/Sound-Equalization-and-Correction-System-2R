@@ -49,11 +49,11 @@ import type { MeasurementCurve } from "./bindings/MeasurementCurve";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import type { UpdatePolicy } from "./bindings/UpdatePolicy";
 import {
-  DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED, CALIBRATION_LIMITS as LIMITS, JOB_GROUPS, STAGE, MIMO_KEY_FIELDS,
+  DESIGN_NAME_MAX_CHARS, DESIGN_NAME_FORBIDDEN, DESIGN_NAME_RESERVED, CALIBRATION_LIMITS as LIMITS, JOB_GROUPS, STAGE, MIMO_KEY_FIELDS, MIMO_MIN_POSITIONS,
   OUTPUT_RATES, RECENT_PROJECTS_MAX, REPETITIONS, SCALAR_EDITS,
 } from "./bindings/rules";
 import { isSubRole, roleKind } from "../ui/maps/geometry";
-import { RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, correctionKey, settingsProjection, recordedEngineKey, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, recordedState, recordedDspEdit, recorded, recordedCalibration, recordedRefusal, recordedExportState, recordedAddressRefusal, recordedFirTaps, same } from "./recorded";
+import { RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_UPDATE_TRANSITIONS, correctionKey, settingsProjection, recordedEngineKey, RECORDED_XO, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, recordedState, recordedDspEdit, recorded, recordedCalibration, recordedRefusal, recordedExportState, recordedAddressRefusal, recordedFirTaps, same, type MimoState } from "./recorded";
 
 /** The same generated name limits as live typing, without a dependency on a screen. */
 const trimName = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
@@ -310,6 +310,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     backend: status.selected,
     device: status.selected === "cuda" ? (status.device?.name ?? null) : null,
   });
+  /** `ComputeIdentity::matches_run`, kept by hand: it compares this session's state, which no record can key (ADR 0052). */
   const matchesRun = (currentStatus: ComputeStatus, originalIdentity: ComputeIdentity, report: ComputeReport): boolean =>
     currentStatus.preference === originalIdentity.preference && (
       (currentStatus.selected === originalIdentity.backend
@@ -324,6 +325,7 @@ export function createMockService(options: MockOptions = {}): MockService {
   let gpuFailed = false;
   let nextGpuFallbackReason: GpuFallbackReason | null = null;
   const computeStatus = (): ComputeStatus => {
+    // The one device's answer per preference (secs-gpu `status`); what the service makes of a failed GPU is recorded.
     const base = {
       ...availableCompute,
       preference: appSettings.compute,
@@ -333,21 +335,17 @@ export function createMockService(options: MockOptions = {}): MockService {
           ? { selected: "cuda" as const, reason: "user_gpu" as const }
           : {}),
     };
-    if (!gpuFailed) return base;
-    if (appSettings.compute === "cpu") {
-      return { ...base, gpu_available: false };
-    }
-    return { ...base, selected: "cpu" as const, reason: "device_failure" as const, gpu_available: false };
+    return { ...base, ...recordedState(RECORDED_COMPUTE_STATUS, { preference: appSettings.compute, gpu_failed: gpuFailed }) };
   };
   /** Matches `Service::runs_fir_supports`: with no project open, return `true` so `compute_unavailable` stays ahead of `project_not_open`. */
   const runsFirSupports = (override: CalibrationSettings | null | undefined): boolean =>
     override ? override.mimo_fir : project ? settings.mimo_fir : true;
-  /** Matches `Service::require_acceleration`: only FIR supports can use the GPU, so IIR runs are never refused when GPU is unavailable. */
+  /** The status a MIMO run starts on, or the recorded refusal of an explicit GPU that cannot run its FIR supports. */
   const requireAcceleration = (fir: boolean): ComputeStatus => {
     const selectedAtStart = computeStatus();
-    if (fir && appSettings.compute === "gpu" && !selectedAtStart.gpu_available) {
-      throw new MockError(ipcError("compute_unavailable", "no supported GPU is available", { reason: selectedAtStart.reason }));
-    }
+    const { preference, gpu_available, reason } = selectedAtStart;
+    const refusal = recordedState(RECORDED_MIMO_REFUSALS, { fir, preference, gpu_available, reason });
+    if (refusal) throw new MockError(refusal);
     return selectedAtStart;
   };
   let measureConfig = clone(fx.measureConfig);
@@ -374,8 +372,10 @@ export function createMockService(options: MockOptions = {}): MockService {
   };
   let playing: { role: string; master: number; ticks: number } | null = null;
   let subsOnly = false;
-  /** What the live correction ran on (`correctionKey`), for the MIMO run that follows it; null for none or a cached one. */
-  let calibratedKey: string | null = results.calibration && !results.calibration.cached ? correctionKey(settings) : null;
+  /** The live correction's settings (`correctionKey`) and measured positions, for the MIMO on it; null for none or a cached one. */
+  type LiveRun = { key: string; positions: number };
+  const liveRunOf = (r: ResultsSummary): LiveRun | null => r.calibration && !r.calibration.cached ? { key: correctionKey(settings), positions: project?.positions.length ?? 0 } : null;
+  let liveRun = liveRunOf(results);
   /** The record key of the stored correction's settings, which its lines are looked up by. */
   let resultKey = recordedEngineKey(settings);
   let calibrationGeneration = 0;
@@ -420,39 +420,30 @@ export function createMockService(options: MockOptions = {}): MockService {
     };
   };
   let inputRevision = 0;
-  const refreshExportState = () => {
-    const result = results.calibration;
-    results = { ...results, ...recordedExportState(results.mimo_export, (result?.sub_roles.length ?? 0) > 0, !!result?.cached && result.stale) };
-  };
-  /** A stored MIMO result falls behind, and so does its place in an export. */
-  const mimoBehind = () => {
-    if (results.mimo) results = { ...results, mimo: { ...results.mimo, stale: true }, mimo_export: "stale" };
-    refreshExportState();
-  };
-  /** Recompute MIMO staleness and export decision against current calibration, MIMO settings, and compute identity. */
-  const syncMimoStale = () => {
-    if (!results.mimo) return;
-    const calStale = results.calibration?.stale === true;
-    const calMismatch = mimoRun !== null && mimoRun.calibrationGeneration !== calibrationGeneration;
-    const keyMatches = mimoRun === null ? true : mimoRun.mimoKey === mimoKey(settings);
-    const computeMatches = mimoRun === null ? true : matchesRun(computeStatus(), mimoRun.identity, results.mimo.compute);
-    const stale = (mimoRun?.baseStale ?? results.mimo.stale) || calStale || calMismatch || !keyMatches || !computeMatches;
-    const mimo_export = !settings.mimo_on
-      ? "off"
-      : stale
-        ? "stale"
-        : results.mimo.support_count === 0
-          ? "no_supports"
-          : "included";
-    results = { ...results, mimo: { ...results.mimo, stale }, mimo_export };
-    refreshExportState();
+  /**
+   * MIMO's place in the results, as `ResultBook::mimo` answers it for this
+   * state: whether the stored run is behind, then the recorded decision and
+   * the exports that go with it. Every change of the state it reads ends here.
+   */
+  const decideMimo = () => {
+    const { calibration, mimo } = results;
+    const stale = mimo !== null && ((calibration?.stale ?? true) || (mimoRun
+      ? mimoRun.baseStale || mimoRun.calibrationGeneration !== calibrationGeneration || mimoRun.mimoKey !== mimoKey(settings) || !matchesRun(computeStatus(), mimoRun.identity, mimo.compute)
+      : mimo.stale));
+    const mimo_export = recordedState(RECORDED_MIMO_DECISIONS, {
+      mimo_on: settings.mimo_on,
+      enough_positions: (liveRun?.positions ?? project?.positions.length ?? 0) >= MIMO_MIN_POSITIONS,
+      has_result: mimo !== null, stale, has_supports: (mimo?.support_count ?? 0) > 0,
+    } satisfies MimoState)!;
+    results = { ...results, mimo: mimo && { ...mimo, stale }, mimo_export,
+      ...recordedExportState(mimo_export, (calibration?.sub_roles.length ?? 0) > 0, !!calibration?.cached && calibration.stale) };
   };
   const dirty = (reason = "settings", recommendationChanged = true) => {
     inputRevision++;
     if (recommendationChanged && Object.keys(settings.xo_rec).length > 0) results = { ...results, xo_rec_stale: true };
     project = { ...needProject(), dirty: true };
     results = { ...results, calibration: results.calibration ? { ...results.calibration, stale: true, stale_reason: reason } : null };
-    mimoBehind();
+    decideMimo();
   };
   const syncMeasure = () => {
     measureConfig.roles = config.speakers.map((s) => s.role);
@@ -460,13 +451,13 @@ export function createMockService(options: MockOptions = {}): MockService {
     for (const record of records) record.done = measureConfig.roles.length > 0 && measureConfig.roles.every((role) => record.roles.includes(role));
   };
   syncMeasure();
-  const state = () => clone({ project: needProject(), results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey, calibrationGeneration, mimoRun });
+  const state = () => clone({ project: needProject(), results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, liveRun, resultKey, calibrationGeneration, mimoRun });
   type State = ReturnType<typeof state>;
   const undos = new Map<string, State>();
   const savedProjects = new Map<string, State>();
   const savedTargets = new Map<string, typeof target>();
   const restore = (s: State) => {
-    ({ project, results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, calibratedKey, resultKey, calibrationGeneration, mimoRun } = clone(s));
+    ({ project, results, config, dsp, layout, settings, target, measureConfig, levels, exportFolder, records, micCalFile, micCalAttached, subsOnly, liveRun, resultKey, calibrationGeneration, mimoRun } = clone(s));
   };
   const remember = () => {
     const token = `undo-${nextUndo++}`;
@@ -515,7 +506,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     results = clone(fx.noResults); exportFolder = { folder: "C:/Users/demo/Documents/SECS_export", stored: false };
     records = info.positions.map((position) => ({ position, roles: config.speakers.map((s) => s.role), sources: Object.fromEntries(config.speakers.map((s) => [s.role, "measured"])), done: true }));
     micCalFile = null; micCalAttached.clear();
-    undos.clear(); subsOnly = false; calibratedKey = null; resultKey = recordedEngineKey(settings); calibrationGeneration = 0; mimoRun = null; syncMeasure();
+    undos.clear(); subsOnly = false; liveRun = null; resultKey = recordedEngineKey(settings); calibrationGeneration = 0; mimoRun = null; syncMeasure();
   };
   const dialog = (method: DialogMethod, fallback: string): string | null => {
     const queue = dialogs.get(method);
@@ -744,11 +735,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     if (correctionKey(settings) !== before.correction) dirty("settings", edit.kind !== "xo");
     else {
       project = { ...needProject(), dirty: true };
-      if (mimoKey(settings) !== before.mimo) syncMimoStale();
-    }
-    if (edit.kind === "mimo_on") {
-      results = { ...results, mimo_export: !edit.on ? "off" : !results.mimo ? "none" : results.mimo.stale ? "stale" : results.mimo.support_count === 0 ? "no_supports" : "included" };
-      refreshExportState();
+      if (edit.kind === "mimo_on" || mimoKey(settings) !== before.mimo) decideMimo();
     }
     return settings;
   };
@@ -783,9 +770,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         ? { ...score.after, in1_20: fx.scoreFigures(score.role).within[2], gd_20: fx.scoreFigures(score.role).gd[2] }
         : { ...score.after } })) ?? [],
       late_energy: results.calibration?.late_energy.map(({ role, position, after_db }) => ({ role, position,
-        after_mimo_db: supports > 0 ? fx.lateAt(role, position)[2] : after_db })) ?? [] },
-      mimo_export: supportCount > 0 ? "included" : "no_supports" };
-    syncMimoStale();
+        after_mimo_db: supports > 0 ? fx.lateAt(role, position)[2] : after_db })) ?? [] } };
+    decideMimo();
     if (fallbackNotice) log(fallbackNotice.code, fallbackNotice.params);
   };
   // Mock-only design values: compact wire summaries carry roles, not DSP filters.
@@ -860,9 +846,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (saved) {
           restore(saved);
           if (results.calibration) results.calibration.cached = true;
-          syncMimoStale();
-          refreshExportState();
-          calibratedKey = null;
+          liveRun = null;
+          decideMimo();
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
         return { method: req.method, data: needProject() };
       }
@@ -936,11 +921,10 @@ export function createMockService(options: MockOptions = {}): MockService {
         for (const record of records) for (const role of record.roles) {
           if (record.sources[role] === "measured") micCalAttached.add(micCalKey(record.position, role));
         }
-        if (changed) results = {
-          ...results,
-          calibration: results.calibration ? { ...results.calibration, stale: true, stale_reason: "measurements" } : null,
-          mimo: results.mimo ? { ...results.mimo, stale: true } : null,
-        };
+        if (changed) {
+          results = { ...results, calibration: results.calibration && { ...results.calibration, stale: true, stale_reason: "measurements" } };
+          decideMimo();
+        }
         return { method: req.method, data: micCalStatus() };
       }
       case "measurement_records": {
@@ -1030,9 +1014,9 @@ export function createMockService(options: MockOptions = {}): MockService {
           if (!req.params.subs_only) {
             calibrationGeneration++;
             results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
-            mimoBehind();
-            calibratedKey = correctionKey(captured);
+            liveRun = { key: correctionKey(captured), positions };
             resultKey = key;
+            decideMimo();
           }
           if (req.params.settings && same(settings, projectSettingsAtStart)) settings = clone(captured);
           subsOnly = req.params.subs_only;
@@ -1065,8 +1049,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         const captured = clone(req.params.settings ?? settings);
         const refusal = recordedState(RECORDED_MIMO_REFUSALS, {
           enabled: captured.mimo_on, positions: needProject().positions.length,
-          live: calibratedKey !== null, stale: results.calibration?.stale ?? false,
-          matches: correctionKey(captured) === calibratedKey,
+          live: liveRun !== null, stale: results.calibration?.stale ?? false,
+          matches: correctionKey(captured) === liveRun?.key,
         });
         if (refusal) throw new MockError(refusal);
         return { method: req.method, data: start("mimo", (log) => {
@@ -1255,7 +1239,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         }
         appSettings = clone(req.params.settings);
         appSettings.recent_projects = appSettings.recent_projects.slice(0, RECENT_PROJECTS_MAX);
-        if (computeChanged) syncMimoStale();
+        if (computeChanged) decideMimo();
         return { method: req.method, data: appSettings };
       }
       // 적용 (ADR 0018, crates/secs-service/src/apply.rs): the order of the service's checks.
@@ -1374,7 +1358,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     setUpdateStatus: (next) => { updateStatus = clone(next); appSettings.updates = next.policy; },
     setResults: (next) => {
       results = clone(next);
-      calibratedKey = results.calibration && !results.calibration.cached ? correctionKey(settings) : null;
+      liveRun = liveRunOf(results);
       resultKey = recordedEngineKey(settings);
       mimoRun = mimoRunFromResults(results, settings);
     },

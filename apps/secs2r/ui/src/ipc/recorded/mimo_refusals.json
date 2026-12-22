@@ -1,6 +1,118 @@
 [
   {
     "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "no_device"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "no_device"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "runtime_unavailable"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "runtime_unavailable"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "unsupported_platform"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "unsupported_platform"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "integrated"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "integrated"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "legacy"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "legacy"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "insufficient_memory"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "insufficient_memory"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
+      "fir": true,
+      "preference": "gpu",
+      "gpu_available": false,
+      "reason": "device_failure"
+    },
+    "data": {
+      "code": "compute_unavailable",
+      "params": {
+        "reason": "device_failure"
+      },
+      "retryable": false,
+      "detail": "no supported GPU is available"
+    }
+  },
+  {
+    "params": {
       "enabled": false
     },
     "data": {

@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
+use secs_engine::AccelerationSelection;
 use secs_service::{Deps, EventSink, LocalTime, NoEvents, Service};
 use secs_types::calibration::{Mode, RcBand, RcHiBasis};
 use secs_types::chain::BandType;
+use secs_types::compute::{ComputePreference, ComputeReason, ComputeStatus};
 use secs_types::ipc::*;
 use secs_types::settings_edit::{
     BandTypeChoice, SettingEdit, SubBand, SubLayout, SubModeChoice, SubPatch,
@@ -654,6 +656,38 @@ fn mimo_refusals() -> Vec<Value> {
         };
         json!({ "params": params, "data": error })
     };
+    // An explicit GPU that cannot run comes before every other reason, an open
+    // project included: without one the request counts as FIR.
+    for reason in [
+        ComputeReason::NoDevice,
+        ComputeReason::RuntimeUnavailable,
+        ComputeReason::UnsupportedPlatform,
+        ComputeReason::Integrated,
+        ComputeReason::Legacy,
+        ComputeReason::InsufficientMemory,
+        ComputeReason::DeviceFailure,
+    ] {
+        let service = Service::new(Deps {
+            acceleration: Arc::new(move |preference| AccelerationSelection {
+                status: ComputeStatus {
+                    preference,
+                    reason,
+                    ..Default::default()
+                },
+                backend: None,
+            }),
+            compute_override: Some(ComputePreference::Gpu),
+            ..Deps::default()
+        });
+        let Envelope::Err(error) = service.call(request(), Arc::new(NoEvents)) else {
+            panic!("an explicit GPU that is not available refuses FIR supports")
+        };
+        assert_eq!(error.code, ErrorCode::ComputeUnavailable);
+        entries.push(json!({
+            "params": { "fir": true, "preference": ComputePreference::Gpu, "gpu_available": false, "reason": reason },
+            "data": error,
+        }));
+    }
     let fresh = Fresh::new();
     entries.push(record(&fresh, json!({ "enabled": false }), request()));
     fresh.call(Request::CalibrationSettingsEdit(

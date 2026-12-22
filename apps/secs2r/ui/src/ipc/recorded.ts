@@ -1,14 +1,20 @@
 // The service's recorded answers (ADR 0014, ADR 0052), written by
-// crates/secs-service/tests/recorded.rs (and the app crate's updater test
-// for `update_transitions.json`). Each file lists `{ params, data }` per
+// crates/secs-service/tests/recorded.rs, by the crate's own unit tests where
+// the answer needs its inner state (recorded_answers.rs: `export_states`,
+// `mimo_decisions`, `compute_status`, `fir_fixture_taps`) and by the app
+// crate's updater test for `update_transitions.json`. Each file lists `{ params, data }` per
 // request. `recorded()` returns the no-input answers (`RECORDED`) as they
 // are; the keyed ones are read through `recordedCalibration` (by the
 // recorder's `engine_key`), `recordedRefusal` (by the edit) and the export
 // and updater tables, and the mock adds only its own state to them (whether
 // a result is still current, the folder written to). recorded.test.ts
 // replays every file against the mock. Service output: never edit these by
-// hand, rerun `SECS_RECORD=1 cargo test -p secs-service --test recorded`.
+// hand, rerun `SECS_RECORD=1 cargo test -p secs-service --test recorded` (or
+// `--lib` for the unit tests').
 import { DESIGN_RATE, ENGINE_KEY_FIELDS, MANUAL_KEY_FIELDS } from "./bindings/rules";
+import type { ComputePreference } from "./bindings/ComputePreference";
+import type { ComputeReason } from "./bindings/ComputeReason";
+import type { ComputeStatus } from "./bindings/ComputeStatus";
 import type { DspResult } from "./bindings/DspResult";
 import type { DspFields } from "./bindings/DspFields";
 import type { JobResult } from "./bindings/JobResult";
@@ -39,6 +45,8 @@ import targetApplyPreset from "./recorded/target_apply_preset.json";
 import updateTransitions from "./recorded/update_transitions.json";
 import recommendXo from "./recorded/recommend_xo.json";
 import mimoRefusals from "./recorded/mimo_refusals.json";
+import mimoDecisions from "./recorded/mimo_decisions.json";
+import computeStatus from "./recorded/compute_status.json";
 import calibrationRefusals from "./recorded/calibration_refusals.json";
 import dspSet from "./recorded/dsp_set.json";
 import dspEdits from "./recorded/dsp_edits.json";
@@ -87,7 +95,16 @@ type CalibrationInput = { case: string; settings: CalibrationSettings; edits: Se
 export const RECORDED_RESULTS = results as unknown as Recorded<CalibrationInput, ResultsSummary>;
 export const RECORDED_RESULT_LINES = resultLines as unknown as Recorded<CalibrationInput, ResultLinesResult>;
 export const RECORDED_XO = recommendXo as unknown as Recorded<{ settings: CalibrationSettings }, { result: Extract<JobResult, { kind: "xo" }>; settings: CalibrationSettings }>;
-export const RECORDED_MIMO_REFUSALS = mimoRefusals as Recorded<Partial<{ enabled: boolean; positions: number; live: boolean; stale: boolean; matches: boolean }>, IpcError>;
+/** ResultBook's place for MIMO in an export, in every state it is decided from (`results_tests.rs`). */
+export type MimoState = { mimo_on: boolean; enough_positions: boolean; has_result: boolean; stale: boolean; has_supports: boolean };
+export const RECORDED_MIMO_DECISIONS = mimoDecisions as Recorded<MimoState, MimoExportDecision>;
+/** What a device failure leaves of the compute status, per preference (`GpuFailure::apply`). */
+export const RECORDED_COMPUTE_STATUS = computeStatus as Recorded<{ preference: ComputePreference; gpu_failed: boolean }, Pick<ComputeStatus, "selected" | "reason" | "gpu_available">>;
+/** The device check's refusals first, then the prerequisites': the service asks for the open project in between. */
+export const RECORDED_MIMO_REFUSALS = mimoRefusals as Recorded<Partial<{
+  fir: boolean; preference: ComputePreference; gpu_available: boolean; reason: ComputeReason;
+  enabled: boolean; positions: number; live: boolean; stale: boolean; matches: boolean;
+}>, IpcError>;
 export const RECORDED_CALIBRATION_REFUSALS = calibrationRefusals as Recorded<{ rc_hi: number | null; rc_hi_basis: CalibrationSettings["rc_hi_basis"]; positions: number }, IpcError>;
 export const RECORDED_DSP = dspSet as Recorded<{ preset: string }, DspResult>;
 export const RECORDED_DSP_EDITS = dspEdits as unknown as Recorded<{ profile: string; changes: (keyof DspFields)[] }, {
@@ -126,8 +143,8 @@ export function recordedEngineKey(settings: CalibrationSettings): string {
   return RECORDED_RESULTS.find((entry) => correctionKey(entry.params.settings) === key)?.params.engine_key ?? "";
 }
 
-/** Partial selectors are stored in priority order by the recorder. */
-export function recordedState<P extends object, D>(entries: Recorded<Partial<P>, D>, state: P): D | undefined {
+/** Partial selectors are stored in priority order by the recorder; an entry that selects by something `state` leaves out does not match. */
+export function recordedState<P extends object, D>(entries: Recorded<P, D>, state: NoInfer<Partial<P>>): D | undefined {
   const entry = entries.find(({ params }) => Object.entries(params).every(([key, value]) => same(value, state[key as keyof P])));
   return entry && structuredClone(entry.data);
 }
