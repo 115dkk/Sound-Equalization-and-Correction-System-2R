@@ -2080,6 +2080,74 @@ fn measurement_mdat_rejects_all_originals_that_exceed_one_budget_td130() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The scan's reading of a file serves the import that follows, and goes with
+/// that import or with the project it was scanned for. The file is made
+/// unreadable behind an unchanged size and time, so an import succeeds only
+/// with what the scan kept.
+#[test]
+fn a_scanned_file_serves_one_import_and_is_not_kept_after_it_td310() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for (name, original) in [
+        (
+            "room.mdat",
+            manifest.join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin"),
+        ),
+        (
+            "room.liveproject",
+            manifest.join("../secs-dirac/tests/data/minimal.liveproject"),
+        ),
+    ] {
+        let root = temp_root("scan-kept");
+        fs::create_dir_all(&root).unwrap();
+        let bytes = fs::read(original).unwrap();
+        let file = root.join(name);
+        let write = |bytes: &[u8]| {
+            fs::write(&file, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+        };
+        let project = root.join("project.secs");
+        let service = service();
+        new_project(&service, &project);
+        let scan_then_spoil = || {
+            write(&bytes);
+            let rows = scan_file(&service, &file);
+            write(&vec![0; bytes.len()]);
+            rows
+        };
+        let refused = |event: JobEvent| {
+            matches!(event, JobEvent::Finished { status: JobStatus::Failed, error: Some(error), .. }
+                if error.code == ErrorCode::MeasurementInput)
+        };
+
+        let rows = scan_then_spoil();
+        finished_result(import_rows(&service, &file, rows.clone()));
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: the import left the file in memory"
+        );
+
+        let rows = scan_then_spoil();
+        new_project(&service, &root.join("other.secs"));
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: a new project left the file in memory"
+        );
+
+        let rows = scan_then_spoil();
+        open(&service, &project);
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: another project left the file in memory"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn mdat_import_reads_the_file_once_before_taking_the_session_lock() {
