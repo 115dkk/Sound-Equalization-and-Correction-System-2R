@@ -1109,26 +1109,27 @@ mod client {
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
         }
 
-        /// Opens a blocking iterator over local-API WebSocket events. Connecting
-        /// and the upgrade together take at most `limit`.
-        fn open_events(&self, limit: Duration) -> Result<RawEvents> {
+        fn connect(&self, limit: Duration) -> Result<TcpStream> {
+            let address = SocketAddr::from(([127, 0, 0, 1], self.port));
+            TcpStream::connect_timeout(&address, limit).map_err(socket_error)
+        }
+
+        /// Opens a blocking iterator over local-API WebSocket events. The app
+        /// has `limit` to answer the upgrade.
+        fn open_events(&self, stream: TcpStream, limit: Duration) -> Result<RawEvents> {
             let uri = format!("ws://127.0.0.1:{}{}", self.port, local_api::EVENTS_PATH)
                 .parse()
                 .map_err(|error| Error::Protocol(format!("event URL: {error}")))?;
             let request = ClientRequestBuilder::new(uri)
                 .with_header("Authorization", format!("Bearer {}", self.token));
             // A server that accepts the connection but never answers the
-            // upgrade must not hold the caller forever, so connecting and the
-            // handshake have a time limit. The events themselves then wait as
-            // long as the server is quiet; the closer ends that wait.
-            let socket_error =
-                |error: std::io::Error| Error::Transport(format!("event socket: {error}"));
-            let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-            let started = Instant::now();
-            let stream = TcpStream::connect_timeout(&address, limit).map_err(socket_error)?;
-            let left = Some(time_left(started, limit));
-            stream.set_read_timeout(left).map_err(socket_error)?;
-            stream.set_write_timeout(left).map_err(socket_error)?;
+            // upgrade must not hold the caller forever, so the handshake has a
+            // time limit. The events themselves then wait as long as the
+            // server is quiet; the closer ends that wait.
+            stream.set_read_timeout(Some(limit)).map_err(socket_error)?;
+            stream
+                .set_write_timeout(Some(limit))
+                .map_err(socket_error)?;
             let refusal = stream.try_clone().map_err(socket_error)?;
             let (socket, _) = tungstenite::client::client_with_config(
                 request,
@@ -1168,11 +1169,13 @@ mod client {
 
         /// Opens a bounded event subscription.
         pub fn subscribe(&self) -> Result<Subscription> {
-            self.subscribe_within(HANDSHAKE_TIMEOUT)
+            let started = Instant::now();
+            let stream = self.connect(HANDSHAKE_TIMEOUT)?;
+            self.subscribe_on(stream, time_left(started, HANDSHAKE_TIMEOUT))
         }
 
-        fn subscribe_within(&self, limit: Duration) -> Result<Subscription> {
-            let events = self.open_events(limit)?;
+        fn subscribe_on(&self, stream: TcpStream, limit: Duration) -> Result<Subscription> {
+            let events = self.open_events(stream, limit)?;
             let raw_closer = events.closer()?;
             let (sender, mut subscription) = queue::subscription();
             let queue_closer = subscription.closer.clone();
@@ -1283,14 +1286,20 @@ mod client {
 
         /// Subscribes, then reads the status, so that a job which ends in
         /// between is seen by one of the two. Both together take at most `limit`
-        /// from `started`; past it the wait for `job` has timed out.
+        /// from `started`; an app that has not answered by then is a timeout of
+        /// the wait for `job`.
         fn look_up(
             &self,
             started: Instant,
             limit: Duration,
             job: JobId,
         ) -> Result<(Subscription, Value)> {
-            self.subscribe_within(time_left(started, limit).min(HANDSHAKE_TIMEOUT))
+            let left = || time_left(started, limit).min(HANDSHAKE_TIMEOUT);
+            // An app that is not running is never a timeout, whatever time the
+            // system took to say so: Windows tries a refused loopback
+            // connection again for about two seconds.
+            let stream = self.connect(left())?;
+            self.subscribe_on(stream, left())
                 .and_then(|subscription| {
                     let status = self.status_within(time_left(started, limit))?;
                     Ok((subscription, status))
@@ -1406,7 +1415,7 @@ mod client {
                         stream,
                         closed: Arc::clone(&self.closed),
                     })
-                    .map_err(|error| Error::Transport(format!("event socket: {error}"))),
+                    .map_err(socket_error),
                 _ => Err(Error::Protocol(
                     "event socket is not a plain TCP stream".into(),
                 )),
@@ -1525,6 +1534,10 @@ mod client {
             return Err(refusal(status, body.unwrap_or_default().as_bytes()));
         }
         body.map_err(transport)
+    }
+
+    fn socket_error(error: std::io::Error) -> Error {
+        Error::Transport(format!("event socket: {error}"))
     }
 
     /// What is left of `limit` since `started`. The socket calls refuse a
@@ -1673,6 +1686,20 @@ mod client {
                 drop(socket);
             });
             (port, release, server)
+        }
+
+        /// On Windows the connection to a closed app can fail after a short
+        /// wait's time is over. The caller has to hear that the app is gone, not
+        /// that its job is slow.
+        #[test]
+        fn a_failed_connection_is_no_timeout_however_late_td280() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(listener.local_addr().unwrap().port(), "token");
+            drop(listener);
+            // The wait's time is over when the connection fails.
+            let (started, limit) = (Instant::now(), Duration::ZERO);
+            let found = client.look_up(started, limit, JobId(7));
+            assert!(matches!(found, Err(Error::Transport(_))), "{found:?}");
         }
 
         #[test]

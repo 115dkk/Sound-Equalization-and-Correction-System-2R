@@ -290,6 +290,15 @@ fn wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280() {
 }
 
 #[test]
+fn a_short_wait_job_tells_a_closed_app_from_a_slow_job_td280() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(listener.local_addr().unwrap().port(), "token");
+    drop(listener);
+    let waited = client.wait_job(JobId(7), Duration::from_millis(200));
+    assert!(matches!(waited, Err(Error::Transport(_))), "{waited:?}");
+}
+
+#[test]
 fn status_gives_up_on_an_app_that_does_not_answer_td280() {
     let client = app(Vec::new(), |_, _| None);
     let (sender, answered) = mpsc::channel();

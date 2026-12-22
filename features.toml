@@ -1912,6 +1912,7 @@ tests = [
   "sound-equalization-and-correction-system-rust-api::events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271",
   "sound-equalization-and-correction-system-rust-api::a_refused_subscription_waits_for_the_rest_of_its_reason_td279",
   "sound-equalization-and-correction-system-rust-api::wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280",
+  "sound-equalization-and-correction-system-rust-api::a_failed_connection_is_no_timeout_however_late_td280",
   "sound-equalization-and-correction-system-rust-api::a_wait_ends_when_its_caller_says_so_td278",
   "sound-equalization-and-correction-system-rust-api::call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277",
   "sound-equalization-and-correction-system-rust-api::call_and_wait_takes_only_the_saves_own_job_for_its_end_td324",
