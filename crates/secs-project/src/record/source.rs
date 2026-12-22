@@ -440,14 +440,14 @@ pub(super) fn float_array_to_json(values: Option<&[f32]>) -> PyJson {
 pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
     let object = value.object()?;
     let mut info = SourceInfo::default();
-    if let Some(strings) = value_for(object, "strings").and_then(PyJson::object) {
+    if let Some(strings) = field(object, "strings").and_then(PyJson::object) {
         for (name, value) in strings {
             if STRING_FIELDS.contains(&name.as_str()) && !matches!(value, PyJson::Null) {
                 info.strings.push((name.clone(), python_str(value)));
             }
         }
     }
-    if let Some(boxed) = value_for(object, "boxed").and_then(PyJson::object) {
+    if let Some(boxed) = field(object, "boxed").and_then(PyJson::object) {
         for (name, value) in boxed {
             if BOXED_FIELDS.contains(&name.as_str())
                 && let Some(value) = boxed_from_json(value)
@@ -456,7 +456,7 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
             }
         }
     }
-    if let Some(calibrations) = value_for(object, "cal").and_then(PyJson::object) {
+    if let Some(calibrations) = field(object, "cal").and_then(PyJson::object) {
         for (name, value) in calibrations {
             if !CAL_FIELDS.contains(&name.as_str()) {
                 continue;
@@ -466,34 +466,34 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
             };
             let mut boxed = Vec::new();
             for key in CAL_BOXED {
-                if let Some(value) = value_for(cal, key).and_then(boxed_from_json) {
+                if let Some(value) = field(cal, key).and_then(boxed_from_json) {
                     boxed.push((key.into(), value));
                 }
             }
             info.cal.push((
                 name.clone(),
                 CalInfo {
-                    inverse_c_selected: value_for(cal, "inverseCSelected")
+                    inverse_c_selected: field(cal, "inverseCSelected")
                         .is_some_and(PyJson::is_truthy),
-                    source_name: value_for(cal, "sourceName")
+                    source_name: field(cal, "sourceName")
                         .filter(|value| value.is_truthy())
                         .map_or_else(String::new, python_str),
-                    source_path: value_for(cal, "sourcePath")
+                    source_path: field(cal, "sourcePath")
                         .filter(|value| value.is_truthy())
                         .map_or_else(String::new, python_str),
-                    freq: value_for(cal, "freqArray").and_then(float_array_from_json),
-                    gain: value_for(cal, "gainArray").and_then(float_array_from_json),
-                    phase: value_for(cal, "phaseArray").and_then(float_array_from_json),
+                    freq: field(cal, "freqArray").and_then(float_array_from_json),
+                    gain: field(cal, "gainArray").and_then(float_array_from_json),
+                    phase: field(cal, "phaseArray").and_then(float_array_from_json),
                     boxed,
                 },
             ));
         }
     }
-    info.date = value_for(object, "date").and_then(date_from_json);
-    info.notes = value_for(object, "notes")
+    info.date = field(object, "date").and_then(date_from_json);
+    info.notes = field(object, "notes")
         .filter(|value| value.is_truthy())
         .map(python_str);
-    info.format = value_for(object, "format")
+    info.format = field(object, "format")
         .filter(|value| value.is_truthy())
         .map(python_str);
     Some(info)
@@ -501,8 +501,8 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
 
 pub(super) fn boxed_from_json(value: &PyJson) -> Option<Boxed> {
     let object = value.object()?;
-    let kind = value_for(object, "type")?.str()?;
-    let raw = value_for(object, "value").filter(|value| !matches!(value, PyJson::Null))?;
+    let kind = field(object, "type")?.str()?;
+    let raw = field(object, "value").filter(|value| !matches!(value, PyJson::Null))?;
     match kind {
         "java.lang.Double" => python_float_value(raw)
             .filter(|value| value.is_finite())

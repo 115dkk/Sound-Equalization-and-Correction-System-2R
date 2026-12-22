@@ -1,3 +1,4 @@
+use crate::pyjson::field;
 use crate::{
     MAX_IR_BYTES, Project, ProjectError, PyJson, dumps_compact, ir_directory, ir_file, loads,
     read_mono_float_wav, save_ir,
@@ -157,27 +158,21 @@ pub struct MeasurementRecord {
 
 impl MeasurementRecord {
     fn from_json(value: &PyJson) -> Option<Self> {
-        let object = value.object()?;
-        let get = |key: &str| {
-            object
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value)
-        };
-        let pos = crate::project::integer(Some(get("pos")?), -1, "measurement.pos").ok()?;
+        let pos = crate::project::integer(Some(value.get("pos")?), -1, "measurement.pos").ok()?;
         Some(Self {
             pos,
-            label: crate::project::string(get("label"), &format!("위치 {pos}")),
-            uuid: optional_string_map(get("uuid")),
-            mdat: get("mdat").and_then(PyJson::str).map(str::to_owned),
-            ir: string_map(get("ir")),
-            spl_db: optional_float_map(get("spl_db")),
-            t0: float_map(get("t0")),
-            spl_offset: float_map(get("spl_offset")),
-            snr_db: float_map(get("snr_db")),
-            source: string_map(get("source")),
-            done: get("done").and_then(PyJson::bool).unwrap_or(false),
-            sample_rate: get("sample_rate")
+            label: crate::project::string(value.get("label"), &format!("위치 {pos}")),
+            uuid: optional_string_map(value.get("uuid")),
+            mdat: value.get("mdat").and_then(PyJson::str).map(str::to_owned),
+            ir: string_map(value.get("ir")),
+            spl_db: optional_float_map(value.get("spl_db")),
+            t0: float_map(value.get("t0")),
+            spl_offset: float_map(value.get("spl_offset")),
+            snr_db: float_map(value.get("snr_db")),
+            source: string_map(value.get("source")),
+            done: value.get("done").and_then(PyJson::bool).unwrap_or(false),
+            sample_rate: value
+                .get("sample_rate")
                 .and_then(|value| crate::project::integer(Some(value), 0, "sample_rate").ok())
                 .and_then(|value| u32::try_from(value).ok()),
         })
@@ -522,14 +517,14 @@ impl MeasurementStore {
             |roles| {
                 roles.iter().all(|role| {
                     nested_object(entry, "ir")
-                        .and_then(|values| value_for(values, role))
+                        .and_then(|values| field(values, role))
                         .is_some_and(PyJson::is_truthy)
                 })
             },
         );
         set_value(entry, "done", PyJson::Bool(done));
         if let Some(source) = result.source {
-            if !value_for(entry, "source").is_some_and(|value| matches!(value, PyJson::Object(_))) {
+            if !field(entry, "source").is_some_and(|value| matches!(value, PyJson::Object(_))) {
                 set_value(entry, "source", PyJson::Object(Vec::new()));
             }
             set_nested(entry, "source", &role, PyJson::Str(source));

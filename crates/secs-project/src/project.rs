@@ -1,4 +1,4 @@
-use crate::pyjson::{Shape, merge_with_file};
+use crate::pyjson::{Shape, field, merge_with_file};
 use crate::{
     DspProfile, ProjectError, PyJson, SpeakerConfig, TargetCurve, TargetJson, dumps, loads,
 };
@@ -88,13 +88,6 @@ pub(crate) fn string(value: Option<&PyJson>, default: &str) -> String {
 
 pub(crate) fn optional_bool(value: Option<&PyJson>) -> Option<bool> {
     value.map(PyJson::is_truthy)
-}
-
-fn get<'a>(object: &'a [(String, PyJson)], key: &str) -> Option<&'a PyJson> {
-    object
-        .iter()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
 }
 
 fn set(object: &mut Vec<(String, PyJson)>, key: &str, value: PyJson) {
@@ -293,26 +286,26 @@ impl Project {
             .object()
             .ok_or_else(|| ProjectError::Invalid("project root must be an object".into()))?;
         let mut project = Self {
-            version: integer(get(object, "version"), 1, "version")?,
-            name: string(get(object, "name"), ""),
+            version: integer(field(object, "version"), 1, "version")?,
+            name: string(field(object, "name"), ""),
             config: SpeakerConfig::from_json(
-                get(object, "config")
+                field(object, "config")
                     .cloned()
                     .unwrap_or(PyJson::Object(vec![])),
             )?,
             dsp: DspProfile::from_json(
-                get(object, "dsp")
+                field(object, "dsp")
                     .cloned()
                     .unwrap_or(PyJson::Object(vec![])),
             )?,
             target: TargetCurve::from_json(
-                get(object, "target")
+                field(object, "target")
                     .cloned()
                     .unwrap_or(PyJson::Object(vec![])),
             )?,
             ..Self::default()
         };
-        if let Some(curtain) = get(object, "curtain") {
+        if let Some(curtain) = field(object, "curtain") {
             let values = curtain
                 .array()
                 .ok_or_else(|| ProjectError::Invalid("curtain must be an array".into()))?;
@@ -321,29 +314,29 @@ impl Project {
             }
             project.curtain = (float(&values[0])?, float(&values[1])?);
         }
-        project.xo = object_or_empty(get(object, "xo"), "xo")?
+        project.xo = object_or_empty(field(object, "xo"), "xo")?
             .into_iter()
             .map(|(key, value)| Ok((string(Some(&PyJson::Str(key)), ""), float(&value)?)))
             .collect::<Result<_, ProjectError>>()?;
-        for (field, target) in [
+        for (key, target) in [
             ("bc", &mut project.bc),
             ("mso", &mut project.mso),
             ("verify", &mut project.verify),
             ("tesira", &mut project.tesira),
         ] {
-            if let Some(value) = get(object, field) {
-                *target = PyJson::Object(object_or_empty(Some(value), field)?);
+            if let Some(value) = field(object, key) {
+                *target = PyJson::Object(object_or_empty(Some(value), key)?);
             }
         }
-        for (field, target) in [
+        for (key, target) in [
             ("measurements", &mut project.measurements),
             ("snapshots", &mut project.snapshots),
         ] {
-            if let Some(value) = get(object, field) {
-                *target = PyJson::Array(array_or_empty(Some(value), field)?);
+            if let Some(value) = field(object, key) {
+                *target = PyJson::Array(array_or_empty(Some(value), key)?);
             }
         }
-        project.extra = object_or_empty(get(object, "extra"), "extra")?;
+        project.extra = object_or_empty(field(object, "extra"), "extra")?;
         for (key, value) in object {
             if !PROJECT_KEYS.contains(&key.as_str()) {
                 set(&mut project.extra, key, value.clone());
@@ -354,9 +347,9 @@ impl Project {
             .iter()
             .filter_map(|(key, _)| {
                 let value = if *key == "calibration" {
-                    get(&project.extra, key)
+                    field(&project.extra, key)
                 } else {
-                    get(object, key)
+                    field(object, key)
                 };
                 value.map(|value| ((*key).to_owned(), value.clone()))
             })
@@ -378,7 +371,7 @@ impl Project {
 
     /// Whether the project as opened specified the retired input cut, even as null.
     pub fn had_input_hp(&self) -> bool {
-        get(&self.loaded, "calibration")
+        field(&self.loaded, "calibration")
             .and_then(|raw| raw.get("input_hp_hz"))
             .is_some()
     }
@@ -387,7 +380,7 @@ impl Project {
     fn keep_unknown(&self, key: &str, value: PyJson) -> PyJson {
         match (
             REBUILT.iter().find(|(name, _)| *name == key),
-            get(&self.loaded, key),
+            field(&self.loaded, key),
         ) {
             (Some((_, shape)), Some(old)) => merge_with_file(value, old, shape),
             _ => value,
@@ -474,11 +467,7 @@ impl Project {
             }
         }
         if let Some(object) = self.mso.object_mut() {
-            let focus = object
-                .iter()
-                .find(|(key, _)| key == "focus")
-                .map(|(_, value)| snap_focus(value))
-                .unwrap_or(50);
+            let focus = field(object, "focus").map_or(50, snap_focus);
             set(object, "focus", PyJson::Int(focus.to_string()));
         }
         if self.version < 2 {
@@ -521,10 +510,7 @@ impl Project {
     }
 
     pub fn bass_path_count(&self) -> usize {
-        self.extra
-            .iter()
-            .find(|(key, _)| key == "bass")
-            .map(|(_, value)| value)
+        field(&self.extra, "bass")
             .and_then(|value| value.get("paths"))
             .map_or(0, |paths| match paths {
                 PyJson::Array(value) => value.len(),

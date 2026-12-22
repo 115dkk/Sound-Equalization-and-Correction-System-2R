@@ -22,6 +22,14 @@ pub enum PyJson {
     Object(Vec<(String, PyJson)>),
 }
 
+/// The member `key` of an object's insertion-ordered members.
+pub(crate) fn field<'a>(object: &'a [(String, PyJson)], key: &str) -> Option<&'a PyJson> {
+    object
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+}
+
 impl PyJson {
     /// Returns this object's insertion-ordered members.
     pub fn object(&self) -> Option<&[(String, PyJson)]> {
@@ -57,10 +65,7 @@ impl PyJson {
 
     /// Returns an object member by name.
     pub fn get(&self, key: &str) -> Option<&PyJson> {
-        self.object()?
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
+        field(self.object()?, key)
     }
 
     /// Returns this object's mutable insertion-ordered members.

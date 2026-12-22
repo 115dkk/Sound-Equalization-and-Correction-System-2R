@@ -25,7 +25,7 @@ pub(super) fn pos_of_or_minus_one(value: &PyJson) -> i64 {
     let Some(object) = value.object() else {
         return -1;
     };
-    let Some(value) = value_for(object, "pos") else {
+    let Some(value) = field(object, "pos") else {
         return -1;
     };
     crate::project::integer(Some(value), -1, "measurement.pos").unwrap_or(-1)
@@ -50,22 +50,15 @@ pub(super) fn repair_entry(object: &mut Vec<(String, PyJson)>, pos: i64, label: 
     setdefault_value(object, "label", PyJson::Str(label));
     setdefault_value(object, "mdat", PyJson::Null);
     for key in ["uuid", "ir", "spl_db", "t0"] {
-        if !value_for(object, key).is_some_and(|value| matches!(value, PyJson::Object(_))) {
+        if !field(object, key).is_some_and(|value| matches!(value, PyJson::Object(_))) {
             set_value(object, key, PyJson::Object(Vec::new()));
         }
     }
-    if value_for(object, "spl_offset").is_some_and(|value| !matches!(value, PyJson::Object(_))) {
+    if field(object, "spl_offset").is_some_and(|value| !matches!(value, PyJson::Object(_))) {
         set_value(object, "spl_offset", PyJson::Object(Vec::new()));
     }
     setdefault_value(object, "done", PyJson::Bool(false));
     setdefault_value(object, "sample_rate", PyJson::Null);
-}
-
-pub(super) fn value_for<'a>(object: &'a [(String, PyJson)], key: &str) -> Option<&'a PyJson> {
-    object
-        .iter()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
 }
 
 pub(super) fn value_for_mut<'a>(
@@ -87,7 +80,7 @@ pub(super) fn set_value(object: &mut Vec<(String, PyJson)>, key: &str, value: Py
 }
 
 pub(super) fn setdefault_value(object: &mut Vec<(String, PyJson)>, key: &str, value: PyJson) {
-    if value_for(object, key).is_none() {
+    if field(object, key).is_none() {
         object.push((key.into(), value));
     }
 }
@@ -96,7 +89,7 @@ pub(super) fn nested_object<'a>(
     object: &'a [(String, PyJson)],
     key: &str,
 ) -> Option<&'a [(String, PyJson)]> {
-    value_for(object, key).and_then(PyJson::object)
+    field(object, key).and_then(PyJson::object)
 }
 
 pub(super) fn set_nested(object: &mut [(String, PyJson)], key: &str, role: &str, value: PyJson) {

@@ -1,3 +1,4 @@
+use crate::pyjson::field;
 use crate::{Project, PyJson, ordered_speakers};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -313,11 +314,8 @@ pub fn position_seconds(project: &Project) -> f64 {
         .iter()
         .map(|speaker| speaker.bands.len())
         .sum::<usize>() as f64;
-    let delay = project
-        .extra
-        .iter()
-        .find(|(key, _)| key == "start_delay")
-        .map(|(_, value)| py_string(Some(value), ""))
+    let delay = field(&project.extra, "start_delay")
+        .map(|value| py_string(Some(value), ""))
         .map_or(0, |value| start_delay_seconds(&value));
     bands * sweep_seconds(project) * normalized_repetitions(project) as f64 + delay as f64
 }
