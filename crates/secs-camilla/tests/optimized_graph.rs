@@ -595,6 +595,41 @@ fn controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema() {
             .yaml
             .contains("devices are file placeholders: set capture = loopback")
     );
+    // One side chosen: both texts name the side that still reads or writes a
+    // file, and neither tells the reader to replace the chosen device.
+    let config = |capture: Option<Device>, playback: Option<Device>| {
+        let options = Options {
+            capture,
+            playback,
+            ..options.clone()
+        };
+        make_config(
+            &chain,
+            &out,
+            &out.join("configs"),
+            "secs_",
+            &options,
+            Some(&mimo),
+        )
+        .unwrap()
+        .yaml
+    };
+    let playback_only = config(None, options.playback.clone());
+    assert!(playback_only.contains(
+        "capture is a file placeholder: set it to the loopback, playback is the device selected for this export"
+    ));
+    assert!(playback_only.contains(
+        "# 2) Devices: playback below is the device selected for this export, capture is a FILE placeholder (in.raw) - change it:"
+    ));
+    assert!(!playback_only.contains("playback = your audio interface"));
+    let capture_only = config(options.capture.clone(), None);
+    assert!(capture_only.contains(
+        "playback is a file placeholder: set it to the interface, capture is the device selected for this export"
+    ));
+    assert!(capture_only.contains(
+        "# 2) Devices: capture below is the device selected for this export, playback is a FILE placeholder (out.raw) - change it:"
+    ));
+    assert!(!capture_only.contains("capture = loopback"));
     assert!(
         configured
             .yaml
