@@ -201,13 +201,13 @@ fn load_measurements_progress(
         return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
     }
     positions.sort_by_key(|(position, _)| *position);
-    // The engine calibrates only the roles it was given and the exports carry
-    // only those, so a configured speaker with no measurement anywhere would
-    // drop out without a word (docs/DEVIATIONS.md D60).
-    if !positions.is_empty() {
-        let measured = positions
+    // The engine calibrates, and the exports carry, only the roles measured at
+    // the reference position, the lowest one (`secs_engine::calibrate`). A
+    // configured speaker missing there would drop out without a word, even
+    // when other positions have it (docs/DEVIATIONS.md D60).
+    if let Some((_, reference)) = positions.first() {
+        let measured = reference
             .iter()
-            .flat_map(|(_, roles)| roles.iter())
             .map(|(role, _)| role.split(':').next().unwrap_or(role))
             .collect::<std::collections::BTreeSet<_>>();
         let missing = store
@@ -266,9 +266,11 @@ fn reserve_measurements<'a>(
             secs_compute::MemoryError::Cancelled => {
                 IpcError::new(ErrorCode::Cancelled, "cancelled")
             }
-            secs_compute::MemoryError::TooLarge { .. } => {
+            secs_compute::MemoryError::TooLarge { requested, total } => {
                 IpcError::new(ErrorCode::EngineInput, error.to_string())
                     .with_param("reason", "memory_budget")
+                    .with_param("requested", requested.to_string())
+                    .with_param("total", total.to_string())
             }
         })
 }
@@ -324,6 +326,10 @@ impl ProjectSnapshot {
             values: loaded.measurements,
             notices: loaded.notices,
         })
+    }
+
+    pub(crate) fn records(&self) -> Vec<secs_project::MeasurementRecord> {
+        MeasurementStore::new(&self.path, self.project.clone()).records()
     }
 
     pub(crate) fn load_originals<'a>(
@@ -389,8 +395,8 @@ impl ProjectSnapshot {
                     position,
                     role: role.clone(),
                     item: secs_mdat::MeasurementInput {
-                        title: format!("{role}_P{}", record.pos),
-                        notes: format!("SECS · 위치 {} · 원 측정", record.pos),
+                        title: crate::side_mdat::title(&role, record.pos),
+                        notes: crate::side_mdat::notes(record.pos),
                         sample_rate_hz: sample_rate,
                         samples: samples.iter().copied().map(f64::from).collect(),
                         start_time_s: record.t0.get(&role).copied().unwrap_or(0.0),
@@ -500,13 +506,15 @@ mod tests {
             .unwrap();
         let notices = unmeasured(&mut store);
         assert_eq!(
-            notices[0].params["roles"], "SW2",
-            "a role measured at any position counts"
+            notices[0].params["roles"], "SW1,SW2",
+            "the engine takes only the roles measured at the reference position (TD-289)"
         );
 
-        store
-            .record(stored_result("SW2", 1, impulse, None), None)
-            .unwrap();
+        for role in ["SW1", "SW2"] {
+            store
+                .record(stored_result(role, 1, impulse.clone(), None), None)
+                .unwrap();
+        }
         assert!(unmeasured(&mut store).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -1103,7 +1103,7 @@ id = "service.exports"
 kind = "service"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::project_session_create_open_save_and_save_as", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::filter_text_export_matches_direct_and_reopened_bytes_without_redesign", "secs-service::exports_after_reopening_match_pre_close_bytes", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::convolution_export_with_subs_and_mimo_reopens_byte_identically", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen", "secs-service::project_keys_strings_are_pinned", "secs-service::inputs_unchanged_since_is_false_after_a_config_settings_or_target_change", "secs-service::camilla_apply_reads_the_main_config_from_the_export_result", "secs-service::plan_export_rejects_the_four_invalid_requests_with_reasons", "secs-service::plan_export_marks_apply_plans_without_index_or_record", "secs-service::camilla_writer_stores_the_same_files_main_config_and_design_id", "secs-service::staged_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::before_after_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::filter_text_writer_stores_the_same_files_main_config_and_design_id", "secs-service::eqapo_writer_stores_the_same_files_main_config_and_design_id", "secs-service::convolution_writer_stores_the_same_files_main_config_and_design_id"]
+tests = ["secs-service::project_session_create_open_save_and_save_as", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::filter_text_export_matches_direct_and_reopened_bytes_without_redesign", "secs-service::exports_after_reopening_match_pre_close_bytes", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::convolution_export_with_subs_and_mimo_reopens_byte_identically", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen", "secs-service::project_keys_strings_are_pinned", "secs-service::inputs_unchanged_since_is_false_after_a_config_settings_or_target_change", "secs-service::camilla_apply_reads_the_main_config_from_the_export_result", "secs-service::plan_export_rejects_the_four_invalid_requests_with_reasons", "secs-service::plan_export_marks_apply_plans_without_index_or_record", "secs-service::camilla_writer_stores_the_same_files_main_config_and_design_id", "secs-service::staged_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::before_after_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::filter_text_writer_stores_the_same_files_main_config_and_design_id", "secs-service::eqapo_writer_stores_the_same_files_main_config_and_design_id", "secs-service::convolution_writer_stores_the_same_files_main_config_and_design_id", "secs-service::the_last_export_records_the_mode_of_the_exported_result_td403"]
 note = "Exports include CamillaDSP, staged and before/after mdat, filter text, Equalizer APO, and complete convolution bundles; filter formats enforce subs/MIMO scope synchronously and reuse cached designs after reopening."
 
 [[feature]]
@@ -1133,7 +1133,7 @@ id = "service.export_folders"
 kind = "service"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::export_folder_defaults_with_and_without_project", "secs-service::stored_export_folder_survives_save_and_open"]
+tests = ["secs-service::export_folder_defaults_with_and_without_project", "secs-service::stored_export_folder_survives_save_and_open", "secs-service::a_relative_export_folder_is_neither_stored_nor_used_td401", "secs-service::a_failed_export_leaves_no_staging_folder_and_keeps_the_chosen_one_td311"]
 
 [[feature]]
 id = "export.before_after_mdat"
@@ -1163,6 +1163,12 @@ tests = [
   "secs-service::successive_saves_to_two_paths_write_both_side_mdats_td149",
   "secs-service::saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149",
   "secs-service::shutdown_waits_for_a_running_side_mdat_job_td149",
+  "secs-service::saving_an_unmeasured_project_leaves_the_users_mdat_beside_it_td273",
+  "secs-service::saving_after_importing_a_same_named_mdat_keeps_the_original_and_says_so_td274",
+  "secs-service::a_side_mdat_upstream_wrote_is_replaced_by_the_next_save_td274",
+  "secs-service::a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274",
+  "secs-service::a_side_mdat_this_project_wrote_follows_a_cleared_position_td274",
+  "secs-service::an_mdat_saved_there_while_the_side_mdat_is_built_is_kept_td274",
 ]
 upstream = "calibration.py export_before_after_mdat (deviation F19)"
 note = "new: the REW mdat carries all (default), the original measurements of every position without a result, or the computed responses; file names say which. Original items use the stored WAV and its curves, computed items carry no curves (fixes the 0.29.0 double removal)."
@@ -1190,7 +1196,7 @@ kind = "export"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs-graph::design_id_is_stable_and_changes_with_taps_delays_and_mimo", "secs-service::named_design_manifest_replaces_bundle_hashes_files_and_rebuilds_index", "secs-service::invalid_design_names_are_rejected_before_a_folder_is_chosen", "secs-service::named_filter_bundles_replace_heal_index_hash_every_file_and_share_design_id", "secs-service::explicit_unnamed_export_merges_the_chosen_folder_into_valid_existing_index", "secs-service::index_scan_reaches_a_named_design_below_four_container_folders", "secs-service::index_scan_does_not_follow_a_manifest_file_link", "secs-service::selected_rebuild_preserves_an_unreadable_existing_entry", "secs-service::selected_rebuild_skips_an_indexed_path_with_an_intermediate_link", "secs-service::full_index_scan_skips_an_unreadable_sibling_manifest", "secs-service::rollback_failure_names_the_backup_folder_td198", "secs-service::backup_removal_failure_is_a_warning_not_a_job_error_td198", "secs-graph::bundle_install_names_the_backup_when_restore_fails_td198", "secs-service::bundle_backup_removal_failure_is_an_export_warning_td198"]
+tests = ["secs-graph::design_id_is_stable_and_changes_with_taps_delays_and_mimo", "secs-service::named_design_manifest_replaces_bundle_hashes_files_and_rebuilds_index", "secs-service::invalid_design_names_are_rejected_before_a_folder_is_chosen", "secs-service::named_filter_bundles_replace_heal_index_hash_every_file_and_share_design_id", "secs-service::explicit_unnamed_export_merges_the_chosen_folder_into_valid_existing_index", "secs-service::index_scan_reaches_a_named_design_below_four_container_folders", "secs-service::index_scan_does_not_follow_a_manifest_file_link", "secs-service::selected_rebuild_preserves_an_unreadable_existing_entry", "secs-service::selected_rebuild_skips_an_indexed_path_with_an_intermediate_link", "secs-service::full_index_scan_skips_an_unreadable_sibling_manifest", "secs-service::rollback_failure_names_the_backup_folder_td198", "secs-service::backup_removal_failure_is_a_warning_not_a_job_error_td198", "secs-graph::bundle_install_names_the_backup_when_restore_fails_td198", "secs-service::bundle_backup_removal_failure_is_an_export_warning_td198", "secs-service::unnamed_filter_exports_preserve_unrelated_files_in_existing_folders", "secs-service::a_design_index_that_cannot_be_written_is_a_note_not_a_failed_export_td404"]
 note = "New deviation from upstream: every filter bundle has a stable SHA-256 design identity, a hashed manifest and a rebuilt base-folder index; named bundles replace their prior contents. An explicit folder is the base of a named bundle, so the default export base is not read."
 
 [[feature]]
@@ -1330,7 +1336,7 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs-service::apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files", "secs-service::failed_eqapo_generation_install_preserves_every_previous_byte", "secs-service::failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced", "secs-service::apply_eqapo_prunes_a_link_without_touching_its_target", "secs-service::a_junction_target_is_refused_like_a_symlink_td197", "secs-service::applied_eqapo_manifest_names_every_installed_file_with_size_and_hash", "secs2r-cli::apply_eqapo_opens_the_project_and_uses_the_injected_install", "secs-service::eqapo_apply_leaves_no_design_index_in_the_config_root_td153", "secs-service::permission_denied_is_classified_by_kind_not_by_english_text_td154"]
+tests = ["secs-service::apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files", "secs-service::failed_eqapo_generation_install_preserves_every_previous_byte", "secs-service::failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced", "secs-service::apply_eqapo_prunes_a_link_without_touching_its_target", "secs-service::a_junction_target_is_refused_like_a_symlink_td197", "secs-service::applied_eqapo_manifest_names_every_installed_file_with_size_and_hash", "secs2r-cli::apply_eqapo_opens_the_project_and_uses_the_injected_install", "secs-service::eqapo_apply_leaves_no_design_index_in_the_config_root_td153", "secs-service::permission_denied_is_classified_by_kind_not_by_english_text_td154", "secs-service::an_apply_that_cannot_install_leaves_no_staging_folder_td311"]
 
 [[feature]]
 id = "ipc.revert_eqapo"
@@ -1490,14 +1496,14 @@ id = "ipc.project_new"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::new_projects_match_upstream_bytes", "secs-service::tutorial_projects_block_save_without_writing", "secs-service::tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the_session", "secs-service::tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::new_projects_match_upstream_bytes", "secs-service::tutorial_projects_block_save_without_writing", "secs-service::tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the_session", "secs-service::tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210", "secs-service::a_project_without_a_path_is_refused_and_the_open_one_stays_td313", "secs-service::a_new_tutorial_removes_folders_no_running_instance_holds_td402", "secs-service::a_project_that_cannot_be_written_names_its_path_td208"]
 
 [[feature]]
 id = "ipc.sample_load"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::sample_load_embedded_keeps_only_position_one", "secs-service::sample_load_synthetic_structure_and_determinism"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::sample_load_embedded_keeps_only_position_one", "secs-service::sample_load_synthetic_structure_and_determinism", "secs-service::a_sample_load_cancelled_while_it_prepares_keeps_the_measurements_td405"]
 
 [[feature]]
 id = "ipc.project_open"
@@ -1511,7 +1517,7 @@ id = "ipc.project_save"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410", "secs-service::a_denied_read_is_told_from_a_denied_write_td208"]
 
 [[feature]]
 id = "ipc.project_info"
@@ -1673,7 +1679,7 @@ id = "ipc.mdat_import"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::mdat_scan_and_import_match_direct_oracle_bytes"]
+tests = ["secs-service::mdat_scan_and_import_match_direct_oracle_bytes", "secs-service::a_scanned_file_serves_one_import_and_is_not_kept_after_it_td310"]
 
 [[feature]]
 id = "ipc.config_get"
@@ -1986,7 +1992,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "step5_measure.py magnitude_db"
-tests = ["secs-engine::split_measurement_transform_preserves_upstream_normalization", "secs-service::measurement_curves_match_oracle_and_selection", "secs-service::measurement_curves_share_the_configured_reference"]
+tests = ["secs-engine::split_measurement_transform_preserves_upstream_normalization", "secs-service::a_measurement_listed_twice_is_drawn_once_td411", "secs-service::measurement_curves_match_oracle_and_selection", "secs-service::measurement_curves_share_the_configured_reference"]
 note = "U17: every displayed curve uses one stored main measurement reference, or a 40-120 Hz sub reference in sub-only projects; request filters do not change it"
 
 [[feature]]

@@ -564,7 +564,9 @@ export function createSession(ipc: Ipc) {
   }
   function ensureSaved() { return track(async () => {
     const guard = projectGuard();
-    if (stores.project.getSnapshot()?.path) return true;
+    const project = stores.project.getSnapshot();
+    // A tutorial measures into its own folder and cannot be saved.
+    if (project?.path || project?.tutorial) return true;
     const path = await call({ method: "dialog_save_project", params: { suggested: "" } });
     if (!path || !guard.alive()) return false;
     await call({ method: "project_save", params: { path } }); return true;
@@ -681,14 +683,16 @@ export function createSession(ipc: Ipc) {
     jobs.event(event);
     if (event.event !== "log") return;
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
-    if (!job || job.epoch !== jobs.epoch || !isActiveJob(job.status)) return;
+    if (!job || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
+    const current = () => job.epoch === jobs.epoch;
+    const rules = current() ? effects.rules : effects.rules.filter((rule) => rule.outlivesProject);
     const ctx: EffectContext = { host, stores, jobs, call, report, configure, run, canContinueRefresh, source: { job, event, request: job.request }, replaceProject: () => {} };
     run(async () => {
-      for (const rule of effects.rules) rule.beforeReload?.(ctx);
-      await reload(effects.reload);
-      if (job.epoch !== jobs.epoch) return;
-      for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
+      for (const rule of rules) rule.beforeReload?.(ctx);
+      if (current()) await reload(effects.reload);
+      if (!current()) return;
+      for (const rule of rules) if (rule.apply) await rule.apply(ctx);
     });
   }
   function completeJob(job: LedgerJob, event: FinishedJob, request: JobRequestContext | null) {

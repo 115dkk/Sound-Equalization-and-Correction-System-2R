@@ -88,6 +88,17 @@ describe("useMeasureScreen", () => {
     expect(result.current.view?.job).toBeNull();
   });
 
+  it("measures in the tutorial without asking for a project file (TD-313)", async () => {
+    await perform(() => session.startTutorial({ quest: "measure.run" }));
+    expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: true, path: "" });
+    const { result } = renderHook(() => useMeasureScreen(false), { wrapper });
+    mock.calls.length = 0;
+    await perform(() => result.current.actions.measurePosition(1));
+    expect(mock.calls.map((call) => call.method)).not.toContain("dialog_save_project");
+    expect(mock.calls).toContainEqual({ method: "measure_position", params: { position: 1 } });
+    expect(session.errors.getSnapshot()).toBeNull();
+  });
+
   it("wires settings, destructive clear and undo, and demo loading", async () => {
     await session.configure({ method: "mock" });
     const { result } = renderHook(() => useMeasureScreen(false), { wrapper });

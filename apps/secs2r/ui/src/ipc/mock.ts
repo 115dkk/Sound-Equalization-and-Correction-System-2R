@@ -356,7 +356,8 @@ export function createMockService(options: MockOptions = {}): MockService {
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
   const rew = clone(fx.rewInfo);
   let levels: LevelsResult = { levels: {}, spl: {} };
-  let exportFolder: ExportFolderResult = { folder: "C:/Users/demo/Documents/SECS_export", stored: false };
+  const defaultExportFolder = (): ExportFolderResult => ({ folder: "C:/Users/demo/Documents/SECS_export", stored: false });
+  let exportFolder = defaultExportFolder();
   let records: PositionRecord[] = (project?.positions ?? []).map((position) => ({ position, roles: config.speakers.map((s) => s.role), done: true, sources: Object.fromEntries(config.speakers.map((s) => [s.role, "measured"])) }));
   let micCalFile: MicCalibrationStatus["file"] = null;
   let micCalAttached = new Set<string>();
@@ -530,7 +531,7 @@ export function createMockService(options: MockOptions = {}): MockService {
     dsp = clone(fx.dsp); layout = clone(fx.layout); target = clone(created ? fx.newProjectTarget : fx.target);
     settings = clone(created ? fx.newProjectSettings : fx.calibrationSettings);
     measureConfig = clone(fx.measureConfig); levels = { levels: {}, spl: {} };
-    results = clone(fx.noResults); exportFolder = { folder: "C:/Users/demo/Documents/SECS_export", stored: false };
+    results = clone(fx.noResults); exportFolder = defaultExportFolder();
     records = info.positions.map((position) => ({ position, roles: config.speakers.map((s) => s.role), sources: Object.fromEntries(config.speakers.map((s) => [s.role, "measured"])), done: true }));
     micCalFile = null; micCalAttached.clear();
     undos.clear(); subsOnly = false; calibratedKey = null; resultKey = recordedEngineKey(settings); calibrationGeneration = 0; mimoRun = null; syncMeasure();
@@ -867,6 +868,8 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "project_info": return { method: req.method, data: needProject() };
       case "project_new": {
         const p = req.params;
+        // The service saves a new project at once; only a tutorial has no file of its own.
+        if (!p.tutorial && !p.path) throw new MockError(ipcError("invalid_request", "a project needs a file path", { field: "path" }));
         const sample = p.sample || p.tutorial;
         reset({ ...fx.emptyProject, path: p.path, name: basename(p.path).replace(/\.secs$/i, ""), preset: sample ? "7.1.4" : p.preset, sub_count: sample ? 3 : p.sub_count, tutorial: p.tutorial, dirty: false }, true);
         if (sample) layout = { ...layout, count: 1 };
@@ -1368,7 +1371,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       case "status_watch_start": return { method: req.method, data: start("status_watch", () => ({ kind: "stopped" })) };
       case "status_watch_stop": return { method: req.method, data: stopMonitor("status_watch") };
       case "export_folder_get": return { method: req.method, data: exportFolder };
-      case "export_folder_set": exportFolder = { folder: req.params.folder, stored: true }; project = { ...needProject(), dirty: true }; return { method: req.method, data: exportFolder };
+      case "export_folder_set": exportFolder = req.params.folder ? { folder: req.params.folder, stored: true } : defaultExportFolder(); project = { ...needProject(), dirty: true }; return { method: req.method, data: exportFolder };
       default: { const exhaustive: never = req; return exhaustive; }
     }
   };

@@ -455,3 +455,49 @@ it("surfaces compute_unavailable error notice when recalibrating from Export wit
     mock.dispose();
   }
 }, 15_000);
+
+it("a save that kept the user's own mdat says so at once and in the job history (TD-274)", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const rendered = render(<App ipc={mock} />);
+  // The service's side mdat job: started by project_save, not by an export request.
+  const sideJob = (job: number, path: string) => act(async () => {
+    mock.events.emit({ event: "started", job, kind: "export" });
+    mock.events.emit({ event: "log", job, code: "side_mdat_kept", params: { path } });
+    mock.events.emit({ event: "finished", job, status: "succeeded", error: null,
+      result: { kind: "export", data: { files: [], folder: "C:/rooms", stale: false, output_rate: 48000, notes: [{ code: "side_mdat_kept", params: { path } }] } } });
+  });
+  const toasts = () => document.querySelectorAll('.ui-toasts [data-ui="project.side_mdat_kept"]');
+  const close = () => fireEvent.click(ui("project.side_mdat_kept").querySelector<HTMLButtonElement>(".ui-toast__close")!);
+  try {
+    await waitFor(() => expect(document.querySelector('[data-ui="jobs.history.toggle"]')).not.toBeNull());
+    await sideJob(901, "C:/rooms/living.mdat");
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]!.textContent).toContain("C:/rooms/living.mdat");
+    fireEvent.click(ui("jobs.history.toggle"));
+    expect(ui("jobs.history").textContent).toContain("C:/rooms/living.mdat");
+    // The next saves leave the same file alone; only the history says it again.
+    close();
+    await sideJob(902, "C:/rooms/living.mdat");
+    expect(toasts()).toHaveLength(0);
+    expect(ui("jobs.history").textContent!.split("C:/rooms/living.mdat")).toHaveLength(3);
+    // Saved under another name that is also taken: another file, so it is said again.
+    await sideJob(903, "C:/rooms/cinema.mdat");
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+  } finally { rendered.unmount(); mock.dispose(); }
+});
+
+it("says a save kept the user's mdat after 'save and continue' opened another project (TD-274)", async () => {
+  const mock = createMockService({ project: null, tickMs: 0 });
+  const rendered = render(<App ipc={mock} />);
+  const job = 901, path = "C:/rooms/living.mdat";
+  try {
+    await waitFor(() => expect(document.querySelector('[data-ui="project.new"]')).not.toBeNull());
+    // The save's job is still building the file when the next project opens.
+    await act(async () => { mock.events.emit({ event: "started", job, kind: "export" }); });
+    fireEvent.click(screen.getByRole("radio", { name: "데모 방" }));
+    fireEvent.click(ui("project.new.create"));
+    await waitFor(() => expect(document.querySelector('[data-ui="project.new"]')).toBeNull(), { timeout: 10_000 });
+    await act(async () => { mock.events.emit({ event: "log", job, code: "side_mdat_kept", params: { path } }); });
+    await waitFor(() => expect(ui("project.side_mdat_kept").textContent).toContain(path));
+  } finally { rendered.unmount(); mock.dispose(); }
+});

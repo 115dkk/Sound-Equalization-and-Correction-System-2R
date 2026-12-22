@@ -159,24 +159,24 @@ use crate::{LocalTime, Service, lock};
 impl Service {
     pub(crate) fn export_folder_get(&self) -> Result<ExportFolderResult, IpcError> {
         let session = lock(&self.session);
-        let project_path = match session.require() {
-            Ok(open) => {
-                if let Some(folder) = stored_folder(open.project()) {
-                    return Ok(ExportFolderResult {
-                        folder: folder.to_owned(),
-                        stored: true,
-                    });
-                }
-                Some(open.path.as_path())
-            }
-            Err(crate::ServiceError::ProjectNotOpen) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let folder = default_export_folder(
-            project_path,
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        );
+        match session.require() {
+            Ok(open) => self.shown_export_folder(Some(open)),
+            Err(crate::ServiceError::ProjectNotOpen) => self.shown_export_folder(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn shown_export_folder(
+        &self,
+        open: Option<&crate::session::OpenProject>,
+    ) -> Result<ExportFolderResult, IpcError> {
+        if let Some(folder) = open.and_then(|open| stored_folder(open.project())) {
+            return Ok(ExportFolderResult {
+                folder: folder.to_owned(),
+                stored: true,
+            });
+        }
+        let folder = self.default_export_folder(open.map(|open| open.path.as_path()))?;
         Ok(ExportFolderResult {
             folder: folder.to_string_lossy().into_owned(),
             stored: false,
@@ -187,13 +187,11 @@ impl Service {
         &self,
         params: ExportFolderSetParams,
     ) -> Result<ExportFolderResult, IpcError> {
+        refuse_relative(&params.folder)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| set_stored_folder(project, &params.folder));
-        Ok(ExportFolderResult {
-            folder: params.folder,
-            stored: true,
-        })
+        self.shown_export_folder(Some(open))
     }
 
     pub(crate) fn resolved_export_base_for(
@@ -203,33 +201,32 @@ impl Service {
         if let Some(folder) = stored_folder(open.project()) {
             return Ok(PathBuf::from(folder));
         }
-        Ok(default_export_folder(
-            Some(&open.path),
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        ))
+        self.default_export_folder(Some(&open.path))
     }
-}
 
-pub(crate) fn default_export_folder(
-    project_path: Option<&Path>,
-    home: &Path,
-    now: LocalTime,
-) -> PathBuf {
-    let date = now.date();
-    match project_path {
-        Some(project) => project
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("SECS_export")
-            .join(format!(
-                "{date} {}",
-                project
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("project")
-            )),
-        None => home.join("Documents").join("SECS_export").join(date),
+    /// Beside the project, or below the user's documents without one.
+    fn default_export_folder(&self, project_path: Option<&Path>) -> Result<PathBuf, IpcError> {
+        let date = (self.deps.clock)().date();
+        Ok(match project_path {
+            Some(project) => project
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("SECS_export")
+                .join(format!(
+                    "{date} {}",
+                    project
+                        .file_stem()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("project")
+                )),
+            None => self
+                .deps
+                .host
+                .home_dir()?
+                .join("Documents")
+                .join("SECS_export")
+                .join(date),
+        })
     }
 }
 
@@ -285,6 +282,20 @@ fn timestamped_folder(base: &Path, kind: &str, mimo: bool, mode: &str, now: Loca
     base.join(format!("SECS_{kind}_{what}_{mode}_{}", now.stamp()))
 }
 
+/// Refuses an export folder that would be read against the process's working
+/// directory. An empty one stands for the default folder.
+pub(crate) fn refuse_relative(folder: &str) -> Result<(), IpcError> {
+    if folder.is_empty() || Path::new(folder).is_absolute() {
+        return Ok(());
+    }
+    Err(
+        IpcError::invalid("folder", "export folder must be an absolute path")
+            .with_param("reason", "relative_folder"),
+    )
+}
+
+/// The project's own export folder. One that is not absolute here, such as
+/// `D:\exports` in a project opened on Linux, counts as none stored.
 fn stored_folder(project: &secs_project::Project) -> Option<&str> {
     project
         .extra
@@ -292,7 +303,7 @@ fn stored_folder(project: &secs_project::Project) -> Option<&str> {
         .find(|(key, _)| key == "export")
         .and_then(|(_, value)| value.get("folder"))
         .and_then(|value| match value {
-            PyJson::Str(value) if !value.is_empty() => Some(value.as_str()),
+            PyJson::Str(value) if Path::new(value).is_absolute() => Some(value.as_str()),
             _ => None,
         })
 }

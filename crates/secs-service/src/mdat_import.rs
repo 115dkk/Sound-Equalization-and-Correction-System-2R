@@ -3,12 +3,7 @@ use crate::measure::{MeasureError, MeasurementSettings, plan_for};
 use crate::measurement_file::{self, FileRow, ImportedIr, MeasurementReader};
 use secs_project::{MeasurementStore, PyJson};
 use secs_types::role::{role_code, role_from_title};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
-};
+use std::{collections::BTreeSet, path::Path};
 
 pub fn split_position(title: &str) -> (String, i64) {
     let text = title.trim();
@@ -274,7 +269,6 @@ pub fn scan_for(
 }
 
 type MdatIr = Option<(Vec<f64>, i64)>;
-pub(crate) type ScannedMdat = (PathBuf, u64, SystemTime, Arc<MdatReader>);
 
 #[allow(deprecated)]
 fn scan_loaded(
@@ -368,7 +362,9 @@ pub use crate::measurement_file::Assignment;
 pub(crate) struct MdatReader {
     scan: MdatScan,
     rows: Vec<FileRow>,
-    irs: Vec<MdatIr>,
+    /// As the file and the project keep them, in half the memory of
+    /// [`MdatIr`]: a scanned reader outlives its scan.
+    irs: Vec<Option<(Vec<f32>, i64)>>,
 }
 
 impl MdatReader {
@@ -395,6 +391,10 @@ impl MdatReader {
                 position_tagged: m.title_base != m.info.title.trim(),
             })
             .collect();
+        let irs = irs
+            .into_iter()
+            .map(|ir| ir.map(|(ir, rate)| (ir.into_iter().map(|v| v as f32).collect(), rate)))
+            .collect();
         Ok(Self { scan, rows, irs })
     }
 }
@@ -417,7 +417,7 @@ impl MeasurementReader for MdatReader {
             .and_then(Option::as_ref)
             .ok_or_else(|| MeasureError::Input("mdat measurement has no IR".into()))?;
         Ok(ImportedIr {
-            samples: ir.iter().map(|v| *v as f32).collect(),
+            samples: ir.clone(),
             sample_rate: crate::measure::positive(*rate, "sample rate")?,
             t0_s: info.start_time_s,
             uuid: info.uuid.clone(),

@@ -374,7 +374,7 @@ describe("level monitor silence", () => {
     const session = createSession(mock);
     try {
       await session.start(); await session.settled(); await session.configure({ method: "rew" }); await session.monitor(true);
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(5000);
       expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "off", meter: null });
@@ -450,7 +450,7 @@ describe("measurement settings", () => {
     try {
       await session.configure({ method: "mock" });
       await session.call({ method: "project_save", params: { path: "C:/rooms/kept.secs" } });
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(session.host.getSnapshot().path).toBeNull();
       mock.calls.length = 0;
       await session.call({ method: "project_open", params: { path: "C:/rooms/kept.secs" } });
@@ -612,7 +612,7 @@ it("counts each project opened or created, so a screen can forget what it hid fo
     await session.call({ method: "project_save", params: { path: "C:/rooms/b.secs" } });
     expect(session.host.getSnapshot().opened).toBe(1);
     expect(session.host.getSnapshot().mdatScope).toBe("measurements");
-    await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
     expect(session.host.getSnapshot().opened).toBe(2);
     expect(session.host.getSnapshot().mdatScope).toBe("all");
   } finally { session.dispose(); await session.settled(); mock.dispose(); }

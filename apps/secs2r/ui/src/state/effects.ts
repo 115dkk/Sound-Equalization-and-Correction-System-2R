@@ -74,6 +74,8 @@ export type EffectContext = Pick<Session, "host" | "stores" | "jobs" | "call" | 
 export type Rule = {
   name: string;
   when: (trigger: Trigger) => boolean;
+  /** `beforeReload` also runs when the job's project was replaced meanwhile. */
+  outlivesProject?: true;
   reload?: readonly ResourceKey[];
   /** Response/finish state was committed synchronously before any reads. */
   beforeReload?: (ctx: EffectContext) => void;
@@ -137,6 +139,14 @@ export const RULES: readonly Rule[] = [
     // The run that recomputed inputs on the CPU says so itself, once its MIMO result is stored.
     name: "compute.gpu_fallback", when: (trigger) => "log" in trigger && trigger.log === "compute_fallback",
     beforeReload: ({ host }) => { host.set({ gpuFallbackEventId: ++gpuFallbackSequence }); },
+  },
+  {
+    name: "project.side_mdat_kept", when: (trigger) => "log" in trigger && trigger.log === "side_mdat_kept",
+    // "Save and continue" opens the next project before the save's job has written the file.
+    outlivesProject: true,
+    beforeReload: ({ source, host }) => {
+      if ("event" in source && source.event.event === "log" && source.event.params.path) host.set({ sideMdatKept: source.event.params.path });
+    },
   },
   {
     name: "compute.failure", when: (trigger) => "finished" in trigger && trigger.status === "failed" && ["calibrate", "mimo", "recommend_xo"].includes(trigger.finished),

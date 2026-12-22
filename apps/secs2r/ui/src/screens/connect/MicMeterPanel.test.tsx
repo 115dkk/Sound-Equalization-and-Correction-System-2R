@@ -12,7 +12,7 @@ const ui = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"
 
 it("floats the mic meter on Ctrl+M with the focus on its close button; Esc inside closes it and the focus goes back", async () => {
   const mock = createMockService({ project: null, tickMs: 0 });
-  await mock.request({ method: "project_new", params: { path: "", preset: "7.1.4", sub_count: 3, sample: true, tutorial: false } });
+  await mock.request({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "7.1.4", sub_count: 3, sample: true, tutorial: false } });
   // The UMIK-1 on input 1 (kept by the service when 자체 측정 is chosen below): the panel names it as the level check does, not by its device id.
   await mock.request({ method: "measure_configure", params: { method: "native", input_device: "wasapi:{0.0.1.00000000}.{mic}", output_device: null, input_channel: 1, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
   const rendered = render(<App ipc={mock} />);

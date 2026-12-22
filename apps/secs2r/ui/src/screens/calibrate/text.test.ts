@@ -154,9 +154,9 @@ describe("calculation notes", () => {
     expect(lines("en", [n("compute_fallback", { count: "1" })])).toEqual(["Inputs recomputed on the CPU after a GPU calculation problem: 1"]);
   });
 
-  it("names the configured speakers calibrated without a measurement", () => {
-    expect(lines("ko", [n("calibration_roles_unmeasured", { roles: "SW1,SW2" })])).toEqual(["SW1·SW2 측정이 없어 이 스피커들을 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다."]);
-    expect(lines("en", [n("calibration_roles_unmeasured", { roles: "Tfl" })])).toEqual(["Ltf has no measurement, so the calibration and the exported filters leave it out."]);
+  it("names the configured speakers calibrated without a measurement at the reference position", () => {
+    expect(lines("ko", [n("calibration_roles_unmeasured", { roles: "SW1,SW2" })])).toEqual(["기준 위치에 SW1·SW2 측정이 없어 이 스피커들을 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다."]);
+    expect(lines("en", [n("calibration_roles_unmeasured", { roles: "Tfl" })])).toEqual(["Ltf has no measurement at the reference position, so the calibration and the exported filters leave it out."]);
   });
 
   it("has a sentence for every calibration notice code in both locales", () => {

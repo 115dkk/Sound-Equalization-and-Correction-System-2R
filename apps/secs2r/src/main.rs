@@ -315,6 +315,10 @@ fn main() {
         })
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                // Before the updater: installing on exit ends the process on
+                // Windows. An update that restarts the app there skips this
+                // event, and the next tutorial removes the folder.
+                app.state::<Arc<Service>>().close_tutorial();
                 app.state::<Arc<update::TauriUpdates>>().on_exit();
             }
         });

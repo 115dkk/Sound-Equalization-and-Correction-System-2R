@@ -90,7 +90,6 @@ impl Service {
         let managed_port = port_from_address(&settings.address)?;
         let final_folder = self.app_data_path().join("applied/camilladsp");
         let stage = crate::design_export::staging_folder(&final_folder);
-        remove_stage(&stage)?;
         let address = settings.address;
         let final_for_job = final_folder.clone();
         let current_marker = final_folder.with_file_name(CAMILLA_CURRENT);
@@ -128,20 +127,7 @@ impl Service {
             // CamillaDSP identifies a convolution filter by its absolute file
             // name, so every attempt gets another generation even when the
             // design id is unchanged.
-            if let Err(error) = apply.before_generation_install(&final_for_job, &stage) {
-                if let Err(cleanup) = remove_stage(&stage) {
-                    log(
-                        LogLevel::Warn,
-                        "apply",
-                        &format!(
-                            "could not remove staging folder {}: {}",
-                            stage.display(),
-                            cleanup.detail
-                        ),
-                    );
-                }
-                return Err(error);
-            }
+            apply.before_generation_install(&final_for_job, &stage)?;
             let generation =
                 crate::deploy::install(&final_for_job, design_folder(&design_id), &stage)?;
             let config = generation.dir.join(relative);
@@ -271,7 +257,6 @@ impl Service {
         let config_root = eqapo_config_root(&install.config_path)?;
         let final_folder = config_root.join(EQAPO_FOLDER);
         let stage = crate::design_export::staging_folder(&final_folder);
-        remove_stage(&stage)?;
         let final_for_job = final_folder.clone();
         let apply = self.deps.apply.clone();
         let managed = settings.level == ApplyLevel::Manage;
@@ -304,20 +289,7 @@ impl Service {
                 .as_deref()
                 .and_then(secs_filters::generation_from_entry)
                 .map(str::to_owned);
-            if let Err(error) = apply.before_generation_install(&final_for_job, &stage) {
-                if let Err(cleanup) = remove_stage(&stage) {
-                    log(
-                        LogLevel::Warn,
-                        "apply",
-                        &format!(
-                            "could not remove staging folder {}: {}",
-                            stage.display(),
-                            cleanup.detail
-                        ),
-                    );
-                }
-                return Err(error);
-            }
+            apply.before_generation_install(&final_for_job, &stage)?;
             let generation =
                 crate::deploy::install(&final_for_job, design_folder(&design_id), &stage)?;
             let entry_text = secs_filters::generation_entry(&generation.name);
@@ -744,14 +716,6 @@ fn retire_after_success(root: &Path, keep: &[&str], known: bool, log: &LogSink) 
                 io_error(&path, &error).detail
             ),
         ),
-    }
-}
-
-fn remove_stage(path: &Path) -> Result<(), IpcError> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(path, &error)),
     }
 }
 

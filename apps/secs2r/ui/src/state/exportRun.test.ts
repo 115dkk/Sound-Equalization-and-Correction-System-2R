@@ -27,7 +27,7 @@ it.each([false, true])("stores the files before refreshing the default folder an
     expect(mock.calls.map((call) => call.method)).toEqual(["export", "export_folder_get"]);
     delayFolder = false;
     if (replace) {
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(session.host.getSnapshot()).toMatchObject({ designName: "", mdatScope: "all", extraRates: [96000], exportTab: "rew" });
     }
     release(); await session.settled();

@@ -1076,6 +1076,20 @@ describe("내보내기", () => {
     expect(ui("export.extra_rates.96000")).not.toBeNull();
   });
 
+  it("says the files are saved when only the design index could not be written (TD-404)", () => {
+    const run = exportDone.runs.camilla_dsp!;
+    if (run.status !== "done") throw new Error("the fixture's run is done");
+    const { unmount } = renderWith(<Mounted view={exportDone} act={actions()} />);
+    expect(ui("export.outcome.camilla_dsp.index_failed")).toBeNull();
+    unmount();
+    const notes = [{ code: "design_index_failed", params: { path: "C:/designs.json", error: "Access is denied. (os error 5)" } }];
+    renderWith(<Mounted view={{ ...exportDone, runs: { camilla_dsp: { ...run, notes } } }} act={actions()} />);
+    const warning = ui("export.outcome.camilla_dsp.index_failed")!;
+    expect(ui("export.outcome.camilla_dsp")!.textContent).toContain(run.folder);
+    expect(warning.textContent).toContain(translate("ko", "export.index_failed", { path: "C:/designs.json" }));
+    expect(warning.textContent).toContain(translate("ko", "export.index_failed.next"));
+  });
+
   it("warns on the outcome when 자동 fell back to 48 kHz, with the cause, what to do and the way to 시스템", () => {
     const act = actions();
     const { unmount } = renderWith(<Mounted view={exportRateFallback} act={act} />);

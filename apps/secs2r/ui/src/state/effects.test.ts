@@ -108,7 +108,7 @@ it("covers settings, results, export and explicit mutations without timers", () 
 it("has a table test row for every stable rule name", () => {
   expect(RULES.map((rule) => rule.name).sort()).toEqual([
     ...reloadCases.map(([key]) => `reload.${key}`), ...responseCases.map(({ name }) => name),
-    ...finishedCases.map(({ name }) => name), "project.replace", "warnings.low-snr", "compute.gpu_fallback",
+    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.low-snr", "compute.gpu_fallback",
   ].sort());
 });
 

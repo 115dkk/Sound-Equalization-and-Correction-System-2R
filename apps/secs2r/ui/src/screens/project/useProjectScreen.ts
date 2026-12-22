@@ -92,12 +92,11 @@ export function useProjectScreen(close: () => Promise<void>) {
     },
     requestClose: () => guard("close", close),
     offerTutorial: () => show({ kind: "tutorial", dirty: project?.dirty ?? false }),
-    finishTutorial: () => perform(async () => {
-      if (previous.current) await open(previous.current);
-      else {
-        await ask({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
-        session.navigate("system");
-      }
-    }),
+    finishTutorial: () => {
+      const back = previous.current;
+      // Without a project to go back to, the next one starts here: it needs a file, which the user names.
+      if (back) perform(() => open(back));
+      else show({ kind: "new" });
+    },
   };
 }

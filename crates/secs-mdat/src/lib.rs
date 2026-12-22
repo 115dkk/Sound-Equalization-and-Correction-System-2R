@@ -40,6 +40,28 @@ pub fn load(bytes: &[u8], limits: &secs_jos::Limits) -> Result<MdatFile, MdatErr
     load_with_budget(bytes, limits, &mut AllocationBudget::new(limits))
 }
 
+/// What a file says about one measurement beside its responses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasurementLabel {
+    pub title: String,
+    pub notes: String,
+    /// When it was measured, in milliseconds since the Unix epoch
+    /// ([`SourceInfo::date`]).
+    pub date_ms: Option<i64>,
+}
+
+/// Each measurement's label, in file order, without adapting any response
+/// array: [`load`] copies every array as f64, which a caller that only asks
+/// whose file this is does not need. The copied text is charged to a budget
+/// of `limits.max_file_bytes`, as in [`load`].
+pub fn measurement_labels(
+    bytes: &[u8],
+    limits: &secs_jos::Limits,
+) -> Result<Vec<MeasurementLabel>, MdatError> {
+    let stream = secs_jos::parse(bytes, limits)?;
+    adapter::labels(&stream, &mut AllocationBudget::new(limits))
+}
+
 pub(crate) fn load_with_budget(
     bytes: &[u8],
     limits: &secs_jos::Limits,

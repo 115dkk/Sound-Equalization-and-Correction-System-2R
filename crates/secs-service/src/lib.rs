@@ -42,6 +42,7 @@ mod project_edit;
 mod results;
 mod session;
 mod settings_edit;
+mod side_mdat;
 pub mod update_machine;
 mod watch;
 
@@ -561,6 +562,8 @@ pub(crate) enum ServiceError {
     TutorialBlocked,
     #[error("{0}")]
     InvalidRequest(String),
+    #[error("{detail}")]
+    InvalidField { field: &'static str, detail: String },
     #[error("project I/O: {0}")]
     Project(#[from] secs_project::ProjectError),
     #[error("project I/O: {0}")]
@@ -573,28 +576,59 @@ pub(crate) enum ServiceError {
         #[source]
         source: secs_project::ProjectError,
     },
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectWrite {
+        path: PathBuf,
+        #[source]
+        source: secs_project::ProjectError,
+    },
+    /// A file of the open project that Save As could not copy.
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Saving over an existing project failed after it was set aside, and it
+    /// could not be put back.
+    #[error(
+        "project I/O at {path:?}: {source}; the previous project stays in {backups:?}: {restore}"
+    )]
+    SaveRollback {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+        backups: Vec<PathBuf>,
+        restore: std::io::Error,
+    },
 }
 
 fn project_open_ipc(path: PathBuf, source: secs_project::ProjectError) -> IpcError {
-    let (code, reason) = match &source {
+    let reason = match &source {
         secs_project::ProjectError::Io(error)
             if error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            (ErrorCode::PermissionDenied, "permission_denied")
+            "permission_denied"
         }
         secs_project::ProjectError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            (ErrorCode::ProjectIo, "not_found")
+            "not_found"
         }
-        secs_project::ProjectError::Io(_) => (ErrorCode::ProjectIo, "io"),
-        secs_project::ProjectError::Json(_) => (ErrorCode::ProjectIo, "json"),
-        secs_project::ProjectError::Invalid(_) => (ErrorCode::ProjectIo, "invalid"),
-        secs_project::ProjectError::Wav(_) => (ErrorCode::ProjectIo, "wav"),
-        secs_project::ProjectError::IrPath { .. } => (ErrorCode::ProjectIo, "ir_path"),
+        secs_project::ProjectError::Io(_) => "io",
+        secs_project::ProjectError::Json(_) => "json",
+        secs_project::ProjectError::Invalid(_) => "invalid",
+        secs_project::ProjectError::Wav(_) => "wav",
+        secs_project::ProjectError::IrPath { .. } => "ir_path",
     };
-    // TD-208: use IpcError::io once P184 lands.
-    IpcError::new(code, source.to_string())
-        .with_param("path", path.to_string_lossy().into_owned())
-        .with_param("reason", reason)
+    project_file_ipc(&path, source).with_param("reason", reason)
+}
+
+/// A project file that could not be read or written: its path, and denied
+/// access as its own code.
+fn project_file_ipc(path: &std::path::Path, source: secs_project::ProjectError) -> IpcError {
+    match source {
+        secs_project::ProjectError::Io(error) => IpcError::io(ErrorCode::ProjectIo, path, error),
+        error => fs::bad_file(path, error),
+    }
 }
 
 impl From<ServiceError> for IpcError {
@@ -610,12 +644,31 @@ impl From<ServiceError> for IpcError {
             ServiceError::InvalidRequest(detail) => {
                 IpcError::new(ErrorCode::InvalidRequest, detail)
             }
+            ServiceError::InvalidField { field, detail } => IpcError::invalid(field, detail),
             ServiceError::Project(source) => {
                 IpcError::new(ErrorCode::ProjectIo, source.to_string())
             }
             ServiceError::Io(source) => IpcError::new(ErrorCode::ProjectIo, source.to_string()),
             ServiceError::ProjectMessage(detail) => IpcError::new(ErrorCode::ProjectIo, detail),
             ServiceError::ProjectOpen { path, source } => project_open_ipc(path, source),
+            // No `reason`: the reasons' sentences are about opening a file, and
+            // the codes' own sentences about writing one.
+            ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::ProjectRead { path, source } => fs::read_failed(&path, source),
+            ServiceError::SaveRollback {
+                ref path,
+                ref backups,
+                ..
+            } => fs::bad_file(path, &value)
+                .with_param("reason", "save_rollback")
+                .with_param(
+                    "backup",
+                    backups
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
         }
     }
 }
@@ -665,6 +718,47 @@ mod app_effect_tests {
             Some("not_found")
         );
     }
+
+    #[test]
+    fn a_denied_project_write_is_permission_denied_with_its_path_td208() {
+        let path = std::path::PathBuf::from("locked/room.secs");
+        let written = |source| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectWrite {
+                path: path.clone(),
+                source,
+            })
+        };
+        let denied = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        let full = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull,
+        )));
+        assert_eq!(full.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(full.params["path"], path.to_string_lossy());
+    }
+
+    /// The screen's sentence for a denied folder tells the user to allow
+    /// writing to it, so a denied read says what it is by its reason.
+    #[test]
+    fn a_denied_read_is_told_from_a_denied_write_td208() {
+        let path = std::path::PathBuf::from("locked/room.irs/L_P1.wav");
+        let read = |kind| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectRead {
+                path: path.clone(),
+                source: std::io::Error::from(kind),
+            })
+        };
+        let denied = read(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        assert_eq!(denied.params["reason"], "permission_denied");
+        let broken = read(std::io::ErrorKind::Other);
+        assert_eq!(broken.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert!(!broken.params.contains_key("reason"));
+    }
 }
 
 /// One coherent application-settings snapshot and its save revision.
@@ -686,7 +780,7 @@ pub struct Service {
     management: management::Management,
     settings_notice: Option<Notice>,
     side_mdat_queue: Arc<Mutex<session::SideMdatQueue>>,
-    scanned_mdat: Arc<Mutex<Option<mdat_import::ScannedMdat>>>,
+    scanned_file: Arc<Mutex<Option<measurement::ScannedFile>>>,
     curves_cache: curves::CurvesCache,
     jobs: JobRegistry,
     level: monitor::LevelState,
@@ -714,7 +808,7 @@ impl Service {
             management,
             settings_notice,
             side_mdat_queue: Arc::new(Mutex::new(session::SideMdatQueue::default())),
-            scanned_mdat: Arc::new(Mutex::new(None)),
+            scanned_file: Arc::new(Mutex::new(None)),
             curves_cache: Mutex::new(std::collections::HashMap::new()),
             jobs: JobRegistry::default(),
             level: monitor::LevelState::default(),
@@ -775,12 +869,24 @@ impl Service {
     }
 
     /// Cancels every cancellable job except a side mdat save and waits at most
-    /// `timeout` for device access and side mdat saves to stop.
+    /// `timeout` for device access and side mdat saves to stop. The service
+    /// still answers: the app also calls this before an update, which can fail
+    /// and leave the app running.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
         self.jobs.cancel_all();
         // A side mdat still running at the deadline is abandoned when the process
         // exits. `write_atomic_bytes` keeps the destination whole either way.
         self.jobs.wait_for_device_and_side_mdat(timeout)
+    }
+
+    /// Closes an open tutorial and removes its folder. For a process that ends
+    /// without dropping the service.
+    pub fn close_tutorial(&self) {
+        // A job still holding the session must not keep the app from closing;
+        // the next tutorial removes the folder then.
+        if let Ok(mut session) = self.session.try_lock() {
+            session.end_tutorial();
+        }
     }
 
     /// Parses and handles an untyped request. Malformed input cannot cross the seam.

@@ -205,19 +205,23 @@ pub(crate) fn check_opening_an_unreadable_project_is_a_permission_error_td208() 
     };
     let service = service();
 
-    let Envelope::Err(error) = service.call(
+    let shown = path.to_string_lossy().into_owned();
+    // A target curve is read the same way, and its failure reads the same.
+    for request in [
         Request::ProjectOpen(secs_types::ipc::ProjectPathParams {
-            path: path.to_string_lossy().into_owned(),
+            path: shown.clone(),
         }),
-        Arc::new(NoEvents),
-    ) else {
-        panic!("opening an unreadable project must fail")
-    };
-    assert_eq!(error.code, ErrorCode::PermissionDenied);
-    assert_eq!(
-        error.params.get("path").map(String::as_str),
-        Some(path.to_string_lossy().as_ref())
-    );
+        Request::TargetLoad(secs_types::ipc::PathParams {
+            path: shown.clone(),
+        }),
+    ] {
+        let Envelope::Err(error) = service.call(request, Arc::new(NoEvents)) else {
+            panic!("reading an unreadable file must fail")
+        };
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(error.params["path"], shown);
+        assert_eq!(error.params["reason"], "permission_denied");
+    }
     drop(acl);
     fs::remove_dir_all(root).unwrap();
 }

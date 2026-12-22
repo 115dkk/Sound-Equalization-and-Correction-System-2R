@@ -45,6 +45,24 @@ impl ExportResult {
     }
 }
 
+/// What a writer put in its folder.
+struct Written {
+    /// The paths the export reports, in the writer's order.
+    reported: Vec<std::path::PathBuf>,
+    /// Every file of a filter bundle relative to the folder, helper files
+    /// included, for the design record. An mdat has no record.
+    bundle: Vec<std::path::PathBuf>,
+}
+
+impl Written {
+    fn mdat(path: std::path::PathBuf) -> Self {
+        Self {
+            reported: vec![path],
+            bundle: Vec::new(),
+        }
+    }
+}
+
 struct ExportFinish {
     kind: ExportKind,
     staging: std::path::PathBuf,
@@ -52,7 +70,7 @@ struct ExportFinish {
     index_root: Option<std::path::PathBuf>,
     explicit_unnamed: bool,
     replace_named: bool,
-    paths: Vec<std::path::PathBuf>,
+    written: Written,
     output_rate: u32,
     notes: Vec<Notice>,
     stale: bool,
@@ -76,11 +94,19 @@ fn install_writer_bundle(
     folder: &Path,
     log: &crate::LogSink,
     ctx: &secs_compute::Context,
-) -> Result<Vec<std::path::PathBuf>, IpcError> {
+) -> Result<Written, IpcError> {
+    let bundle = prepared
+        .files()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
     let installed = secs_graph::files::install_bundle(folder, prepared, ctx, &|_, _| Ok(()))
         .map_err(export_error)?;
     log_leftover_backup(log, installed.leftover_backup);
-    Ok(installed.files)
+    Ok(Written {
+        reported: installed.files,
+        bundle,
+    })
 }
 
 struct BeforeAfterMdatWriter {
@@ -262,8 +288,8 @@ impl CamillaWriter<'_> {
         self,
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
-    ) -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), IpcError> {
-        let files = install_writer_bundle(
+    ) -> Result<(Written, std::path::PathBuf), IpcError> {
+        let mut written = install_writer_bundle(
             self.prepared
                 .expect("CamillaDSP writer was prepared")
                 .into_bundle(),
@@ -271,7 +297,17 @@ impl CamillaWriter<'_> {
             log,
             ctx,
         )?;
-        Ok((files, self.main_config))
+        // The writer leaves an `in.raw` that is already there, which may be the
+        // user's own signal by now. The configuration reads it all the same, so
+        // it stays among the bundle's files.
+        let input = std::path::PathBuf::from("in.raw");
+        let reads_input = self
+            .devices
+            .is_none_or(|devices| matches!(devices.capture, CamillaCaptureDevice::File));
+        if reads_input && !written.bundle.contains(&input) {
+            written.bundle.push(input);
+        }
+        Ok((written, self.main_config))
     }
 }
 
@@ -284,15 +320,20 @@ fn commit_write<T>(
 }
 
 fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<ExportResult, IpcError> {
+    let Written {
+        reported: mut paths,
+        mut bundle,
+    } = finish.written;
     if let Some(path) = write_compute_provenance(&finish.staging, finish.compute_report.as_ref())? {
-        finish.paths.push(path);
+        paths.push(path);
+        bundle.push(COMPUTE_PROVENANCE.into());
     }
     let mut written_design_id = None;
     if let Some(metadata) = finish.manifest.as_ref() {
         let (manifest_path, design_id) =
-            crate::design_export::write_manifest(&finish.staging, metadata, deps.ctx)
+            crate::design_export::write_manifest(&finish.staging, &bundle, metadata, deps.ctx)
                 .map_err(export_error)?;
-        finish.paths.push(manifest_path);
+        paths.push(manifest_path);
         written_design_id = Some(design_id);
     }
     if finish.replace_named {
@@ -302,7 +343,7 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
             deps.log,
         )
         .map_err(export_error)?;
-        for path in &mut finish.paths {
+        for path in &mut paths {
             if let Ok(relative) = path.strip_prefix(&finish.staging) {
                 *path = finish.final_folder.join(relative);
             }
@@ -314,20 +355,37 @@ fn finish_export(mut finish: ExportFinish, deps: FinishDeps<'_>) -> Result<Expor
         }
     }
     if let Some(base) = &finish.index_root {
-        if finish.explicit_unnamed {
+        let rebuilt = if finish.explicit_unnamed {
             crate::design_export::rebuild_index_selected_with_log(
                 base,
                 &finish.final_folder,
                 deps.log,
             )
-            .map_err(export_error)?;
         } else {
-            crate::design_export::rebuild_index_with_log(base, deps.log).map_err(export_error)?;
+            crate::design_export::rebuild_index_with_log(base, deps.log)
+        };
+        // The bundle is already installed, and the next export builds the
+        // index again (docs/DEVIATIONS.md F21): a folder that may not be
+        // written beside the chosen one, such as C:\, is not a failed export.
+        if let Err(error) = rebuilt {
+            let path = crate::design_export::index_path(base);
+            (deps.log)(
+                crate::LogLevel::Warn,
+                "export",
+                &format!("could not write design index {}: {error}", path.display()),
+            );
+            finish.notes.push(Notice {
+                code: "design_index_failed".into(),
+                params: [
+                    ("path".into(), path.to_string_lossy().into_owned()),
+                    ("error".into(), error.to_string()),
+                ]
+                .into(),
+            });
         }
     }
     let result = ExportResult {
-        files: finish
-            .paths
+        files: paths
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect(),
@@ -479,14 +537,7 @@ impl Service {
                 )
                 .with_param("reason", "tutorial"));
             }
-            if !params.folder.is_empty() && !Path::new(&params.folder).is_absolute() {
-                return Err(IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    "export folder must be an absolute path",
-                )
-                .with_param("reason", "relative_folder")
-                .with_param("field", "folder"));
-            }
+            crate::export_folder::refuse_relative(&params.folder)?;
             let requested_design_name = crate::design_export::validate_design_name(
                 params.design_name.as_deref(),
             )
@@ -558,10 +609,6 @@ impl Service {
             } else {
                 None
             };
-            let project_mode = secs_types::calibration::mode_tag(
-                secs_project::calibration_from_project(project).mode,
-            )
-            .to_owned();
 
             if facts.accepts_mdat_scope
                 && mdat_scope == secs_export::MdatScope::Measurements
@@ -587,6 +634,11 @@ impl Service {
                 } else {
                     Path::new(&params.folder).to_path_buf()
                 };
+                let description = crate::export_run::ExportDescription::measurements(
+                    secs_project::calibration_from_project(project).mode,
+                    now,
+                );
+                let mode = description.mode().to_owned();
                 return Ok(ExportPlan {
                     kind: params.kind,
                     purpose,
@@ -594,12 +646,10 @@ impl Service {
                         snapshot: Arc::new(snapshot),
                     },
                     mimo: None,
-                    description: crate::export_run::ExportDescription::measurements(
-                        secs_project::calibration_from_project(project).mode,
-                        now,
-                    ),
+                    description,
                     destination: Destination {
                         staging: final_folder.clone(),
+                        staging_is_ours: false,
                         final_folder,
                         index_root: None,
                         explicit_unnamed: !params.folder.is_empty(),
@@ -613,7 +663,7 @@ impl Service {
                         design_id: None,
                     },
                     record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                        mode: project_mode,
+                        mode,
                         includes_mimo: false,
                         design_name: None,
                     }),
@@ -765,6 +815,9 @@ impl Service {
                 None
             };
             let snapshot = mdat.then(|| session::ProjectSnapshot::of(ticket, open));
+            // The exported result's own mode: the project's setting may have
+            // changed since, and a stale result can still be exported.
+            let mode = description.mode().to_owned();
             Ok(ExportPlan {
                 kind: params.kind,
                 purpose,
@@ -773,6 +826,9 @@ impl Service {
                 description,
                 destination: Destination {
                     staging,
+                    // An apply passes the staging folder it named as `folder`.
+                    staging_is_ours: requested_design_name.is_some()
+                        || purpose == ExportPurpose::Apply,
                     final_folder,
                     index_root,
                     explicit_unnamed,
@@ -786,7 +842,7 @@ impl Service {
                     design_id,
                 },
                 record: (purpose == ExportPurpose::Export).then_some(LastExportRecord {
-                    mode: project_mode,
+                    mode,
                     includes_mimo: open.results.mimo(project, compute_key).exported().is_some(),
                     design_name: requested_design_name,
                 }),
@@ -847,6 +903,10 @@ impl Service {
                 spl_offset,
                 now_ms,
             } = plan;
+            // Dropped last, after `complete` has installed the folder or failed.
+            let _staging = destination.staging_is_ours.then(|| {
+                crate::design_export::StagingGuard::new(destination.staging.clone(), log.clone())
+            });
             job.cancel()
                 .check()
                 .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
@@ -883,7 +943,7 @@ impl Service {
                         index_root: destination.index_root,
                         explicit_unnamed: destination.explicit_unnamed,
                         replace_named: false,
-                        paths: vec![commit_write(&job, || writer.write(&ctx))?],
+                        written: Written::mdat(commit_write(&job, || writer.write(&ctx))?),
                         output_rate: 48_000,
                         notes: Vec::new(),
                         stale: false,
@@ -994,7 +1054,7 @@ impl Service {
             let registry_base = destination.index_root;
             let explicit_unnamed = destination.explicit_unnamed;
             let mut main_config = None;
-            let paths = match kind {
+            let written = match kind {
                 ExportKind::CamillaDsp => {
                     let graph = export_graph
                         .as_ref()
@@ -1012,9 +1072,9 @@ impl Service {
                         main_config: std::path::PathBuf::new(),
                     };
                     writer.prepare(&ctx)?;
-                    let (files, config) = commit_write(&job, || writer.write(&log, &ctx))?;
+                    let (written, config) = commit_write(&job, || writer.write(&log, &ctx))?;
                     main_config = Some(config);
-                    files
+                    written
                 }
                 ExportKind::FilterText | ExportKind::EqualizerApo | ExportKind::Convolution => {
                     debug_assert!(facts.uses_filter_run);
@@ -1142,7 +1202,7 @@ impl Service {
                             &job,
                             &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&ctx))?]
+                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
                     } else {
                         let writer = BeforeAfterMdatWriter::prepare(
                             Some(&run),
@@ -1157,7 +1217,7 @@ impl Service {
                             &job,
                             &ctx,
                         )?;
-                        vec![commit_write(&job, || writer.write(&ctx))?]
+                        Written::mdat(commit_write(&job, || writer.write(&ctx))?)
                     }
                 }
             };
@@ -1188,7 +1248,7 @@ impl Service {
                     index_root: registry_base,
                     explicit_unnamed,
                     replace_named: requested_design_name.is_some(),
-                    paths,
+                    written,
                     output_rate,
                     notes: output_rate_notes,
                     stale,
@@ -1276,11 +1336,13 @@ fn camilla_options(
     (capture, playback)
 }
 
+const COMPUTE_PROVENANCE: &str = "compute-provenance.json";
+
 fn write_compute_provenance(
     folder: &Path,
     report: Option<&secs_types::compute::ComputeReport>,
 ) -> Result<Option<std::path::PathBuf>, IpcError> {
-    let path = folder.join("compute-provenance.json");
+    let path = folder.join(COMPUTE_PROVENANCE);
     if let Some(report) =
         report.filter(|report| report.accelerated_systems > 0 || report.fallbacks > 0)
     {

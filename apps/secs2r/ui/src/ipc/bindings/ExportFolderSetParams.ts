@@ -5,6 +5,7 @@
  */
 export type ExportFolderSetParams = { 
 /**
- * Folder path to store in the open project.
+ * Absolute folder path to store in the open project. An empty one
+ * returns to the default folder.
  */
 folder: string, };

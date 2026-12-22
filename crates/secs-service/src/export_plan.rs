@@ -66,6 +66,9 @@ pub(crate) struct MimoSelection {
 #[derive(Debug)]
 pub(crate) struct Destination {
     pub staging: PathBuf,
+    /// The service named `staging` for this job. Otherwise it is the folder
+    /// the caller chose, which may hold the user's own files.
+    pub staging_is_ours: bool,
     pub final_folder: PathBuf,
     pub index_root: Option<PathBuf>,
     pub explicit_unnamed: bool,

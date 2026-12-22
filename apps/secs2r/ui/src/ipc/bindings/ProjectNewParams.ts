@@ -5,7 +5,7 @@
  */
 export type ProjectNewParams = { 
 /**
- * Destination `.secs` file path.
+ * Destination `.secs` file path. Only a tutorial may leave it empty.
  */
 path: string, 
 /**
