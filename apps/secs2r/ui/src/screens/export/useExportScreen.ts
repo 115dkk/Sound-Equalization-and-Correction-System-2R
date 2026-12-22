@@ -34,21 +34,22 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   const applySettings = appSettings?.apply ?? DEFAULT_APPLY;
   const windows = bootstrap?.platform.os === "windows";
   const tutorial = project?.tutorial ?? false;
-  // 적용's status is read only while a target is set to 적용 (it probes
-  // CamillaDSP's websocket and Equalizer APO's install): when the screen
-  // opens, when a target turns to 적용, when the address changes, and for a
-  // new result (CamillaDSP may now run this design or another). The effect
-  // reads scalars, not the results object, which is read again on every edit.
+  // 적용's status is read only while 내보내기 is on show (this hook runs on
+  // every step) with a target set to 적용 or 관리, since it probes CamillaDSP's
+  // websocket and Equalizer APO's install: each time the screen is shown, when
+  // a target turns to 적용, when the address changes, for another project, and
+  // for a new result (CamillaDSP may now run this design or another). The
+  // effect reads scalars, not the results object, which is read again on every
+  // edit, and never the status itself, so a read that failed is not repeated.
   const statusWanted = applyWanted({ tutorial, apply: { settings: applySettings, windows } });
   const managing = statusWanted && (applySettings.camilla.level === "manage" || applySettings.eqapo.level === "manage");
   const stale = results?.calibration?.stale ?? null;
   const lastResult = ledger.jobs.reduce((last, job) => (job.kind === "calibrate" || job.kind === "mimo") && job.status === "succeeded" ? Math.max(last, job.job) : last, 0);
   const visible = host.current === "export";
   useEffect(() => {
-    if (statusWanted && (!managing || (document.visibilityState === "visible" && !session.host.getSnapshot().applyChecking))) void session.stores.applyStatus.load();
-  }, [session, statusWanted, managing, applySettings.camilla.address, stale, lastResult]);
+    if (visible && statusWanted && (!managing || (document.visibilityState === "visible" && !session.host.getSnapshot().applyChecking))) void session.stores.applyStatus.load();
+  }, [session, visible, statusWanted, managing, applySettings.camilla.address, stale, lastResult, host.opened]);
   useEffect(() => {
-    // 관리 is polled only while 내보내기 is the screen on show.
     if (!managing || !visible) return;
     let timer: ReturnType<typeof setInterval> | undefined;
     const refresh = () => {
@@ -61,7 +62,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       refresh();
       timer = setInterval(refresh, 3000);
     };
-    // The effect above already reads on mount. Showing the page again reads at once.
+    // The effect above already reads when the screen is shown. Showing the window again reads at once.
     if (document.visibilityState === "visible") timer = setInterval(refresh, 3000);
     document.addEventListener("visibilitychange", restart);
     return () => {
