@@ -1038,10 +1038,14 @@ fn no_assembly_kernels_that_leave_avx_state_dirty() {
     );
 }
 
-/// Files that may start other processes: the REW launcher and ADR 0018's
-/// managed-host launcher/elevation boundary.
-const SUBPROCESS_ALLOWLIST: [&str; 2] =
-    ["crates/secs-sys/src/rew.rs", "crates/secs-sys/src/host.rs"];
+/// The one file that constructs a process command. Its `hidden_command` keeps
+/// a console program from opening a window over the GUI apps, a flag no test
+/// can read back from a `Command` (audit #266 TD-296).
+const SUBPROCESS_FILE: &str = "crates/secs-sys/src/process.rs";
+
+/// ADR 0018's elevation boundary: it starts the host through `runas::Command`,
+/// and nothing else.
+const ELEVATION_FILE: &str = "crates/secs-sys/src/host.rs";
 
 fn contains_command_constructor(source: &str) -> bool {
     source.match_indices("Command").any(|(index, _)| {
@@ -1096,9 +1100,16 @@ fn aliases_process(code: &str) -> bool {
 /// or reaches `std::process` and constructs something literally called
 /// `Command`. clap's `Command::new("secs2r")` never reaches `std::process`.
 fn forbidden_subprocess(relative: &str, source: &str) -> bool {
-    if SUBPROCESS_ALLOWLIST.contains(&relative) {
+    if relative == SUBPROCESS_FILE {
         return false;
     }
+    let elevated;
+    let source = if relative == ELEVATION_FILE {
+        elevated = source.replace("runas::Command", "");
+        &elevated
+    } else {
+        source
+    };
     let code = strip_comments_and_literals(source);
     if names_process_command(&code) || code.contains("std::process::*") || aliases_process(&code) {
         return true;
@@ -1122,7 +1133,7 @@ fn no_shell_subprocesses() {
     }
     assert!(
         violations.is_empty(),
-        "process spawning outside {SUBPROCESS_ALLOWLIST:?}:\n{}",
+        "process spawning outside {SUBPROCESS_FILE}:\n{}",
         violations.join("\n")
     );
 }
@@ -1144,8 +1155,10 @@ fn subprocess_scanner_checks_code_raw_text_and_exact_allowlist() {
         "use std::{fs, process as run};\nrun::Command::new(\"sh\")",
     ] {
         assert!(forbidden_subprocess(service, source), "{source}");
-        assert!(!forbidden_subprocess(SUBPROCESS_ALLOWLIST[0], source));
+        assert!(!forbidden_subprocess(SUBPROCESS_FILE, source));
         for impostor in [
+            ELEVATION_FILE,
+            "crates/secs-sys/src/rew.rs",
             "crates/secs-service/src/launch.rs",
             "apps/secs-rew/src/launch.rs",
             "crates/secs-rew/src/nested/launch.rs",
@@ -1163,6 +1176,9 @@ fn subprocess_scanner_checks_code_raw_text_and_exact_allowlist() {
     ] {
         assert!(!forbidden_subprocess(service, source), "{source}");
     }
+    let elevation = "use std::process::Stdio;\nrunas::Command::new(executable)";
+    assert!(!forbidden_subprocess(ELEVATION_FILE, elevation));
+    assert!(forbidden_subprocess(service, elevation));
 }
 
 /// Every IPC method the screen can call is a registered feature `ipc.<method>`.
