@@ -74,8 +74,11 @@ on:
         type: boolean
         default: false
 
+# A re-publishing dispatch has its own group. GitHub keeps one waiting run per
+# group and cancels it for a newer one, so in the same group a dispatch would
+# drop a merge that waits for the release before it.
 concurrency:
-  group: release
+  group: release${{ github.event_name == 'workflow_dispatch' && '-republish' || '' }}
   cancel-in-progress: false
 
 permissions:
