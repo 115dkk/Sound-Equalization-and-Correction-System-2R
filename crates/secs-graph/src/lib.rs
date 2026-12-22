@@ -122,12 +122,17 @@ impl ExportGraph {
     /// Validate `chain`, `mimo` and `lfe`, then build the plan and the
     /// support groups.
     ///
-    /// The rules: 48 kHz; every number finite; every role and MIMO
-    /// identifier non-empty ASCII letters and digits; no duplicate role and
-    /// no role named `LFE`; a sub mode in ASCII; polarities `1` or `-1`;
-    /// delays not negative after rounding to whole samples
-    /// ([`is_negative_delay`]); a MIMO input is a main and a support an
-    /// output; a low-rate FIR at most 48 kHz whose 48 kHz expansion fits.
+    /// The rules: 48 kHz; every number finite; every filter frequency above
+    /// 0 and below 24,000 Hz, where 0 instead turns off a sub's high-pass or
+    /// low-pass and a MIMO path's protective high-pass; every Q above 0; every
+    /// role and MIMO identifier non-empty ASCII letters, digits, `_` and `-`;
+    /// no duplicate role and no role named `LFE`; a sub mode in ASCII without
+    /// line breaks; polarities `1` or `-1`; delays not negative after rounding
+    /// to whole samples ([`is_negative_delay`]), nor the sum of an IIR path's
+    /// two delays; a MIMO input is a main and a support an output; a low-rate
+    /// FIR at most 48 kHz whose 48 kHz expansion fits; and no two filters with
+    /// one name, `<role>_fir` for a main's FIR and `mimo_<input>_<support>`
+    /// for a MIMO path of either family.
     pub fn build(
         chain: &SignalChain,
         mimo: Option<&MimoPaths>,

@@ -312,7 +312,11 @@ fn saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149() {
     );
     blocked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     samples[0] = changed_sample;
-    fs::write(&wav, secs_project::write_wav_float32(&samples, sample_rate)).unwrap();
+    fs::write(
+        &wav,
+        secs_project::try_write_wav_float32(&samples, sample_rate).unwrap(),
+    )
+    .unwrap();
     for _ in 0..2 {
         call_ok(
             &service,
@@ -1049,7 +1053,7 @@ fn exported_measurements_keep_their_curves_and_results_drop_them() {
     let position = direct.design.main_position();
     let role = direct.design.main_roles().next().unwrap().to_owned();
     let ir_path = secs_project::ir_file(&path, &role, i64::from(position));
-    let (raw, _) = secs_project::read_wav_float32(&fs::read(&ir_path).unwrap()).unwrap();
+    let (raw, _) = secs_project::read_mono_float_wav(&fs::read(&ir_path).unwrap()).unwrap();
     secs_project::save_source(
         &ir_path,
         Some(&SourceInfo {
@@ -1469,6 +1473,7 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                         settings.mode,
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
+                        &[],
                         None,
                     ),
                     latency_ms: direct.design.latency_ms(),
@@ -1590,13 +1595,12 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 let rc_pieces = secs_export::rc_pieces(&export_run);
                 let label = settings.label();
                 let filter_run = secs_filters::FilterRun {
-                    chain: direct.design.signal_chain(),
-                    mimo: None,
                     mode: &export_mode(&settings),
                     note: &secs_camilla::note::eqapo_note(
                         &export_mode(&settings),
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
+                        &[],
                         None,
                     ),
                     label: &label,

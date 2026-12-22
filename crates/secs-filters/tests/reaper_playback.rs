@@ -200,8 +200,6 @@ fn prepare(root: &Path, name: &str) -> Routing {
         _ => {}
     }
     let run = FilterRun {
-        chain: &chain,
-        mimo: mimo.as_ref(),
         mode: "mixed",
         note: "",
         label: "REAPER playback",

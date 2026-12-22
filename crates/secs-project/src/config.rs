@@ -1,5 +1,5 @@
 use crate::ProjectError;
-use crate::pyjson::Shape;
+use crate::pyjson::{Shape, field};
 use secs_types::ipc::Notice;
 use secs_types::role::{PRESETS, ROLES, RoleKind, SUB_ROLES, role_group, role_kind, role_order};
 use serde::{Deserialize, Serialize};
@@ -204,13 +204,7 @@ impl SpeakerConfig {
         let object = value
             .object()
             .ok_or_else(|| ProjectError::Invalid("config must be an object".into()))?;
-        let get = |key: &str| {
-            object
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value)
-        };
-        let speakers = match get("speakers") {
+        let speakers = match field(object, "speakers") {
             None | Some(crate::PyJson::Null) => Vec::new(),
             Some(crate::PyJson::Array(values)) => values
                 .iter()
@@ -218,13 +212,7 @@ impl SpeakerConfig {
                     let object = value
                         .object()
                         .ok_or_else(|| ProjectError::Invalid("speaker must be an object".into()))?;
-                    let get = |key: &str| {
-                        object
-                            .iter()
-                            .find(|(name, _)| name == key)
-                            .map(|(_, value)| value)
-                    };
-                    let bands = match get("bands") {
+                    let bands = match field(object, "bands") {
                         None | Some(crate::PyJson::Null) => Vec::new(),
                         Some(crate::PyJson::Array(values)) => values
                             .iter()
@@ -232,16 +220,14 @@ impl SpeakerConfig {
                                 let object = value.object().ok_or_else(|| {
                                     ProjectError::Invalid("band must be an object".into())
                                 })?;
-                                let get = |key: &str| {
-                                    object
-                                        .iter()
-                                        .find(|(name, _)| name == key)
-                                        .map(|(_, value)| value)
-                                };
                                 Ok(Band {
-                                    band: crate::project::string(get("band"), ""),
-                                    out: crate::project::integer(get("out"), 0, "band.out")?,
-                                    pol: crate::project::string(get("pol"), "+"),
+                                    band: crate::project::string(field(object, "band"), ""),
+                                    out: crate::project::integer(
+                                        field(object, "out"),
+                                        0,
+                                        "band.out",
+                                    )?,
+                                    pol: crate::project::string(field(object, "pol"), "+"),
                                 })
                             })
                             .collect::<Result<Vec<_>, ProjectError>>()?,
@@ -252,8 +238,8 @@ impl SpeakerConfig {
                         }
                     };
                     Ok(Speaker {
-                        role: crate::project::string(get("role"), ""),
-                        size: crate::project::string(get("size"), "small"),
+                        role: crate::project::string(field(object, "role"), ""),
+                        size: crate::project::string(field(object, "size"), "small"),
                         bands,
                     })
                 })
@@ -266,9 +252,9 @@ impl SpeakerConfig {
         };
         Ok(Self {
             speakers,
-            device: crate::project::string(get("device"), ""),
-            preset: crate::project::string(get("preset"), "custom"),
-            biamp_default: get("biamp_default")
+            device: crate::project::string(field(object, "device"), ""),
+            preset: crate::project::string(field(object, "preset"), "custom"),
+            biamp_default: field(object, "biamp_default")
                 .and_then(crate::PyJson::bool)
                 .unwrap_or(true),
         })

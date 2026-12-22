@@ -4,7 +4,7 @@ use secs_export::{ExportRun, MimoKind, MimoResponses};
 use secs_filters::FilterRun;
 use secs_project::Project;
 use secs_types::calibration::{CalibrationSettings, Mode, RcBand, mode_label, mode_tag};
-use secs_types::chain::{MimoPaths, SignalChain};
+use secs_types::chain::MimoPaths;
 use secs_types::ipc::{ErrorCode, IpcError};
 
 use crate::LocalTime;
@@ -101,7 +101,7 @@ pub(crate) fn describe(
                 rc_pieces: {
                     // The run's optional correction switches come from the cache labels:
                     // the stored settings may have changed since the run.
-                    let mut pieces = secs_export::rc_pieces_from_values_with_bands(
+                    let mut pieces = secs_export::rc_pieces_from_values(
                         rc_hi_hz,
                         rc_auto,
                         schroeder_hz,
@@ -159,14 +159,14 @@ pub(crate) fn describe(
     });
     description.mode_name = note::mode_name(description.mode, description.ultra_ms);
     let mimo_note = description.mimo.as_ref().map(|mimo| &mimo.note);
-    description.camilla_note = note::camilla_note_with_bands(
+    description.camilla_note = note::camilla_note(
         description.mode,
         description.latency_ms,
         description.rc_hi_hz,
         &description.rc_bands,
         mimo_note,
     );
-    description.filter_note = note::eqapo_note_with_bands(
+    description.filter_note = note::eqapo_note(
         &description.mode_name,
         description.latency_ms,
         description.rc_hi_hz,
@@ -215,14 +215,8 @@ impl ExportDescription {
         }
     }
 
-    pub(crate) fn filters<'a>(
-        &'a self,
-        chain: &'a SignalChain,
-        mimo: Option<&'a MimoPaths>,
-    ) -> FilterRun<'a> {
+    pub(crate) fn filters(&self) -> FilterRun<'_> {
         FilterRun {
-            chain,
-            mimo,
             mode: &self.mode_name,
             note: &self.filter_note,
             label: &self.label,

@@ -61,11 +61,7 @@ impl MimoNote {
 }
 
 /// CamillaDSP's note names the plain mode tag and the per-input support cap.
-pub fn camilla_note(mode: Mode, latency_ms: f64, rc_hi_hz: f64, mimo: Option<&MimoNote>) -> String {
-    camilla_note_with_bands(mode, latency_ms, rc_hi_hz, &[], mimo)
-}
-
-pub fn camilla_note_with_bands(
+pub fn camilla_note(
     mode: Mode,
     latency_ms: f64,
     rc_hi_hz: f64,
@@ -84,15 +80,6 @@ pub fn camilla_note_with_bands(
 /// Equalizer APO's note names the mode name (with the ultra budget) and no
 /// support cap.
 pub fn eqapo_note(
-    mode_name: &str,
-    latency_ms: f64,
-    rc_hi_hz: f64,
-    mimo: Option<&MimoNote>,
-) -> String {
-    eqapo_note_with_bands(mode_name, latency_ms, rc_hi_hz, &[], mimo)
-}
-
-pub fn eqapo_note_with_bands(
     mode_name: &str,
     latency_ms: f64,
     rc_hi_hz: f64,
@@ -148,13 +135,13 @@ mod tests {
 
     #[test]
     fn extra_rc_bands_join_the_note_line_in_ascii_only_when_present() {
-        let baseline = camilla_note(Mode::Mixed, 10.0, 300.0, None);
+        let baseline = camilla_note(Mode::Mixed, 10.0, 300.0, &[], None);
         assert_eq!(
             baseline,
             "mode mixed, total latency 10.0 ms, RC upper 300 Hz; no MIMO"
         );
         assert_eq!(
-            camilla_note_with_bands(
+            camilla_note(
                 Mode::Mixed,
                 10.0,
                 300.0,
@@ -173,7 +160,7 @@ mod tests {
             format!("{baseline}; RC extra bands 1000-2000 Hz, 15000-20000 Hz")
         );
         assert_eq!(
-            eqapo_note_with_bands(
+            eqapo_note(
                 "ultra200",
                 10.0,
                 300.0,

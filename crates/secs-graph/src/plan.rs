@@ -1,10 +1,10 @@
 //! The upstream `make_plan` topology and its as-written transfer functions.
 //!
 //! Upstream source: `export_filters.py` (`make_plan`, `plan_responses`,
-//! `headroom_db`), moved here from `secs-filters` so every writer reads one
-//! plan (#92 C11).
+//! `headroom_db`).
 
 use crate::emit::guard::find_ops;
+use crate::validate::non_negative_delay;
 use crate::{GraphError, LfeChoice, SAMPLE_RATE};
 use secs_dsp::Complex64;
 use secs_dsp::fft;
@@ -188,6 +188,20 @@ impl<'a> FirView<'a> {
         Ok(())
     }
 
+    /// Whether both views give the same filter. A stem used once is compared
+    /// with itself and must match, NaN included: that is for the checks of the
+    /// numbers to refuse.
+    fn same_taps(self, other: Self) -> bool {
+        let same = |a: &[f64], b: &[f64]| std::ptr::eq(a, b) || a == b;
+        match (self, other) {
+            (Self::Full(a), Self::Full(b)) => same(a, b),
+            (Self::LowRate(a, fs_a), Self::LowRate(b, fs_b)) => {
+                same(a, b) && fs_a.to_bits() == fs_b.to_bits()
+            }
+            _ => false,
+        }
+    }
+
     /// Number of taps at 48 kHz.
     pub fn len_48k(self) -> usize {
         match self {
@@ -207,20 +221,26 @@ impl<'a> FirView<'a> {
         }
         .map_err(|error| GraphError::Invalid(error.to_string()))
     }
+}
 
-    /// The 48 kHz taps, expanding a low-rate recipe.
-    #[deprecated(since = "0.22.0", note = "use FirView::materialize_at")]
-    pub fn materialize(self) -> Cow<'a, [f64]> {
-        match self {
-            Self::Full(taps) => Cow::Borrowed(taps),
-            Self::LowRate(taps, fs_low) => Cow::Owned(secs_dsp::fir::lowrate_to_48k(taps, fs_low)),
-        }
+/// The stem and taps of a FIR operation.
+fn fir_of(op: &Op) -> Option<(&str, FirView<'_>)> {
+    match op {
+        Op::Fir { name, taps, .. } => Some((name, FirView::Full(taps))),
+        Op::FirLowRate {
+            name,
+            taps_low,
+            fs_low,
+            ..
+        } => Some((name, FirView::LowRate(taps_low, *fs_low))),
+        _ => None,
     }
 }
 
 impl FilterPlan {
-    /// The plan's FIRs by stem, input corrections first, then MIMO paths; a
-    /// repeated stem keeps its first position and its last taps.
+    /// The plan's FIRs by stem, input corrections first, then MIMO paths. A
+    /// stem used twice is listed once: [`Self::check_structure`] refuses a
+    /// plan whose uses of one stem hold different taps.
     pub fn firs(&self) -> Vec<(&str, FirView<'_>)> {
         let mut out: Vec<(&str, FirView<'_>)> = Vec::new();
         for ops in self
@@ -229,20 +249,8 @@ impl FilterPlan {
             .map(|(_, ops)| ops)
             .chain(self.mimo.iter().map(|m| &m.ops))
         {
-            for op in ops {
-                let (name, view) = match op {
-                    Op::Fir { name, taps, .. } => (name.as_str(), FirView::Full(taps)),
-                    Op::FirLowRate {
-                        name,
-                        taps_low,
-                        fs_low,
-                        ..
-                    } => (name.as_str(), FirView::LowRate(taps_low, *fs_low)),
-                    _ => continue,
-                };
-                if let Some(found) = out.iter_mut().find(|(key, _)| *key == name) {
-                    found.1 = view;
-                } else {
+            for (name, view) in ops.iter().filter_map(fir_of) {
+                if !out.iter().any(|(key, _)| *key == name) {
                     out.push((name, view));
                 }
             }
@@ -250,8 +258,11 @@ impl FilterPlan {
         out
     }
 
-    /// Check the references a hand-built or revived plan needs before a writer
-    /// traverses it.
+    /// Check a plan before a writer traverses it: its references, its FIR
+    /// stems, and every delay by the export graph's rule
+    /// ([`is_negative_delay`](crate::is_negative_delay)). A plan from
+    /// [`ExportGraph`](crate::ExportGraph) always passes; a hand-built or
+    /// revived plan may not.
     pub fn check_structure(&self) -> Result<(), GraphError> {
         for input in self.inputs.iter().filter(|input| input.as_str() != "LFE") {
             if find_ops(&self.input_ops, input).is_none() {
@@ -285,6 +296,14 @@ impl FilterPlan {
             }
         }
         for feed in &self.mimo {
+            // LFE is an input without a main path, so no writer has a raw
+            // main channel to copy for it.
+            if feed.input == "LFE" || !self.inputs.contains(&feed.input) {
+                return Err(GraphError::Invalid(format!(
+                    "MIMO input {} is not a main input",
+                    feed.input
+                )));
+            }
             if !self.outputs.contains(&feed.support) {
                 return Err(GraphError::Invalid(format!(
                     "MIMO support {} is not an output",
@@ -293,38 +312,56 @@ impl FilterPlan {
             }
         }
 
-        let firs = self
-            .firs()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>();
-        let operations = self
+        let firs = self.firs();
+        let channels = self
             .input_ops
             .iter()
-            .map(|(_, ops)| ops.as_slice())
-            .chain(self.main_ops.iter().map(|(_, ops)| ops.as_slice()))
-            .chain(self.send_ops.iter().map(|(_, ops)| ops.as_slice()))
-            .chain(std::iter::once(self.lfe_ops.as_slice()))
-            .chain(self.subs.iter().map(|(_, feed)| feed.ops.as_slice()))
-            .chain(self.mimo.iter().map(|feed| feed.ops.as_slice()));
-        for op in operations.flatten() {
-            if let Op::Fir { name, .. } | Op::FirLowRate { name, .. } = op
-                && !firs.contains(&name.as_str())
-            {
-                return Err(GraphError::Invalid(format!(
-                    "FIR {name} is missing from plan FIRs"
-                )));
+            .chain(&self.main_ops)
+            .chain(&self.send_ops)
+            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
+            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
+            .chain(
+                self.subs
+                    .iter()
+                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
+            )
+            .chain(self.mimo.iter().map(|feed| {
+                (
+                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
+                    &feed.ops,
+                )
+            }));
+        for (channel, ops) in channels {
+            for op in ops {
+                if let Op::Delay { ms, .. } = op {
+                    non_negative_delay(&format!("{channel}.delay_ms"), &channel, *ms)?;
+                }
+                let Some((name, view)) = fir_of(op) else {
+                    continue;
+                };
+                match firs.iter().find(|(stem, _)| *stem == name) {
+                    None => {
+                        return Err(GraphError::Invalid(format!(
+                            "FIR {name} is missing from plan FIRs"
+                        )));
+                    }
+                    Some((_, listed)) if !view.same_taps(*listed) => {
+                        return Err(GraphError::Invalid(format!(
+                            "FIR {name} is used with different taps"
+                        )));
+                    }
+                    Some(_) => {}
+                }
             }
         }
         Ok(())
     }
 }
 
-fn reserve_fir_name(names: &mut Vec<String>, name: String) -> Result<String, GraphError> {
+/// Takes the name the writers give a FIR's file and a MIMO path's filters.
+fn reserve_name(names: &mut Vec<String>, name: String) -> Result<String, GraphError> {
     if names.contains(&name) {
-        return Err(GraphError::Invalid(format!(
-            "colliding FIR filename {name}"
-        )));
+        return Err(GraphError::Invalid(format!("colliding filter name {name}")));
     }
     names.push(name.clone());
     Ok(name)
@@ -376,7 +413,7 @@ pub(crate) fn make(
         LfeChoice::Include { gain_db, lp_hz } => Some((gain_db, lp_hz)),
     };
     let lfe = !chain.subs.is_empty() && lfe_gain_db.is_some();
-    let mut fir_names = Vec::new();
+    let mut names = Vec::new();
     let mut plan = FilterPlan {
         inputs: chain.mains.iter().map(|main| main.role.clone()).collect(),
         outputs: chain
@@ -408,7 +445,7 @@ pub(crate) fn make(
             .collect::<Vec<_>>();
         if main.fir.len() > 1 {
             input.push(Op::Fir {
-                name: reserve_fir_name(&mut fir_names, format!("{}_fir", main.role))?,
+                name: reserve_name(&mut names, format!("{}_fir", main.role))?,
                 taps: main.fir.clone(),
                 fixed: false,
             });
@@ -501,46 +538,38 @@ pub(crate) fn make(
     }
     if let Some(paths) = mimo {
         for path in &paths.paths {
+            // Reserved for an IIR path too: CamillaDSP names its filters after
+            // the pair, and YAML must not hold one key twice.
+            let name = reserve_name(&mut names, format!("mimo_{}_{}", path.input, path.support))?;
+            // 0 turns the protective high-pass off (F24). The analogue
+            // prototype at 0 Hz is NaN, not a filter that passes everything.
+            let high_pass = (path.low_hz != 0.0).then_some(Op::Hp {
+                frequency: path.low_hz,
+                kind: BandType::Lr24,
+                fixed: false,
+            });
+            let fir_ops = |fir: Op| {
+                let delay = Op::Delay {
+                    ms: path.delay_ms,
+                    fixed: false,
+                };
+                std::iter::once(delay)
+                    .chain(high_pass.clone())
+                    .chain(std::iter::once(fir))
+                    .collect::<Vec<_>>()
+            };
             let mut ops = match &path.filter {
-                MimoFilter::Fir { taps_48k } => vec![
-                    Op::Delay {
-                        ms: path.delay_ms,
-                        fixed: false,
-                    },
-                    Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    },
-                    Op::Fir {
-                        name: reserve_fir_name(
-                            &mut fir_names,
-                            format!("mimo_{}_{}", path.input, path.support),
-                        )?,
-                        taps: taps_48k.clone(),
-                        fixed: false,
-                    },
-                ],
-                MimoFilter::FirLowRate { taps_low, fs_low } => vec![
-                    Op::Delay {
-                        ms: path.delay_ms,
-                        fixed: false,
-                    },
-                    Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    },
-                    Op::FirLowRate {
-                        name: reserve_fir_name(
-                            &mut fir_names,
-                            format!("mimo_{}_{}", path.input, path.support),
-                        )?,
-                        taps_low: taps_low.clone(),
-                        fs_low: *fs_low,
-                        fixed: false,
-                    },
-                ],
+                MimoFilter::Fir { taps_48k } => fir_ops(Op::Fir {
+                    name,
+                    taps: taps_48k.clone(),
+                    fixed: false,
+                }),
+                MimoFilter::FirLowRate { taps_low, fs_low } => fir_ops(Op::FirLowRate {
+                    name,
+                    taps_low: taps_low.clone(),
+                    fs_low: *fs_low,
+                    fixed: false,
+                }),
                 MimoFilter::Iir {
                     gain_db,
                     delay_ms,
@@ -570,11 +599,7 @@ pub(crate) fn make(
                         q,
                         fixed: false,
                     }));
-                    ops.push(Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    });
+                    ops.extend(high_pass);
                     ops.push(Op::Lp {
                         frequency: paths.fsiso,
                         kind: BandType::Lr24,
@@ -880,5 +905,46 @@ mod tests {
             missing_support.check_structure(),
             Err(GraphError::Invalid(message)) if message.contains("missing_support")
         ));
+    }
+
+    /// Each writer resolves a repeated stem its own way (the file writers one
+    /// WAV per stem, the renderer the first taps, the responses each op's own)
+    /// and drops an input it does not list, or copies from a channel that does
+    /// not exist.
+    #[test]
+    fn check_structure_rejects_what_the_writers_would_read_differently_td359() {
+        let fir = |name: &str, taps: Vec<f64>| Op::Fir {
+            name: name.into(),
+            taps,
+            fixed: false,
+        };
+        let mimo = |input: &str, op: Op| MimoFeed {
+            input: input.into(),
+            support: "L".into(),
+            ops: vec![op],
+        };
+
+        let mut two_filters = plan();
+        two_filters.mimo.push(mimo("L", fir("L_fir", vec![0.25])));
+        assert!(matches!(
+            two_filters.check_structure(),
+            Err(GraphError::Invalid(message)) if message.contains("L_fir")
+        ));
+
+        let mut one_filter_twice = plan();
+        one_filter_twice
+            .mimo
+            .push(mimo("L", fir("L_fir", vec![1.0, 0.5])));
+        one_filter_twice.check_structure().unwrap();
+
+        for input in ["ghost", "LFE"] {
+            let mut unknown_input = plan();
+            unknown_input.inputs.push("LFE".into());
+            unknown_input.mimo.push(mimo(input, fir("g", vec![1.0])));
+            assert!(matches!(
+                unknown_input.check_structure(),
+                Err(GraphError::Invalid(message)) if message.contains(input)
+            ));
+        }
     }
 }

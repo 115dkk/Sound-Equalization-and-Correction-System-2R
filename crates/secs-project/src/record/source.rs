@@ -1,4 +1,5 @@
 use super::*;
+use secs_mdat::source_info::{BOXED_FIELDS, CAL_BOXED, CAL_FIELDS, STRING_FIELDS};
 
 pub fn source_path(wav: &Path) -> PathBuf {
     wav.with_extension("src.json")
@@ -150,10 +151,11 @@ impl SourceBudget {
     }
 }
 
+/// Why a sidecar that passed the size check could not be read. A file that
+/// grew past the limit since then is `Invalid`.
 pub(super) fn source_error_reason(error: &ProjectError) -> SourceSkipReason {
     match error {
         ProjectError::Io(_) => SourceSkipReason::Unreadable,
-        ProjectError::Invalid(detail) if detail.contains(" exceeds ") => SourceSkipReason::TooLarge,
         ProjectError::Json(_)
         | ProjectError::Invalid(_)
         | ProjectError::Wav(_)
@@ -290,12 +292,7 @@ pub(crate) fn load_project_sources_within(
                     let info = match load_source_checked(&path) {
                         Ok(Some(info)) => {
                             let bytes = source_info_bytes(&info);
-                            if !budget.spend(bytes) {
-                                skip(&mut skipped, pos, &role, &sidecar, SourceSkipReason::Budget);
-                                None
-                            } else {
-                                Some((Arc::new(info), bytes))
-                            }
+                            Some((Arc::new(info), bytes))
                         }
                         Ok(None) => None,
                         Err(error) => {
@@ -314,6 +311,10 @@ pub(crate) fn load_project_sources_within(
                 }
             };
             if let Some((info, bytes)) = info {
+                // Counted here only, once per entry like `keep_source`: the map
+                // and the cache share one `Arc`, and counting the parse too
+                // halved what opens again (audit #266 TD-363). The one parse
+                // that finds the budget spent is bounded by `MAX_SOURCE_BYTES`.
                 if !budget.spend(bytes) {
                     skip(&mut skipped, pos, &role, &sidecar, SourceSkipReason::Budget);
                     continue;
@@ -329,29 +330,6 @@ pub(crate) fn load_project_sources_within(
         parse_count,
     }
 }
-
-pub(super) const SOURCE_STRING_FIELDS: [&str; 7] = [
-    "outputName",
-    "sourceFileName",
-    "timingRefName",
-    "osName",
-    "osVersion",
-    "jre",
-    "sigGenLevelSt",
-];
-pub(super) const SOURCE_BOXED_FIELDS: [&str; 8] = [
-    "inputVolume",
-    "outputVolume",
-    "micSensitivity",
-    "splCalOffset",
-    "dBVInputOffset",
-    "dBVOutputOffset",
-    "usesEmbeddedCalData",
-    "calDataLimitApplied",
-];
-pub(super) const SOURCE_CAL_FIELDS: [&str; 2] = ["meterCal", "scCal"];
-pub(super) const SOURCE_CAL_BOXED: [&str; 4] =
-    ["sensitivitydB", "sensitivitydBFS", "serialNum", "revision"];
 
 pub(super) fn source_to_json(info: &SourceInfo) -> PyJson {
     let mut fields = vec![
@@ -462,60 +440,60 @@ pub(super) fn float_array_to_json(values: Option<&[f32]>) -> PyJson {
 pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
     let object = value.object()?;
     let mut info = SourceInfo::default();
-    if let Some(strings) = value_for(object, "strings").and_then(PyJson::object) {
+    if let Some(strings) = field(object, "strings").and_then(PyJson::object) {
         for (name, value) in strings {
-            if SOURCE_STRING_FIELDS.contains(&name.as_str()) && !matches!(value, PyJson::Null) {
+            if STRING_FIELDS.contains(&name.as_str()) && !matches!(value, PyJson::Null) {
                 info.strings.push((name.clone(), python_str(value)));
             }
         }
     }
-    if let Some(boxed) = value_for(object, "boxed").and_then(PyJson::object) {
+    if let Some(boxed) = field(object, "boxed").and_then(PyJson::object) {
         for (name, value) in boxed {
-            if SOURCE_BOXED_FIELDS.contains(&name.as_str())
+            if BOXED_FIELDS.contains(&name.as_str())
                 && let Some(value) = boxed_from_json(value)
             {
                 info.boxed.push((name.clone(), value));
             }
         }
     }
-    if let Some(calibrations) = value_for(object, "cal").and_then(PyJson::object) {
+    if let Some(calibrations) = field(object, "cal").and_then(PyJson::object) {
         for (name, value) in calibrations {
-            if !SOURCE_CAL_FIELDS.contains(&name.as_str()) {
+            if !CAL_FIELDS.contains(&name.as_str()) {
                 continue;
             }
             let Some(cal) = value.object() else {
                 continue;
             };
             let mut boxed = Vec::new();
-            for key in SOURCE_CAL_BOXED {
-                if let Some(value) = value_for(cal, key).and_then(boxed_from_json) {
+            for key in CAL_BOXED {
+                if let Some(value) = field(cal, key).and_then(boxed_from_json) {
                     boxed.push((key.into(), value));
                 }
             }
             info.cal.push((
                 name.clone(),
                 CalInfo {
-                    inverse_c_selected: value_for(cal, "inverseCSelected")
+                    inverse_c_selected: field(cal, "inverseCSelected")
                         .is_some_and(PyJson::is_truthy),
-                    source_name: value_for(cal, "sourceName")
+                    source_name: field(cal, "sourceName")
                         .filter(|value| value.is_truthy())
                         .map_or_else(String::new, python_str),
-                    source_path: value_for(cal, "sourcePath")
+                    source_path: field(cal, "sourcePath")
                         .filter(|value| value.is_truthy())
                         .map_or_else(String::new, python_str),
-                    freq: value_for(cal, "freqArray").and_then(float_array_from_json),
-                    gain: value_for(cal, "gainArray").and_then(float_array_from_json),
-                    phase: value_for(cal, "phaseArray").and_then(float_array_from_json),
+                    freq: field(cal, "freqArray").and_then(float_array_from_json),
+                    gain: field(cal, "gainArray").and_then(float_array_from_json),
+                    phase: field(cal, "phaseArray").and_then(float_array_from_json),
                     boxed,
                 },
             ));
         }
     }
-    info.date = value_for(object, "date").and_then(date_from_json);
-    info.notes = value_for(object, "notes")
+    info.date = field(object, "date").and_then(date_from_json);
+    info.notes = field(object, "notes")
         .filter(|value| value.is_truthy())
         .map(python_str);
-    info.format = value_for(object, "format")
+    info.format = field(object, "format")
         .filter(|value| value.is_truthy())
         .map(python_str);
     Some(info)
@@ -523,8 +501,8 @@ pub(super) fn source_from_json(value: &PyJson) -> Option<SourceInfo> {
 
 pub(super) fn boxed_from_json(value: &PyJson) -> Option<Boxed> {
     let object = value.object()?;
-    let kind = value_for(object, "type")?.str()?;
-    let raw = value_for(object, "value").filter(|value| !matches!(value, PyJson::Null))?;
+    let kind = field(object, "type")?.str()?;
+    let raw = field(object, "value").filter(|value| !matches!(value, PyJson::Null))?;
     match kind {
         "java.lang.Double" => python_float_value(raw)
             .filter(|value| value.is_finite())

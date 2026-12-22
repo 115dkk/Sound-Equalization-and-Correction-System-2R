@@ -6,7 +6,7 @@ use secs_types::calibration::{
 };
 use secs_types::rules::{CALIBRATION_LIMITS, KNOWN_KEYS, RC_LO_READ, SUB_LIMITS};
 
-use crate::pyjson::Shape;
+use crate::pyjson::{Shape, field};
 use crate::{Project, PyJson};
 
 static SUB_ENTRY_SHAPE: Shape = Shape::Record {
@@ -58,18 +58,13 @@ pub(crate) static CALIBRATION_SHAPE: Shape = Shape::Record {
 };
 
 fn low_limit(raw: &[(String, PyJson)]) -> LowLimit {
-    let get = |key: &str| {
-        raw.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
     // Stored RC edges may predate the 20 Hz edit floor (ADR 0024, D48).
     let default = LowLimit::Off.rc_start_hz();
-    let hz = num(get("rc_lo"), RC_LO_READ.0, RC_LO_READ.1).unwrap_or(default);
-    match get("low_limit").and_then(PyJson::str) {
+    let hz = num(field(raw, "rc_lo"), RC_LO_READ.0, RC_LO_READ.1).unwrap_or(default);
+    match field(raw, "low_limit").and_then(PyJson::str) {
         Some("auto") => LowLimit::Auto,
         Some("manual") => LowLimit::Manual { hz },
-        _ if get("low_protect").is_some_and(PyJson::is_truthy) => LowLimit::Auto,
+        _ if field(raw, "low_protect").is_some_and(PyJson::is_truthy) => LowLimit::Auto,
         _ if hz != default => LowLimit::Manual { hz },
         _ => LowLimit::Off,
     }
@@ -115,28 +110,18 @@ pub(crate) fn migrate_low_limit(raw: &mut Vec<(String, PyJson)>) {
 }
 
 pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
-    let Some(raw) = project
-        .extra
-        .iter()
-        .find(|(key, _)| key == "calibration")
-        .map(|(_, value)| value)
-        .and_then(PyJson::object)
-    else {
+    let Some(raw) = field(&project.extra, "calibration").and_then(PyJson::object) else {
         return CalibrationSettings::default();
     };
-    let mut out = CalibrationSettings::default();
-    let get = |key: &str| {
-        raw.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
+    let mut out = CalibrationSettings {
+        low_limit: low_limit(raw),
+        rc_bands: rc_bands(field(raw, "rc_bands")),
+        room_dims_m: room_dims(field(raw, "room_dims_m")),
+        xo: xo_map(field(raw, "xo")),
+        xo_rec: xo_map(field(raw, "xo_rec")),
+        ..CalibrationSettings::default()
     };
-
-    out.low_limit = low_limit(raw);
-    out.rc_bands = rc_bands(get("rc_bands"));
-    out.room_dims_m = room_dims(get("room_dims_m"));
-    out.xo = xo_map(get("xo"));
-    out.xo_rec = xo_map(get("xo_rec"));
-    if let Some(manual) = get("subs_manual").and_then(PyJson::object) {
+    if let Some(manual) = field(raw, "subs_manual").and_then(PyJson::object) {
         out.subs_manual = manual
             .iter()
             .filter_map(|(role, value)| {
@@ -144,7 +129,7 @@ pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
             })
             .collect();
     }
-    if let Some(layouts) = get("bundle_layouts").and_then(PyJson::object) {
+    if let Some(layouts) = field(raw, "bundle_layouts").and_then(PyJson::object) {
         out.bundle_layouts = layouts
             .iter()
             .filter(|(bundle, value)| {
@@ -154,7 +139,7 @@ pub fn calibration_from_project(project: &Project) -> CalibrationSettings {
             .collect();
     }
     for &key in KNOWN_KEYS {
-        let input = get(key).map(|value| ProjectScalarInput {
+        let input = field(raw, key).map(|value| ProjectScalarInput {
             number: as_float(value),
             integer: match value {
                 PyJson::Int(value) => value.parse().ok(),
@@ -295,22 +280,16 @@ fn sub_json(entry: &SubEntry) -> PyJson {
 }
 
 fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
-    let get = |key: &str| {
-        value
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
-    let mode = get("mode")
+    let mode = field(value, "mode")
         .and_then(PyJson::str)
         .filter(|mode| matches!(*mode, "auto" | "fixed" | "bundle"))
         .unwrap_or("auto");
-    let bundle = get("bundle")
+    let bundle = field(value, "bundle")
         .and_then(PyJson::str)
         .filter(|bundle| matches!(*bundle, "A" | "B"))
         .unwrap_or("A");
     let mut allpass = Vec::new();
-    if let Some(items) = get("allpass").and_then(PyJson::array) {
+    if let Some(items) = field(value, "allpass").and_then(PyJson::array) {
         for item in items {
             let Some(values) = item.array() else { continue };
             if values.len() < 2 {
@@ -329,7 +308,7 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
     }
     allpass.truncate(2);
     let mut peq = Vec::new();
-    if let Some(items) = get("peq").and_then(PyJson::array) {
+    if let Some(items) = field(value, "peq").and_then(PyJson::array) {
         for item in items {
             let Some(values) = item.array() else { continue };
             if values.len() < 3 {
@@ -353,7 +332,7 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
     }
     peq.truncate(3);
     let corner = |key| {
-        let value = num(get(key), 0.0, SUB_LIMITS.filter_hz.1).unwrap_or(0.0);
+        let value = num(field(value, key), 0.0, SUB_LIMITS.filter_hz.1).unwrap_or(0.0);
         if value <= 0.0 {
             0.0
         } else {
@@ -363,21 +342,31 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
     SubEntry {
         mode: mode.into(),
         bundle: bundle.into(),
-        gain_db: num(get("gain_db"), SUB_LIMITS.gain.0, SUB_LIMITS.gain.1).unwrap_or(0.0),
-        delay_ms: num(get("delay_ms"), SUB_LIMITS.delay.0, SUB_LIMITS.delay.1).unwrap_or(0.0),
-        polarity: if num(get("polarity"), -1.0, 1.0).unwrap_or(1.0) < 0.0 {
+        gain_db: num(
+            field(value, "gain_db"),
+            SUB_LIMITS.gain.0,
+            SUB_LIMITS.gain.1,
+        )
+        .unwrap_or(0.0),
+        delay_ms: num(
+            field(value, "delay_ms"),
+            SUB_LIMITS.delay.0,
+            SUB_LIMITS.delay.1,
+        )
+        .unwrap_or(0.0),
+        polarity: if num(field(value, "polarity"), -1.0, 1.0).unwrap_or(1.0) < 0.0 {
             -1
         } else {
             1
         },
         allpass,
-        mimo_support: get("mimo_support").is_none_or(PyJson::is_truthy),
+        mimo_support: field(value, "mimo_support").is_none_or(PyJson::is_truthy),
         hp_hz: corner("hp_hz"),
         lp_hz: corner("lp_hz"),
         peq,
-        hp_type: band_type(get("hp_type")).into(),
-        lp_type: band_type(get("lp_type")).into(),
-        dba_row: match get("dba_row").and_then(PyJson::str) {
+        hp_type: band_type(field(value, "hp_type")).into(),
+        lp_type: band_type(field(value, "lp_type")).into(),
+        dba_row: match field(value, "dba_row").and_then(PyJson::str) {
             Some("rear") => "rear",
             _ => "front",
         }
@@ -386,20 +375,14 @@ fn sub_entry(value: &[(String, PyJson)]) -> SubEntry {
 }
 
 fn bundle_layout_entry(value: &[(String, PyJson)]) -> BundleLayoutEntry {
-    let get = |key: &str| {
-        value
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
     BundleLayoutEntry {
-        kind: get("kind")
+        kind: field(value, "kind")
             .and_then(PyJson::str)
             .filter(|kind| matches!(*kind, "values" | "dba" | "multi"))
             .unwrap_or("values")
             .into(),
         rear_trim_ms: num(
-            get("rear_trim_ms"),
+            field(value, "rear_trim_ms"),
             CALIBRATION_LIMITS.rear_trim.0,
             CALIBRATION_LIMITS.rear_trim.1,
         )

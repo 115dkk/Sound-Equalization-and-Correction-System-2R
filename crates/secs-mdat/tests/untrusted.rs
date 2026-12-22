@@ -3,7 +3,9 @@
 //! In-memory schema probes, separate from the upstream golden comparisons.
 
 use secs_jos::{ArrayData, Limits, Node, Stream, Value};
-use secs_mdat::{CalInfo, MdatError, SourceInfo, TEMPLATE, load, load_mdat_project};
+use secs_mdat::{
+    CalInfo, LoadedMdatProject, MdatError, MdatFile, SourceInfo, TEMPLATE, load, load_mdat_project,
+};
 
 fn template_graph() -> (Stream, usize) {
     let s = secs_jos::parse(TEMPLATE, &Limits::default()).unwrap();
@@ -284,4 +286,13 @@ fn a_valid_file_whose_adaptation_fills_most_of_the_budget_still_extracts_td18() 
     let project =
         load_mdat_project(&bytes, &budget).expect("a file that adapts within the budget extracts");
     assert_eq!(project.measurements.len(), 1);
+}
+
+/// Both hold a `secs_jos::Stream` (audit #266 TD-351). This fails to compile
+/// when either stops being `Send` and `Sync`.
+#[test]
+fn a_loaded_file_can_be_shared_between_threads_td351() {
+    fn shared<T: Send + Sync>() {}
+    shared::<MdatFile>();
+    shared::<LoadedMdatProject>();
 }

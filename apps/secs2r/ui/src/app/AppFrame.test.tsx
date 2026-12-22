@@ -332,6 +332,21 @@ describe("project warnings", () => {
     expect(ui("frame.status.warnings")?.textContent).toContain("프로젝트 경고 2건");
   });
 
+  it("keeps a closed warning about a source file closed after 다른 이름으로 저장 (#266 TD-373)", () => {
+    // Saving under another name moves the file into the new project's folder,
+    // so the service names the same warning by another path.
+    const skipped = (path: string) => ({ code: "measurement.source.skipped", entry: path });
+    const view = render(status([skipped("C:\\방\\거실.irs\\L_P1.src.json"), skipped("/home/room/거실.irs/R_P2.src.json")], 1));
+    fireEvent.click(ui("frame.status.warnings.close")!);
+    const moved = [skipped("D:\\사본\\거실 2.irs\\L_P1.src.json"), skipped("/home/copy/거실 2.irs/R_P2.src.json")];
+    view.rerender(status(moved, 1));
+    expect(ui("frame.status.warnings")).toBeNull();
+    // Another measurement's file is another warning.
+    view.rerender(status([...moved, skipped("D:\\사본\\거실 2.irs\\R_P1.src.json")], 1));
+    expect(ui("frame.status.warnings")?.textContent).toContain("프로젝트 경고 1건");
+    expect(ui("frame.status.warnings")?.textContent).toContain("R_P1.src.json");
+  });
+
   it("names an unknown code as such and keeps its raw text behind 자세히", () => {
     render(status([{ code: "config.something_new", entry: "role FL, band 0" }], 1));
     const notice = ui("frame.status.warnings")!;

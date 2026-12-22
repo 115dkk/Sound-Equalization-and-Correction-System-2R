@@ -12,10 +12,11 @@
 //! only its own options. Every check runs before the first file is written.
 
 pub mod note;
-pub mod pyfmt;
 
-use pyfmt::{format_fixed, format_g, format_i3, format_s30, repr_f64, round_ndigits};
 use secs_graph::emit::guard;
+use secs_graph::emit::pyfmt::{
+    format_fixed, format_g, format_i3, format_s30, repr_f64, round_ndigits,
+};
 use secs_graph::files::PreparedBundle;
 use secs_graph::{ExportGraph, FilterPlan, GraphError, LfeChoice, Op};
 use secs_types::chain::{BandFamily, BandType, MimoFilter, MimoPath, SignalChain, SubChannel};
@@ -118,6 +119,29 @@ pub struct Options {
     pub labels: bool,
     /// Write the correction-free companion configuration.
     pub bypass: bool,
+}
+
+/// The devices the file's own text tells the reader to replace.
+#[derive(Clone, Copy)]
+enum Placeholders {
+    Both,
+    Capture,
+    Playback,
+    Neither,
+}
+
+impl Options {
+    /// Without a design identity the text is upstream's, which always asks for
+    /// both devices.
+    fn placeholders(&self) -> Placeholders {
+        match (&self.capture, &self.playback) {
+            _ if self.design.is_none() => Placeholders::Both,
+            (None, None) => Placeholders::Both,
+            (None, Some(_)) => Placeholders::Capture,
+            (Some(_), None) => Placeholders::Playback,
+            (Some(_), Some(_)) => Placeholders::Neither,
+        }
+    }
 }
 
 impl Default for Options {
@@ -643,7 +667,7 @@ fn howto_lines(
     latency_ms: Option<f64>,
     mode: &str,
     output_rate: u32,
-    file_placeholders: bool,
+    placeholders: Placeholders,
     asio: bool,
 ) -> Vec<String> {
     let mut lines = vec![
@@ -652,16 +676,24 @@ fn howto_lines(
         "#    (same layout as this export). CamillaGUI: Files tab, upload the wav files under Filters FIRST,".into(),
         "#    then this file under Configs. FIR paths are relative to this file (../coeffs/...).".into(),
     ];
-    if file_placeholders {
-        lines.extend([
+    match placeholders {
+        Placeholders::Both => lines.extend([
             "# 2) Devices: capture/playback below are FILE placeholders (in.raw / out.raw) - change them:".into(),
             "#    capture = loopback (Windows: Wasapi \"CABLE Output (VB-Audio Virtual Cable)\", Mac: CoreAudio".into(),
             "#    \"BlackHole 16ch\"), playback = your audio interface. format: empty or F32 (F32_LE is for files only).".into(),
-        ]);
-    } else {
-        lines.push(
+        ]),
+        Placeholders::Capture => lines.extend([
+            "# 2) Devices: playback below is the device selected for this export, capture is a FILE placeholder (in.raw) - change it:".into(),
+            "#    capture = loopback (Windows: Wasapi \"CABLE Output (VB-Audio Virtual Cable)\", Mac: CoreAudio".into(),
+            "#    \"BlackHole 16ch\"). format: empty or F32 (F32_LE is for files only).".into(),
+        ]),
+        Placeholders::Playback => lines.extend([
+            "# 2) Devices: capture below is the device selected for this export, playback is a FILE placeholder (out.raw) - change it:".into(),
+            "#    playback = your audio interface. format: empty or F32 (F32_LE is for files only).".into(),
+        ]),
+        Placeholders::Neither => lines.push(
             "# 2) Devices: capture/playback below are the devices selected for this export.".into(),
-        );
+        ),
     }
     lines.extend([
         format!("#    samplerate {output_rate} (Windows: set both devices' default format to {output_rate} Hz too)."),
@@ -854,7 +886,7 @@ fn head_comment(
         options.latency_ms,
         &options.mode,
         options.output_rate,
-        options.design.is_none() || (options.capture.is_none() && options.playback.is_none()),
+        options.placeholders(),
         options.design.is_some() && (device_is(capture, "Asio") || device_is(playback, "Asio")),
     ));
 
@@ -883,7 +915,7 @@ fn title_and_description(
         )
     };
     let mut description = format!(
-        "inputs {} | outputs {} | numbers start at 0, change routing in Mixers route_in / route_out | devices are file placeholders: set capture = loopback, playback = interface",
+        "inputs {} | outputs {} | numbers start at 0, change routing in Mixers route_in / route_out | {}",
         inputs
             .iter()
             .enumerate()
@@ -895,7 +927,19 @@ fn title_and_description(
             .enumerate()
             .map(|(index, role)| format!("{index} {role}"))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        match options.placeholders() {
+            Placeholders::Both => {
+                "devices are file placeholders: set capture = loopback, playback = interface"
+            }
+            Placeholders::Capture => {
+                "capture is a file placeholder: set it to the loopback, playback is the device selected for this export"
+            }
+            Placeholders::Playback => {
+                "playback is a file placeholder: set it to the interface, capture is the device selected for this export"
+            }
+            Placeholders::Neither => "devices are the ones selected for this export",
+        }
     );
     if let Some(design) = &options.design {
         write!(description, " | {}", design_marker(design)).expect("String write");
@@ -1398,12 +1442,14 @@ fn make_config_with_boundary(
                 filters.push((name.clone(), delay_samples(group.delay_samples)));
                 names.push(name);
             }
-            let name = format!("mimo_group{index}_hp");
-            filters.push((
-                name.clone(),
-                combo("LinkwitzRileyHighpass", group.low_hz, 4),
-            ));
-            names.push(name);
+            if group.low_hz != 0.0 {
+                let name = format!("mimo_group{index}_hp");
+                filters.push((
+                    name.clone(),
+                    combo("LinkwitzRileyHighpass", group.low_hz, 4),
+                ));
+                names.push(name);
+            }
             if !group.fir {
                 let name = format!("mimo_group{index}_lp");
                 filters.push((
@@ -1416,11 +1462,13 @@ fn make_config_with_boundary(
                 ));
                 names.push(name);
             }
-            pipeline.push(if options.design.is_some() {
-                pipeline_filter_meta(n_out + index, names, Some("secs:mimo"), None)
-            } else {
-                pipeline_filter(n_out + index, names)
-            });
+            if !names.is_empty() {
+                pipeline.push(if options.design.is_some() {
+                    pipeline_filter_meta(n_out + index, names, Some("secs:mimo"), None)
+                } else {
+                    pipeline_filter(n_out + index, names)
+                });
+            }
         }
         let mapping = (0..n_out)
             .map(|output| {
@@ -1521,13 +1569,6 @@ fn make_config_with_boundary(
     boundary("serialize");
     Ok(config)
 }
-
-/// Deprecated compatibility name for the shared atomic byte writer.
-#[deprecated(
-    since = "0.22.0",
-    note = "use secs_types::fs::write_atomic_bytes (ADR 0045)"
-)]
-pub use secs_types::fs::write_atomic_bytes as atomic_write;
 
 fn without_correction(chain: &SignalChain) -> SignalChain {
     let mut chain = chain.clone();

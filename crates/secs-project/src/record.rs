@@ -1,3 +1,4 @@
+use crate::pyjson::field;
 use crate::{
     MAX_IR_BYTES, Project, ProjectError, PyJson, dumps_compact, ir_directory, ir_file, loads,
     read_mono_float_wav, save_ir,
@@ -157,38 +158,37 @@ pub struct MeasurementRecord {
 
 impl MeasurementRecord {
     fn from_json(value: &PyJson) -> Option<Self> {
-        let object = value.object()?;
-        let get = |key: &str| {
-            object
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value)
-        };
-        let pos = crate::project::integer(Some(get("pos")?), -1, "measurement.pos").ok()?;
+        let pos = crate::project::integer(Some(value.get("pos")?), -1, "measurement.pos").ok()?;
         Some(Self {
             pos,
-            label: crate::project::string(get("label"), &format!("위치 {pos}")),
-            uuid: optional_string_map(get("uuid")),
-            mdat: get("mdat").and_then(PyJson::str).map(str::to_owned),
-            ir: string_map(get("ir")),
-            spl_db: optional_float_map(get("spl_db")),
-            t0: float_map(get("t0")),
-            spl_offset: float_map(get("spl_offset")),
-            snr_db: float_map(get("snr_db")),
-            source: string_map(get("source")),
-            done: get("done").and_then(PyJson::bool).unwrap_or(false),
-            sample_rate: get("sample_rate")
+            label: crate::project::string(value.get("label"), &format!("위치 {pos}")),
+            uuid: optional_string_map(value.get("uuid")),
+            mdat: value.get("mdat").and_then(PyJson::str).map(str::to_owned),
+            ir: string_map(value.get("ir")),
+            spl_db: optional_float_map(value.get("spl_db")),
+            t0: float_map(value.get("t0")),
+            spl_offset: float_map(value.get("spl_offset")),
+            snr_db: float_map(value.get("snr_db")),
+            source: string_map(value.get("source")),
+            done: value.get("done").and_then(PyJson::bool).unwrap_or(false),
+            sample_rate: value
+                .get("sample_rate")
                 .and_then(|value| crate::project::integer(Some(value), 0, "sample_rate").ok())
                 .and_then(|value| u32::try_from(value).ok()),
         })
     }
 }
 
-/// Failure before or after a measurement changed the in-memory project.
+/// Failure before or after a measurement changed the project.
 #[derive(Debug, Error)]
 pub enum RecordError {
+    /// Nothing changed: the project, its WAV files and their sidecars are as
+    /// they were.
     #[error("{0}")]
     Invalid(#[source] ProjectError),
+    /// The project changed but its file was not written: the measurement is in
+    /// it or, when its source could not be written and the old WAV not put
+    /// back, the position no longer has one for the role.
     #[error("{0}")]
     SaveFailed(#[source] ProjectError),
 }
@@ -237,7 +237,6 @@ impl RemovedPosition {
     }
 }
 
-#[allow(deprecated)]
 impl MeasurementStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, ProjectError> {
         Self::open_with_source_budget(path, MAX_PROJECT_SOURCE_BYTES)
@@ -297,8 +296,27 @@ impl MeasurementStore {
     }
 
     /// Moves an open store to another project path without reparsing source sidecars.
+    ///
+    /// The warnings go along: what they report (a source left out, a reset
+    /// output) is still true of the copy, as it is after a plain save.
     pub fn relocated(&self, path: PathBuf, project: Project) -> Self {
+        let old_irs = ir_directory(&self.path);
+        let new_irs = ir_directory(&path);
         let mut relocated = Self::new(path, project);
+        relocated.warnings = self
+            .warnings
+            .iter()
+            .map(|warning| MigrationWarning {
+                code: warning.code,
+                // A sidecar's entry is its path; other entries have no folder.
+                entry: Path::new(&warning.entry)
+                    .strip_prefix(&old_irs)
+                    .map_or_else(
+                        |_| warning.entry.clone(),
+                        |rest| new_irs.join(rest).to_string_lossy().into_owned(),
+                    ),
+            })
+            .collect();
         relocated.sources = self.sources.clone();
         relocated.source_budget = self.source_budget.clone();
         relocated.source_parse_count = self.source_parse_count;
@@ -391,16 +409,8 @@ impl MeasurementStore {
             .collect()
     }
 
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn label_for(&self, pos: i64) -> String {
-        format!("위치 {pos}")
-    }
-
     pub fn start_position(&mut self, pos: i64) -> MeasurementRecord {
-        let entry = new_entry(pos, self.label_for(pos));
+        let entry = new_entry(pos, position_label(pos));
         let records = measurement_values_mut(&mut self.project);
         if let Some(index) = records.iter().position(|entry| pos_of(entry) == Some(pos)) {
             records[index] = entry;
@@ -433,6 +443,11 @@ impl MeasurementStore {
     ) -> Result<MeasurementRecord, RecordError> {
         let source_info = result.source_info.clone();
         let source_fingerprint = source_info.as_ref().and_then(calibration_fingerprint);
+        let previous = crate::irs::read_bounded(
+            &ir_file(&self.path, &result.role, result.pos),
+            MAX_IR_BYTES,
+            "WAV",
+        );
         let path = save_ir(
             &self.path,
             &result.role,
@@ -441,12 +456,23 @@ impl MeasurementStore {
             result.sample_rate,
         )
         .map_err(RecordError::Invalid)?;
-        save_source(&path, result.source_info.as_ref()).map_err(RecordError::Invalid)?;
-        self.cache
-            .remember(&path, &result.ir, result.sample_rate)
-            .map_err(RecordError::Invalid)?;
+        if let Err(error) = save_source(&path, result.source_info.as_ref()) {
+            // The entry still holds the old t0 and level, which must not meet
+            // the new samples (audit #266 TD-352).
+            if put_back(&path, previous).is_ok() {
+                return Err(RecordError::Invalid(error));
+            }
+            // Until the next save the project file on disk pairs the old t0
+            // with whatever this WAV holds, and a missing file is an error.
+            let _ = fs::remove_file(&path);
+            self.forget(&result.role, result.pos);
+            return Err(RecordError::SaveFailed(error));
+        }
+        // A miss costs the next `ir_of` one file read; an error here would
+        // have to undo both files.
+        let _ = self.cache.remember(&path, &result.ir, result.sample_rate);
         let relative = relative_to_project(&self.path, &path);
-        let label = self.label_for(result.pos);
+        let label = position_label(result.pos);
         let role = result.role.clone();
         let records = measurement_values_mut(&mut self.project);
         let index = records
@@ -487,14 +513,14 @@ impl MeasurementStore {
             |roles| {
                 roles.iter().all(|role| {
                     nested_object(entry, "ir")
-                        .and_then(|values| value_for(values, role))
+                        .and_then(|values| field(values, role))
                         .is_some_and(PyJson::is_truthy)
                 })
             },
         );
         set_value(entry, "done", PyJson::Bool(done));
         if let Some(source) = result.source {
-            if !value_for(entry, "source").is_some_and(|value| matches!(value, PyJson::Object(_))) {
+            if !field(entry, "source").is_some_and(|value| matches!(value, PyJson::Object(_))) {
                 set_value(entry, "source", PyJson::Object(Vec::new()));
             }
             set_nested(entry, "source", &role, PyJson::Str(source));
@@ -522,6 +548,34 @@ impl MeasurementStore {
         Ok(self
             .entry_for(result.pos)
             .expect("recorded entry has a valid position"))
+    }
+
+    /// Takes one role's measurement out of its position.
+    fn forget(&mut self, role: &str, pos: i64) {
+        let entry = measurement_values_mut(&mut self.project)
+            .iter_mut()
+            .find(|entry| pos_of(entry) == Some(pos))
+            .and_then(PyJson::object_mut);
+        if let Some(entry) = entry {
+            for key in [
+                "uuid",
+                "ir",
+                "spl_db",
+                "t0",
+                "spl_offset",
+                "snr_db",
+                "source",
+            ] {
+                if let Some(values) = value_for_mut(entry, key).and_then(PyJson::object_mut) {
+                    values.retain(|(name, _)| name != role);
+                }
+            }
+            set_value(entry, "done", PyJson::Bool(false));
+        }
+        let key = (pos, role.to_owned());
+        self.project.measurement_calibration.remove(&key);
+        self.snr_db.remove(&key);
+        self.remove_source(&key);
     }
 
     /// Removes a position's entries and SNR values; `false` if it had none.
@@ -746,44 +800,6 @@ impl MeasurementStore {
             .unwrap_or(0.0)
     }
 
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn t0_by_role(&self, pos: i64) -> BTreeMap<String, f64> {
-        self.entry_for(pos).map_or_else(BTreeMap::new, |entry| {
-            entry
-                .ir
-                .iter()
-                .filter(|(_, path)| !path.is_empty())
-                .map(|(role, _)| (role.clone(), entry.t0.get(role).copied().unwrap_or(0.0)))
-                .collect()
-        })
-    }
-
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    #[allow(clippy::type_complexity)]
-    pub fn irs_by_role(
-        &mut self,
-        pos: i64,
-    ) -> Result<BTreeMap<String, (Arc<[f32]>, u32)>, ProjectError> {
-        let roles = self.entry_for(pos).map_or_else(Vec::new, |entry| {
-            entry
-                .ir
-                .iter()
-                .filter(|(_, path)| !path.is_empty())
-                .map(|(role, _)| role.clone())
-                .collect()
-        });
-        roles
-            .into_iter()
-            .map(|role| self.ir_of(&role, pos).map(|value| (role, value)))
-            .collect()
-    }
-
     pub fn warnings(&self) -> &[MigrationWarning] {
         &self.warnings
     }
@@ -811,6 +827,18 @@ use confine::*;
 use entries::*;
 use source::*;
 pub use source::{save_source, source_path};
+
+/// Gives `path` back what was read from it before it was replaced: its old
+/// bytes, or no file.
+fn put_back(path: &Path, previous: Result<Vec<u8>, ProjectError>) -> Result<(), ProjectError> {
+    match previous {
+        Ok(bytes) => atomic_write(path, &bytes),
+        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(fs::remove_file(path)?)
+        }
+        Err(error) => Err(error),
+    }
+}
 
 pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), ProjectError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -931,6 +959,32 @@ mod source_budget_tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "uses temporary files")]
+    fn sidecars_filling_sixty_percent_of_the_budget_all_open_td363() {
+        let (root, project_path) = three_source_project("sixty-percent");
+        for name in ["L_P1", "R_P1", "L_P2"] {
+            let wav = project_path
+                .with_extension("irs")
+                .join(format!("{name}.wav"));
+            save_source(
+                &wav,
+                Some(&SourceInfo {
+                    notes: Some("x".repeat(20_000)),
+                    ..SourceInfo::default()
+                }),
+            )
+            .unwrap();
+        }
+
+        let store = MeasurementStore::open_with_source_budget(&project_path, 100_000).unwrap();
+
+        assert_eq!(store.warnings(), []);
+        assert_eq!(store.sources_by_position()[&1].len(), 2);
+        assert_eq!(store.sources_by_position()[&2].len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "uses temporary files")]
     fn unreadable_sidecar_is_reported_as_a_migration_warning_td183() {
         let (root, project_path, sidecar) = sidecar_project("malformed", b"{not json");
 
@@ -952,6 +1006,29 @@ mod source_budget_tests {
             "warnings: {:?}, sidecar: {}",
             store.warnings(),
             sidecar.display()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "uses temporary files")]
+    fn relocated_store_still_reports_the_skipped_sidecar_td373() {
+        let (root, project_path, sidecar) = sidecar_project("moved", b"{not json");
+        let store = MeasurementStore::open(&project_path).unwrap();
+
+        let copy = root.join("copies").join("other.secs");
+        let relocated = store.relocated(copy.clone(), store.project().clone());
+
+        // Its IR is still read without the calibration, so jobs go on saying so.
+        let moved = copy
+            .with_extension("irs")
+            .join(sidecar.file_name().unwrap());
+        assert_eq!(
+            relocated.warnings(),
+            [MigrationWarning {
+                code: "measurement.source.skipped",
+                entry: moved.to_string_lossy().into_owned(),
+            }]
         );
         fs::remove_dir_all(root).unwrap();
     }
