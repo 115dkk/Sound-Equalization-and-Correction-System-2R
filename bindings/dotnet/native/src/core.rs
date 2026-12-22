@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secs::types::ipc::JobId;
 use secs::{Client, Engine, EngineBuilder, Error, Secs};
@@ -109,11 +109,7 @@ pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 
 }
 
 fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
-    let timeout = match timeout(timeout_ms) {
-        Ok(timeout) => timeout,
-        Err(detail) => return invalid_argument(detail),
-    };
-    match secs.wait_job_json(JobId(job_id), timeout) {
+    match secs.wait_job_json(JobId(job_id), Duration::from_millis(timeout_ms)) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }
@@ -235,15 +231,12 @@ pub(crate) fn events_next(handle: u64, timeout_ms: u64) -> u64 {
         Some(subscription) => subscription,
         None => return invalid_handle("subscription", handle),
     };
-    let timeout = match timeout(timeout_ms) {
-        Ok(timeout) => timeout,
-        Err(detail) => return invalid_argument(detail),
-    };
     let mut subscription = lock(&subscription);
     let dropped = subscription.inner.dropped.get();
     if subscription.closed {
         return success!(event_data(None, true, dropped));
     }
+    let timeout = Duration::from_millis(timeout_ms);
     match subscription.inner.receiver.recv_json_timeout(timeout) {
         Ok(event) => success!(event_data(Some(event), false, dropped)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -287,15 +280,6 @@ fn take_result(table: &Mutex<HashMap<u64, Arc<Vec<u8>>>>, handle: u64, buffer: &
 
 pub(crate) fn result_free(handle: u64) {
     remove(results(), handle);
-}
-
-fn timeout(milliseconds: u64) -> Result<Duration, String> {
-    let duration = Duration::from_millis(milliseconds);
-    if Instant::now().checked_add(duration).is_none() {
-        Err(format!("timeout {milliseconds} ms is out of range"))
-    } else {
-        Ok(duration)
-    }
 }
 
 fn invalid_handle(kind: &str, handle: u64) -> u64 {

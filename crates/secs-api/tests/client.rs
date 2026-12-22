@@ -164,7 +164,7 @@ fn wait_job_reads_only_its_own_job_from_the_status_td271() {
         },
     );
     assert_eq!(client.wait_job_json(JobId(7), WAIT).unwrap(), finished);
-    names_both_versions(&client.wait_job(JobId(7), WAIT).unwrap_err());
+    names_both_versions(&client.wait_job(JobId(7), Duration::MAX).unwrap_err());
     names_both_versions(&client.status().unwrap_err());
     assert_eq!(
         client.status_json().unwrap()["results"]["calibration"]["mode"],

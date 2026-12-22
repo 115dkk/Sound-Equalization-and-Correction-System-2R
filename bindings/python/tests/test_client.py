@@ -102,12 +102,17 @@ def test_client_wait_job_returns_a_retained_terminal_snapshot(local_api):
     }
 
 
-@pytest.mark.parametrize("known,code", [(False, "job_not_found"), (True, "timeout")])
-def test_client_wait_job_preserves_wire_error_fields(local_api, known, code):
+@pytest.mark.parametrize("known,timeout,code", [
+    (False, 0.02, "job_not_found"),
+    # Any finite number of seconds is a timeout, even one no clock can reach.
+    (False, 1e19, "job_not_found"),
+    (True, 0.02, "timeout"),
+])
+def test_client_wait_job_preserves_wire_error_fields(local_api, known, timeout, code):
     client, state = local_api
     state["jobs"] = [snapshot()] if known else []
     with pytest.raises(secs2r.SecsError) as raised:
-        client.wait_job(7, 0.02)
+        client.wait_job(7, timeout)
     error = raised.value
     assert error.code == code
     assert error.message == f"{code}: job 7"

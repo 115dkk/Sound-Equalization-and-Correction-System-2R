@@ -192,12 +192,8 @@ fn wait_job(
 fn event_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
     timeout
         .map(|seconds| {
-            let duration = Duration::try_from_secs_f64(seconds)
-                .map_err(|error| PyValueError::new_err(format!("invalid timeout: {error}")))?;
-            if Instant::now().checked_add(duration).is_none() {
-                return Err(PyValueError::new_err("timeout is out of range"));
-            }
-            Ok(duration)
+            Duration::try_from_secs_f64(seconds)
+                .map_err(|error| PyValueError::new_err(format!("invalid timeout: {error}")))
         })
         .transpose()
 }

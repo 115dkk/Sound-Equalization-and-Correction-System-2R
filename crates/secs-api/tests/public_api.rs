@@ -677,10 +677,13 @@ fn assert_wait_errors(
         api.wait_job(finished, Duration::from_secs(120)).unwrap(),
         JobEvent::Finished { job, .. } if job == finished
     ));
-    assert!(matches!(
-        api.wait_job(JobId(u64::MAX), Duration::from_millis(100)),
-        Err(Error::JobNotFound { job }) if job == JobId(u64::MAX)
-    ));
+    // Duration::MAX waits without a limit (audit #266 TD-323).
+    for timeout in [Duration::from_millis(100), Duration::MAX] {
+        assert!(matches!(
+            api.wait_job(JobId(u64::MAX), timeout),
+            Err(Error::JobNotFound { job }) if job == JobId(u64::MAX)
+        ));
+    }
     let Response::Calibrate(started) = api
         .call(Request::Calibrate(CalibrateParams::default()))
         .unwrap()

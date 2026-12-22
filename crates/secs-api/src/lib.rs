@@ -342,7 +342,8 @@ pub trait Secs {
     /// a code this crate does not know. A running app's answer arrives with
     /// every field as it was sent, so this works with an app of any version.
     fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value>;
-    /// Waits for one job's terminal event.
+    /// Waits for one job's terminal event. [`Duration::MAX`](std::time::Duration::MAX)
+    /// waits without a limit.
     fn wait_job(&self, job: JobId, timeout: std::time::Duration) -> Result<JobEvent>;
     /// Waits like [`Secs::wait_job`] and returns the event as JSON, with every
     /// field as a running app of any version sent it.
@@ -696,7 +697,7 @@ mod engine {
         /// Returns [`Error::JobNotFound`] with `job: job_id` if the job is neither
         /// running nor among the retained terminal events.
         pub fn wait_job(&self, job_id: JobId, timeout: Duration) -> Result<JobEvent> {
-            let deadline = Instant::now() + timeout;
+            let started = Instant::now();
             // Query the service before locking the observer. A finishing job may
             // hold the service state while it publishes its terminal event.
             let running = self
@@ -713,19 +714,16 @@ mod engine {
                 if let Some(event) = state.terminal.get(&job_id) {
                     return Ok(event.clone());
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     return Err(Error::Timeout { job: job_id });
                 }
-                let (next, wait) = self
+                let (next, _) = self
                     .observer
                     .changed
                     .wait_timeout(state, remaining)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state = next;
-                if wait.timed_out() && !state.terminal.contains_key(&job_id) {
-                    return Err(Error::Timeout { job: job_id });
-                }
             }
         }
 
@@ -1133,9 +1131,9 @@ mod client {
                     "error": snapshot["error"],
                 }));
             }
-            let deadline = Instant::now() + timeout;
+            let started = Instant::now();
             loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     subscription.closer.close();
                     return Err(Error::Timeout { job });
