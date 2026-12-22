@@ -3,9 +3,9 @@
 and with which version (docs/adr/0006).
 
 Versions are plain semver tags ``v<major>.<minor>.<patch>``. While the major
-version is 0 every release is a GitHub prerelease; 0.x itself is what says
-"prerelease", so no suffix is ever appended. 1.0.0, the first official
-release, is declared by hand.
+version was 0 every release was a GitHub prerelease; from 1.0.0 on every
+release is official. The gate never raises the major version: 1.0.0 was, and
+2.0.0 will be, declared by hand in Cargo.toml.
 
 Decision policy:
 
@@ -15,7 +15,6 @@ Decision policy:
 * tagged, shipped files changed since that tag     -> bump, commit the bump to
                                                       main, release it
 * tagged, nothing shipped changed                  -> do nothing
-  (``--force`` from a manual dispatch bumps anyway)
 * tagged, nothing shipped changed, but the crates   -> release the tagged
   of that release have no ``api-v`` tag                version again as is; a
                                                       publishing that stopped
@@ -45,11 +44,12 @@ release.yml publishes them after the installers built.
 
 The bump is minor when a commit that touched shipped files has a ``feat``
 subject (``feat:``, ``feat(scope):``, ``feat!:``) or says ``BREAKING CHANGE``,
-and patch otherwise. Before 1.0 a breaking change is still a minor bump.
+and patch otherwise. A breaking change is a minor bump too: only a hand raises
+the major version.
 
 A file ships when it is a build input of the released app: ``SHIP`` patterns
-minus ``NOT_SHIPPED`` and anything under a ``tests``, ``benches``, ``fuzz`` or
-``node_modules`` directory, plus ``SHIP_ALWAYS``. The upstream Python tree
+minus ``NOT_SHIPPED`` and anything under one of the ``NOT_SHIPPED_DIRS``. The
+upstream Python tree
 (``src/``, ``tests/``, ``tools/``) is the oracle and never ships.
 
 The pure functions are unit-tested in ``test_release_gate.py``; ``main`` wires
@@ -91,8 +91,6 @@ SHIP = (
     # Compiled into every build (secs-service reports it).
     "UPSTREAM.toml",
 )
-# Shipped although they match NOT_SHIPPED.
-SHIP_ALWAYS: tuple[str, ...] = ()
 NOT_SHIPPED = (
     # Published crate READMEs are packaged, but API publication is tied to an
     # app release below; a README-only change waits for that release.
@@ -150,7 +148,6 @@ class Facts:
     publish_set: dict[str, Path]
     version_set: dict[str, Path]
     github_ref: str
-    force: bool
 
 
 @dataclass(frozen=True)
@@ -190,8 +187,6 @@ def _matches(path: str, patterns) -> bool:
 
 
 def ships(path: str) -> bool:
-    if path in SHIP_ALWAYS:
-        return True
     if not path or not _matches(path, SHIP) or _matches(path, NOT_SHIPPED):
         return False
     return not any(part in NOT_SHIPPED_DIRS for part in path.split("/")[:-1])
@@ -230,11 +225,11 @@ def bumped(version: str, kind: str) -> str:
     return f"{major}.{minor}.{patch + 1}"
 
 
-def decide(version: str, tags, shipped: list, messages, force: bool):
+def decide(version: str, tags, shipped: list, messages):
     """Return ``(action, version)``: action is ``release``, ``bump`` or ``none``."""
     if f"v{version}" not in tags:
         return "release", version
-    if not shipped and not force:
+    if not shipped:
         return "none", version
     candidate = bumped(version, bump_kind(messages))
     while f"v{candidate}" in tags:
@@ -401,7 +396,6 @@ def plan(facts: Facts) -> Plan:
         facts.app_tags,
         list(facts.shipped_files),
         facts.shipped_messages,
-        facts.force,
     )
     stale = is_stale(facts.trigger_head, facts.main_head)
     lines = []
@@ -557,7 +551,7 @@ def fetch_remote_main(*, tags: bool = False) -> str:
     return _git("rev-parse", "origin/main")
 
 
-def gather(force: bool) -> Facts:
+def gather() -> Facts:
     """Read the repository and environment facts used by :func:`plan`."""
     trigger_head = os.environ.get("GITHUB_SHA") or _git("rev-parse", "HEAD")
     main_head = fetch_remote_main(tags=True)
@@ -648,7 +642,6 @@ def gather(force: bool) -> Facts:
         publish_set=api_manifests,
         version_set=version_manifests,
         github_ref=os.environ.get("GITHUB_REF", "refs/heads/main"),
-        force=force,
     )
 
 
@@ -747,11 +740,9 @@ def execute(plan: Plan, facts: Facts) -> dict[str, str]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--force", action="store_true",
-                        help="bump and release even when nothing shipped changed")
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
 
-    facts = gather(args.force)
+    facts = gather()
     try:
         release_plan = plan(facts)
     except _PlanError as error:

@@ -1,9 +1,9 @@
 name: Release
 
 # Publishes a release from every push to main that changes a shipped file
-# (docs/adr/0006). Versions are plain v<major>.<minor>.<patch>; while the
-# major version is 0 every release is a GitHub prerelease and never takes the
-# "latest" spot. 1.0.0, the first official release, is set by hand.
+# (docs/adr/0006). Versions are plain v<major>.<minor>.<patch>. From 1.0.0 on
+# every release is official and takes the "latest" spot; a major version is
+# set by hand. While the major version was 0 every release was a prerelease.
 #
 #   gate     .github/scripts/release_gate.py: release the workspace version if
 #            it has no tag yet; otherwise, when shipped files changed since its

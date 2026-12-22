@@ -169,20 +169,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
 class DecideTest(unittest.TestCase):
     def test_untagged_version_releases_as_is(self):
-        self.assertEqual(g.decide("0.0.1", set(), [], [], False), ("release", "0.0.1"))
-        self.assertEqual(g.decide("1.0.0", {"v0.9.0"}, [], [], False), ("release", "1.0.0"))
+        self.assertEqual(g.decide("0.0.1", set(), [], []), ("release", "0.0.1"))
+        self.assertEqual(g.decide("1.0.0", {"v0.9.0"}, [], []), ("release", "1.0.0"))
 
     def test_shipped_changes_bump(self):
         tags = {"v0.1.0"}
-        self.assertEqual(g.decide("0.1.0", tags, ["Cargo.lock"], ["fix: a"], False),
+        self.assertEqual(g.decide("0.1.0", tags, ["Cargo.lock"], ["fix: a"]),
                          ("bump", "0.1.1"))
         self.assertEqual(g.decide("0.1.3", {"v0.1.3"}, ["crates/x/src/lib.rs"],
-                                  ["feat: b"], False),
+                                  ["feat: b"]),
                          ("bump", "0.2.0"))
 
-    def test_nothing_shipped_does_nothing_unless_forced(self):
-        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], [], False), ("none", "0.1.0"))
-        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], [], True), ("bump", "0.1.1"))
+    def test_the_major_version_is_never_raised_by_the_gate(self):
+        self.assertEqual(g.decide("1.0.0", {"v0.65.0", "v1.0.0"}, ["crates/x/src/lib.rs"],
+                                  ["feat!: c\n\nBREAKING CHANGE: d"]),
+                         ("bump", "1.1.0"))
+
+    def test_nothing_shipped_does_nothing(self):
+        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], []), ("none", "0.1.0"))
 
     def test_stale_triggers_do_not_release(self):
         self.assertFalse(g.is_stale("a" * 40, "a" * 40))
@@ -192,7 +196,7 @@ class DecideTest(unittest.TestCase):
 
     def test_bump_skips_taken_versions(self):
         self.assertEqual(g.decide("0.1.0", {"v0.1.0", "v0.1.1"}, ["Cargo.toml"],
-                                  ["fix: a"], False),
+                                  ["fix: a"]),
                          ("bump", "0.1.2"))
 
     def test_bump_commit_skips_ci_and_keeps_its_subject(self):
@@ -388,7 +392,6 @@ class PlanTest(unittest.TestCase):
                 "secs-dotnet-sys": Path("bindings/dotnet/native/Cargo.toml"),
             },
             "github_ref": "refs/heads/main",
-            "force": False,
         }
         defaults.update(overrides)
         return g.Facts(**defaults)
@@ -535,15 +538,6 @@ class PlanTest(unittest.TestCase):
                 "public API: publish 0.2.0 (changed: [])",
             ),
         )
-
-    def test_force_without_changes_plans_patch_bump(self):
-        planned = g.plan(self.facts(force=True))
-
-        self.assertEqual(planned.app_action, "bump")
-        self.assertEqual(planned.app_version, "0.10.1")
-        self.assertEqual(planned.api_action, "none")
-        self.assertTrue(planned.bump_commit)
-        self.assertIsNone(planned.api_bump)
 
     def test_rejected_push_after_main_moves_becomes_nothing_released(self):
         facts = self.facts(
