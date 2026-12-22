@@ -1428,7 +1428,7 @@
 /* Hover warms the row; the chosen row lights the lamp strip along its
    left edge (the console's assign lamp) on the warm selected panel. No
    ring, no bevel: the row is a line on the panel, not a cap. */
-[data-skin="rack"] .ui-table--selectable tbody tr[tabindex]:hover {
+[data-skin="rack"] .ui-table--selectable tbody tr[data-row]:hover {
   background: var(--surface-hover);
 }
 

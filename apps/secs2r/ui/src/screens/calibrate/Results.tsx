@@ -469,7 +469,7 @@ export function Scorecard({ view, actions, positionsOpen = false }: { view: Cali
   const rows = worstFirst ? [...model.rows].sort((a, b) => a.within.after - b.within.after) : model.rows;
   const channel = view.channel ?? view.lines.channels[0]?.role ?? null;
   const columns: Column<ScoreRow>[] = [
-    { key: "channel", header: t("calibrate.score.channel"), cell: (r) => <strong className="calibrate-code">{roleCode(r.role)}</strong>, width: "3rem" },
+    { key: "channel", header: t("calibrate.score.channel"), select: true, cell: (r) => <strong className="calibrate-code">{roleCode(r.role)}</strong>, width: "3rem" },
     { key: "within", header: <Head label={t("calibrate.score.within")} band={t("calibrate.verdict.within.band")} />, numeric: true, cell: (r) => <ScoreChange values={r.within} /> },
     { key: "gd", header: <Head label={t("calibrate.score.gd")} band={t("calibrate.verdict.gd.band")} />, numeric: true, cell: (r) => <ScoreChange values={r.gd} digits={1} /> },
   ];

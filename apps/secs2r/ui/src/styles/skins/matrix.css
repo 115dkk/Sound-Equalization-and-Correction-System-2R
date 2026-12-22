@@ -1171,7 +1171,7 @@
   background-image: linear-gradient(var(--skin-band), var(--skin-band));
 }
 
-[data-skin="matrix"] .ui-table--selectable tbody tr[tabindex]:hover {
+[data-skin="matrix"] .ui-table--selectable tbody tr[data-row]:hover {
   background: transparent;
 }
 
@@ -1183,7 +1183,7 @@
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-[data-skin="matrix"] .ui-table--selectable tbody tr[tabindex]:focus-visible {
+[data-skin="matrix"] .ui-table--selectable tbody tr:has(.ui-table__select:focus-visible) {
   outline-offset: -1px;
 }
 

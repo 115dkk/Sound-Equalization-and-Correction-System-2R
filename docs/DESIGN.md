@@ -239,7 +239,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | `Stepper` | 하한·상한에서 단추 끔 | `role="spinbutton"` 탭 하나, ↑/↓/Home/End |
 | `Toggle` | 켬, 끔, 비활성, 설명 | `role="switch"`, 라벨은 켠 상태를 말함 |
 | `Segmented` | 고름, 비활성, 작음 | `radiogroup`, 탭 하나, 화살표로 이동하며 고름 |
-| `DataTable` | 묶음 머리줄, 숫자 칸, 고른 줄, 빈 표 | `caption`, `scope`, 고를 수 있는 줄은 Enter·Space, `aria-current` |
+| `DataTable` | 묶음 머리줄, 숫자 칸, 고른 줄, 빈 표 | `caption`, `scope`, 줄 고르기는 `select` 칸의 단추(Enter·Space, `aria-current`)이고 줄 전체는 마우스로도 누름. 칸마다 자기 컨트롤이 있는 출력 패치는 단추를 두지 않고, 키보드로는 방 배치도에서 고름 |
 | `LevelMeter` | 측정 전, 낮음, 적정(−30…−15 띠), 높음, 클리핑; 최고값 표시 | `role="meter"`, 값과 상태를 `aria-valuetext`로 |
 | `ProgressBar` | 확정, 불확정 | `role="progressbar"` |
 | `ToastProvider`, `useToast` | neutral, success, warning, danger; 동작 하나(되돌리기) | `aria-live="polite"`, 커서·초점이 있는 동안 멈춤 |
