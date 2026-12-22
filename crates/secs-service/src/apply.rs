@@ -6,6 +6,7 @@ use std::time::Duration;
 use secs_types::ipc::*;
 
 use crate::export_plan::ExportPurpose;
+use crate::management::{expect_host_ok, host_status};
 use crate::{ApplyAdapter, EventSink, LogLevel, LogSink, Service, results::MimoView};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -15,7 +16,9 @@ const CAMILLA_CURRENT: &str = "camilladsp-current.txt";
 const RETAINED_GENERATIONS: &str = "secs-retained-generations.txt";
 
 impl Service {
-    pub(crate) fn apply_status(&self) -> Result<ApplyStatus, IpcError> {
+    /// Each target answers for itself: one that cannot be read never hides the
+    /// others or the managed service.
+    pub(crate) fn apply_status(&self) -> ApplyStatus {
         let current = self.current_design_identity();
         let address = self.app_settings.apply().camilla.address;
         let camilla = match self.deps.apply.camilla_status(&address, TIMEOUT) {
@@ -49,19 +52,15 @@ impl Service {
         };
         let host = self.deps.managed_host.service_state();
         let host_status = (host == ServiceState::Running)
-            .then(|| self.deps.managed_host.call(&HostRequest::Status).ok())
-            .flatten()
-            .and_then(|response| match response {
-                HostResponse::Status(status) => Some(status),
-                HostResponse::Ok | HostResponse::Log(_) | HostResponse::Error(_) => None,
-            });
-        Ok(ApplyStatus {
+            .then(|| host_status(self.deps.managed_host.as_ref()).ok())
+            .flatten();
+        ApplyStatus {
             camilla,
-            eqapo: self.eqapo_status()?,
+            eqapo: self.eqapo_status(),
             host,
             host_status,
             current_design_id: current.map(|identity| identity.design_id),
-        })
+        }
     }
 
     pub(crate) fn start_apply_camilla(
@@ -96,7 +95,7 @@ impl Service {
         let final_for_job = final_folder.clone();
         let current_marker = final_folder.with_file_name(CAMILLA_CURRENT);
         let apply = self.deps.apply.clone();
-        let managed_host = self.deps.managed_host.clone();
+        let management = self.management.clone();
         let log = self.deps.log.clone();
         let plan = self.plan_export(
             ExportParams {
@@ -147,6 +146,7 @@ impl Service {
                 crate::deploy::install(&final_for_job, design_folder(&design_id), &stage)?;
             let config = generation.dir.join(relative);
             let marker_before = marker_generation(&final_for_job, &current_marker);
+            let mut nothing_listens = None;
             let (outcome, reported_previous) =
                 match apply.camilla_apply_report(&address, &config, &text, TIMEOUT) {
                     Ok(result) => result,
@@ -157,6 +157,7 @@ impl Service {
                                 .get("reason")
                                 .is_some_and(|reason| reason == "connection_refused") =>
                     {
+                        nothing_listens = Some(error);
                         (ApplyOutcome::HandedOver, None)
                     }
                     Err(error) => {
@@ -200,34 +201,53 @@ impl Service {
                         ),
                     );
                 }
-                if let Some(exe_path) = managed_exe
-                    && let Err(error) = managed_host
-                        .call(&HostRequest::SetManaged(HostManaged {
-                            camilla: Some(ManagedCamilla {
-                                exe_path,
-                                config_path: config.to_string_lossy().into_owned(),
-                                port: managed_port,
-                                design_id: design_id.clone(),
-                            }),
-                            eqapo: None,
-                            ..HostManaged::default()
-                        }))
-                        .and_then(expect_host_ok)
-                {
-                    let mut retained = Vec::new();
-                    if let Some(previous) = reported_generation.as_deref() {
-                        retained.push(previous);
+                let handed_over = match managed_exe {
+                    Some(exe_path) => management.hand_over(HostManaged {
+                        camilla: Some(ManagedCamilla {
+                            exe_path,
+                            config_path: config.to_string_lossy().into_owned(),
+                            port: managed_port,
+                            design_id: design_id.clone(),
+                        }),
+                        ..HostManaged::default()
+                    }),
+                    None => Ok(false),
+                };
+                let managing = match (handed_over, nothing_listens) {
+                    // The level left `manage` meanwhile, so no CamillaDSP runs this design.
+                    (Ok(false), Some(error)) | (Err(error), _) => {
+                        let mut retained = Vec::new();
+                        if let Some(previous) = reported_generation.as_deref() {
+                            retained.push(previous);
+                        }
+                        remember_retained(&final_for_job, &retained, &log);
+                        return Err(error);
                     }
-                    remember_retained(&final_for_job, &retained, &log);
-                    return Err(error);
-                }
+                    (Ok(managing), _) => managing,
+                };
                 // The marker is diagnostic only. Retirement follows the path
                 // CamillaDSP reported during this apply (audit #155 TD-108).
                 let mut keep = vec![generation.name.as_str()];
                 if let Some(previous) = reported_generation.as_deref() {
                     keep.push(previous);
                 }
-                retire_after_success(&final_for_job, &keep, reported_generation.is_some(), &log);
+                // The service starts its own design again whenever CamillaDSP
+                // ends. Handed this one just now, it holds no other.
+                let managed = if managing {
+                    Ok(None)
+                } else {
+                    management.status()
+                };
+                let known = reported_generation.is_some() && managed.is_ok();
+                let managed = managed
+                    .ok()
+                    .flatten()
+                    .and_then(|status| status.managed.camilla)
+                    .and_then(|camilla| {
+                        applied_generation(&final_for_job, Path::new(&camilla.config_path))
+                    });
+                keep.extend(managed.as_deref());
+                retire_after_success(&final_for_job, &keep, known, &log);
             }
             Ok(JobResult::Apply(ApplyResult {
                 outcome,
@@ -255,7 +275,7 @@ impl Service {
         let final_for_job = final_folder.clone();
         let apply = self.deps.apply.clone();
         let managed = settings.level == ApplyLevel::Manage;
-        let managed_host = self.deps.managed_host.clone();
+        let management = self.management.clone();
         let log = self.deps.log.clone();
         let plan = self.plan_export(
             ExportParams {
@@ -338,14 +358,13 @@ impl Service {
             }
             retire_after_success(&final_for_job, &keep, previous_generation.is_some(), &log);
             if managed {
-                expect_host_ok(managed_host.call(&HostRequest::SetManaged(HostManaged {
-                    camilla: None,
+                management.hand_over(HostManaged {
                     eqapo: Some(ManagedEqApo {
                         config_path: config_root.to_string_lossy().into_owned(),
                         design_id: design_id.clone(),
                     }),
                     ..HostManaged::default()
-                }))?)?;
+                })?;
             }
             Ok(JobResult::Apply(ApplyResult {
                 outcome: ApplyOutcome::Applied,
@@ -362,6 +381,12 @@ impl Service {
                 .with_param("target", "equalizer_apo")
         })?;
         let path = eqapo_config_root(&install.config_path)?.join("config.txt");
+        // A file that cannot be read ends no management.
+        read_eqapo_config(&path)?;
+        // A service that watches config.txt puts the lines back within seconds.
+        self.management.release(&[HostTarget::Eqapo])?;
+        // Read again: until it let go, which can take seconds, the service
+        // repaired the lines and other editors could save the file.
         let text = read_eqapo_config(&path)?;
         if let Some(updated) = self.deps.apply.eqapo_without_include(&text)? {
             write_changed(&path, updated.as_bytes())?;
@@ -374,9 +399,8 @@ impl Service {
         settings: ApplySettings,
     ) -> Result<ApplySettings, IpcError> {
         validate_address(&settings.camilla.address)?;
-        let mut app = self.app_settings.get();
-        app.apply = settings.clone();
-        self.app_settings.set(app)?;
+        self.management
+            .store(|stored| stored.apply.clone_from(&settings))?;
         Ok(settings)
     }
 
@@ -396,17 +420,34 @@ impl Service {
         self.deps.app_data_path.clone()
     }
 
-    fn eqapo_status(&self) -> Result<EqApoApplyStatus, IpcError> {
+    fn eqapo_status(&self) -> EqApoApplyStatus {
         let Some(install) = (self.deps.eqapo_install)() else {
-            return Ok(EqApoApplyStatus {
+            return EqApoApplyStatus {
                 installed: false,
                 variant: EqApoVariant::Unknown,
                 config_path: None,
                 include: IncludeState::Absent,
                 applied_design_id: None,
-            });
+                error: None,
+            };
         };
-        let root = eqapo_config_root(&install.config_path)?;
+        let (include, applied_design_id, error) = match self.eqapo_config(&install.config_path) {
+            Ok((include, applied)) => (include, applied, None),
+            Err(error) => (IncludeState::Absent, None, Some(error)),
+        };
+        EqApoApplyStatus {
+            installed: true,
+            variant: install.variant,
+            config_path: Some(install.config_path),
+            include,
+            applied_design_id,
+            error,
+        }
+    }
+
+    /// SECS 2R's lines in `config.txt` and the design they name.
+    fn eqapo_config(&self, config_path: &str) -> Result<(IncludeState, Option<String>), IpcError> {
+        let root = eqapo_config_root(config_path)?;
         let config = root.join("config.txt");
         let include = match fs::read(&config) {
             Ok(bytes) => self
@@ -426,14 +467,7 @@ impl Service {
                     .flatten()
             })
             .or_else(|| crate::design_export::read_manifest(&bundle).ok().flatten());
-        let applied_design_id = applied_manifest.map(|manifest| manifest.design_id);
-        Ok(EqApoApplyStatus {
-            installed: true,
-            variant: install.variant,
-            config_path: Some(install.config_path),
-            include,
-            applied_design_id,
-        })
+        Ok((include, applied_manifest.map(|manifest| manifest.design_id)))
     }
 
     fn current_design_identity(&self) -> Option<secs_camilla::DesignLabels> {
@@ -496,17 +530,6 @@ fn port_from_address(address: &str) -> Result<u16, IpcError> {
             )
             .with_param("field", "camilla.address")
         })
-}
-
-fn expect_host_ok(response: HostResponse) -> Result<(), IpcError> {
-    match response {
-        HostResponse::Ok => Ok(()),
-        HostResponse::Error(error) => Err(error),
-        HostResponse::Status(_) | HostResponse::Log(_) => Err(IpcError::new(
-            ErrorCode::ApplyFailed,
-            "managed host returned the wrong response",
-        )),
-    }
 }
 
 fn validate_address(address: &str) -> Result<(), IpcError> {
@@ -668,8 +691,10 @@ fn remember_retained(root: &Path, names: &[&str], log: &LogSink) {
     }
 }
 
-fn retire_after_success(root: &Path, keep: &[&str], has_previous: bool, log: &LogSink) {
-    if !has_previous {
+/// Removes every generation outside `keep`, once all that may still be read
+/// are `known` to be in it.
+fn retire_after_success(root: &Path, keep: &[&str], known: bool, log: &LogSink) {
+    if !known {
         return;
     }
     let retained = match read_retained(root) {

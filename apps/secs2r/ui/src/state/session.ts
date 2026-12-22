@@ -174,8 +174,9 @@ export function createSession(ipc: Ipc) {
     lines: read({ method: "result_lines" }), subWarnings: read({ method: "sub_warnings" }), rew: read({ method: "rew_info" }),
     folder: read({ method: "export_folder_get" }),
     monitor: level,
-    // Read only while a target is set to 적용 (the export screen asks), never at startup:
-    // it probes CamillaDSP's websocket and Equalizer APO's install.
+    // Read while a target is set to 적용, and once at 파일만 for what the service still
+    // manages (the export screen asks), never at startup: it probes CamillaDSP's
+    // websocket and Equalizer APO's install.
     applyStatus: createResource(async () => {
       const ticket = ++applyVersion;
       host.set({ applyChecking: true });

@@ -30,6 +30,7 @@ import {
   applyEqapoMissing,
   applyEqapoNotWindows,
   applyEqapoOfficialUnknown,
+  applyEqapoUnreadable,
   applyEqapoOther,
   applyEqapoPresent,
   applyEqapoReverted,
@@ -391,6 +392,9 @@ export const exportSpecimens: SpecimenDef[] = [
   )),
   frame("screen.export.apply.eqapo.damaged", "Apply · one of SECS 2R's two lines edited by hand: 적용 repairs them", () => (
     <ExportSpecimen view={applyEqapoDamaged} tab="equalizer_apo" />
+  )),
+  frame("screen.export.apply.eqapo.unreadable", "Apply · config.txt saved as ANSI: why SECS 2R cannot read it and what to do, the raw text behind 자세히", () => (
+    <ExportSpecimen view={applyEqapoUnreadable} tab="equalizer_apo" />
   )),
   frame("screen.export.apply.eqapo.denied", "Apply · no write access to the config folder: the folder, and that it needs write access", () => (
     <ExportSpecimen view={applyEqapoDenied} tab="equalizer_apo" />

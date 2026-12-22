@@ -26,6 +26,7 @@ mod export_run;
 mod fs;
 mod ipc;
 mod jobs;
+mod management;
 pub mod mdat_import;
 mod measure;
 pub use measure::{
@@ -681,7 +682,8 @@ pub struct Service {
     deps: Deps,
     session: Arc<Mutex<Session>>,
     gpu_failure: compute::GpuFailure,
-    app_settings: app_settings::AppSettingsStore,
+    app_settings: Arc<app_settings::AppSettingsStore>,
+    management: management::Management,
     settings_notice: Option<Notice>,
     side_mdat_queue: Arc<Mutex<session::SideMdatQueue>>,
     scanned_mdat: Arc<Mutex<Option<mdat_import::ScannedMdat>>>,
@@ -697,16 +699,19 @@ impl Service {
         let opened = app_settings::AppSettingsStore::open(deps.app_settings_path.as_deref());
         let settings_warning = opened.warning;
         let settings_notice = opened.notice;
-        let app_settings = opened.store;
+        let app_settings = Arc::new(opened.store);
         app_settings.register(Arc::new(app_settings::UpdatePolicyEffect(
             deps.updates.clone(),
         )));
         let rew = measure::RewLink::new(&deps);
+        let management =
+            management::Management::new(deps.managed_host.clone(), app_settings.clone());
         let service = Self {
             deps,
             session: Arc::new(Mutex::new(Session::default())),
             gpu_failure: compute::GpuFailure::default(),
             app_settings,
+            management,
             settings_notice,
             side_mdat_queue: Arc::new(Mutex::new(session::SideMdatQueue::default())),
             scanned_mdat: Arc::new(Mutex::new(None)),

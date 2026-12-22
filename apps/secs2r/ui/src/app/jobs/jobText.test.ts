@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isMessageKey, translate, type Locale } from "../../i18n";
 import ko from "../../i18n/ko.json";
 import en from "../../i18n/en.json";
+import type { ErrorCode } from "../../ipc/bindings/ErrorCode";
 import { JOB_STAGES, STAGE } from "../../ipc/bindings/rules";
 import { ipcError } from "../../ipc/mock";
 import { failureText } from "../../screens/export/apply";
@@ -23,7 +24,7 @@ const cases = [
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
 
-const words = (locale: Locale, params: Record<string, string>) => errorText((key, values) => translate(locale, key, values), ipcError("engine_input", "private diagnostic: SW3 44100", params));
+const words = (locale: Locale, params: Record<string, string>, code: ErrorCode = "engine_input") => errorText((key, values) => translate(locale, key, values), ipcError(code, "private diagnostic: SW3 44100", params));
 
 describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (locale) => {
   it.each(cases)("uses $reason only with its complete fields and displays user-facing role names", ({ reason, params, shown }) => {
@@ -202,5 +203,15 @@ describe.each(["ko", "en"] as const)("progress units (%s)", (locale) => {
     for (const stage of ["future.stage", `${STAGE.EXPORT_WRITE}.extra`, "L", null]) {
       expect(progressText(t, stage, 1024, 2048)).toBe("1024/2048");
     }
+  });
+});
+
+describe.each(["ko", "en"] as const)("managed service refusals (%s)", (locale) => {
+  it.each(["host_release", "host_outdated", "host_unreachable"] as const)("says why the managed service kept its target: %s (TD-290)", (reason) => {
+    expect(words(locale, { reason }, "apply_failed")).toEqual({
+      cause: translate(locale, `error.apply_failed.${reason}`),
+      next: translate(locale, `error.apply_failed.${reason}.next`),
+      generic: false,
+    });
   });
 });

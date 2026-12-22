@@ -37,6 +37,13 @@ export const hostEqapoRepaired: HostState = {
   last_repair: at(-120),
 };
 
+/** Equalizer APO is managed, but the service can neither read nor repair its config.txt. */
+export const hostEqapoFailed: HostState = {
+  ...hostEqapoRepaired,
+  eqapo_include: "damaged",
+  eqapo_error: "read C:/Program Files/EqualizerAPO-XT-x64/config/config.txt: Access is denied. (os error 5)",
+};
+
 /** Both targets managed, the line repaired two minutes ago. */
 export const hostManagingRepaired: HostState = { ...fx.hostManaging, last_repair: at(-120) };
 

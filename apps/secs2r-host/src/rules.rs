@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use base64::Engine;
 use secs_types::ipc::{
-    ErrorCode, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus, IpcError,
+    ErrorCode, HOST_PROTOCOL, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError,
     ManagedProcess,
 };
+
+use secs_types::rules::HostLogEvent;
 
 use crate::transitions::State as TransitionState;
 use serde::Deserialize;
@@ -199,6 +201,8 @@ pub struct HostInstallPaths {
     pub directory: std::path::PathBuf,
     pub executable: std::path::PathBuf,
     pub staged: std::path::PathBuf,
+    /// The previous executable, which the new service removes when it starts.
+    pub old: std::path::PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +216,7 @@ pub fn host_install_paths(program_files: &Path) -> HostInstallPaths {
     HostInstallPaths {
         executable: directory.join(INSTALLED_HOST_EXECUTABLE),
         staged: directory.join(STAGED_HOST_EXECUTABLE),
+        old: directory.join(UPDATE_OLD_EXECUTABLE),
         directory,
     }
 }
@@ -263,7 +268,6 @@ pub fn service_directory_allowed(
 #[derive(Debug)]
 pub struct Core {
     version: String,
-    pub managed: HostManaged,
     pub camilla: ManagedProcess,
     logs: Vec<HostLogLine>,
 }
@@ -304,10 +308,9 @@ fn bounded_log_response(mut lines: Vec<HostLogLine>) -> HostResponse {
 }
 
 impl Core {
-    pub fn new(version: impl Into<String>, managed: HostManaged) -> Self {
+    pub fn new(version: impl Into<String>) -> Self {
         Self {
             version: version.into(),
-            managed,
             camilla: ManagedProcess::default(),
             logs: Vec::new(),
         }
@@ -316,22 +319,27 @@ impl Core {
     pub fn status(&self, transitions: &TransitionState) -> HostStatus {
         HostStatus {
             version: self.version.clone(),
+            protocol: HOST_PROTOCOL,
             managed: transitions.managed.clone(),
-            camilla: self.camilla.clone(),
+            camilla: ManagedProcess {
+                restarts_in_window: transitions.restarts_in_window(Instant::now()),
+                ..self.camilla.clone()
+            },
             eqapo_include: transitions.eqapo_include,
             last_repair: transitions.last_repair.clone(),
+            eqapo_error: transitions.eqapo_error().map(str::to_owned),
         }
     }
 
     pub fn handle(&mut self, request: HostRequest, transitions: &TransitionState) -> HostResponse {
         match request {
             HostRequest::Status => HostResponse::Status(Box::new(self.status(transitions))),
-            HostRequest::SetManaged(_) | HostRequest::StopManaging => {
-                HostResponse::Error(IpcError::new(
-                    ErrorCode::Unsupported,
-                    "managed mutations require transition context",
-                ))
-            }
+            HostRequest::SetManaged(_)
+            | HostRequest::StopManaging
+            | HostRequest::ReleaseTarget { .. } => HostResponse::Error(IpcError::new(
+                ErrorCode::Unsupported,
+                "managed mutations require transition context",
+            )),
             HostRequest::Log { lines } => {
                 let keep = usize::try_from(lines).unwrap_or(usize::MAX);
                 let start = self.logs.len().saturating_sub(keep);
@@ -361,55 +369,18 @@ pub fn repair_text(config: &str) -> Option<String> {
     secs_apply::eqapo::with_include(config)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortObservation {
-    Empty,
-    CamillaDsp,
-    OtherProcess,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TakeoverDecision {
-    KeepOwnChild,
-    Launch,
-    RequestExit,
-    PortBusy,
-}
-
-pub fn takeover_decision(
-    own_child: bool,
-    observation: Option<PortObservation>,
-) -> TakeoverDecision {
-    if own_child {
-        return TakeoverDecision::KeepOwnChild;
-    }
-    match observation {
-        Some(PortObservation::Empty) => TakeoverDecision::Launch,
-        Some(PortObservation::CamillaDsp) => TakeoverDecision::RequestExit,
-        Some(PortObservation::OtherProcess) | None => TakeoverDecision::PortBusy,
-    }
-}
-
-pub fn after_exit_decision(still_answering: bool) -> TakeoverDecision {
-    if still_answering {
-        TakeoverDecision::PortBusy
-    } else {
-        TakeoverDecision::Launch
-    }
-}
-
-pub fn log_line(event: &str, fields: impl IntoIterator<Item = (String, String)>) -> HostLogLine {
-    HostLogLine {
-        timestamp: secs_service::utc_rfc3339(std::time::SystemTime::now()),
-        event: event.to_owned(),
-        fields: fields.into_iter().collect::<BTreeMap<_, _>>(),
-    }
+pub fn log_line(
+    event: HostLogEvent,
+    fields: impl IntoIterator<Item = (String, String)>,
+) -> HostLogLine {
+    let now = secs_service::utc_rfc3339(std::time::SystemTime::now());
+    HostLogLine::new(now, event, fields)
 }
 
 #[cfg(test)]
 mod tests {
 
-    use secs_types::ipc::{IncludeState, ManagedCamilla, ManagedEqApo};
+    use secs_types::ipc::{HostManaged, HostTarget, IncludeState, ManagedCamilla, ManagedEqApo};
 
     use super::*;
 
@@ -427,6 +398,14 @@ mod tests {
             }),
             owner_session_id: Some(7),
             owner_user_sid: Some("sid-a".into()),
+        }
+    }
+
+    fn line(event: &str, detail: &str) -> HostLogLine {
+        HostLogLine {
+            timestamp: String::new(),
+            event: event.to_owned(),
+            fields: [("detail".to_owned(), detail.to_owned())].into(),
         }
     }
 
@@ -504,12 +483,15 @@ mod tests {
     #[test]
     fn core_rejects_mutating_requests_without_transition_context() {
         let managed = managed();
-        let mut core = Core::new("1", managed.clone());
+        let mut core = Core::new("1");
         let transitions = transition_state(managed.clone());
 
         for request in [
             HostRequest::SetManaged(HostManaged::default()),
             HostRequest::StopManaging,
+            HostRequest::ReleaseTarget {
+                target: HostTarget::Camilla,
+            },
         ] {
             let HostResponse::Error(error) = core.handle(request, &transitions) else {
                 panic!("Core accepted a mutating request without transition context")
@@ -522,7 +504,7 @@ mod tests {
     #[test]
     fn status_reads_eqapo_state_and_last_repair_from_transitions() {
         let managed = managed();
-        let core = Core::new("1", managed.clone());
+        let core = Core::new("1");
         let mut transitions = transition_state(managed);
         transitions.eqapo_include = IncludeState::Present;
         transitions.last_repair = Some("2026-12-10T00:00:00Z".into());
@@ -534,21 +516,38 @@ mod tests {
     }
 
     #[test]
-    fn takeover_exits_foreign_camilla_backs_off_busy_ports_and_skips_own_child() {
-        assert_eq!(
-            takeover_decision(false, Some(PortObservation::CamillaDsp)),
-            TakeoverDecision::RequestExit
+    fn status_says_why_the_equalizer_apo_lines_are_not_kept_td380() {
+        let core = Core::new("1");
+        let (transitions, _) = crate::transitions::decide(
+            &transition_state(managed()),
+            crate::transitions::Input::RepairFinished {
+                target: managed().eqapo,
+                result: Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "config.txt is UTF-16",
+                )),
+            },
         );
-        assert_eq!(after_exit_decision(false), TakeoverDecision::Launch);
-        assert_eq!(after_exit_decision(true), TakeoverDecision::PortBusy);
-        assert_eq!(
-            takeover_decision(false, Some(PortObservation::OtherProcess)),
-            TakeoverDecision::PortBusy
+
+        let status = core.status(&transitions);
+
+        assert_eq!(status.eqapo_include, IncludeState::Damaged);
+        assert_eq!(status.eqapo_error.as_deref(), Some("config.txt is UTF-16"));
+    }
+
+    #[test]
+    fn status_reports_the_restarts_of_the_transition_state_td379() {
+        let core = Core::new("1");
+        let (transitions, _) = crate::transitions::decide(
+            &TransitionState::new(managed(), Some(7)),
+            crate::transitions::Input::ChildExited {
+                pid: Some(42),
+                exit_code: Some(1),
+                now: Instant::now(),
+            },
         );
-        assert_eq!(
-            takeover_decision(true, None),
-            TakeoverDecision::KeepOwnChild
-        );
+
+        assert_eq!(core.status(&transitions).camilla.restarts_in_window, 1);
     }
 
     #[test]
@@ -594,10 +593,10 @@ mod tests {
 
     #[test]
     fn core_keeps_one_thousand_logs_and_bounds_the_serialized_response() {
-        let mut core = Core::new("1", HostManaged::default());
+        let mut core = Core::new("1");
         let transitions = transition_state(HostManaged::default());
         for index in 0..1_005 {
-            core.record(log_line(&index.to_string(), []));
+            core.record(line(&index.to_string(), ""));
         }
         let HostResponse::Log(lines) = core.handle(HostRequest::Log { lines: 2_000 }, &transitions)
         else {
@@ -609,10 +608,7 @@ mod tests {
 
         let large = "x".repeat(2_000);
         for index in 0..1_000 {
-            core.record(log_line(
-                &index.to_string(),
-                [("detail".to_owned(), large.clone())],
-            ));
+            core.record(line(&index.to_string(), &large));
         }
         let response = core.handle(HostRequest::Log { lines: 2_000 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();
@@ -625,12 +621,9 @@ mod tests {
 
     #[test]
     fn oversized_latest_log_is_truncated_instead_of_omitted() {
-        let mut core = Core::new("1", HostManaged::default());
+        let mut core = Core::new("1");
         let transitions = transition_state(HostManaged::default());
-        core.record(log_line(
-            "latest",
-            [("detail".to_owned(), "🙂".repeat(524_289))],
-        ));
+        core.record(line("latest", &"🙂".repeat(524_289)));
 
         let response = core.handle(HostRequest::Log { lines: 1 }, &transitions);
         let encoded = serde_json::to_vec(&response).unwrap();

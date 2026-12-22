@@ -787,8 +787,8 @@ impl Service {
         &self,
         params: AppSettingsParams,
     ) -> Result<AppSettings, IpcError> {
-        self.app_settings
-            .set(params.settings)
+        self.management
+            .store(|stored| stored.clone_from(&params.settings))
             .map(|revised| revised.settings)
     }
 

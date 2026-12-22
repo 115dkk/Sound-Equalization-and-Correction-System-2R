@@ -18,6 +18,7 @@ use crate::calibration::{CalibrationSettings, Mode};
 use crate::compute::{ComputePreference, ComputeReport, ComputeStatus};
 use crate::local_api::MethodAccess;
 use crate::notes::Note;
+use crate::rules::HostLogEvent;
 pub use crate::settings_edit::CalibrationSettingsEditParams;
 
 /// A call from the screen.
@@ -3270,6 +3271,23 @@ pub struct HostManaged {
     pub owner_user_sid: Option<String>,
 }
 
+/// A processor the host service can manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HostTarget {
+    Camilla,
+    Eqapo,
+}
+
+/// What the managed-host pipe understands, reported in [`HostStatus::protocol`].
+///
+/// 1 added [`HostRequest::ReleaseTarget`]. The app is updated before the
+/// service it talks to, and a service of protocol 0 closes the pipe on a
+/// request it does not know, which its client can only take for a service that
+/// hangs. Read the status first, and raise this number with every new request.
+pub const HOST_PROTOCOL: u32 = 1;
+
 /// A request sent over the local managed-host pipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -3278,6 +3296,10 @@ pub enum HostRequest {
     Status,
     SetManaged(HostManaged),
     StopManaging,
+    /// Stops managing one target and leaves the other as it is.
+    ReleaseTarget {
+        target: HostTarget,
+    },
     Log {
         lines: u32,
     },
@@ -3299,6 +3321,30 @@ pub struct HostLogLine {
     /// Event-specific string values such as a PID, path, or reason.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+}
+
+impl HostLogLine {
+    #[must_use]
+    pub fn new(
+        timestamp: String,
+        event: HostLogEvent,
+        fields: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let fields: BTreeMap<_, _> = fields.into_iter().collect();
+        debug_assert!(
+            event
+                .fields()
+                .iter()
+                .all(|field| fields.contains_key(*field)),
+            "{event:?} without one of {:?}: {fields:?}",
+            event.fields()
+        );
+        Self {
+            timestamp,
+            event: event.name().to_owned(),
+            fields,
+        }
+    }
 }
 
 /// Why a managed CamillaDSP process is not simply running.
@@ -3339,10 +3385,19 @@ impl Default for ManagedProcess {
 #[ts(export)]
 pub struct HostStatus {
     pub version: String,
+    /// The service's [`HOST_PROTOCOL`]; 0 from a service older than the field.
+    #[serde(default)]
+    #[ts(skip)]
+    pub protocol: u32,
     pub managed: HostManaged,
     pub camilla: ManagedProcess,
     pub eqapo_include: IncludeState,
     pub last_repair: Option<String>,
+    /// Why the service cannot look after Equalizer APO's lines now: the last
+    /// repair failed, or `config.txt` is not being watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub eqapo_error: Option<String>,
 }
 
 /// One response returned over the local managed-host pipe.
@@ -3415,8 +3470,14 @@ pub struct EqApoApplyStatus {
     pub installed: bool,
     pub variant: EqApoVariant,
     pub config_path: Option<String>,
+    /// `absent` when `error` says that `config.txt` could not be read.
     pub include: IncludeState,
     pub applied_design_id: Option<String>,
+    /// Why this installation's configuration could not be read. CamillaDSP and
+    /// the managed service answer for themselves beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<IpcError>,
 }
 
 /// Current state of both application targets.

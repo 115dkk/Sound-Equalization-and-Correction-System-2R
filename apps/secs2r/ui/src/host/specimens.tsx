@@ -4,7 +4,7 @@
 // before 서비스 제거. Fixed views at the gallery's clock, no polling.
 import type { ReactNode } from "react";
 import type { SpecimenDef } from "../gallery/Specimen";
-import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, hostGivenUp, hostManagingRepaired } from "./fixtures";
+import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, hostEqapoFailed, hostGivenUp, hostManagingRepaired } from "./fixtures";
 import { HostShellPage, UninstallConfirm } from "./HostShell";
 import type { HostShellActions, HostShellView } from "./useHostShell";
 
@@ -15,6 +15,8 @@ const view = (patch: Partial<HostShellView>): HostShellView => ({ service: "not_
 export const SHELL_NOT_INSTALLED = view({});
 export const SHELL_MANAGING = view({ service: "running", host: hostManagingRepaired, log: LOG_MANAGING });
 export const SHELL_GIVEN_UP = view({ service: "running", host: hostGivenUp, log: LOG_GIVEN_UP });
+
+export const SHELL_EQAPO_FAILED = view({ service: "running", host: hostEqapoFailed, log: LOG_MANAGING });
 
 /** The window's page filling its stage, as Tauri sizes it. */
 function Window({ shell, children }: { shell: HostShellView; children?: ReactNode }) {
@@ -32,6 +34,7 @@ export const hostShellSpecimens: SpecimenDef[] = [
   shellWindow("host.shell.not-installed", "Host shell · service not installed: why it is needed, 서비스 설치 filled", () => <Window shell={SHELL_NOT_INSTALLED} />),
   shellWindow("host.shell.managing", "Host shell · running, managing CamillaDSP (PID 4812) and Equalizer APO, the line repaired 2 minutes ago", () => <Window shell={SHELL_MANAGING} />),
   shellWindow("host.shell.given-up", "Host shell · CamillaDSP given up after five stops, the log newest first", () => <Window shell={SHELL_GIVEN_UP} />),
+  shellWindow("host.shell.eqapo-failed", "Host shell · Equalizer APO's line cannot be kept: what that means, the service's reason behind 자세히", () => <Window shell={SHELL_EQAPO_FAILED} />),
   shellWindow("host.shell.uninstall-confirm", "Host shell · 서비스 제거 asks in one sentence", () => (
     <Window shell={SHELL_MANAGING}>
       <div style={{ position: "absolute", inset: 0, zIndex: "var(--z-dialog)", display: "grid", placeItems: "center", padding: "var(--space-6)", background: "var(--scrim)" }}>

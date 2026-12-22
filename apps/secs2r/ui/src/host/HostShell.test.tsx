@@ -10,7 +10,7 @@ import type { Translate } from "../i18n/react";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import * as fx from "../ipc/fixtures";
 import { renderWith } from "../test/render";
-import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, hostGivenUp, hostManagingRepaired } from "./fixtures";
+import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, hostEqapoFailed, hostGivenUp, hostManagingRepaired } from "./fixtures";
 import { HostShell, HostShellPage } from "./HostShell";
 import { createMockHostApi } from "./mockApi";
 import { clockText } from "./model";
@@ -171,6 +171,16 @@ describe("host shell", () => {
     expect(button("host.stop").classList.contains("ui-button--quiet")).toBe(true);
     expect(button("host.uninstall").classList.contains("ui-button--quiet")).toBe(true);
     expect(document.querySelectorAll(".ui-button--primary")).toHaveLength(1);
+  });
+
+  it("says that Equalizer APO's line is not kept, with the service's reason behind its disclosure (TD-380)", () => {
+    page({ ...SHELL_MANAGING, host: hostEqapoFailed });
+    expect(ui("host.eqapo.line")?.textContent).toBe("SECS 2R 줄 손상");
+    expect(ui("host.eqapo.reason")?.textContent).toBe(t("host.eqapo.error"));
+    expect(within(ui("host.eqapo")!).getByText(hostEqapoFailed.eqapo_error!).closest("details")?.open).toBe(false);
+    document.body.innerHTML = "";
+    page(SHELL_MANAGING);
+    expect(ui("host.eqapo.reason")).toBeNull();
   });
 
   it("lists the latest 50 log lines newest first, each a time and a sentence with the raw line behind its disclosure", () => {

@@ -14,7 +14,7 @@
 // the target now, and the quiet 관리 끄기 with its one confirm sentence).
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
-import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, serviceView, type HostState, type ServiceView } from "../../host/model";
+import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, type HostState, type ServiceView } from "../../host/model";
 import { StopManagingConfirm } from "../../host/parts";
 import type { MessageKey } from "../../i18n";
 import { useLocale, useNumber, useT, type Translate } from "../../i18n/react";
@@ -159,12 +159,14 @@ export function ApplyBlock({ target, view, actions, initialConfirm = false }: { 
   const level = applyLevel(view, target);
   // A 관리 stored off Windows keeps its choice in sight, off with the reason; the service block needs Windows.
   const managed = level === "manage" && view.apply.windows;
+  // A service that manages the target says so at every level: one from before 1.0 went on after the level had changed.
+  const stillManaged = managedTargets(view.apply.host.status)[target];
   return (
     <div className="export-apply" data-ui={`export.apply.${target}.panel`}>
       <LevelField target={target} view={view} actions={actions} />
       {level !== "files" && target === "camilla" && <CamillaApply view={view} actions={actions} managed={managed} />}
       {level !== "files" && target === "eqapo" && <EqApoApply view={view} actions={actions} initialConfirm={initialConfirm} />}
-      {managed && <ManageFacts target={target} view={view} actions={actions} />}
+      {(managed || stillManaged) && <ManageFacts target={target} view={view} actions={actions} />}
     </div>
   );
 }
@@ -175,6 +177,15 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
   // 관리 runs a Windows service: off Windows CamillaDSP keeps 적용 and says why 관리 is off.
   const windows = view.apply.windows;
   const hint = windows ? undefined : t(target === "eqapo" ? "export.apply.eqapo.windows_only" : "export.apply.manage.windows_only");
+  // An apply hands its design over at its end, by the level it finds then: held until that is done.
+  const applying = view.apply.applying === target;
+  // Leaving 관리 has the service let go of the target first, which ends a CamillaDSP it runs: asked once.
+  const [leaving, setLeaving] = useState<ScreenApplyLevel | null>(null);
+  const managed = applyLevel(view, target) === "manage" && managedTargets(view.apply.host.status)[target];
+  const choose = (level: ScreenApplyLevel) => {
+    if (managed && level !== "manage") setLeaving(level);
+    else actions.setApplyLevel(target, level);
+  };
   return (
     <div className="export-apply__level">
       <Segmented<ScreenApplyLevel>
@@ -182,10 +193,18 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
         label={t("export.apply.level")}
         size="sm"
         value={applyLevel(view, target)}
-        options={APPLY_LEVELS.map((value) => ({ value, label: t(LEVEL_TEXT[value]), disabled: !windows && (value === "manage" || (value === "apply" && target === "eqapo")) }))}
-        onChange={(level) => actions.setApplyLevel(target, level)}
+        options={APPLY_LEVELS.map((value) => ({ value, label: t(LEVEL_TEXT[value]), disabled: applying || (!windows && (value === "manage" || (value === "apply" && target === "eqapo"))) }))}
+        onChange={choose}
         hint={hint}
         help={t(target === "camilla" ? "export.apply.camilla.help" : "export.apply.eqapo.help")}
+      />
+      <StopManagingConfirm
+        id={`export.apply.${target}.level.confirm`}
+        open={leaving !== null}
+        host={view.apply.host.status}
+        only={target}
+        onClose={() => setLeaving(null)}
+        onConfirm={() => leaving && actions.setApplyLevel(target, leaving)}
       />
     </div>
   );
@@ -433,8 +452,6 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
       </Entry>
     );
   }
-  const line = LINE_TEXT[status.include];
-  const design = EQAPO_DESIGN_TEXT[eqapoDesign(view)];
   return (
     <>
       <Entry label={t("export.apply.eqapo.install")}>
@@ -452,6 +469,30 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
           </span>
         </Entry>
       )}
+      {status.error ? (
+        <Entry label={t("export.apply.eqapo.line")}>
+          <State glyph="warning" id="export.apply.eqapo.line">
+            {t("export.apply.unread")}
+          </State>
+          <p className="export-apply__reason" data-ui="export.apply.eqapo.line_note">
+            {eqapoUnreadable(t, status.error)}
+          </p>
+          <Details error={status.error} />
+        </Entry>
+      ) : (
+        <EqApoLine status={status} view={view} actions={actions} initialConfirm={initialConfirm} />
+      )}
+    </>
+  );
+}
+
+/** SECS 2R's line in a config.txt that could be read, and the design it stands for. */
+function EqApoLine({ status, view, actions, initialConfirm }: { status: EqApoApplyStatus; view: ExportView; actions: ExportActions; initialConfirm: boolean }) {
+  const t = useT();
+  const line = LINE_TEXT[status.include];
+  const design = EQAPO_DESIGN_TEXT[eqapoDesign(view)];
+  return (
+    <>
       <Entry label={t("export.apply.eqapo.line")}>
         <span className="export-apply__line-value">
           <State glyph={line.glyph} id="export.apply.eqapo.line">
@@ -475,6 +516,12 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
   );
 }
 
+/** Why config.txt could not be read: the named reasons in their own words, any other failure in this row's. */
+function eqapoUnreadable(t: Translate, error: IpcError): string {
+  const text = error.params.reason ? errorText(t, error) : { cause: t("export.apply.eqapo.unreadable"), next: t("export.apply.eqapo.unreadable.next") };
+  return `${text.cause} ${text.next}`;
+}
+
 /** 빼기: quiet, after the line it removes, and asked once in one sentence. */
 function Revert({ view, actions, initialConfirm }: { view: ExportView; actions: ExportActions; initialConfirm: boolean }) {
   const t = useT();
@@ -491,13 +538,13 @@ function Revert({ view, actions, initialConfirm }: { view: ExportView; actions: 
       >
         {t("export.apply.eqapo.revert")}
       </Button>
-      <RevertConfirm open={confirming} onClose={() => setConfirming(false)} onConfirm={actions.revertEqapo} />
+      <RevertConfirm open={confirming} managed={managedTargets(view.apply.host.status).eqapo} onClose={() => setConfirming(false)} onConfirm={actions.revertEqapo} />
     </>
   );
 }
 
-/** The confirm for 빼기: the action named in the title and on its button, the consequence in one sentence. */
-export function RevertConfirm({ open, onClose, onConfirm, inline }: { open: boolean; onClose: () => void; onConfirm: () => void; inline?: boolean }) {
+/** The confirm for 빼기: the action named in the title and on its button, and the consequence, which for a managed line starts with the service's repair ending. */
+export function RevertConfirm({ open, managed = false, onClose, onConfirm, inline }: { open: boolean; managed?: boolean; onClose: () => void; onConfirm: () => void; inline?: boolean }) {
   const t = useT();
   return (
     <ConfirmDialog
@@ -505,7 +552,7 @@ export function RevertConfirm({ open, onClose, onConfirm, inline }: { open: bool
       inline={inline}
       id="export.apply.eqapo.revert.confirm"
       title={t("export.apply.eqapo.revert.title")}
-      body={t("export.apply.eqapo.revert.body")}
+      body={t(managed ? "export.apply.eqapo.revert.body.managed" : "export.apply.eqapo.revert.body")}
       confirmLabel={t("export.apply.eqapo.revert")}
       onClose={onClose}
       onConfirm={onConfirm}
@@ -611,6 +658,14 @@ function EqApoManagedEntries({ status, view, actions }: { status: HostState; vie
           </State>
           {managed && <StopManaging target="eqapo" view={view} actions={actions} />}
         </span>
+        {managed && status.eqapo_error && (
+          <>
+            <p className="export-apply__reason" data-ui="export.manage.eqapo.reason">
+              {t("host.eqapo.error")}
+            </p>
+            <RawDetails text={status.eqapo_error} />
+          </>
+        )}
       </Entry>
       {managed && (
         <Entry label={t("host.eqapo.repair")}>
@@ -730,7 +785,7 @@ export function failureText(t: Translate, target: ApplyTarget, error: IpcError):
       ? { cause: t("export.apply.eqapo.permission"), next: t("export.apply.eqapo.permission.next") }
       : { cause: t("export.apply.camilla.permission"), next: t("export.apply.camilla.permission.next") };
   }
-  if (target === "eqapo" && error.code === "unsupported") return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
+  if (target === "eqapo" && error.code === "unsupported" && !error.params.reason) return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
   // 관리 without camilladsp.exe (the service checks before any job starts).
   if (error.code === "invalid_request" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.missing.cause"), next: t("export.manage.camilla.exe.missing.next") };
   const text = errorText(t, error);

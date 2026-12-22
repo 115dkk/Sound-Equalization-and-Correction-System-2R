@@ -12,6 +12,8 @@ pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\secs2r-host";
 pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const PIPE_TIMEOUT: Duration = Duration::from_secs(5);
+/// `params.reason` when nobody is signed in to the session a call named.
+pub const NO_SESSION_REASON: &str = "no_session";
 /// How long a client waits for the service's answer once its request is
 /// written. Some requests work for seconds first: taking over a busy port
 /// waits up to 5 s for the old CamillaDSP to exit before the service starts
@@ -21,6 +23,23 @@ pub const PIPE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(any(target_os = "windows", test))]
 fn ipc_error(detail: impl Into<String>) -> IpcError {
     IpcError::new(ErrorCode::ApplyFailed, detail)
+}
+
+/// A failure to open a session's user token. `reason` is `no_session` when
+/// Windows says that nobody is signed in there: the caller then waits for a
+/// logon instead of counting a failed start.
+#[cfg(any(target_os = "windows", test))]
+fn session_token_error(operation: &str, error: &std::io::Error) -> IpcError {
+    const ERROR_NO_TOKEN: i32 = 1008;
+    const ERROR_CTX_WINSTATION_NOT_FOUND: i32 = 7022;
+
+    let failure = ipc_error(format!("{operation}: {error}"));
+    match error.raw_os_error() {
+        Some(ERROR_NO_TOKEN | ERROR_CTX_WINSTATION_NOT_FOUND) => {
+            failure.with_param("reason", NO_SESSION_REASON)
+        }
+        _ => failure,
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -79,6 +98,17 @@ fn parse_frame<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IpcErr
             format!("managed-host message is not valid JSON: {error}"),
         )
     })
+}
+
+/// The answer to one complete frame. A request this service does not know is
+/// refused in words: a pipe closed without an answer looks to its client like
+/// a service that hangs.
+#[cfg(any(target_os = "windows", test))]
+fn answer(request: &[u8], handler: impl FnOnce(HostRequest) -> HostResponse) -> HostResponse {
+    match parse_frame(request) {
+        Ok(request) => handler(request),
+        Err(error) => HostResponse::Error(error),
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -190,8 +220,9 @@ pub fn pipe_server(
                 .read(buffer, &request_wait)
                 .map_err(|error| ipc_error(format!("read managed-host request: {error}")))
         })?;
-        let request = parse_frame::<HostRequest>(&request_bytes)?;
-        let response = frame(&handler(identity, request))?;
+        let response = frame(&answer(&request_bytes, |request| {
+            handler(identity, request)
+        }))?;
         let response_wait = PipeWait::within(PIPE_RESPONSE_TIMEOUT);
         slot.server
             .write_all(&response, &response_wait)
@@ -491,7 +522,7 @@ pub fn launch_camilla(
     use win_custody::{Job, JobLimits, Launch, PrimaryToken};
 
     let token = PrimaryToken::for_session_user(session)
-        .map_err(|error| ipc_error(format!("open active session token: {error}")))?;
+        .map_err(|error| session_token_error("open active session token", &error))?;
     let job = Job::create(&JobLimits::new().kill_on_close(true))
         .map_err(|error| ipc_error(format!("create CamillaDSP job: {error}")))?;
     let process = Launch::new(executable)
@@ -587,8 +618,9 @@ pub fn active_console_session() -> Option<u32> {
 /// Canonical `S-1-...` SID of the user represented by the session token.
 #[cfg(windows)]
 pub fn session_user_identity(session: u32) -> Result<String, IpcError> {
-    let token = win_custody::PrimaryToken::for_session_user(session)
-        .map_err(|error| ipc_error(format!("open session {session} user token: {error}")))?;
+    let token = win_custody::PrimaryToken::for_session_user(session).map_err(|error| {
+        session_token_error(&format!("open session {session} user token"), &error)
+    })?;
     token
         .user_sid_string()
         .map_err(|error| ipc_error(format!("read session {session} user SID: {error}")))
@@ -938,44 +970,53 @@ pub fn spawn_detached(_executable: &Path, _args: &[&str]) -> Result<(), IpcError
     Err(unsupported("detached process launch"))
 }
 
-/// Stops the existing host service before its protected executable is replaced.
-/// Returns whether the service was registered.
+/// The service after it was asked to stop.
 #[cfg(windows)]
-pub fn stop_service_for_update() -> Result<bool, IpcError> {
-    use windows_service::service::{ServiceAccess, ServiceState as WindowsState};
-    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+pub struct StoppingService {
+    service: windows_service::service::Service,
+    process: Option<win_custody::Process>,
+}
 
-    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(|error| ipc_error(format!("open service manager: {error}")))?;
-    let service = match manager.open_service(
-        SERVICE_NAME,
-        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
-    ) {
-        Ok(service) => service,
-        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
-            return Ok(false);
+#[cfg(windows)]
+impl std::fmt::Debug for StoppingService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoppingService")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(windows)]
+impl StoppingService {
+    /// Asks an open service to stop, unless it already has. Needs
+    /// `QUERY_STATUS` and `STOP`.
+    fn request(service: windows_service::service::Service) -> Result<Self, IpcError> {
+        let status = service
+            .query_status()
+            .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
+        // SCM reports Stopped before the process has exited; its executable
+        // cannot be deleted until then.
+        let process = status.process_id.and_then(|pid| {
+            win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
+        });
+        if status.current_state != windows_service::service::ServiceState::Stopped {
+            service
+                .stop()
+                .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
         }
-        Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
-    };
-    if service
-        .query_status()
-        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-        .current_state
-        != WindowsState::Stopped
-    {
-        service
-            .stop()
-            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
+        Ok(Self { service, process })
+    }
+
+    /// Waits up to 30 seconds for the service, then for its process.
+    pub fn wait(&self) -> Result<(), IpcError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if service
-                .query_status()
-                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-                .current_state
-                == WindowsState::Stopped
-            {
-                break;
-            }
+        while self
+            .service
+            .query_status()
+            .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
+            .current_state
+            != windows_service::service::ServiceState::Stopped
+        {
             if std::time::Instant::now() >= deadline {
                 return Err(ipc_error(format!(
                     "stop {SERVICE_NAME}: timed out after 30 seconds"
@@ -983,19 +1024,119 @@ pub fn stop_service_for_update() -> Result<bool, IpcError> {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        if let Some(process) = &self.process {
+            let _ = process.wait(Some(Duration::from_secs(10)));
+        }
+        Ok(())
     }
-    Ok(true)
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn stop_service_for_update() -> Result<bool, IpcError> {
+#[derive(Debug)]
+pub struct StoppingService;
+
+#[cfg(not(target_os = "windows"))]
+impl StoppingService {
+    pub fn wait(&self) -> Result<(), IpcError> {
+        Err(unsupported("service update"))
+    }
+}
+
+/// Asks the existing host service to stop, so that its protected executable can
+/// be replaced. `None` when it is not registered.
+#[cfg(windows)]
+pub fn request_service_stop() -> Result<Option<StoppingService>, IpcError> {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|error| ipc_error(format!("open service manager: {error}")))?;
+    match manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+    ) {
+        Ok(service) => StoppingService::request(service).map(Some),
+        Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
+            Ok(None)
+        }
+        Err(error) => Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn request_service_stop() -> Result<Option<StoppingService>, IpcError> {
     Err(unsupported("service update"))
 }
 
-/// Registers or updates an automatic LocalSystem service. The caller must already be elevated.
+/// Waits before the Service Control Manager starts a failed service again. It
+/// repeats the last one for every later failure.
+#[cfg(any(target_os = "windows", test))]
+const RECOVERY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+/// A service that ran this long without failing starts over at the first wait.
+#[cfg(any(target_os = "windows", test))]
+const RECOVERY_RESET: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[cfg(windows)]
+fn failure_actions() -> windows_service::service::ServiceFailureActions {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+
+    ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(RECOVERY_RESET),
+        reboot_msg: None,
+        command: None,
+        actions: Some(
+            RECOVERY_DELAYS
+                .into_iter()
+                .map(|delay| ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay,
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// Has the Service Control Manager restart the registered service after a crash
+/// and after a nonzero exit code. Without the second part it ignores the code
+/// that a failed worker reports (audit #266 TD-295). An update has to ask for
+/// it too: it replaces only the executable, and a service that an older version
+/// registered has no recovery.
+#[cfg(windows)]
+pub fn set_service_recovery() -> Result<(), IpcError> {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|error| ipc_error(format!("open service manager: {error}")))?;
+    // Windows asks for START because the recovery itself starts the service.
+    let service = manager
+        .open_service(
+            SERVICE_NAME,
+            ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+        )
+        .map_err(|error| ipc_error(format!("open {SERVICE_NAME}: {error}")))?;
+    service
+        .update_failure_actions(failure_actions())
+        .and_then(|()| service.set_failure_actions_on_non_crash_failures(true))
+        .map_err(|error| ipc_error(format!("set {SERVICE_NAME} recovery: {error}")))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_service_recovery() -> Result<(), IpcError> {
+    Err(unsupported("service recovery"))
+}
+
+/// Registers or updates an automatic LocalSystem service without starting it.
+/// The caller must already be elevated.
 #[cfg(windows)]
 pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), IpcError> {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use windows_service::service::{
         ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceType,
     };
@@ -1020,10 +1161,7 @@ pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), I
     };
     let service = if service_exists {
         let service = manager
-            .open_service(
-                SERVICE_NAME,
-                ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
-            )
+            .open_service(SERVICE_NAME, ServiceAccess::CHANGE_CONFIG)
             .map_err(|error| ipc_error(format!("open {SERVICE_NAME}: {error}")))?;
         service
             .change_config(&info)
@@ -1031,15 +1169,12 @@ pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), I
         service
     } else {
         manager
-            .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
+            .create_service(&info, ServiceAccess::CHANGE_CONFIG)
             .map_err(|error| ipc_error(format!("register {SERVICE_NAME}: {error}")))?
     };
     service
         .set_description("Keeps managed CamillaDSP and Equalizer APO configurations active")
-        .map_err(|error| ipc_error(format!("describe {SERVICE_NAME}: {error}")))?;
-    service
-        .start::<&OsStr>(&[])
-        .map_err(|error| ipc_error(format!("start {SERVICE_NAME}: {error}")))
+        .map_err(|error| ipc_error(format!("describe {SERVICE_NAME}: {error}")))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1087,40 +1222,10 @@ pub fn unregister_service() -> Result<(), IpcError> {
         }
         Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
     };
-    let status = service
-        .query_status()
-        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
-    // SCM reports Stopped before the process has exited; its executable
-    // cannot be deleted until then.
-    let process = status.process_id.and_then(|pid| {
-        win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
-    });
-    if status.current_state != windows_service::service::ServiceState::Stopped {
-        service
-            .stop()
-            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if service
-                .query_status()
-                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-                .current_state
-                == windows_service::service::ServiceState::Stopped
-            {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(ipc_error(format!(
-                    "stop {SERVICE_NAME}: timed out after 30 seconds"
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    if let Some(process) = process {
-        let _ = process.wait(Some(Duration::from_secs(10)));
-    }
-    service
+    let stopping = StoppingService::request(service)?;
+    stopping.wait()?;
+    stopping
+        .service
         .delete()
         .map_err(|error| ipc_error(format!("delete {SERVICE_NAME}: {error}")))
 }
@@ -1293,6 +1398,26 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_failed_service_is_always_started_again_td295() {
+        use windows_service::service::ServiceActionType;
+
+        let actions = failure_actions().actions.expect("no recovery action");
+        assert_eq!(actions.len(), RECOVERY_DELAYS.len());
+        for (action, delay) in actions.iter().zip(RECOVERY_DELAYS) {
+            assert_eq!(action.action_type, ServiceActionType::Restart);
+            assert_eq!(action.delay, delay);
+        }
+    }
+
+    #[test]
+    fn service_recovery_waits_longer_after_each_failure_td295() {
+        assert!(RECOVERY_DELAYS.is_sorted_by(|earlier, later| earlier < later));
+        // A service that fails at every start must not count as recovered.
+        assert!(RECOVERY_RESET > RECOVERY_DELAYS.iter().sum());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn service_session_change_maps_console_switch_events() {
         use windows_service::service::SessionChangeReason;
 
@@ -1315,6 +1440,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_without_a_user_is_told_apart_from_other_token_failures_td382() {
+        let reason = |code| {
+            session_token_error(
+                "open active session token",
+                &std::io::Error::from_raw_os_error(code),
+            )
+            .params
+            .get("reason")
+            .cloned()
+        };
+        // ERROR_NO_TOKEN: the logon screen, or the user has just signed out.
+        assert_eq!(reason(1008).as_deref(), Some("no_session"));
+        // ERROR_CTX_WINSTATION_NOT_FOUND: the session is gone.
+        assert_eq!(reason(7022).as_deref(), Some("no_session"));
+        // ERROR_PRIVILEGE_NOT_HELD is a real failure to start.
+        assert_eq!(reason(1314), None);
+    }
+
+    #[test]
     fn framing_round_trips_and_rejects_bad_lengths() {
         let request = HostRequest::Log { lines: 25 };
         let encoded = frame(&request).unwrap();
@@ -1332,6 +1476,24 @@ mod tests {
                 .code,
             ErrorCode::InvalidRequest
         );
+    }
+
+    #[test]
+    fn a_request_the_service_does_not_know_gets_an_answer_td290() {
+        let payload = br#"{"method":"future_request","params":{"target":"camilla"}}"#;
+        let mut unknown = u32::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
+        unknown.extend_from_slice(payload);
+
+        let HostResponse::Error(error) =
+            answer(&unknown, |request| panic!("{request:?} was handled"))
+        else {
+            panic!("an unknown request must be refused")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(error.detail.contains("future_request"), "{}", error.detail);
+
+        let status = frame(&HostRequest::Status).unwrap();
+        assert_eq!(answer(&status, |_| HostResponse::Ok), HostResponse::Ok);
     }
 
     #[test]

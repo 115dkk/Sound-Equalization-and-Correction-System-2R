@@ -261,6 +261,14 @@ function EqApoCard({ host, now }: { host: HostState; now: number }) {
         <State glyph={line.glyph} id="host.eqapo.line" state={host.eqapo_include}>
           {t(line.text)}
         </State>
+        {host.eqapo_error && (
+          <>
+            <p className="host-facts__reason" data-ui="host.eqapo.reason">
+              {t("host.eqapo.error")}
+            </p>
+            <Raw text={host.eqapo_error} />
+          </>
+        )}
       </Fact>
       <Fact label={t("host.eqapo.repair")}>
         <span className="tabular" data-ui="host.eqapo.repair">

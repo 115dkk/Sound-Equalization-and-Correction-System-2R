@@ -363,6 +363,103 @@ export const STAGE = {
   DONE: "done",
   CANCELLED: "cancelled",
 } as const;
+export const HOST_LOG_EVENTS = [{
+  name: "launch",
+  fields: ["pid", "design_id"],
+}, {
+  name: "exit",
+  fields: ["pid", "code"],
+}, {
+  name: "restart",
+  fields: ["after_ms"],
+}, {
+  name: "given_up",
+  fields: ["reason"],
+}, {
+  name: "launch_failed",
+  fields: ["detail"],
+}, {
+  name: "port_busy",
+  fields: ["port", "reason", "detail"],
+}, {
+  name: "takeover",
+  fields: ["port"],
+}, {
+  name: "takeover_terminated",
+  fields: ["port", "pid"],
+}, {
+  name: "stop_failed",
+  fields: ["detail"],
+}, {
+  name: "wait_failed",
+  fields: ["detail"],
+}, {
+  name: "repair",
+  fields: ["path", "design_id", "timestamp", "helper_pid"],
+}, {
+  name: "repair_failed",
+  fields: ["attempt", "detail"],
+}, {
+  name: "watcher_failed",
+  fields: ["detail"],
+}, {
+  name: "session_logon",
+  fields: ["session"],
+}, {
+  name: "session_logoff",
+  fields: ["session"],
+}, {
+  name: "console_connect",
+  fields: ["session"],
+}, {
+  name: "console_disconnect",
+  fields: ["session"],
+}, {
+  name: "other_user",
+  fields: ["session"],
+}, {
+  name: "session_lookup_failed",
+  fields: ["detail"],
+}, {
+  name: "state_corrupt",
+  fields: ["detail"],
+}, {
+  name: "state_save_failed",
+  fields: ["detail"],
+}, {
+  name: "pipe_create_failed",
+  fields: ["detail"],
+}, {
+  name: "pipe_error",
+  fields: ["detail"],
+}, {
+  name: "service_error",
+  fields: ["detail"],
+}, {
+  name: "recovery_failed",
+  fields: ["detail"],
+}, {
+  name: "update_staged",
+  fields: ["version"],
+}, {
+  name: "update_done",
+  fields: ["version"],
+}, {
+  name: "update_failed",
+  fields: ["version", "reason"],
+}, {
+  name: "update_rejected",
+  fields: ["reason", "detail"],
+}, {
+  name: "update_timeout",
+  fields: ["version"],
+}, {
+  name: "old_cleanup_failed",
+  fields: ["path", "reason"],
+}, {
+  name: "update_self_answer",
+  fields: ["version", "result"],
+}] as const;
 export const SCALAR_EDITS = [{
   kind: "mode",
   field: "mode",
