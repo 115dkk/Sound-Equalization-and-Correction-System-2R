@@ -2361,5 +2361,5 @@
   "compute.install.description": "GPU를 사용하려면 지원되는 NVIDIA 드라이버와 CUDA Toolkit 13이 필요합니다. 운영체제에 맞는 공식 안내에 따라 설치한 뒤 앱을 다시 실행하십시오.",
   "error.compute_unavailable": "선택한 GPU를 사용할 수 없습니다.",
   "error.compute_unavailable.next": "MIMO 설정에서 계산 장치를 자동 또는 CPU로 변경한 뒤 다시 계산하십시오.",
-  "notice.compute_fallback": "GPU 계산 중 문제가 발생한 {count}개 입력을 CPU로 다시 계산했습니다."
+  "notice.compute_fallback": "GPU 계산 중 문제가 발생한 입력 {count}개를 CPU로 다시 계산했습니다."
 }

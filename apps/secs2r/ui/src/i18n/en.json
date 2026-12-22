@@ -2361,5 +2361,5 @@
   "compute.install.description": "GPU computation requires a supported NVIDIA driver and CUDA Toolkit 13. Follow the official guide for the operating system, then restart the app.",
   "error.compute_unavailable": "The selected GPU is unavailable.",
   "error.compute_unavailable.next": "Choose Automatic or CPU in the MIMO settings, then calculate again.",
-  "notice.compute_fallback": "Recomputed {count} inputs on the CPU after a GPU calculation problem."
+  "notice.compute_fallback": "Inputs recomputed on the CPU after a GPU calculation problem: {count}"
 }

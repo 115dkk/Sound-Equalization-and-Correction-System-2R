@@ -433,6 +433,9 @@ function noticeRecordText(t: Translate, number: FormatNumber, notice: Notice, ru
     case "rc_limit":
       key = rcLimit(p, params, f);
       break;
+    case "compute_fallback":
+      params.count = f("count");
+      break;
     case "rc_room_volume":
       params.volume_m3 = f("volume_m3");
       break;
