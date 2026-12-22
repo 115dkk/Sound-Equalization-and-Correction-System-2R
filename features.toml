@@ -1991,7 +1991,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "step5_measure.py magnitude_db"
-tests = ["secs-engine::split_measurement_transform_preserves_upstream_normalization", "secs-service::a_measurement_listed_twice_is_drawn_once_td411", "secs-service::measurement_curves_match_oracle_and_selection", "secs-service::measurement_curves_share_the_configured_reference"]
+tests = ["secs-engine::split_measurement_transform_preserves_upstream_normalization", "secs-service::a_measurement_listed_twice_is_drawn_once_td411", "secs-service::a_new_measurement_is_drawn_without_reading_the_drawn_ones_again_td156", "secs-service::measurement_curves_match_oracle_and_selection", "secs-service::measurement_curves_share_the_configured_reference"]
 note = "U17: every displayed curve uses one stored main measurement reference, or a 40-120 Hz sub reference in sub-only projects; request filters do not change it"
 
 [[feature]]

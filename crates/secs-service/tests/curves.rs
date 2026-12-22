@@ -350,6 +350,88 @@ fn a_measurement_listed_twice_is_drawn_once_td411() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The curves of a project with L and R at position 1, after R at position 2
+/// is imported. With `drawn_before` the first position was drawn before the
+/// import, and its files are gone by the time the curves are asked for again.
+fn curves_after_an_import(drawn_before: bool) -> MeasurementCurvesResult {
+    let root = root(&format!("measurement-added-{drawn_before}"));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let mut store = secs_project::MeasurementStore::new(
+        &path,
+        secs_project::Project::from_preset("2.0").unwrap(),
+    );
+    record_ir(&mut store, "L", 1, vec![1.0, 0.5, 0.25]);
+    record_ir(&mut store, "R", 1, vec![0.5, -0.25, 0.125]);
+    store.save().unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+    if drawn_before {
+        call(&service, Request::MeasurementCurves(Default::default()));
+    }
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin")
+        .to_string_lossy()
+        .into_owned();
+    let Response::MdatScan(scan) = call(
+        &service,
+        Request::MdatScan(MdatScanParams {
+            path: source.clone(),
+        }),
+    ) else {
+        panic!()
+    };
+    let measurement = scan.measurements.first().unwrap();
+    let events = Arc::new(Events::default());
+    let Envelope::Ok(response) = service.call(
+        Request::MdatImport(MdatImportParams {
+            path: source,
+            assignments: vec![MdatAssignment {
+                measurement: measurement.title.clone(),
+                role: "R".into(),
+                index: Some(measurement.index),
+                position: Some(2),
+            }],
+            position: 2,
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let Response::MdatImport(started) = *response else {
+        panic!()
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(30)));
+    if drawn_before {
+        for record in store.records() {
+            for wav in record.ir.values() {
+                std::fs::remove_file(root.join(wav)).unwrap();
+            }
+        }
+    }
+
+    let Response::MeasurementCurves(result) =
+        call(&service, Request::MeasurementCurves(Default::default()))
+    else {
+        panic!()
+    };
+    std::fs::remove_dir_all(root).unwrap();
+    result
+}
+
+#[test]
+fn a_new_measurement_is_drawn_without_reading_the_drawn_ones_again_td156() {
+    let result = curves_after_an_import(true);
+    let drawn = result
+        .curves
+        .iter()
+        .map(|curve| (curve.position, curve.role.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(drawn, [(1, "L"), (1, "R"), (2, "R")]);
+    assert_eq!(result, curves_after_an_import(false));
+}
+
 #[test]
 fn measurement_curves_use_the_corrected_ir() {
     let root = root("measurement-calibration");
