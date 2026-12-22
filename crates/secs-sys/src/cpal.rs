@@ -342,6 +342,7 @@ struct CallbackState {
     #[cfg(not(target_os = "macos"))]
     xruns: AtomicUsize,
     discontinuity: AtomicBool,
+    armed_ns: AtomicU64,
     last_callback_ns: AtomicU64,
     cursor: AtomicUsize,
     final_ns: AtomicU64,
@@ -367,6 +368,7 @@ impl CallbackState {
             #[cfg(not(target_os = "macos"))]
             xruns: AtomicUsize::new(0),
             discontinuity: AtomicBool::new(false),
+            armed_ns: AtomicU64::new(0),
             last_callback_ns: AtomicU64::new(0),
             cursor: AtomicUsize::new(0),
             final_ns: AtomicU64::new(0),
@@ -445,6 +447,13 @@ impl CallbackState {
             );
         }
     }
+    /// Starts counting silence. Called once the stream runs: opening and
+    /// starting one can take longer than [`STALL`] (a Bluetooth output). Kept
+    /// apart from `last_callback_ns`, whose 0 tells `render` that no callback
+    /// has given it a period yet.
+    fn arm(&self) {
+        self.armed_ns.store(self.now_ns(), Ordering::Release);
+    }
     fn check(&self, cancel: &CancelToken) -> Result<(), AudioError> {
         if cancel.is_cancelled() {
             return Err(AudioError::Cancelled);
@@ -452,7 +461,10 @@ impl CallbackState {
         if self.failed.load(Ordering::Acquire) {
             return Err(self.failure());
         }
-        let last = self.last_callback_ns.load(Ordering::Acquire);
+        let last = self
+            .last_callback_ns
+            .load(Ordering::Acquire)
+            .max(self.armed_ns.load(Ordering::Acquire));
         if self.now_ns().saturating_sub(last) > STALL.as_nanos() as u64 {
             return Err(backend_error("audio callbacks stalled for two seconds"));
         }
@@ -618,6 +630,7 @@ impl OutputSession for CpalOutputSession {
             self.spec
         )?;
         stream.play().map_err(backend_error)?;
+        state.arm();
         let result = (|| {
             loop {
                 state.check(cancel)?;
@@ -784,15 +797,12 @@ struct CpalInputSession {
 impl InputSession for CpalInputSession {
     fn start(&mut self) -> Result<(), AudioError> {
         if !self.started {
-            // Restart timeout accounting at start, not at open.
-            self.state
-                .last_callback_ns
-                .store(self.state.now_ns(), Ordering::Release);
             self.stream
                 .as_ref()
                 .ok_or_else(|| backend_error("input already stopped"))?
                 .play()
                 .map_err(backend_error)?;
+            self.state.arm();
             self.started = true;
         }
         Ok(())
@@ -1243,6 +1253,28 @@ mod tests {
             state.check(&CancelToken::new()),
             Err(AudioError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn time_spent_opening_a_stream_is_not_a_stall_td387() {
+        let mut state = CallbackState::new();
+        state.epoch -= STALL + POLL;
+        state.arm();
+        state.check(&CancelToken::new()).unwrap();
+
+        // From there on, silence counts.
+        state.epoch -= STALL + POLL;
+        assert!(state.check(&CancelToken::new()).is_err());
+    }
+
+    #[test]
+    fn a_late_first_callback_does_not_lengthen_the_drain_wait_td387() {
+        let mut state = CallbackState::new();
+        state.arm();
+        state.epoch -= STALL;
+        let mut dst = [0.0_f32; 3];
+        render(&mut dst, &[0.25], &state, stream_spec(1000, 1), 1, None);
+        assert_eq!(state.final_period_ns.load(Ordering::Acquire), 3_000_000);
     }
 
     #[test]
