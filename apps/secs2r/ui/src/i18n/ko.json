@@ -1180,7 +1180,7 @@
   "calibrate.range.basis.agreement_unavailable": "측정 위치가 {count}곳입니다. 측정 위치 일치도는 {min}곳 이상 필요합니다.",
   "calibrate.range.basis.agreement_short": "측정 위치가 {count}곳이라 측정 위치 일치도로는 보정을 계산할 수 없습니다. 위치를 {min}곳 이상 측정하거나 다른 기준을 고르십시오.",
   "calibrate.range.transition": "전이 구간",
-  "calibrate.range.transition.help": "슈뢰더 주파수에 이 배수를 곱한 주파수까지 보정합니다. 슈뢰더 주파수가 154 Hz인 방에서 ×2는 308 Hz, ×4는 616 Hz입니다. 상한은 ×1에서 최대 500 Hz, ×2에서 1 kHz, ×4에서 2 kHz입니다. 방 부피가 없으면 배수를 곱하지 않고 500 Hz까지 보정합니다.",
+  "calibrate.range.transition.help": "슈뢰더 주파수에 이 배수를 곱한 주파수까지 보정합니다. 슈뢰더 주파수가 154 Hz인 방에서 ×2는 308 Hz, ×4는 616 Hz입니다. 상한은 ×1에서 최대 500 Hz, ×2에서 1 kHz, ×4에서 2 kHz입니다. 방 부피가 없으면 배수를 곱하지 않고 {hz} Hz까지 보정합니다.",
   "calibrate.range.agreement.positions": "측정 위치 {count}곳",
   "calibrate.range.agreement.note": "방 부피 없이 상한을 정합니다. 보정을 두 번 계산하므로 시간이 약 두 배 걸립니다.",
   "calibrate.range.extra.add": "보정 구간 추가",

@@ -10,7 +10,7 @@ import type { MessageKey } from "../../i18n";
 import type { FormatNumber, Translate } from "../../i18n/react";
 import type { CalibrationLimits } from "../../ipc/bindings/CalibrationLimits";
 import type { CalibrationSettings } from "../../ipc/bindings/CalibrationSettings";
-import { NEW_PROJECT_MIMO_MAX_SUPPORTS } from "../../ipc/bindings/rules";
+import { NEW_PROJECT_MIMO_MAX_SUPPORTS, RC_HI_FALLBACK_HZ } from "../../ipc/bindings/rules";
 import { MIMO_MIN_POSITIONS, TRANSITION_FACTORS, infraState, subOf } from "./settingsView";
 import { MODES, MODE_NAME, subRoles } from "./text";
 import type { CalibrateView, SettingEdit } from "./types";
@@ -36,7 +36,7 @@ type Common = Sends & {
   /** The settings field the control shows. */
   field: keyof CalibrationSettings;
   label: MessageKey;
-  help?: MessageKey | ((t: Translate) => string);
+  help?: MessageKey | ((t: Translate, number: FormatNumber) => string);
   /** Not shown where it has no meaning (ADR 0038); the card still decides which group holds it. */
   shownWhen?: When;
   /** Off, with the reason in `hint`. A disabled toggle shows off; the stored choice is kept. */
@@ -105,7 +105,8 @@ export const SETTING_ROWS = [
   /* ── 보정 범위 ────────────────────────────────────────────────────────── */
   {
     id: "calibrate.range.transition", control: "segmented", field: "rc_hi_transition", kind: "rc_hi_transition", param: "factor",
-    label: "calibrate.range.transition", help: "calibrate.range.transition.help",
+    label: "calibrate.range.transition",
+    help: (t, number) => t("calibrate.range.transition.help", { hz: number(RC_HI_FALLBACK_HZ) }),
     disabledWhen: (s) => s.rc_hi !== null || s.rc_hi_basis === "agreement",
     choices: TRANSITION_FACTORS.map((factor) => ({ value: factor, label: (number: FormatNumber) => `×${number(factor)}` })),
   },

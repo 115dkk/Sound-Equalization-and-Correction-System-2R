@@ -5,7 +5,7 @@
 import { cleanup, fireEvent } from "@testing-library/react";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, SCALAR_EDITS } from "../../ipc/bindings/rules";
+import { CALIBRATION_LIMITS, NEW_PROJECT_MIMO_MAX_SUPPORTS, RC_HI_FALLBACK_HZ, SCALAR_EDITS } from "../../ipc/bindings/rules";
 import { renderWith } from "../../test/render";
 import { SettingRow } from "./controls";
 import * as fx from "./fixtures";
@@ -75,6 +75,18 @@ describe("settingRows", () => {
       expect(hint.textContent).not.toContain("{count}");
       cleanup();
     }
+  });
+
+  it.each([
+    ["ko", `배수를 곱하지 않고 ${RC_HI_FALLBACK_HZ} Hz까지`],
+    ["en", `the limit is ${RC_HI_FALLBACK_HZ} Hz.`],
+  ] as const)("names the engine's limit without a room volume in the transition help (%s)", (locale, expected) => {
+    renderWith(createElement(SettingRow, { id: "calibrate.range.transition", view: fx.rangeViews.strict, change: vi.fn(async () => true) }), { locale });
+    const button = document.querySelector<HTMLButtonElement>('[data-ui="calibrate.range.transition.help"]')!;
+    vi.spyOn(button, "matches").mockImplementation((selector) => selector === ":focus-visible");
+    fireEvent.focus(button);
+    expect(document.querySelector('[role="tooltip"]')!.textContent).toContain(expected);
+    cleanup();
   });
 
   it("names every control once", () => {

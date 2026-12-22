@@ -1180,7 +1180,7 @@
   "calibrate.range.basis.agreement_unavailable": "Measured positions: {count}. Position agreement needs {min} or more.",
   "calibrate.range.basis.agreement_short": "With {count} measured positions the correction cannot use position agreement. Measure {min} or more positions or choose another basis.",
   "calibrate.range.transition": "Transition zone",
-  "calibrate.range.transition.help": "Corrects up to the Schroeder frequency times this factor. If the room's Schroeder frequency is 154 Hz, ×2 gives 308 Hz and ×4 gives 616 Hz. The limit is at most 500 Hz at ×1, 1 kHz at ×2 and 2 kHz at ×4. Without a room volume the factor is not applied and the limit is 500 Hz.",
+  "calibrate.range.transition.help": "Corrects up to the Schroeder frequency times this factor. If the room's Schroeder frequency is 154 Hz, ×2 gives 308 Hz and ×4 gives 616 Hz. The limit is at most 500 Hz at ×1, 1 kHz at ×2 and 2 kHz at ×4. Without a room volume the factor is not applied and the limit is {hz} Hz.",
   "calibrate.range.agreement.positions": "{count} measured positions",
   "calibrate.range.agreement.note": "Sets the upper limit without room volume. The correction is calculated twice, so it takes about twice as long.",
   "calibrate.range.extra.add": "Add correction band",
