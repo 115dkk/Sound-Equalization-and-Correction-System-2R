@@ -61,6 +61,8 @@ class ShipsTest(unittest.TestCase):
             "apps/secs2r/ui/src/gallery/tour/scenes.ts",
             "apps/secs2r/ui/scripts/screen-tour.mjs",
             "apps/secs2r/icons/render_icons.py",
+            "crates/secs-sys/examples/hardware_probe.rs",
+            "crates/secs-engine-testkit/src/lib.rs",
             "bindings/python/tests/test_secs2r.py",
             "bindings/python/README.md",
             "bindings/dotnet/tests/Secs2R.Tests/EngineTests.cs",

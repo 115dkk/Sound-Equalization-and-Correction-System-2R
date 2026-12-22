@@ -99,6 +99,8 @@ NOT_SHIPPED = (
     "*.md",
     "crates/secs-policy/*",
     "crates/secs-oracle/*",
+    # Test helpers of the engine; no app or package links them.
+    "crates/secs-engine-testkit/*",
     "*.test.ts",
     "*.test.tsx",
     ".gitignore",
@@ -111,7 +113,7 @@ NOT_SHIPPED = (
     # Makes the icons next to it; the icons ship, the script does not.
     "apps/secs2r/icons/*.py",
 )
-NOT_SHIPPED_DIRS = ("tests", "benches", "fuzz", "node_modules")
+NOT_SHIPPED_DIRS = ("tests", "examples", "benches", "fuzz", "node_modules")
 
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 MINOR_SUBJECT_RE = re.compile(r"^(feat|minor)(\([^)]*\))?!?:")
