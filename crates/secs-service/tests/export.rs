@@ -196,6 +196,189 @@ fn side_mdat_job_reports_sidecar_warnings_td183() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Saves the open project and returns its side mdat job's events and result.
+fn save_side_mdat(service: &Service) -> (Arc<Events>, secs_types::ipc::ExportResult) {
+    let events = Arc::new(Events::default());
+    call_ok(
+        service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        events.clone(),
+    );
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobResult::Export(result) = finished_result(events.wait(job, Duration::from_secs(30)))
+    else {
+        panic!("a side mdat job returns an export result")
+    };
+    (events, result)
+}
+
+fn new_project(service: &Service, path: &Path) {
+    call_ok(
+        service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "7.1.4".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+}
+
+/// Imports the first `rows` suggested rows of the mdat at `path`.
+fn import_mdat(service: &Service, path: &Path, rows: usize) {
+    let path = path.to_string_lossy().into_owned();
+    let Response::MdatScan(scan) = call_ok(
+        service,
+        Request::MdatScan(secs_types::ipc::MdatScanParams { path: path.clone() }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!()
+    };
+    let events = Arc::new(Events::default());
+    let Response::MdatImport(started) = call_ok(
+        service,
+        Request::MdatImport(secs_types::ipc::MdatImportParams {
+            path,
+            assignments: scan.suggestions.into_iter().take(rows).collect(),
+            position: 1,
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(30)));
+}
+
+#[test]
+fn saving_an_unmeasured_project_leaves_the_users_mdat_beside_it_td273() {
+    let root = temp_root("side-mdat-unmeasured");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let users = path.with_extension("mdat");
+    fs::write(&users, b"measured in REW").unwrap();
+    let service = service();
+    new_project(&service, &path);
+
+    let (_, result) = save_side_mdat(&service);
+
+    assert_eq!(fs::read(&users).unwrap(), b"measured in REW");
+    assert!(result.files.is_empty());
+    // Nothing was going to be written, so there is nothing to report.
+    assert!(result.notes.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saving_after_importing_a_same_named_mdat_keeps_the_original_and_says_so_td274() {
+    let root = temp_root("side-mdat-original");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let original = path.with_extension("mdat");
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin"),
+    )
+    .unwrap();
+    fs::write(&original, &bytes).unwrap();
+    let service = service();
+    new_project(&service, &path);
+    import_mdat(&service, &original, usize::MAX);
+
+    let (events, result) = save_side_mdat(&service);
+
+    assert!(
+        fs::read(&original).unwrap() == bytes,
+        "the REW original was changed"
+    );
+    assert!(result.files.is_empty());
+    let shown = original.to_string_lossy().into_owned();
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
+    assert_eq!(result.notes[0].params["path"], shown);
+    assert!(
+        lock(&events.values).iter().any(|event| matches!(
+            event,
+            JobEvent::Log { code, params, .. }
+                if code == "side_mdat_kept" && params["path"] == shown
+        )),
+        "the job log does not say the file was kept"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_side_mdat_upstream_wrote_is_replaced_by_the_next_save_td274() {
+    let root = temp_root("side-mdat-own");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let side_mdat = path.with_extension("mdat");
+    let fixture = secs_oracle::Fixture::load("service_mdat", "side_multi_unplanned");
+    let upstream = fixture.blob(&fixture.outputs()["side_mdat"]);
+    fs::write(&side_mdat, &upstream).unwrap();
+    let service = deterministic_service();
+    open(&service, &path);
+
+    let (_, result) = save_side_mdat(&service);
+
+    assert_eq!(result.files, [side_mdat.to_string_lossy()]);
+    assert!(result.notes.is_empty());
+    let titles = secs_mdat::load(&fs::read(&side_mdat).unwrap(), &Default::default())
+        .unwrap()
+        .measurements
+        .into_iter()
+        .map(|measurement| measurement.name)
+        .collect::<Vec<_>>();
+    let stored = stored_titles_and_rates(&path)
+        .into_iter()
+        .map(|(_, title, _)| title)
+        .collect::<Vec<_>>();
+    assert_eq!(titles, stored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A side mdat moved without its project is the only copy of its measurements.
+#[test]
+fn a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274() {
+    let root = temp_root("side-mdat-moved");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let moved = path.with_extension("mdat");
+    let bytes = secs_mdat::build(
+        &["L_P1", "R_P1"].map(|title| secs_mdat::MeasurementInput {
+            title: title.into(),
+            notes: "SECS · 위치 1 · 원 측정".into(),
+            sample_rate_hz: 48_000,
+            samples: vec![1.0, 0.5, 0.25],
+            start_time_s: 0.0,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        }),
+        secs_mdat::TEMPLATE,
+        None,
+        FIXED_MS,
+        &mut || 1,
+        &secs_compute::Context::serial(),
+    )
+    .unwrap();
+    fs::write(&moved, &bytes).unwrap();
+    let service = service();
+    new_project(&service, &path);
+
+    import_mdat(&service, &moved, 1);
+    let (_, result) = save_side_mdat(&service);
+    assert!(fs::read(&moved).unwrap() == bytes, "R_P1 was lost");
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
+
+    import_mdat(&service, &moved, usize::MAX);
+    let (_, result) = save_side_mdat(&service);
+    assert_eq!(result.files, [moved.to_string_lossy()]);
+    assert!(result.notes.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn successive_saves_to_two_paths_write_both_side_mdats_td149() {
     let root = temp_root("side-mdat-two-paths");

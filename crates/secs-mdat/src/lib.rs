@@ -40,6 +40,18 @@ pub fn load(bytes: &[u8], limits: &secs_jos::Limits) -> Result<MdatFile, MdatErr
     load_with_budget(bytes, limits, &mut AllocationBudget::new(limits))
 }
 
+/// Each measurement's title and notes, in file order, without adapting any
+/// response array: [`load`] copies every array as f64, which a caller that
+/// only asks whose file this is does not need. The copied text is charged to
+/// a budget of `limits.max_file_bytes`, as in [`load`].
+pub fn measurement_labels(
+    bytes: &[u8],
+    limits: &secs_jos::Limits,
+) -> Result<Vec<(String, String)>, MdatError> {
+    let stream = secs_jos::parse(bytes, limits)?;
+    adapter::labels(&stream, &mut AllocationBudget::new(limits))
+}
+
 pub(crate) fn load_with_budget(
     bytes: &[u8],
     limits: &secs_jos::Limits,

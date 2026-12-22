@@ -41,6 +41,7 @@ mod project_edit;
 mod results;
 mod session;
 mod settings_edit;
+mod side_mdat;
 pub mod update_machine;
 mod watch;
 

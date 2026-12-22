@@ -137,6 +137,12 @@ export const RULES: readonly Rule[] = [
     },
   },
   {
+    name: "project.side_mdat_kept", when: (trigger) => "log" in trigger && trigger.log === "side_mdat_kept",
+    beforeReload: ({ source, host }) => {
+      if ("event" in source && source.event.event === "log" && source.event.params.path) host.set({ sideMdatKept: source.event.params.path });
+    },
+  },
+  {
     name: "compute.failure", when: (trigger) => "finished" in trigger && trigger.status === "failed" && ["calibrate", "mimo", "recommend_xo"].includes(trigger.finished),
     beforeReload: ({ source, host }) => {
       if (!("event" in source) || source.event.event !== "finished" || !source.event.error) return;

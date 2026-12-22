@@ -67,6 +67,14 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
     if (fallbackToastId.current !== null) toast.dismiss(fallbackToastId.current);
     fallbackToastId.current = toast.show({ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast") });
   }, [host.gpuFallbackEventId, session, toast, t]);
+  // The job tray keeps this notice too, but a save shows nothing of its job,
+  // so the first save that leaves a file alone says so until it is closed.
+  const shownKeptMdat = useRef<string | null>(null);
+  useEffect(() => {
+    if (shownKeptMdat.current === host.sideMdatKept) return;
+    shownKeptMdat.current = host.sideMdatKept;
+    if (host.sideMdatKept !== null) toast.show({ id: "project.side_mdat_kept", tone: "warning", duration: 0, message: t("jobs.log.side_mdat_kept", { path: host.sideMdatKept }) });
+  }, [host.sideMdatKept, toast, t]);
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);

@@ -382,6 +382,33 @@ impl<'a> Adapter<'a, '_> {
     }
 }
 
+/// The title and notes of every `MeasData` at the top level.
+pub(crate) fn labels(
+    stream: &Stream,
+    budget: &mut AllocationBudget,
+) -> Result<Vec<(String, String)>, MdatError> {
+    let mut labels = Vec::new();
+    for value in &stream.values {
+        let Some(id) = object(stream, Some(value))
+            .filter(|id| stream.class_name(*id) == Some("roomeqwizard.MeasData"))
+        else {
+            continue;
+        };
+        budget.charge(size_of::<(String, String)>())?;
+        let mut text = |name| {
+            let value = stream.get(id, name);
+            if let Some(Node::String { value, .. }) =
+                node_id(value).and_then(|id| stream.nodes.get(id))
+            {
+                budget.charge(value.len())?;
+            }
+            Ok::<_, MdatError>(string(stream, value))
+        };
+        labels.push((text("shortDesc")?, text("measNotes")?));
+    }
+    Ok(labels)
+}
+
 pub(crate) fn adapt(
     stream: Stream,
     file_size: usize,

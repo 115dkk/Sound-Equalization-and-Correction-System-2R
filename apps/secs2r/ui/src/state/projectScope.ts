@@ -25,6 +25,8 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   rewExecutableError: IpcError | null;
   /** Monotonic event id of the last live MIMO GPU fallback in this project; reset on project replacement. */
   gpuFallbackEventId: number | null;
+  /** The file a save left alone because it is not this project's side mdat (DEVIATIONS F25), as the last save named it. */
+  sideMdatKept: string | null;
   /** Projects opened or created in this window; screens reset what they hid for the previous one when it changes. */
   opened: number;
 };
@@ -64,7 +66,7 @@ export function projectHostDefaults() {
     ...initialExportRun(), applyRuns: {},
     failure: null, rangeRejection: null,
     micCalBusy: null, micCalError: null, rewExecutableError: null,
-    gpuFallbackEventId: null,
+    gpuFallbackEventId: null, sideMdatKept: null,
   } satisfies Omit<ProjectHostState, "opened">;
 }
 export const PROJECT_HOST_DEFAULTS = projectHostDefaults();

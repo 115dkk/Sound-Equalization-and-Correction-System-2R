@@ -326,6 +326,10 @@ impl ProjectSnapshot {
         })
     }
 
+    pub(crate) fn records(&self) -> Vec<secs_project::MeasurementRecord> {
+        MeasurementStore::new(&self.path, self.project.clone()).records()
+    }
+
     pub(crate) fn load_originals<'a>(
         &self,
         job: &JobContext,
@@ -389,8 +393,8 @@ impl ProjectSnapshot {
                     position,
                     role: role.clone(),
                     item: secs_mdat::MeasurementInput {
-                        title: format!("{role}_P{}", record.pos),
-                        notes: format!("SECS · 위치 {} · 원 측정", record.pos),
+                        title: crate::side_mdat::title(&role, record.pos),
+                        notes: crate::side_mdat::notes(record.pos),
                         sample_rate_hz: sample_rate,
                         samples: samples.iter().copied().map(f64::from).collect(),
                         start_time_s: record.t0.get(&role).copied().unwrap_or(0.0),

@@ -150,6 +150,16 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     }
   });
 
+  it("says a save kept the user's mdat, where the measurements are and how to get an mdat (TD-274)", () => {
+    const { text, known } = logText(t, "side_mdat_kept", { path: "C:/rooms/living.mdat" });
+    expect(known).toBe(true);
+    expect(text).toContain("C:/rooms/living.mdat");
+    // The way to an mdat is named as the export screen names it.
+    expect(text).toContain(t("export.mdat.scope.measurements"));
+    expect(text).toContain(t("export.kind.before_after_mdat.run"));
+    expect(WARNING_LOGS.has("side_mdat_kept")).toBe(true);
+  });
+
   it.each(JOB_STAGES)("has translated text for $id in both catalogs, never a measurement role fallback", ({ id, measure_phase }) => {
     const key = `jobs.stage.${id}`;
     expect(Object.hasOwn(ko, key)).toBe(true);

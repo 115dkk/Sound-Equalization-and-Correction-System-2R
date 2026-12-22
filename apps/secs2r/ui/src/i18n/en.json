@@ -244,6 +244,7 @@
   "jobs.log.measurement.source.budget": "Measurement details exceeded the read limit, so this file was not read ({entry}).",
   "jobs.log.mdat_duplicate_roles": "More than one measurement is assigned to a channel. Keep one per channel.",
   "jobs.log.mdat_nothing_selected": "There is nothing to import. Choose at least one measurement.",
+  "jobs.log.side_mdat_kept": "{path} was not overwritten: it holds something SECS did not save, or measurements this project does not have. All of this project's measurements are saved in the project folder. For an mdat file of them, choose 'Original measurements only' on the REW tab of Export, then 'Save REW mdat'. It is saved under another name.",
   "jobs.log.unknown": "Unknown notice",
   "error.invalid_request": "The app could not handle the request.",
   "error.invalid_request.next": "Restart the app. If it happens again, report it with the text under Details.",

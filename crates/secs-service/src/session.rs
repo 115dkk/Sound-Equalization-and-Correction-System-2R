@@ -960,6 +960,35 @@ fn write_side_mdat_entry(
     work: &SideMdatWork,
     job: &JobContext,
 ) -> Result<Option<secs_types::ipc::JobResult>, IpcError> {
+    let records = work.originals.records();
+    // Upstream writes no side mdat for a project without measurements and
+    // leaves whatever has that name (docs/DEVIATIONS.md F25).
+    if records
+        .iter()
+        .all(|record| record.ir.values().all(String::is_empty))
+    {
+        return Ok(Some(side_mdat_result(
+            &work.destination,
+            Vec::new(),
+            Vec::new(),
+        )));
+    }
+    if crate::side_mdat::must_keep(&work.destination, &records) {
+        let kept = Notice {
+            code: "side_mdat_kept".into(),
+            params: [(
+                "path".into(),
+                work.destination.to_string_lossy().into_owned(),
+            )]
+            .into(),
+        };
+        job.log(kept.clone());
+        return Ok(Some(side_mdat_result(
+            &work.destination,
+            Vec::new(),
+            vec![kept],
+        )));
+    }
     let context = super::calibration::compute_context(job, false);
     let originals = work.originals.load_originals(job, context.budget())?;
     let LoadedOriginals { values, _permit } = originals;
@@ -967,30 +996,24 @@ fn write_side_mdat_entry(
         .into_iter()
         .map(|original| original.item)
         .collect::<Vec<_>>();
-    let bytes = if inputs.is_empty() {
-        None
-    } else {
-        let uuids = {
-            let mut uuid = lock(&work.uuid);
-            (0..inputs.len())
-                .map(|_| uuid.as_mut()())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| side_mdat_error(&work.destination, error))?
-        };
-        let mut uuids = uuids.into_iter();
-        // `secs_mdat::build` consumes exactly one UUID for each validated input.
-        Some(
-            secs_mdat::build(
-                &inputs,
-                secs_mdat::TEMPLATE,
-                None,
-                work.now_ms,
-                &mut || uuids.next().unwrap_or_default(),
-                &context,
-            )
-            .map_err(|error| side_mdat_error(&work.destination, error))?,
-        )
+    let uuids = {
+        let mut uuid = lock(&work.uuid);
+        (0..inputs.len())
+            .map(|_| uuid.as_mut()())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| side_mdat_error(&work.destination, error))?
     };
+    let mut uuids = uuids.into_iter();
+    // `secs_mdat::build` consumes exactly one UUID for each validated input.
+    let bytes = secs_mdat::build(
+        &inputs,
+        secs_mdat::TEMPLATE,
+        None,
+        work.now_ms,
+        &mut || uuids.next().unwrap_or_default(),
+        &context,
+    )
+    .map_err(|error| side_mdat_error(&work.destination, error))?;
     let queue = lock(queue);
     if queue
         .pending
@@ -1000,29 +1023,23 @@ fn write_side_mdat_entry(
         return Ok(None);
     }
     job.begin_commit()?;
-    let files = match bytes {
-        Some(bytes) => {
-            let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
-            fs::create_dir_all(parent)
-                .map_err(|error| side_mdat_error(&work.destination, error))?;
-            secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
-                .map_err(|error| side_mdat_error(&work.destination, error))?;
-            vec![work.destination.to_string_lossy().into_owned()]
-        }
-        None => {
-            match fs::remove_file(&work.destination) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(side_mdat_error(&work.destination, error)),
-            }
-            Vec::new()
-        }
-    };
+    let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| side_mdat_error(&work.destination, error))?;
+    secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
+        .map_err(|error| side_mdat_error(&work.destination, error))?;
     drop(queue);
-    Ok(Some(side_mdat_result(&work.destination, files)))
+    Ok(Some(side_mdat_result(
+        &work.destination,
+        vec![work.destination.to_string_lossy().into_owned()],
+        Vec::new(),
+    )))
 }
 
-fn side_mdat_result(destination: &Path, files: Vec<String>) -> secs_types::ipc::JobResult {
+fn side_mdat_result(
+    destination: &Path,
+    files: Vec<String>,
+    notes: Vec<Notice>,
+) -> secs_types::ipc::JobResult {
     secs_types::ipc::JobResult::Export(secs_types::ipc::ExportResult {
         files,
         folder: destination
@@ -1032,7 +1049,7 @@ fn side_mdat_result(destination: &Path, files: Vec<String>) -> secs_types::ipc::
             .into_owned(),
         stale: false,
         output_rate: 48_000,
-        notes: Vec::new(),
+        notes,
     })
 }
 
@@ -1160,11 +1177,6 @@ mod tests {
 
         let reopened = session.open(target.clone()).unwrap();
         assert_eq!(reopened.positions, vec![1, 2]);
-
-        session.require_mut().unwrap().store.clear_position(1);
-        session.require_mut().unwrap().store.clear_position(2);
-        session.save(None).unwrap();
-        assert!(!target.with_extension("mdat").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }
