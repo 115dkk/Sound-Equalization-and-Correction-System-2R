@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import re
-import runpy
 import shutil
 import socket
 import subprocess
@@ -28,6 +27,10 @@ import urllib.request
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
+
+# ``python -I`` omits the script's own directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from virtual_audio import endpoints  # noqa: E402
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 MARKER = b"# SECS2R: managed by SECS 2R (this line and the next)"
@@ -450,7 +453,7 @@ def environment_facts():
                                     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA"),
         "webview2": webview_version(),
         "runner_user_sid": powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"),
-        "wasapi": runpy.run_path(str(Path(__file__).with_name("virtual_audio.py")))["endpoints"](),
+        "wasapi": endpoints(),
     }
 
 

@@ -7,7 +7,6 @@ import base64
 import json
 import os
 import re
-import runpy
 import stat
 import subprocess
 import sys
@@ -15,11 +14,10 @@ import time
 import zipfile
 from pathlib import Path
 
-# Explicit trusted repository path also works when the caller uses Python -I.
-_engine = runpy.run_path(str(Path(__file__).with_name("eqapo_engine.py")))
-EngineError = _engine["EngineError"]
-fetch_file = _engine["fetch_file"]
-load_manifest = _engine["load_manifest"]
+# ``python -I`` omits the script's own directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eqapo_engine import EngineError, fetch_file, load_manifest  # noqa: E402
+
 DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "virtual-audio.toml"
 OFFICIAL_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
 INSTALLER = "VBCABLE_Setup_x64.exe"
