@@ -18,7 +18,7 @@ use secs_types::{
 
 use crate::{
     C, EngineConfig, EngineError, MeasurementSet, Tuning,
-    ba::{self, BaInput, LayoutInfo, ManualPlan},
+    ba::{self, BaInput, LayoutInfo},
     chain::BaRow,
     fit::{self, Fitter, PeqDerivatives},
     grid::{N_FFT, SR, design_freqs},
@@ -221,27 +221,27 @@ pub struct MainDesign {
     #[cfg_attr(not(test), allow(dead_code))]
     pub phase_frac_used: Option<f64>,
     pub(crate) before: Arc<[C]>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) combined: Arc<[C]>,
     pub(crate) after: Arc<[C]>,
 }
 #[derive(Debug)]
 pub struct SubDesign {
     pub rows: Vec<(String, BaRow)>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_gain: f64,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_delay_ms: f64,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_polarity: i8,
     pub bus_response: Option<Arc<[C]>>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub sum_at_reference: Arc<[C]>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub sub_level_db: Option<f64>,
     pub layout_info: Vec<(String, LayoutInfo)>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub plan: Option<ManualPlan>,
+    #[cfg(test)]
+    pub plan: Option<ba::ManualPlan>,
 }
 #[derive(Debug)]
 pub struct RoleScores {
@@ -479,7 +479,8 @@ impl DesignBytes {
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
     ///   and per finished channel `MainDesign.response`, `after` and
-    ///   `combined` (3·M). Without subs only the last term remains.
+    ///   `combined` (3·M; only tests keep `combined`, a design drops it when
+    ///   its channel is done). Without subs only the last term remains.
     /// - replay: owned input/config/Setup metadata and preparation handles;
     ///   IR samples and prepared spectrum buffers are shared, not copied.
     /// - channel: `comb` (P), `rc::combine`'s `delay`, `hp`, `lp` and bus
@@ -1429,6 +1430,7 @@ fn rc_stage(
                 phase_band: result.out.phase_band,
                 phase_frac_used: result.phase_frac_used,
                 before: before.clone(),
+                #[cfg(test)]
                 combined,
                 after,
             };
@@ -1472,11 +1474,11 @@ fn sub_stage(
     notes: &mut Vec<Note>,
 ) -> SubStage {
     let config = pass.req.config;
+    #[cfg(test)]
+    let (bus_delay_ms, bus_polarity) = (ba.bus_delay_ms, ba.bus_polarity);
     let BaStage {
         alignment,
         used,
-        bus_delay_ms,
-        bus_polarity,
         rows,
         shift,
         ..
@@ -1529,11 +1531,15 @@ fn sub_stage(
     } else {
         Some(SubDesign {
             rows: config.subs.iter().cloned().zip(rows).collect(),
+            #[cfg(test)]
             bus_gain: alignment.bus_gain,
+            #[cfg(test)]
             bus_delay_ms,
+            #[cfg(test)]
             bus_polarity,
             bus_response: (!alignment.bus_peq.is_empty())
                 .then(|| response::peq_response(design_freqs(), &alignment.bus_peq).into()),
+            #[cfg(test)]
             sum_at_reference: alignment
                 .sub_sum_by_pos
                 .iter()
@@ -1541,8 +1547,10 @@ fn sub_stage(
                 .unwrap()
                 .1
                 .clone(),
+            #[cfg(test)]
             sub_level_db: alignment.sub_level_db,
             layout_info: alignment.layout_info,
+            #[cfg(test)]
             plan: alignment.plan,
         })
     };
