@@ -4,7 +4,7 @@
 //! CPAL transport for macOS and Linux. Windows measures through WASAPI only
 //! (ADR 0005); this module and its `cpal` dependency are not built there.
 //!
-//! ShareMode is ignored by CPAL, but retained as request/report metadata. The
+//! ShareMode is ignored by CPAL, but retained as request/report metadata.
 //! The requested rate must be natively supported. Streams use the device's
 //! smallest supported channel count that can carry the request, map requested
 //! channels to the first device channels, and do not resample. Device ids are

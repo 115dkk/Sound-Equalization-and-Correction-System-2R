@@ -418,10 +418,11 @@ fn pipe_call_at_impl(
 
     let deadline = Instant::now() + PIPE_TIMEOUT;
     let request = frame(request)?;
-    // The server closes its pipe instance when an accept poll times out; a
-    // client that connected in that instant finds the pipe closing before
-    // the server read anything. Only those attempts are made again: a failed
-    // write, or a pipe that ends before the first response byte.
+    // A server that hangs up before it answers is usually a service that
+    // restarts, for an update or after an error; the pipe it opens next can
+    // serve the request.
+    // Only those attempts are made again: a failed write, or a pipe that ends
+    // before the first response byte.
     loop {
         let client = PipeClient::open(
             pipe_name,
