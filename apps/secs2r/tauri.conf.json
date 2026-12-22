@@ -55,7 +55,7 @@
     "category": "Utility",
     "shortDescription": "Room correction design from speaker measurements",
     "longDescription": "SECS 2R designs room correction (RC), bass alignment (BA) and MIMO bass decay correction from speaker measurements and exports CamillaDSP configurations and REW mdat files. A Rust and Tauri rewrite of SECS 2.",
-    "copyright": "Copyright (C) 2026 Kim-O-O and SECS 2R contributors",
+    "copyright": "Copyright (C) 2026 Kim-O-O, 115dkk and SECS 2R contributors",
     "license": "GPL-3.0-only",
     "licenseFile": "../../LICENSE",
     "resources": {
