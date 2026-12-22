@@ -3445,8 +3445,14 @@ pub struct EqApoApplyStatus {
     pub installed: bool,
     pub variant: EqApoVariant,
     pub config_path: Option<String>,
+    /// `absent` when `error` says that `config.txt` could not be read.
     pub include: IncludeState,
     pub applied_design_id: Option<String>,
+    /// Why this installation's configuration could not be read. CamillaDSP and
+    /// the managed service answer for themselves beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<IpcError>,
 }
 
 /// Current state of both application targets.

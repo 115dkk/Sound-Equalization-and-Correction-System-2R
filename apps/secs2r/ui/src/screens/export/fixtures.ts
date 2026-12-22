@@ -517,6 +517,14 @@ export const applyEqapoOfficialUnknown: ExportView = eqapoApply({
 /** One of the two marked lines edited by hand: 적용 repairs them. */
 export const applyEqapoDamaged: ExportView = eqapoApply({ status: status(camillaUnreachable, { ...eqapoXt, include: "damaged", applied_design_id: "0c1f9e7a" }) });
 
+/** config.txt saved as ANSI: SECS 2R leaves it alone and says why; CamillaDSP is read all the same. */
+export const applyEqapoUnreadable: ExportView = eqapoApply({
+  status: status(camillaRunning({ kind: "this", design_id: MOCK_DESIGN_ID }), {
+    ...eqapoXt,
+    error: { code: "apply_failed", params: { reason: "config_encoding", path: `${eqapoXt.config_path}/config.txt` }, retryable: false, detail: "Equalizer APO config is not UTF-8: invalid utf-8 sequence of 1 bytes from index 5" },
+  }),
+});
+
 /** The official edition's config folder under Program Files, not writable for this user. */
 export const applyEqapoDenied: ExportView = eqapoApply({
   status: status(camillaUnreachable, { ...eqapoXt, variant: "official", config_path: "C:/Program Files/EqualizerAPO/config" }),

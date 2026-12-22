@@ -1611,6 +1611,8 @@
   "export.apply.eqapo.not_installed.next": "Install Equalizer APO, choose 'Check again', then apply.",
   "export.apply.eqapo.folder": "Config folder",
   "export.apply.eqapo.line": "config.txt line",
+  "export.apply.eqapo.unreadable": "Equalizer APO's config.txt could not be read.",
+  "export.apply.eqapo.unreadable.next": "Make sure no other program is writing the file and your account can read it, then press 'Check again'.",
   "export.apply.eqapo.line.present": "SECS 2R line present",
   "export.apply.eqapo.line.absent": "SECS 2R line absent",
   "export.apply.eqapo.line.damaged": "SECS 2R line damaged",

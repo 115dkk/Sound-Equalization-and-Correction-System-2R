@@ -289,6 +289,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | CamillaDSP 주소·장치 안내 | `export.apply.camilla.address.field`, `export.apply.camilla.address`, `export.apply.camilla.address.problem`, `export.apply.camilla.address.remote`, `export.apply.camilla.devices_note` |
 | 적용 상태·설계 | `export.apply.<target>.state`, `export.apply.<target>.refresh`, `export.apply.<target>.reason`, `export.apply.<target>.design`, `export.apply.camilla.design.title`, `export.apply.camilla.clipped` |
 | Equalizer APO 설정·빼기 | `export.apply.eqapo.folder`, `export.apply.eqapo.line`, `export.apply.eqapo.line_note`, `export.apply.eqapo.revert`, `export.apply.eqapo.revert.confirm`, `export.apply.eqapo.revert.confirm.cancel`, `export.apply.eqapo.revert.confirm.confirm` |
+| '관리'에서 벗어날 때의 확인 | `export.apply.<target>.level.confirm`, `export.apply.<target>.level.confirm.cancel`, `export.apply.<target>.level.confirm.confirm` |
 | 적용 결과 | `export.apply.<target>.outcome`, `export.apply.<target>.outcome.open`, `export.apply.<target>.outcome.path`, `export.apply.camilla.outcome.camilla_error` |
 | 내보낼 DSP의 출력 레이트(P116, ADR 0017) | `system.dsp.output_rate` |
 | 필터 형식별 출력 레이트(P116) | `export.kind.<kind>.rate` |

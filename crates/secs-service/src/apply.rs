@@ -19,7 +19,9 @@ const RETAINED_GENERATIONS: &str = "secs-retained-generations.txt";
 const RELEASE_PROTOCOL: u32 = 1;
 
 impl Service {
-    pub(crate) fn apply_status(&self) -> Result<ApplyStatus, IpcError> {
+    /// Each target answers for itself: one that cannot be read never hides the
+    /// others or the managed service.
+    pub(crate) fn apply_status(&self) -> ApplyStatus {
         let current = self.current_design_identity();
         let address = self.app_settings.apply().camilla.address;
         let camilla = match self.deps.apply.camilla_status(&address, TIMEOUT) {
@@ -55,13 +57,13 @@ impl Service {
         let host_status = (host == ServiceState::Running)
             .then(|| host_status(self.deps.managed_host.as_ref()).ok())
             .flatten();
-        Ok(ApplyStatus {
+        ApplyStatus {
             camilla,
-            eqapo: self.eqapo_status()?,
+            eqapo: self.eqapo_status(),
             host,
             host_status,
             current_design_id: current.map(|identity| identity.design_id),
-        })
+        }
     }
 
     pub(crate) fn start_apply_camilla(
@@ -470,17 +472,34 @@ impl Service {
         self.deps.app_data_path.clone()
     }
 
-    fn eqapo_status(&self) -> Result<EqApoApplyStatus, IpcError> {
+    fn eqapo_status(&self) -> EqApoApplyStatus {
         let Some(install) = (self.deps.eqapo_install)() else {
-            return Ok(EqApoApplyStatus {
+            return EqApoApplyStatus {
                 installed: false,
                 variant: EqApoVariant::Unknown,
                 config_path: None,
                 include: IncludeState::Absent,
                 applied_design_id: None,
-            });
+                error: None,
+            };
         };
-        let root = eqapo_config_root(&install.config_path)?;
+        let (include, applied_design_id, error) = match self.eqapo_config(&install.config_path) {
+            Ok((include, applied)) => (include, applied, None),
+            Err(error) => (IncludeState::Absent, None, Some(error)),
+        };
+        EqApoApplyStatus {
+            installed: true,
+            variant: install.variant,
+            config_path: Some(install.config_path),
+            include,
+            applied_design_id,
+            error,
+        }
+    }
+
+    /// SECS 2R's lines in `config.txt` and the design they name.
+    fn eqapo_config(&self, config_path: &str) -> Result<(IncludeState, Option<String>), IpcError> {
+        let root = eqapo_config_root(config_path)?;
         let config = root.join("config.txt");
         let include = match fs::read(&config) {
             Ok(bytes) => self
@@ -500,14 +519,7 @@ impl Service {
                     .flatten()
             })
             .or_else(|| crate::design_export::read_manifest(&bundle).ok().flatten());
-        let applied_design_id = applied_manifest.map(|manifest| manifest.design_id);
-        Ok(EqApoApplyStatus {
-            installed: true,
-            variant: install.variant,
-            config_path: Some(install.config_path),
-            include,
-            applied_design_id,
-        })
+        Ok((include, applied_manifest.map(|manifest| manifest.design_id)))
     }
 
     fn current_design_identity(&self) -> Option<secs_camilla::DesignLabels> {

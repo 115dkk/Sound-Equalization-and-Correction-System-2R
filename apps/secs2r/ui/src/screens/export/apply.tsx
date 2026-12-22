@@ -450,8 +450,6 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
       </Entry>
     );
   }
-  const line = LINE_TEXT[status.include];
-  const design = EQAPO_DESIGN_TEXT[eqapoDesign(view)];
   return (
     <>
       <Entry label={t("export.apply.eqapo.install")}>
@@ -469,6 +467,30 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
           </span>
         </Entry>
       )}
+      {status.error ? (
+        <Entry label={t("export.apply.eqapo.line")}>
+          <State glyph="warning" id="export.apply.eqapo.line">
+            {t("export.apply.unread")}
+          </State>
+          <p className="export-apply__reason" data-ui="export.apply.eqapo.line_note">
+            {eqapoUnreadable(t, status.error)}
+          </p>
+          <Details error={status.error} />
+        </Entry>
+      ) : (
+        <EqApoLine status={status} view={view} actions={actions} initialConfirm={initialConfirm} />
+      )}
+    </>
+  );
+}
+
+/** SECS 2R's line in a config.txt that could be read, and the design it stands for. */
+function EqApoLine({ status, view, actions, initialConfirm }: { status: EqApoApplyStatus; view: ExportView; actions: ExportActions; initialConfirm: boolean }) {
+  const t = useT();
+  const line = LINE_TEXT[status.include];
+  const design = EQAPO_DESIGN_TEXT[eqapoDesign(view)];
+  return (
+    <>
       <Entry label={t("export.apply.eqapo.line")}>
         <span className="export-apply__line-value">
           <State glyph={line.glyph} id="export.apply.eqapo.line">
@@ -490,6 +512,12 @@ function EqApoStatus({ status, view, actions, initialConfirm }: { status: EqApoA
       </Entry>
     </>
   );
+}
+
+/** Why config.txt could not be read: the named reasons in their own words, any other failure in this row's. */
+function eqapoUnreadable(t: Translate, error: IpcError): string {
+  const text = error.params.reason ? errorText(t, error) : { cause: t("export.apply.eqapo.unreadable"), next: t("export.apply.eqapo.unreadable.next") };
+  return `${text.cause} ${text.next}`;
 }
 
 /** 빼기: quiet, after the line it removes, and asked once in one sentence. */
@@ -755,7 +783,7 @@ export function failureText(t: Translate, target: ApplyTarget, error: IpcError):
       ? { cause: t("export.apply.eqapo.permission"), next: t("export.apply.eqapo.permission.next") }
       : { cause: t("export.apply.camilla.permission"), next: t("export.apply.camilla.permission.next") };
   }
-  if (target === "eqapo" && error.code === "unsupported") return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
+  if (target === "eqapo" && error.code === "unsupported" && !error.params.reason) return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
   // 관리 without camilladsp.exe (the service checks before any job starts).
   if (error.code === "invalid_request" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.missing.cause"), next: t("export.manage.camilla.exe.missing.next") };
   const text = errorText(t, error);

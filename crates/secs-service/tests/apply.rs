@@ -140,6 +140,44 @@ impl ApplyAdapter for FixedApply {
     }
 }
 
+/// A CamillaDSP that answers, next to the real Equalizer APO text rules.
+#[derive(Debug)]
+struct AnsweringCamilla {
+    status: CamillaStatus,
+}
+
+impl ApplyAdapter for AnsweringCamilla {
+    fn camilla_status(
+        &self,
+        _address: &str,
+        _timeout: Duration,
+    ) -> Result<CamillaStatus, IpcError> {
+        Ok(self.status.clone())
+    }
+
+    fn camilla_apply(
+        &self,
+        _address: &str,
+        _config_path: &Path,
+        _config_text: &str,
+        _timeout: Duration,
+    ) -> Result<ApplyOutcome, IpcError> {
+        Err(IpcError::new(ErrorCode::NotImplemented, "unused apply"))
+    }
+
+    fn eqapo_include_state(&self, config_text: &str) -> IncludeState {
+        NativeApply.eqapo_include_state(config_text)
+    }
+
+    fn eqapo_with_include(&self, config_text: &str) -> Result<Option<String>, IpcError> {
+        NativeApply.eqapo_with_include(config_text)
+    }
+
+    fn eqapo_without_include(&self, config_text: &str) -> Result<Option<String>, IpcError> {
+        NativeApply.eqapo_without_include(config_text)
+    }
+}
+
 #[derive(Debug)]
 struct FailingCamillaMarker {
     fail: Arc<AtomicBool>,
@@ -2638,15 +2676,43 @@ fn assert_eqapo_config_encoding_error(name: &str, bytes: &[u8]) {
         install_path: "EqualizerAPO/current".into(),
         variant: EqApoVariant::Official,
     };
+    // CamillaDSP and the managed service have nothing to do with this file.
+    let running = CamillaStatus {
+        version: "3.0.0".into(),
+        state: "Running".into(),
+        stop_reason: None,
+        title: None,
+        description: None,
+        config_path: None,
+        capture_rate: None,
+        clipped_samples: None,
+        processing_load_pct: None,
+        playback_peak_db: None,
+    };
     let service = Service::new(Deps {
         eqapo_install: Arc::new(move || Some(install.clone())),
-        apply: Arc::new(NativeApply),
+        apply: Arc::new(AnsweringCamilla {
+            status: running.clone(),
+        }),
+        managed_host: Arc::new(RecordingManagedHost {
+            state: ServiceState::Running,
+            status: host_status(),
+            requests: Arc::default(),
+        }),
         ..Deps::default()
     });
 
-    let Envelope::Err(error) = service.call(Request::ApplyStatus, Arc::new(NoEvents)) else {
-        panic!("non-UTF-8 config.txt must fail status")
+    let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
+        panic!()
     };
+    assert_eq!(status.camilla.status, Some(running));
+    assert_eq!(status.host_status, Some(Box::new(host_status())));
+    assert!(status.eqapo.installed);
+    assert_eq!(
+        status.eqapo.config_path.as_deref(),
+        Some(root.to_string_lossy().as_ref())
+    );
+    let error = status.eqapo.error.expect("the file cannot be read");
     assert_eq!(error.code, ErrorCode::ApplyFailed);
     assert_eq!(
         error.params.get("reason").map(String::as_str),
@@ -2692,9 +2758,14 @@ fn relative_eqapo_config_path_is_unsupported_td200() {
         ..Deps::default()
     });
 
-    let Envelope::Err(error) = service.call(Request::ApplyStatus, Arc::new(NoEvents)) else {
-        panic!("a relative Equalizer APO config path must be rejected")
+    let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
+        panic!()
     };
+    assert!(status.eqapo.installed);
+    let error = status
+        .eqapo
+        .error
+        .expect("a relative Equalizer APO config path must be rejected");
     assert_eq!(error.code, ErrorCode::Unsupported);
     assert_eq!(
         error.params.get("reason").map(String::as_str),
@@ -2742,6 +2813,7 @@ fn eqapo_status_reads_injected_install_and_applied_manifest() {
     assert!(status.eqapo.installed);
     assert_eq!(status.eqapo.variant, EqApoVariant::Xt);
     assert_eq!(status.eqapo.include, IncludeState::Present);
+    assert_eq!(status.eqapo.error, None);
     assert_eq!(status.eqapo.applied_design_id.as_deref(), Some("abc"));
 
     fs::remove_file(root.join("SECS2R/SECS.txt")).unwrap();

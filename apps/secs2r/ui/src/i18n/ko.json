@@ -1611,6 +1611,8 @@
   "export.apply.eqapo.not_installed.next": "Equalizer APO를 설치하고 '다시 확인'을 누른 뒤 적용하십시오.",
   "export.apply.eqapo.folder": "설정 폴더",
   "export.apply.eqapo.line": "config.txt 줄",
+  "export.apply.eqapo.unreadable": "Equalizer APO의 config.txt를 읽지 못했습니다.",
+  "export.apply.eqapo.unreadable.next": "다른 프로그램이 파일을 쓰고 있지 않은지, 현재 계정이 파일을 읽을 수 있는지 확인한 뒤 '다시 확인'을 누르십시오.",
   "export.apply.eqapo.line.present": "SECS 2R 줄 있음",
   "export.apply.eqapo.line.absent": "SECS 2R 줄 없음",
   "export.apply.eqapo.line.damaged": "SECS 2R 줄 손상",
