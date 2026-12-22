@@ -3209,6 +3209,24 @@ fn revert_keeps_what_was_written_to_config_txt_while_the_service_let_go_td290() 
 }
 
 #[test]
+fn revert_leaves_a_target_managed_that_came_after_the_status_td290() {
+    let root = root("revert-other");
+    let (config, _, install) = eqapo_with_lines(&root);
+    let host = Arc::new(ManagingHost::new(config));
+    lock(&host.status).managed.camilla = None;
+
+    ok(&service_with_host(install, &host), Request::RevertEqapo);
+
+    assert_eq!(
+        *lock(&host.releases),
+        [HostRequest::ReleaseTarget {
+            target: HostTarget::Eqapo
+        }]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn revert_works_with_an_older_service_that_manages_nothing_else_td290() {
     let root = root("revert-older");
     let (config, _, install) = eqapo_with_lines(&root);

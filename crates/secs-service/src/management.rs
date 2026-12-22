@@ -1,6 +1,7 @@
 //! Keeps what the managed service looks after in step with the stored control
 //! levels. The levels live in the app settings and the targets in the service,
-//! so nothing else changes either of them alone.
+//! so whatever lowers a level or hands a design over comes through here. Only
+//! '관리 끄기' does not: it ends management and leaves the levels as they are.
 
 use std::sync::{Arc, Mutex};
 
@@ -82,12 +83,14 @@ impl Management {
             .partition(|target| targets.contains(target));
         let request = match (going.as_slice(), staying.as_slice()) {
             ([], _) => return Ok(()),
-            // One request, so that both go or neither does. Every version of
-            // the service knows it.
-            (_, []) => HostRequest::StopManaging,
-            ([target, ..], _) if status.protocol >= RELEASE_PROTOCOL => {
+            // One target alone wherever the service can: the other one may come
+            // under management between its status and this request.
+            ([target], _) if status.protocol >= RELEASE_PROTOCOL => {
                 HostRequest::ReleaseTarget { target: *target }
             }
+            // One request for both, so that both go or neither does. Every
+            // version of the service knows it.
+            (_, []) => HostRequest::StopManaging,
             _ => {
                 return Err(release_error(
                     "host_outdated",
@@ -216,7 +219,7 @@ mod tests {
                     *lock(&self.managed) = update.clone();
                     Ok(HostResponse::Ok)
                 }
-                HostRequest::StopManaging => {
+                HostRequest::StopManaging | HostRequest::ReleaseTarget { .. } => {
                     *lock(&self.managed) = HostManaged::default();
                     Ok(HostResponse::Ok)
                 }
