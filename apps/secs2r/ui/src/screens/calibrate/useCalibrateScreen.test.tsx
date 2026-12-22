@@ -615,11 +615,11 @@ describe("useCalibrateScreen", () => {
     await perform(mock.drain);
     // The recorded calculation with it on notes no channel of the sample room.
     const lines = () => [...at("calibrate.verdict.notes")!.querySelectorAll("li")].map((li) => li.textContent ?? "");
-    expect(lines().some((line) => line.startsWith("극저역 보호"))).toBe(false);
+    expect(lines().some((line) => line.startsWith("저역 하한"))).toBe(false);
     expect(at("calibrate.verdict.low_protect")).toBeNull();
     // A stored result with an unheld sub-bus bound is a warning, not a note.
     await storeWithNotes({ code: "low_protect", role: "SW1 + SW2", rolloff_hz: 22, hp_hz: null, limited: false, reduced: 0, cuts: 0 });
-    expect(at("calibrate.verdict.low_protect")!.textContent).toContain("극저역 보호: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
+    expect(at("calibrate.verdict.low_protect")!.textContent).toContain("저역 하한: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
     expect(lines().some((line) => line.includes("SW1 + SW2"))).toBe(false);
   });
 

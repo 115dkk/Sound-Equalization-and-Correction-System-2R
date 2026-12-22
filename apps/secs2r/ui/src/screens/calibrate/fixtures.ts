@@ -712,7 +712,7 @@ export const polarityDipView: CalibrateView = (() => {
   return { ...base, settings: { ...baseSettings, dip_limit: true }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
 })();
 
-/* ── 극저역 보호 (ADR 0022) ─────────────────────────────────────────────── */
+/* ── 저역 하한 (ADR 0022, 0064) ─────────────────────────────────────────────── */
 
 /** A current result calculated with these settings, its notes as the service's recorded calculation with them left them. */
 function recordedView(patch: Partial<CalibrationSettings>, shown: Partial<CalibrationSettings> = patch): CalibrateView {
@@ -721,10 +721,10 @@ function recordedView(patch: Partial<CalibrationSettings>, shown: Partial<Calibr
 }
 
 /**
- * 극저역 보호 notes for the sample room with the RC lower limit at 15 Hz:
+ * 저역 하한 notes for the sample room with the RC lower limit at 15 Hz:
  * each channel's roll-off, a high-pass for each sub, and the sub bus that
  * cannot hold its boost below the roll-off. Hand-made: the recorded
- * calculation with 극저역 보호 notes none of these, and none was recorded
+ * calculation with 저역 하한 notes none of these, and none was recorded
  * at 15 Hz.
  */
 const UNHELD_NOTES: Note[] = [
@@ -749,7 +749,7 @@ export const lowProtectViews = {
 } satisfies Record<string, CalibrateView>;
 
 /**
- * 극저역 보호 note shapes for each case the text renderer handles: a sub
+ * 저역 하한 note shapes for each case the text renderer handles: a sub
  * with its high-pass, a sub keeping the one the user set, a main, and a sub
  * bus that could not hold its boost (not service output).
  */

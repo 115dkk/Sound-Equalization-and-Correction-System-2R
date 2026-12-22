@@ -266,7 +266,7 @@ export function Verdict({
           ? t("frame.status.calibration.stale")
           : t("calibrate.verdict.mimo.done", { kind: mimo.kind.toUpperCase(), count: mimo.support_count });
   const allNotes = [...result.notes, ...result.notices];
-  // 극저역 보호 that could not hold its boost is a warning with what to do (ADR 0022), not a note.
+  // 저역 하한 that could not hold its boost is a warning with what to do (ADR 0022), not a note.
   const unprotected = lowProtectFailures(allNotes);
   // A main whose direct sound is opposite to the others is a warning with a one-click fix (ADR 0033), not a note.
   const polarity = polarityWarnings(allNotes);

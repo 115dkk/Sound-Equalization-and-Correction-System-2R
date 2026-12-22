@@ -111,8 +111,8 @@ exports[`typed note text parity (en) > keeps empty collections and optional evid
   "Shorten room ringing (Rrs): target T60 0.31 s, no room mode eligible for a cut",
   "Align treble phase (Rrs): no range left above the upper limit, so the rotation remains",
   "Align bass arrival (Ltf): phase correction strength 67%, partial alignment due to delay and pre-ringing limits",
-  "Low-end protection (Ltf + Rtf): boost still exceeds the limit at some frequencies below 31 Hz. · Boost bands reduced: 2 · Protective cuts added: 1",
-  "Low-end protection (Ltf + Rtf): no boost below 31 Hz",
+  "Low limit (Ltf + Rtf): boost still exceeds the limit at some frequencies below 31 Hz. · Boost bands reduced: 2 · Protective cuts added: 1",
+  "Low limit (Ltf + Rtf): no boost below 31 Hz",
   "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)",
   "Disabled Ltf support.",
 ]
@@ -174,7 +174,7 @@ exports[`typed note text parity (en) > keeps long_mode_boost text 1`] = `
 
 exports[`typed note text parity (en) > keeps low_protect text 1`] = `
 [
-  "Low-end protection (Ltf + Rtf): no boost below 31 Hz, 25 Hz high-pass · Boost bands reduced: 2 · Protective cuts added: 1",
+  "Low limit (Ltf + Rtf): no boost below 31 Hz, 25 Hz high-pass · Boost bands reduced: 2 · Protective cuts added: 1",
 ]
 `;
 
@@ -357,8 +357,8 @@ exports[`typed note text parity (ko) > keeps empty collections and optional evid
   "방 울림 줄이기(Rrs): 목표 T60 0.31초, 컷을 적용할 룸 모드 없음",
   "고역 위상 맞추기(Rrs): 상한 위에 위상을 맞출 구간이 없어 회전 유지",
   "저음 도착 맞추기(Ltf): 위상 보정 강도 67 %, 지연·앞울림 한도로 도착을 완전히 맞추지 못함",
-  "극저역 보호: Ltf + Rtf 채널의 31 Hz 아래 일부 주파수가 부스트 한도를 넘습니다. · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
-  "극저역 보호(Ltf + Rtf): 31 Hz 아래 부스트 안 함",
+  "저역 하한: Ltf + Rtf 채널의 31 Hz 아래 일부 주파수가 부스트 한도를 넘습니다. · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
+  "저역 하한(Ltf + Rtf): 31 Hz 아래 부스트 안 함",
   "서브 버스 PEQ 반영 후 BA 평가값 1.50 → 1.50 (낮을수록 좋음 · 첫 결과 유지)",
   "Ltf 서포트를 껐습니다.",
 ]
@@ -420,7 +420,7 @@ exports[`typed note text parity (ko) > keeps long_mode_boost text 1`] = `
 
 exports[`typed note text parity (ko) > keeps low_protect text 1`] = `
 [
-  "극저역 보호(Ltf + Rtf): 31 Hz 아래 부스트 안 함, 25 Hz 하이패스 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
+  "저역 하한(Ltf + Rtf): 31 Hz 아래 부스트 안 함, 25 Hz 하이패스 · 이득을 낮춘 부스트 밴드 2개 · 추가한 보호 컷 1개",
 ]
 `;
 
