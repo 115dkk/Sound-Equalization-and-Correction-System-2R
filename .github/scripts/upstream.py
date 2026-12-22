@@ -80,7 +80,7 @@ REACH = (
     ("src/secs/wizard/assets/", "화면 자산 (apps/secs2r/ui)"),
     ("src/secs/wizard/", "화면 (apps/secs2r/ui)"),
     ("src/", "검토 필요"),
-    ("tests/", "오라클 골든 (tests/oracle)"),
+    ("tests/", "오라클 골든 (oracle/goldens)"),
     ("tools/", "참고 (개발 도구)"),
     ("README.md", "docs/upstream/README.md"),
     ("CHANGELOG.md", "docs/upstream/CHANGELOG.md"),
