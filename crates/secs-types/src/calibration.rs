@@ -1713,6 +1713,81 @@ mod tests {
         assert_eq!(fields, keyed.union(&excluded).copied().collect());
     }
 
+    /// A field listed for a key but not read by it would leave results current
+    /// after it changes (audit #266 TD-328): `mimo_key` and `manual_key` are
+    /// written by hand, so each listed field is changed and must show.
+    #[test]
+    fn mimo_and_manual_keys_read_every_exported_field() {
+        type Change = (
+            &'static str,
+            fn(&mut CalibrationSettings),
+            fn(&mut CalibrationSettings),
+        );
+        fn unchanged(_: &mut CalibrationSettings) {}
+        /// One sub in the mode the key reads the field in.
+        fn sub(settings: &mut CalibrationSettings, mode: &str) {
+            let entry = SubEntry {
+                mode: mode.into(),
+                ..SubEntry::default()
+            };
+            settings.subs_manual = vec![("SW1".into(), entry)];
+        }
+        fn fixed(settings: &mut CalibrationSettings) {
+            sub(settings, "fixed");
+        }
+        fn rear_bundle(settings: &mut CalibrationSettings) {
+            sub(settings, "bundle");
+            settings.subs_manual[0].1.dba_row = "rear".into();
+        }
+        let mimo: &[Change] = &[
+            ("fsiso", unchanged, |s| s.fsiso = 100.0),
+            ("mimo_low", unchanged, |s| s.mimo_low = Some(25.0)),
+            ("subs_manual", fixed, |s| {
+                s.subs_manual[0].1.mimo_support = false
+            }),
+            ("mimo_max_supports", unchanged, |s| s.mimo_max_supports = 3),
+            ("mimo_fir", unchanged, |s| s.mimo_fir = false),
+            ("mimo_iir_analytic_derivatives", unchanged, |s| {
+                s.mimo_iir_analytic_derivatives = true
+            }),
+            ("mimo_seat_guard", unchanged, |s| s.mimo_seat_guard = true),
+            ("mimo_early_ms", unchanged, |s| s.mimo_early_ms = 30.0),
+        ];
+        let manual: &[Change] = &[
+            ("subs_manual", fixed, |s| s.subs_manual[0].1.gain_db = -3.0),
+            ("bundle_layouts", rear_bundle, |s| {
+                let layout = BundleLayoutEntry {
+                    kind: "dba".into(),
+                    rear_trim_ms: 1.0,
+                };
+                s.bundle_layouts = vec![(s.subs_manual[0].1.bundle.clone(), layout)];
+            }),
+            ("sub_main_delay_ms", fixed, |s| s.sub_main_delay_ms = 2.0),
+        ];
+        let read =
+            |fields: &[&str], changes: &[Change], key: fn(&CalibrationSettings) -> String| {
+                let names: Vec<_> = changes.iter().map(|(name, ..)| *name).collect();
+                assert_eq!(names, fields, "one change per listed field, in its order");
+                for (field, prepare, mutate) in changes {
+                    let mut before = CalibrationSettings::default();
+                    prepare(&mut before);
+                    let mut after = before.clone();
+                    mutate(&mut after);
+                    assert_ne!(key(&before), key(&after), "the key did not read {field}");
+                }
+            };
+        read(
+            crate::rules::MIMO_KEY_FIELDS,
+            mimo,
+            CalibrationSettings::mimo_key,
+        );
+        read(
+            crate::rules::MANUAL_KEY_FIELDS,
+            manual,
+            CalibrationSettings::manual_key,
+        );
+    }
+
     #[test]
     fn engine_key_lists_extra_bands_sorted_and_only_when_present() {
         let baseline = CalibrationSettings::default();
