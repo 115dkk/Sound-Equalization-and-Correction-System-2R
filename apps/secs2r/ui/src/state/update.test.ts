@@ -97,6 +97,22 @@ it("reports typed action and polling errors and keeps retrying", async () => {
   expect((await mock.request({ method: "app_settings_get" })).updates).toBe("auto");
 });
 
+it("leaves another request's notice up while it polls, and withdraws only its own", async () => {
+  const { mock, session, wrapper } = setup();
+  renderHook(useUpdate, { wrapper });
+  await act(async () => {});
+  mock.failNext("results", "project_io", "results failed");
+  await act(() => session.stores.results.load());
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(session.errors.getSnapshot()?.error.detail).toBe("results failed");
+  // A poll that failed raises its own notice, and the next poll that answers takes it back.
+  mock.failNext("update_status", "internal", "poll failed");
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(session.errors.getSnapshot()?.error.detail).toBe("poll failed");
+  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  expect(session.errors.getSnapshot()).toBeNull();
+});
+
 it("ignores a stale status reply after a check action and survives StrictMode remounts", async () => {
   const { mock, wrapper } = setup(true);
   const { result } = renderHook(useUpdate, { wrapper });

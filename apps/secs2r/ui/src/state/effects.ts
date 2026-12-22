@@ -97,7 +97,7 @@ export const RULES: readonly Rule[] = [
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
     beforeReload: (ctx) => { ctx.replaceProject(); },
     // Project replacement reads the stored method; tutorial setup owns writes.
-    apply: async ({ call }) => { await call({ method: "measure_config_get" }); },
+    apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
     name: "warnings.replace-position", when: requested("measure_position", "position_clear", "mdat_import"),
@@ -120,7 +120,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: "measurement.refresh", when: requested(...config, "layout_set", "undo"),
-    apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }); },
+    apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
     name: "warnings.low-snr", when: (trigger) => "log" in trigger && trigger.log === "measurement_low_snr",

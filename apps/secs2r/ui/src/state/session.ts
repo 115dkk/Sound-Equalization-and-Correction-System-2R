@@ -49,9 +49,14 @@ type SessionCall = <M extends Request["method"]>(
 /**
  * `ownsFailure`: the caller shows this request's typed failure where it was
  * asked (the open project dialog), so it is not also a global notice.
+ * `keepsErrors`: nobody asked for this request (a poll, a read that follows
+ * another request, the status stream), so its success leaves the global notice
+ * up and withdraws only the one its own earlier failure raised. The automatic
+ * refresh's calculations (`background`) count as such without it.
  */
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure?: boolean };
-
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & { ownsFailure?: boolean; keepsErrors?: boolean };
+/** For a request the user did not ask for. */
+const AUTOMATIC: CallContext = { keepsErrors: true };
 
 export function createSession(ipc: Ipc) {
   let pending = 0;
@@ -135,6 +140,8 @@ export function createSession(ipc: Ipc) {
   let tutorialStart: Promise<void> | null = null;
   let errorId = 0;
   let appSettingsFailure: number | null = null;
+  /** The notice each `keepsErrors` request raised last. */
+  const automaticFailures = new Map<Request["method"], number>();
   const report = (error: unknown) => {
     const value = error instanceof IpcFailure ? error.error : internalError(String(error));
     if (value.code !== "project_not_open") errors.set({ id: ++errorId, error: value });
@@ -283,6 +290,7 @@ export function createSession(ipc: Ipc) {
         if (context?.calibrateOnFailure) pendingStart.context.calibrateOnFailure = true;
       }
       if (pendingStart?.context.background && autoRefresh) pendingStart.context.autoRefreshRevision = autoRefresh.revision;
+      const keepsErrors = context?.keepsErrors || pendingStart?.context.background;
       if (refreshInputs.includes(request.method)) autoRefresh?.changed();
       const xoWasIncluded = stores.settings.getSnapshot()?.xo_rec_include !== false;
       const edit = request.method === "target_set_points" ? "targetEdit" : request.method === "calibration_settings_edit" && (request as Extract<Request, { method: "calibration_settings_edit" }>).params.edit.kind === "xo" ? "xoEdit" : null;
@@ -295,7 +303,7 @@ export function createSession(ipc: Ipc) {
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
         if (epoch !== jobs.epoch) return data;
-        errors.set(null);
+        if (!keepsErrors || errors.getSnapshot()?.id === automaticFailures.get(request.method)) errors.set(null);
         if (source.method === "calibration_settings_edit" || source.method === "calibration_settings_set") {
           const settings = source.data;
           const includeEdit = source.method === "calibration_settings_edit" && source.request.params.edit.kind === "xo_rec_include";
@@ -332,7 +340,11 @@ export function createSession(ipc: Ipc) {
           // 연결·점검 shows a refused REW executable path at its field (TD-221).
           const rewExecutable = request.method === "measure_configure" && error instanceof IpcFailure && error.error.params.field === "rew_executable";
           if (rewExecutable) host.set({ rewExecutableError: error.error });
-          if (!(micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure) || !(error instanceof IpcFailure)) report(error);
+          if (!(micCalAction || hostAction || rangeEdit || rewExecutable || context?.ownsFailure) || !(error instanceof IpcFailure)) {
+            const before = errorId;
+            report(error);
+            if (keepsErrors && errorId !== before) automaticFailures.set(request.method, errorId);
+          }
         }
         throw error;
       } finally {
@@ -591,7 +603,7 @@ export function createSession(ipc: Ipc) {
     }, staleMeterMs);
   }
   async function startMonitor() {
-    const started = await call({ method: "level_monitor_start", params: { role: null } });
+    const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
     if (monitoring) armMeterTimer();
@@ -599,7 +611,7 @@ export function createSession(ipc: Ipc) {
   async function stopMonitor() {
     clearMeterTimer();
     if (monitoring) {
-      const stopped = await call({ method: "level_monitor_stop" });
+      const stopped = await call({ method: "level_monitor_stop" }, AUTOMATIC);
       if (stopped && isActiveJob(stopped.status)
           && !jobs.getSnapshot().jobs.some((job) => job.job === stopped.job && !isActiveJob(job.status))) {
         const finished = await new Promise<boolean>((resolve) => {
@@ -705,7 +717,7 @@ export function createSession(ipc: Ipc) {
     const keys = [...new Set(plans.flatMap((plan) => plan.resources))];
     await Promise.all([
       reload(keys),
-      call({ method: "measure_config_get" }).catch(() => {}),
+      call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {}),
       jobs.readSnapshots({ external: true }).catch(report),
     ]);
     if (replacesProject && replacementVersion === projectVersion) pendingProjectReplacement = false;
@@ -746,11 +758,11 @@ export function createSession(ipc: Ipc) {
         await reload(PROJECT_RESOURCES.filter((key) => key !== "measurementSettings" && key !== "applyStatus"));
         // A window reloaded over a project the service still holds reads its
         // stored method, as opening it does; call() reports a failure.
-        await call({ method: "measure_config_get" }).catch(() => {});
+        await call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {});
       }
       ready.set(true);
       if (hasExternalJobs()) externalBatch?.push("jobs");
-      run(() => call({ method: "status_watch_start" }));
+      run(() => call({ method: "status_watch_start" }, AUTOMATIC));
     });
     return startPromise;
   }

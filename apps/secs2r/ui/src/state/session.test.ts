@@ -35,6 +35,55 @@ it.each([false, true])("clears the previous project's resources before failed re
   } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
 
+it.each(["results", "project_info"] as const)("keeps the notice of a failed %s read when the start's own follow-up requests succeed", async (method) => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    mock.failNext(method, "project_io", "read failed");
+    await session.start(); await session.settled();
+    expect(mock.calls.map((call) => call.method)).toContain("status_watch_start");
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+    // What the user asks for next and gets clears it.
+    await session.call({ method: "config_validate" });
+    expect(session.errors.getSnapshot()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps the global notice while the level monitor starts and stops with the screens", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "read failed");
+    await session.stores.results.load();
+    await session.monitor(true);
+    await session.monitor(false);
+    expect(mock.calls.map((call) => call.method)).toEqual(expect.arrayContaining(["level_monitor_start", "level_monitor_stop"]));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps the notice of a read that failed while a project opened or an external change was followed", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "opening");
+    await session.call({ method: "project_open", params: { path: "/B.secs" } });
+    expect(session.errors.getSnapshot()?.error.detail).toBe("opening");
+    mock.failNext("results", "project_io", "configuring");
+    await session.call({ method: "config_renumber" });
+    expect(session.errors.getSnapshot()?.error.detail).toBe("configuring");
+    mock.failNext("results", "project_io", "external");
+    emit("target_apply_preset"); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("external");
+    emit("project_save"); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("external");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
 it.each([false, true])("releases an edit barrier on replacement without waiting for the old edit (external=%s)", async (external) => {
   const mock = createMockService({ tickMs: 0 });
   let release!: () => void;

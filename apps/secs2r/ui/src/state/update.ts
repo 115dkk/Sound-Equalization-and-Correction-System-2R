@@ -18,7 +18,7 @@ export function useUpdate() {
     const ticket = ++generation.current;
     if (method !== "update_status") actions.current++;
     try {
-      const next = await session.call({ method });
+      const next = await session.call({ method }, { keepsErrors: method === "update_status" });
       if (active.current && ticket === generation.current) setStatus(next);
     } catch { /* session.call reports the typed error */ }
     finally { if (method !== "update_status") actions.current--; }

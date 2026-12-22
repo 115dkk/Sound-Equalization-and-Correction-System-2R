@@ -39,6 +39,15 @@ describe("automatic correction refresh", () => {
     expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(false);
   });
 
+  it("leaves the notice of a failed read up when it starts by itself", async () => {
+    await withoutXo(); await enable(); await edit(4);
+    mock.failNext("target_get", "project_io", "target failed");
+    await session.stores.target.load();
+    await advance(1500);
+    expect(starts()).toHaveLength(1);
+    expect(session.errors.getSnapshot()?.error.detail).toBe("target failed");
+  });
+
   it.each([true, false])("cancels only its own %s-XO run and restarts after the last edit", async (xo) => {
     if (!xo) await withoutXo();
     await enable(); await edit(4); await advance(1500);

@@ -156,7 +156,7 @@ export function useLocalApi(open: boolean): LocalApi {
       const ticket = ++generation.current;
       setView((prior) => ({ ...prior, error: null }));
       try {
-        const status = await session.call({ method: "local_api_status" });
+        const status = await session.call({ method: "local_api_status" }, { keepsErrors: true });
         if (alive.current && ticket === generation.current) setView({ status, pending: null, error: null });
       } catch (error) {
         if (alive.current && ticket === generation.current) setView({ status: null, pending: null, error: typedError(error) });
