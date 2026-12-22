@@ -174,6 +174,7 @@ pub enum Effect {
     ReplaceWatcher(Option<ManagedEqApo>),
     RepairEqapo {
         session: u32,
+        target: ManagedEqApo,
     },
     StopChild,
     SetCamillaState(ManagedProcessState),
@@ -286,7 +287,7 @@ impl State {
 pub trait Platform {
     fn save_state(&mut self, managed: &HostManaged) -> Result<(), IpcError>;
     fn replace_watcher(&mut self, target: Option<&ManagedEqApo>) -> Result<(), IpcError>;
-    fn repair_eqapo(&mut self, session: u32) -> Result<(), IpcError>;
+    fn repair_eqapo(&mut self, session: u32, target: &ManagedEqApo) -> Result<(), IpcError>;
     fn stop_child(&mut self) -> Result<(), IpcError>;
     fn set_camilla_state(&mut self, state: ManagedProcessState);
     fn clear_camilla_status(&mut self);
@@ -337,14 +338,14 @@ fn schedule_takeover(
 }
 
 fn schedule_repair(state: &mut State, effects: &mut Vec<Effect>, session: u32) {
-    if state.managed.eqapo.is_none() {
+    let Some(target) = state.managed.eqapo.clone() else {
         return;
-    }
+    };
     if state.repair_running {
         state.repair_again = Some(session);
     } else {
         state.repair_running = true;
-        effects.push(Effect::RepairEqapo { session });
+        effects.push(Effect::RepairEqapo { session, target });
     }
 }
 
@@ -826,9 +827,9 @@ pub fn drive(
                 }
                 Ok(())
             }
-            Effect::RepairEqapo { session } => {
-                if let Err(error) = platform.repair_eqapo(session) {
-                    let target = state.managed.eqapo.clone();
+            Effect::RepairEqapo { session, target } => {
+                if let Err(error) = platform.repair_eqapo(session, &target) {
+                    let target = Some(target);
                     let result = Err(error);
                     follow_up(state, Input::RepairFinished { target, result });
                 }
@@ -916,7 +917,7 @@ mod tests {
             }
         }
 
-        fn repair_eqapo(&mut self, session: u32) -> Result<(), IpcError> {
+        fn repair_eqapo(&mut self, session: u32, _target: &ManagedEqApo) -> Result<(), IpcError> {
             self.repair_calls += 1;
             self.repair_sessions.push(session);
             Ok(())
@@ -1821,7 +1822,7 @@ mod tests {
         assert!(
             effects
                 .iter()
-                .any(|effect| matches!(effect, Effect::RepairEqapo { session: 7 }))
+                .any(|effect| matches!(effect, Effect::RepairEqapo { session: 7, .. }))
         );
     }
 
