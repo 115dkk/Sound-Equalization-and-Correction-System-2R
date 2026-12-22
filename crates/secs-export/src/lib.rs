@@ -61,13 +61,6 @@ pub struct MimoResponses {
     pub applied: Vec<(String, Vec<secs_engine::C>)>,
 }
 
-/// Typed future seam for M3 MIMO stage responses.
-#[derive(Debug, Clone, Copy)]
-enum MimoExport<'a> {
-    None,
-    Responses(&'a MimoResponses),
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubWarning {
     NarrowBand {
@@ -402,7 +395,7 @@ fn stages(
 
 fn stage_items_with_mimo(
     run: &ExportRun<'_>,
-    mimo: MimoExport<'_>,
+    mimo: Option<&MimoResponses>,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
     let view = run.design.export_view()?;
@@ -471,7 +464,7 @@ fn stage_items_with_mimo(
             &stages.output,
             ExportAxis::Corrected,
         ));
-        if let MimoExport::Responses(mimo) = mimo {
+        if let Some(mimo) = mimo {
             let supports: Vec<_> = mimo
                 .paths
                 .paths
@@ -488,16 +481,12 @@ fn stage_items_with_mimo(
                 let description = supports
                     .iter()
                     .map(|path| match &path.filter {
-                        secs_types::chain::MimoFilter::Fir { taps_48k } => {
-                            format!("{} FIR {}탭", path.support, grouped(taps_48k.len()))
-                        }
-                        secs_types::chain::MimoFilter::FirLowRate { .. } => {
-                            format!(
-                                "{} FIR {}탭",
-                                path.support,
-                                grouped(path.filter.fir_len_48k())
-                            )
-                        }
+                        secs_types::chain::MimoFilter::Fir { .. }
+                        | secs_types::chain::MimoFilter::FirLowRate { .. } => format!(
+                            "{} FIR {}탭",
+                            path.support,
+                            grouped(path.filter.fir_len_48k())
+                        ),
                         secs_types::chain::MimoFilter::Iir {
                             gain_db,
                             delay_ms,
@@ -580,7 +569,7 @@ pub fn stage_items(
     run: &ExportRun<'_>,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    stage_items_with_mimo(run, MimoExport::None, label)
+    stage_items_with_mimo(run, None, label)
 }
 
 pub fn stage_items_mimo(
@@ -588,12 +577,12 @@ pub fn stage_items_mimo(
     mimo: &MimoResponses,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    stage_items_with_mimo(run, MimoExport::Responses(mimo), label)
+    stage_items_with_mimo(run, Some(mimo), label)
 }
 
 fn before_after_items_with_mimo(
     run: &ExportRun<'_>,
-    mimo: MimoExport<'_>,
+    mimo: Option<&MimoResponses>,
     sources: Option<&Sources>,
     originals: Option<&[Original]>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
@@ -651,7 +640,7 @@ fn before_after_items_with_mimo(
             clear_curves(&mut corrected);
         }
         items.push(corrected);
-        if let MimoExport::Responses(mimo) = mimo {
+        if let Some(mimo) = mimo {
             let support_count = mimo
                 .paths
                 .paths
@@ -681,10 +670,7 @@ fn before_after_items_with_mimo(
                     response,
                     ExportAxis::Corrected,
                 );
-                if originals.is_some() {
-                    corrected.computed = true;
-                    clear_curves(&mut corrected);
-                }
+                corrected.computed = originals.is_some();
                 items.push(corrected);
             }
         }
@@ -769,7 +755,7 @@ pub fn before_after_items(
     run: &ExportRun<'_>,
     sources: Option<&Sources>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    before_after_items_with_mimo(run, MimoExport::None, sources, None)
+    before_after_items_with_mimo(run, None, sources, None)
 }
 
 pub fn before_after_items_mimo(
@@ -777,7 +763,7 @@ pub fn before_after_items_mimo(
     mimo: &MimoResponses,
     sources: Option<&Sources>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    before_after_items_with_mimo(run, MimoExport::Responses(mimo), sources, None)
+    before_after_items_with_mimo(run, Some(mimo), sources, None)
 }
 
 /// Returns the REW mdat file name for the selected contents.
@@ -807,12 +793,7 @@ pub fn rew_mdat_items(
             .collect());
     }
     let run = run.ok_or(ExportError::NoResult)?;
-    let mut items = before_after_items_with_mimo(
-        run,
-        mimo.map_or(MimoExport::None, MimoExport::Responses),
-        sources,
-        Some(originals),
-    )?;
+    let mut items = before_after_items_with_mimo(run, mimo, sources, Some(originals))?;
     if scope == MdatScope::Results {
         items.retain(|item| item.computed);
     }
