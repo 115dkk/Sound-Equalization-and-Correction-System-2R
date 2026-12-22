@@ -122,7 +122,7 @@ impl NativeMeasurer {
                 signal: if role.to_ascii_uppercase().starts_with("SW") {
                     LevelSignal::SubNoise
                 } else {
-                    LevelSignal::Pink
+                    LevelSignal::MainNoise
                 },
                 share: audio.share,
             },
@@ -239,7 +239,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_level_check_uses_band_noise_only_for_subs() {
+    fn native_level_check_plays_each_band_its_noise() {
         let project = secs_project::Project::from_preset("2.1").unwrap();
         let settings = MeasurementSettings::from_project(&project).unwrap();
         let plan = crate::measure::plan_for(&project, &settings);
@@ -247,8 +247,8 @@ mod tests {
         let measurer = NativeMeasurer::from_backend(Box::new(room), settings);
         let signal = |role| measurer.level_io(&plan, role).unwrap().0.signal;
         assert!(matches!(signal("SW1"), LevelSignal::SubNoise));
-        assert!(matches!(signal("L"), LevelSignal::Pink));
-        assert!(matches!(signal("R"), LevelSignal::Pink));
+        assert!(matches!(signal("L"), LevelSignal::MainNoise));
+        assert!(matches!(signal("R"), LevelSignal::MainNoise));
     }
 
     #[test]

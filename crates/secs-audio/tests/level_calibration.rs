@@ -105,7 +105,73 @@ fn sub_noise_is_deterministic_band_limited_pink() {
 }
 
 #[test]
-fn sub_noise_accepts_every_pink_level() {
+fn main_noise_is_deterministic_band_limited_pink() {
+    let burst = || level_signal(LevelSignal::MainNoise, 48_000, -20.0, 2.5).unwrap();
+    let samples = burst();
+    assert_eq!(samples, burst());
+    let report = analyse_level(&samples, 48_000, None, None).unwrap();
+    assert!((report.input_dbfs + 20.0).abs() < 1e-10);
+
+    let spectrum = fft::rfft(&samples);
+    let total: f64 = spectrum.iter().map(|x| x.norm_sqr()).sum();
+    // At 2.5 s the 500 Hz and 2 kHz edges are bins 1250 and 5000, inclusive.
+    let band: f64 = spectrum[1250..=5000].iter().map(|x| x.norm_sqr()).sum();
+    assert!(band / total >= 0.99);
+    let reference = spectrum[1250].norm_sqr() * 1250.0;
+    for (i, bin) in spectrum.iter().enumerate().take(5001).skip(1250) {
+        assert!((bin.norm_sqr() * i as f64 / reference - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn band_noise_reads_a_main_and_a_sub_of_equal_gain_alike() {
+    // A bookshelf main that plays 80 Hz to 8 kHz and a sub that plays up to
+    // 120 Hz, both at 0 dB where they play. Full-range pink spends part of its
+    // power where the main is silent, so the main reads low (#260).
+    let n = 48_000;
+    let band_pass = |lo: usize, hi: usize| {
+        let mut response = vec![fft::Complex64::default(); n / 2 + 1];
+        response[lo..=hi].fill(fft::Complex64::from(1.0));
+        let mut ir = fft::irfft(&response, n);
+        ir.rotate_right(n / 2);
+        ir
+    };
+    let room = SimRoom::new(
+        48_000,
+        vec![vec![band_pass(80, 8_000)], vec![band_pass(1, 120)]],
+        0,
+        f64::NEG_INFINITY,
+        1,
+    )
+    .unwrap();
+    let input = LevelInput {
+        endpoint: room.endpoint(),
+        channel: 1,
+        calibration: None,
+        spl_reference: None,
+    };
+    let measure = |signal, channel| {
+        let output = LevelOutput {
+            endpoint: room.endpoint(),
+            channel,
+            sample_rate: 48_000,
+            signal,
+            share: SharePreference::Auto,
+        };
+        level::level_check_cancellable(&room, &output, &input, -20.0, 2.5, &CancelToken::new())
+            .unwrap()
+            .input_dbfs
+    };
+    let sub = measure(LevelSignal::SubNoise, 2);
+    let full_range = sub - measure(LevelSignal::Pink, 1);
+    let band = sub - measure(LevelSignal::MainNoise, 1);
+    eprintln!("sub above main: full-range pink {full_range:.3} dB, band noise {band:.3} dB");
+    assert!(full_range > 1.5);
+    assert!(band.abs() < 0.1);
+}
+
+#[test]
+fn band_noise_accepts_every_pink_level() {
     for rate in [44_100, 48_000, 96_000, 192_000] {
         let crest = |signal| {
             let samples = level_signal(signal, rate, -20.0, 2.5).unwrap();
@@ -117,10 +183,12 @@ fn sub_noise_accepts_every_pink_level() {
         };
         // Gain scales the entire burst, so the highest non-clipping RMS is -crest.
         let pink = crest(LevelSignal::Pink);
-        let sub = crest(LevelSignal::SubNoise);
-        eprintln!("{rate} Hz crest: pink {pink:.6} dB, sub {sub:.6} dB");
-        assert!(sub <= pink, "{rate} Hz: {sub} > {pink}");
-        level_signal(LevelSignal::SubNoise, rate, -pink, 2.5).unwrap();
+        for signal in [LevelSignal::MainNoise, LevelSignal::SubNoise] {
+            let band = crest(signal);
+            eprintln!("{rate} Hz crest: pink {pink:.6} dB, {signal:?} {band:.6} dB");
+            assert!(band <= pink, "{rate} Hz {signal:?}: {band} > {pink}");
+            level_signal(signal, rate, -pink, 2.5).unwrap();
+        }
     }
 }
 
