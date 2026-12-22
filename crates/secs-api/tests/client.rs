@@ -5,8 +5,8 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sound_equalization_and_correction_system_rust_api::{
@@ -252,4 +252,46 @@ fn a_refused_subscription_waits_for_the_rest_of_its_reason_td279() {
         ("why", "401")
     );
     server.join().unwrap();
+}
+
+/// An app that holds its session, while it opens a large project for example,
+/// answers no status until it is done.
+#[test]
+fn wait_job_keeps_its_timeout_while_the_app_does_not_answer_td280() {
+    let client = app(Vec::new(), |_, _| None);
+    let started = Instant::now();
+    assert_eq!(
+        client.wait_job(JobId(7), Duration::from_millis(200)),
+        Err(Error::Timeout { job: JobId(7) })
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // Nor may an app that never upgrades the event socket hold the caller.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(silent.local_addr().unwrap().port(), "token");
+    let started = Instant::now();
+    assert_eq!(
+        client.wait_job(JobId(7), Duration::from_millis(200)),
+        Err(Error::Timeout { job: JobId(7) })
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn status_gives_up_on_an_app_that_does_not_answer_td280() {
+    let client = app(Vec::new(), |_, _| None);
+    let (sender, answered) = mpsc::channel();
+    std::thread::spawn(move || sender.send(client.status_json()));
+    let status = answered
+        .recv_timeout(Duration::from_secs(20))
+        .expect("status must have a time limit of its own");
+    assert!(matches!(status, Err(Error::Transport(_))), "{status:?}");
 }

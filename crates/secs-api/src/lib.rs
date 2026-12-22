@@ -919,6 +919,12 @@ mod client {
     const BODY_LIMIT: u64 = 16 * 1024 * 1024;
     // The app answers on the loopback at once; this only bounds a server that hangs.
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The app answers a status only when it can read its session, which it
+    /// holds while it opens or saves a project.
+    const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+    /// What `wait_job` spends on finding the job at least, so that a caller
+    /// with a shorter timeout is still told of a finished or unknown job.
+    const LOOKUP_TIMEOUT: Duration = Duration::from_millis(500);
     /// How long a quiet event socket rests before it looks again for an event
     /// and for its closer's flag.
     const EVENT_POLL: Duration = Duration::from_millis(10);
@@ -957,6 +963,7 @@ mod client {
         pub fn new(port: u16, token: impl Into<String>) -> Self {
             let config = ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                .timeout_connect(Some(HANDSHAKE_TIMEOUT))
                 .proxy(None)
                 .max_redirects(0)
                 .build();
@@ -995,6 +1002,9 @@ mod client {
         ///
         /// Error envelopes become [`Error::Api`], or [`Error::UnknownApi`] with
         /// a code this crate does not know.
+        ///
+        /// There is no time limit: requests such as `project_open` and
+        /// `mdat_scan` answer when they are done.
         pub fn call_json(&self, request: Value) -> Result<Value> {
             let body = serde_json::to_vec(&request)
                 .map_err(|error| Error::Protocol(format!("request JSON: {error}")))?;
@@ -1002,17 +1012,22 @@ mod client {
             decode_envelope(&text)
         }
 
-        /// Reads the aggregate state of the running app.
+        /// Reads the aggregate state of the running app. An app that does not
+        /// answer within ten seconds is an [`Error::Transport`].
         pub fn status(&self) -> Result<Status> {
             let status = self.status_json()?;
             Status::deserialize(&status)
                 .map_err(|error| unreadable("status response", &error, library_version(&status)))
         }
 
-        /// Reads the aggregate state of the running app as JSON, with every
-        /// field as the app sent it.
+        /// Reads the state like [`Client::status`] and returns it as JSON, with
+        /// every field as the app sent it.
         pub fn status_json(&self) -> Result<Value> {
-            let text = self.get(local_api::STATUS_PATH)?;
+            self.status_within(STATUS_TIMEOUT)
+        }
+
+        fn status_within(&self, limit: Duration) -> Result<Value> {
+            let text = self.get(local_api::STATUS_PATH, limit)?;
             serde_json::from_str(&text)
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
         }
@@ -1027,8 +1042,9 @@ mod client {
             )
         }
 
-        /// Opens a blocking iterator over local-API WebSocket events.
-        fn open_events(&self) -> Result<RawEvents> {
+        /// Opens a blocking iterator over local-API WebSocket events. Connecting
+        /// and the upgrade together take at most `limit`.
+        fn open_events(&self, limit: Duration) -> Result<RawEvents> {
             let uri = format!("ws://127.0.0.1:{}{}", self.port, local_api::EVENTS_PATH)
                 .parse()
                 .map_err(|error| Error::Protocol(format!("event URL: {error}")))?;
@@ -1041,14 +1057,11 @@ mod client {
             let socket_error =
                 |error: std::io::Error| Error::Transport(format!("event socket: {error}"));
             let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-            let stream =
-                TcpStream::connect_timeout(&address, HANDSHAKE_TIMEOUT).map_err(socket_error)?;
-            stream
-                .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-                .map_err(socket_error)?;
-            stream
-                .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
-                .map_err(socket_error)?;
+            let started = Instant::now();
+            let stream = TcpStream::connect_timeout(&address, limit).map_err(socket_error)?;
+            let left = Some(time_left(started, limit));
+            stream.set_read_timeout(left).map_err(socket_error)?;
+            stream.set_write_timeout(left).map_err(socket_error)?;
             let refusal = stream.try_clone().map_err(socket_error)?;
             let (socket, _) = tungstenite::client::client_with_config(
                 request,
@@ -1088,7 +1101,11 @@ mod client {
 
         /// Opens a bounded event subscription.
         pub fn subscribe(&self) -> Result<Subscription> {
-            let events = self.open_events()?;
+            self.subscribe_within(HANDSHAKE_TIMEOUT)
+        }
+
+        fn subscribe_within(&self, limit: Duration) -> Result<Subscription> {
+            let events = self.open_events(limit)?;
             let raw_closer = events.closer()?;
             let (sender, mut subscription) = queue::subscription();
             let queue_closer = subscription.closer.clone();
@@ -1102,6 +1119,9 @@ mod client {
         }
 
         /// Waits for a terminal event, or reports an unknown job or timeout.
+        ///
+        /// Looking the job up in the app may take up to half a second, even
+        /// with a shorter `timeout`.
         pub fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
             let event = self.wait_job_json(job, timeout)?;
             JobEvent::deserialize(&event).map_err(|error| self.unreadable("job event", &error))
@@ -1110,10 +1130,10 @@ mod client {
         /// Waits like [`Client::wait_job`] and returns the event as JSON, with
         /// every field as the app sent it.
         pub fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<Value> {
-            let subscription = self.subscribe()?;
+            let started = Instant::now();
+            let (subscription, status) = self.look_up(started, timeout.max(LOOKUP_TIMEOUT), job)?;
             // Only the job itself is read: the rest of the status, other jobs
             // included, may hold values this crate does not know.
-            let status = self.status_json()?;
             let snapshot = status["jobs"]
                 .as_array()
                 .and_then(|jobs| jobs.iter().find(|item| item["job"] == job.0));
@@ -1131,7 +1151,6 @@ mod client {
                     "error": snapshot["error"],
                 }));
             }
-            let started = Instant::now();
             loop {
                 let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
@@ -1163,14 +1182,43 @@ mod client {
             }
         }
 
-        fn get(&self, path: &str) -> Result<String> {
+        /// Subscribes, then reads the status, so that a job which ends in
+        /// between is seen by one of the two. Both together take at most `limit`
+        /// from `started`; past it the wait for `job` has timed out.
+        fn look_up(
+            &self,
+            started: Instant,
+            limit: Duration,
+            job: JobId,
+        ) -> Result<(Subscription, Value)> {
+            self.subscribe_within(time_left(started, limit).min(HANDSHAKE_TIMEOUT))
+                .and_then(|subscription| {
+                    let status = self.status_within(time_left(started, limit))?;
+                    Ok((subscription, status))
+                })
+                .map_err(|error| {
+                    if started.elapsed() >= limit {
+                        Error::Timeout { job }
+                    } else {
+                        error
+                    }
+                })
+        }
+
+        fn get(&self, path: &str, limit: Duration) -> Result<String> {
+            // ureq adds the limit to an Instant, which panics when the sum does
+            // not fit; a limit that long is none.
+            let limit = Instant::now().checked_add(limit).map(|_| limit);
             let response = self
                 .agent
                 .get(self.url(path))
+                .config()
+                .timeout_global(limit)
+                .build()
                 .header("Authorization", self.authorization())
                 .header("Host", self.host())
                 .call()
-                .map_err(|error| Error::Transport(error.to_string()))?;
+                .map_err(transport)?;
             read_response(response)
         }
 
@@ -1182,7 +1230,7 @@ mod client {
                 .header("Host", self.host())
                 .header("Content-Type", "application/json")
                 .send(body)
-                .map_err(|error| Error::Transport(error.to_string()))?;
+                .map_err(transport)?;
             read_response(response)
         }
 
@@ -1367,7 +1415,22 @@ mod client {
         if !(200..300).contains(&status) {
             return Err(refusal(status, body.unwrap_or_default().as_bytes()));
         }
-        body.map_err(|error| Error::Transport(error.to_string()))
+        body.map_err(transport)
+    }
+
+    /// What is left of `limit` since `started`. The socket calls refuse a
+    /// timeout of zero, so it is never quite used up.
+    fn time_left(started: Instant, limit: Duration) -> Duration {
+        limit
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(1))
+    }
+
+    fn transport(error: ureq::Error) -> Error {
+        Error::Transport(match error {
+            ureq::Error::Timeout(_) => "the app did not answer in time".into(),
+            error => error.to_string(),
+        })
     }
 
     /// The error of an answer with a failure status. The app explains itself in
