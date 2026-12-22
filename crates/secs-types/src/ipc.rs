@@ -1448,7 +1448,7 @@ pub struct Platform {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProjectNewParams {
-    /// Destination `.secs` file path.
+    /// Destination `.secs` file path. Only a tutorial may leave it empty.
     pub path: String,
     /// Speaker-layout preset name.
     pub preset: String,
@@ -2260,7 +2260,8 @@ pub struct ExportResult {
     pub files: Vec<String>,
     /// Sample rate of the files in Hz. REW mdat always reports 48000.
     pub output_rate: u32,
-    /// Informational notices produced while resolving the output rate.
+    /// Notices about how the export went, such as an output rate that could
+    /// not be read from the device or a side mdat that was left alone.
     #[serde(default)]
     pub notes: Vec<Notice>,
     /// Actual export folder written by the job.
@@ -2380,7 +2381,8 @@ pub struct LevelPlayParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ExportFolderSetParams {
-    /// Folder path to store in the open project.
+    /// Absolute folder path to store in the open project. An empty one
+    /// returns to the default folder.
     pub folder: String,
 }
 /// Current export base folder and whether it came from project storage.

@@ -53,7 +53,8 @@ pub struct LastExport {
     pub folder: String,
     /// Whether the export included MIMO support paths.
     pub mimo: bool,
-    /// Stable correction-mode name.
+    /// Stable name of the exported result's correction mode, or of the
+    /// project's setting when only original measurements were exported.
     pub mode: String,
     /// The design name a filter export carried (`ExportParams::design_name`),
     /// `None` for an unnamed or REW mdat export.

@@ -14,7 +14,8 @@ files: Array<string>,
  */
 output_rate: number, 
 /**
- * Informational notices produced while resolving the output rate.
+ * Notices about how the export went, such as an output rate that could
+ * not be read from the device or a side mdat that was left alone.
  */
 notes: Array<Notice>, 
 /**
