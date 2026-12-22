@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use secs_camilla::{DesignLabels, Device, DeviceValue, Options as CamillaOptions};
-use secs_export::ExportRun;
+use secs_export::{ExportError, ExportRun};
 use secs_filters::FiltersError;
 use secs_types::ipc::{
     CamillaCaptureDevice, CamillaDevices, CamillaPlaybackDevice, ErrorCode, ExportKind,
@@ -227,9 +227,7 @@ impl BeforeAfterMdatWriter {
         let items = secs_export::rew_mdat_items(run, scope, originals, mimo, sources)
             .map_err(rew_export_error)?;
         let label = run.map(|run| run.settings.label()).unwrap_or_default();
-        let bytes =
-            secs_export::mdat_items_to_bytes(&items, spl_offset, now_ms, lock(uuid).as_mut(), ctx)
-                .map_err(rew_export_error)?;
+        let bytes = mdat_bytes(&items, spl_offset, now_ms, uuid, ctx).map_err(rew_export_error)?;
         Ok(Self {
             destination: folder.join(secs_export::rew_mdat_filename(scope, &label)),
             bytes,
@@ -269,9 +267,7 @@ impl StagedMdatWriter {
             None => secs_export::stage_items(run, Some(&label)),
         }
         .map_err(export_error)?;
-        let bytes =
-            secs_export::mdat_items_to_bytes(&items, spl_offset, now_ms, lock(uuid).as_mut(), ctx)
-                .map_err(rew_export_error)?;
+        let bytes = mdat_bytes(&items, spl_offset, now_ms, uuid, ctx).map_err(rew_export_error)?;
         Ok(Self {
             destination: folder.join(secs_export::staged_mdat_filename(&label)),
             bytes,
@@ -285,6 +281,32 @@ impl StagedMdatWriter {
         write_mdat(&self.destination, &self.bytes, ctx)?;
         Ok(self.destination)
     }
+}
+
+/// Builds an mdat of `items`. Every measurement and mdat of the process draws
+/// from the one UUID source, so it is let go before the file is built.
+pub(crate) fn mdat_bytes(
+    items: &[secs_mdat::MeasurementInput],
+    spl_offset: Option<f64>,
+    now_ms: i64,
+    uuid: &crate::UuidSource,
+    ctx: &secs_compute::Context,
+) -> Result<Vec<u8>, ExportError> {
+    let uuids = {
+        let mut uuid = lock(uuid);
+        items
+            .iter()
+            .map(|_| uuid.as_mut()())
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let mut uuids = uuids.into_iter();
+    // The builder asks for exactly one UUID per item.
+    let mut next = || {
+        uuids
+            .next()
+            .ok_or_else(|| ExportError::Random("no UUID left".into()))
+    };
+    secs_export::mdat_items_to_bytes(items, spl_offset, now_ms, &mut next, ctx)
 }
 
 /// Writes an mdat's bytes in chunks so the job can say how far the write is.
@@ -1455,14 +1477,14 @@ fn write_compute_provenance(
     }
 }
 
-fn rew_export_error(error: secs_export::ExportError) -> IpcError {
+fn rew_export_error(error: ExportError) -> IpcError {
     match error {
-        secs_export::ExportError::NoMeasurements => IpcError::new(
+        ExportError::NoMeasurements => IpcError::new(
             ErrorCode::EngineInput,
             "there are no measurements to export",
         )
         .with_param("reason", "no_measurements"),
-        secs_export::ExportError::NoResult => {
+        ExportError::NoResult => {
             IpcError::new(ErrorCode::EngineInput, "calibration must run before export")
         }
         error => export_error(error),

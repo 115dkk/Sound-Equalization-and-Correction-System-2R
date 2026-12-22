@@ -914,30 +914,16 @@ fn write_side_mdat_entry(
         .into_iter()
         .map(|original| original.item)
         .collect::<Vec<_>>();
-    let uuids = {
-        let mut uuid = lock(&work.uuid);
-        (0..inputs.len())
-            .map(|_| uuid.as_mut()())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| side_mdat_error(&work.destination, error))?
-    };
-    let mut uuids = uuids.into_iter();
-    // `secs_mdat::build` consumes exactly one UUID for each validated input.
-    let bytes = secs_mdat::build(
-        &inputs,
-        secs_mdat::TEMPLATE,
-        None,
-        work.now_ms,
-        &mut || uuids.next().unwrap_or_default(),
-        &context,
-    )
-    .map_err(|error| side_mdat_error(&work.destination, error))?;
-    let queue = lock(queue);
-    if queue
+    let bytes = crate::export::mdat_bytes(&inputs, None, work.now_ms, &work.uuid, &context)
+        .map_err(|error| side_mdat_error(&work.destination, error))?;
+    // The queue is free while the file is written, so a save returns at once
+    // meanwhile. One job writes at a time, and it takes what that save left in
+    // the queue next: the newest version is always the last one written.
+    let superseded = lock(queue)
         .pending
         .get(&work.destination)
-        .is_some_and(|(pending_generation, _)| *pending_generation > generation)
-    {
+        .is_some_and(|(pending_generation, _)| *pending_generation > generation);
+    if superseded {
         return Ok(None);
     }
     // REW may have saved to this name since the check: reading every
@@ -950,7 +936,6 @@ fn write_side_mdat_entry(
     fs::create_dir_all(parent).map_err(|error| side_mdat_error(&work.destination, error))?;
     secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
         .map_err(|error| side_mdat_error(&work.destination, error))?;
-    drop(queue);
     Ok(Some(side_mdat_result(
         &work.destination,
         vec![work.destination.to_string_lossy().into_owned()],
