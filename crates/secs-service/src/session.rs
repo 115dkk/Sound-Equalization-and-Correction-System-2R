@@ -219,12 +219,46 @@ impl Drop for StoreEdit<'_> {
 /// The private folder a tutorial session writes its measurements and
 /// results into instead of the given path (under the user's app-data folder).
 /// Dropping it removes the folder, best effort, so closing, replacing or
-/// opening another project cleans up (TD-90).
+/// opening another project cleans up (TD-90). A folder whose process ended
+/// without that is removed by the next tutorial (TD-402).
 #[derive(Debug)]
 pub(crate) struct TutorialFolder {
     folder: PathBuf,
     /// The path the screen gave, reported back unchanged.
     requested: PathBuf,
+    /// Beside the folder and locked while the session lives, which is how
+    /// another running instance knows the folder is in use.
+    lock_path: PathBuf,
+    _lock: fs::File,
+}
+
+const TUTORIAL_PREFIX: &str = "secs2r-tutorial-";
+
+fn tutorial_lock_path(base: &Path, name: &str) -> PathBuf {
+    base.join(format!(".{name}.lock"))
+}
+
+/// Removes the tutorial folders below `base` that no process holds, best
+/// effort. One without a lock file is from a version that wrote none.
+fn remove_abandoned_tutorials(base: &Path) {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with(TUTORIAL_PREFIX))
+        else {
+            continue;
+        };
+        let lock_path = tutorial_lock_path(base, name);
+        let abandoned = match fs::File::open(&lock_path) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if abandoned {
+            let _ = fs::remove_dir_all(entry.path());
+            let _ = fs::remove_file(lock_path);
+        }
+    }
 }
 
 impl TutorialFolder {
@@ -232,16 +266,39 @@ impl TutorialFolder {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = app_data.join("tutorial");
         fs::create_dir_all(&base)?;
+        remove_abandoned_tutorials(&base);
         loop {
-            let folder = base.join(format!(
-                "secs2r-tutorial-{}-{}",
+            let name = format!(
+                "{TUTORIAL_PREFIX}{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&folder) {
-                Ok(()) => return Ok(Self { folder, requested }),
+            );
+            let lock_path = tutorial_lock_path(&base, &name);
+            let lock = match fs::File::create_new(&lock_path) {
+                Ok(lock) => lock,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
+            };
+            // Locked before the folder exists, so no other instance sees the
+            // folder without its lock. Where files cannot be locked, nobody
+            // else can take the lock either and the folder stays.
+            let _ = lock.lock();
+            let folder = base.join(name);
+            match fs::create_dir(&folder) {
+                Ok(()) => {
+                    return Ok(Self {
+                        folder,
+                        requested,
+                        lock_path,
+                        _lock: lock,
+                    });
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&lock_path);
+                    if error.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(error.into());
+                    }
+                }
             }
         }
     }
@@ -254,6 +311,7 @@ impl TutorialFolder {
 impl Drop for TutorialFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
+        let _ = fs::remove_file(&self.lock_path);
     }
 }
 
@@ -387,6 +445,11 @@ impl Session {
         }
         open.mark_saved();
         self.info()
+    }
+
+    /// Closes an open tutorial, which removes its folder.
+    pub(crate) fn end_tutorial(&mut self) {
+        self.open.take_if(|open| open.tutorial);
     }
 
     pub fn info(&self) -> Result<ProjectInfo, ServiceError> {

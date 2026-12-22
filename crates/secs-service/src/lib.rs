@@ -770,13 +770,21 @@ impl Service {
         }
     }
 
-    /// Cancels every cancellable job except a side mdat save and waits at most
-    /// `timeout` for device access and side mdat saves to stop.
+    /// Cancels every cancellable job except a side mdat save, waits at most
+    /// `timeout` for device access and side mdat saves to stop, and closes an
+    /// open tutorial.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
         self.jobs.cancel_all();
         // A side mdat still running at the deadline is abandoned when the process
         // exits. `write_atomic_bytes` keeps the destination whole either way.
-        self.jobs.wait_for_device_and_side_mdat(timeout)
+        let stopped = self.jobs.wait_for_device_and_side_mdat(timeout);
+        // The process ends without dropping the service, so the open tutorial's
+        // folder goes here. A job still holding the session must not keep the
+        // app from closing; the next tutorial removes the folder then.
+        if let Ok(mut session) = self.session.try_lock() {
+            session.end_tutorial();
+        }
+        stopped
     }
 
     /// Parses and handles an untyped request. Malformed input cannot cross the seam.

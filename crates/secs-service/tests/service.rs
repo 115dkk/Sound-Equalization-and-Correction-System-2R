@@ -526,6 +526,66 @@ fn tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210() {
 }
 
 #[test]
+fn a_new_tutorial_removes_folders_no_running_instance_holds_td402() {
+    let root = temp_root("tutorial-leftovers");
+    let app_data = root.join("app-data");
+    let base = app_data.join("tutorial");
+    let leftover = base.join("secs2r-tutorial-1-0");
+    let unlocked = base.join("secs2r-tutorial-1-1");
+    let held = base.join("secs2r-tutorial-1-2");
+    for folder in [&leftover, &unlocked, &held] {
+        fs::create_dir_all(folder.join("tutorial.irs")).unwrap();
+        fs::write(folder.join("tutorial.irs/L_P1.wav"), b"wav").unwrap();
+    }
+    let lock_file = |folder: &Path| {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        fs::File::create(base.join(format!(".{name}.lock"))).unwrap()
+    };
+    drop(lock_file(&unlocked));
+    let holder = lock_file(&held);
+    holder.lock().unwrap();
+    let service = Service::new(Deps {
+        app_data_path: app_data,
+        ..Deps::default()
+    });
+
+    let start = || {
+        call_ok(
+            &service,
+            Request::ProjectNew(ProjectNewParams {
+                path: String::new(),
+                preset: "2.0".into(),
+                sub_count: 0,
+                sample: false,
+                tutorial: true,
+            }),
+            Arc::new(NoEvents),
+        );
+        let mut names = fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let names = start();
+    assert!(!leftover.exists() && !unlocked.exists(), "{names:?}");
+    assert!(
+        held.join("tutorial.irs/L_P1.wav").is_file(),
+        "another instance's tutorial was removed"
+    );
+    // The held folder and this session's, each with its lock.
+    assert_eq!(names.len(), 4, "{names:?}");
+
+    // The app ends through `shutdown`, not by dropping the service.
+    assert!(service.shutdown(Duration::from_secs(5)));
+    let names = fs::read_dir(&base).unwrap().count();
+    assert_eq!(names, 2, "the open tutorial outlived the app");
+    drop(holder);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn tutorial_projects_block_save_without_writing() {
     let root = temp_root("tutorial");
     fs::create_dir_all(&root).unwrap();
