@@ -1409,6 +1409,7 @@ tests = [
   "secs2r-host-shell::log_line_clamp_stays_between_one_and_two_hundred",
   "secs2r-host-shell::main_app_selection_prefers_portable_name",
   "secs2r-host-shell::hidden_argument_is_order_independent",
+  "secs2r-host-shell::a_failed_service_update_is_offered_again_after_a_wait_td385",
 ]
 
 # ---- Screens (M5) ----

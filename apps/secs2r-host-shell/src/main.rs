@@ -3,11 +3,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Tray shell for ADR 0018's managed host service.
 
-use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
@@ -27,11 +26,42 @@ const PENDING_UPDATE_FILE: &str = "update.json";
 const APP_CONFIG_DIRECTORY: &str = "io.github.115dkk.secs2r";
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// No longer than [`FIRST_UPDATE_CHECK`], so the scheduler's first round is the
+/// second try of a service that did not answer when the shell started.
+const FIRST_OFFER_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 struct HostStatusReply {
     service: ServiceState,
     host: Option<HostStatus>,
+}
+
+/// The request that an older service take this shell's version.
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateOffer {
+    /// Not accepted yet. A failed try waits, and waits longer each time.
+    Open {
+        not_before: Option<Instant>,
+        wait: Duration,
+    },
+    /// Accepted, or the service already is this version.
+    Settled,
+}
+
+impl UpdateOffer {
+    /// Whether to ask at `now`. The next try is set before this one is sent,
+    /// so another status read meanwhile does not ask too.
+    fn begin(&mut self, now: Instant) -> bool {
+        let Self::Open { not_before, wait } = self else {
+            return false;
+        };
+        if not_before.is_some_and(|at| now < at) {
+            return false;
+        }
+        *not_before = Some(now + *wait);
+        *wait = (*wait * 2).min(UPDATE_CHECK_INTERVAL);
+        true
+    }
 }
 
 trait HostPlatform: Send + Sync + 'static {
@@ -63,7 +93,7 @@ struct HostShell<P> {
     managed: secs_sys::embed::OsManagedHost,
     executable: PathBuf,
     package_info: tauri::PackageInfo,
-    offered_host_versions: Mutex<BTreeSet<String>>,
+    update_offer: Mutex<UpdateOffer>,
     local_logs: Mutex<Vec<HostLogLine>>,
 }
 
@@ -82,7 +112,10 @@ impl<P: HostPlatform> HostShell<P> {
                 description: env!("CARGO_PKG_DESCRIPTION"),
                 crate_name: env!("CARGO_PKG_NAME"),
             },
-            offered_host_versions: Mutex::new(BTreeSet::new()),
+            update_offer: Mutex::new(UpdateOffer::Open {
+                not_before: None,
+                wait: FIRST_OFFER_RETRY,
+            }),
             local_logs: Mutex::new(Vec::new()),
         }
     }
@@ -97,27 +130,26 @@ impl<P: HostPlatform> HostShell<P> {
     }
 
     fn status(&self) -> Result<HostStatusReply, IpcError> {
+        self.status_at(Instant::now())
+    }
+
+    fn status_at(&self, now: Instant) -> Result<HostStatusReply, IpcError> {
         let service = self.managed.service_state();
         let response =
             (service == ServiceState::Running).then(|| self.managed.call(&HostRequest::Status));
         let reply = compose_status(service, response)?;
         if let Some(host) = &reply.host {
-            self.offer_host_update(host);
+            self.offer_host_update(host, now);
         }
         Ok(reply)
     }
 
-    fn offer_host_update(&self, host: &HostStatus) {
+    fn offer_host_update(&self, host: &HostStatus, now: Instant) {
         if !version_is_older(&host.version, &self.package_info) {
             return;
         }
         let offered = self.package_info.version.to_string();
-        let should_offer = self
-            .offered_host_versions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(offered.to_owned());
-        if !should_offer {
+        if !self.lock_offer().begin(now) {
             return;
         }
         let response = self.install_directory().and_then(|directory| {
@@ -125,6 +157,16 @@ impl<P: HostPlatform> HostShell<P> {
                 from_dir: directory.to_string_lossy().into_owned(),
             })
         });
+        let settled = match &response {
+            Ok(HostResponse::Ok) => true,
+            Ok(HostResponse::Error(error)) => {
+                error.params.get("reason").map(String::as_str) == Some("not_newer")
+            }
+            _ => false,
+        };
+        if settled {
+            *self.lock_offer() = UpdateOffer::Settled;
+        }
         let (result, detail) = match response {
             Ok(HostResponse::Ok) => ("ok", String::new()),
             Ok(HostResponse::Error(error)) | Err(error) => ("error", error.detail),
@@ -149,6 +191,12 @@ impl<P: HostPlatform> HostShell<P> {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push(line);
+    }
+
+    fn lock_offer(&self) -> std::sync::MutexGuard<'_, UpdateOffer> {
+        self.update_offer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn log(&self, lines: u32) -> Result<Vec<HostLogLine>, IpcError> {
@@ -422,6 +470,9 @@ fn start_update_scheduler(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_UPDATE_CHECK);
         loop {
+            // A hidden shell reads the status nowhere else, and only a status
+            // read offers the service its update (audit #266 TD-385).
+            let _ = app.state::<Arc<HostShell<NativeHost>>>().status();
             if let Err(error) = tauri::async_runtime::block_on(check_and_install_app_update(&app)) {
                 eprintln!("SECS 2R Host update check failed: {error}");
             }
@@ -834,6 +885,84 @@ mod tests {
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].event, "update_self_answer");
         assert_eq!(logs[0].fields.get("result").map(String::as_str), Some("ok"));
+    }
+
+    #[test]
+    fn a_failed_service_update_is_offered_again_after_a_wait_td385() {
+        let mut old = host_status_value();
+        old.version = "0.35.0".into();
+        let status = || Ok(HostResponse::Status(Box::new(old.clone())));
+        let failed = |reason: &str| {
+            Ok(HostResponse::Error(
+                IpcError::new(ErrorCode::ApplyFailed, "host update I/O failed")
+                    .with_param("reason", reason),
+            ))
+        };
+        let fake = FakeHost::new(
+            ServiceState::Running,
+            vec![
+                status(),
+                Err(IpcError::new(ErrorCode::ApplyFailed, "pipe busy")),
+                status(),
+                status(),
+                failed("io"),
+                status(),
+                status(),
+                Ok(HostResponse::Ok),
+                status(),
+            ],
+        );
+        let shell = host_shell(fake, PathBuf::from("SECS 2R").join("secs2r-host-shell.exe"));
+        let offers = || {
+            shell
+                .platform
+                .actions()
+                .iter()
+                .filter(|action| action.starts_with("UpdateSelf"))
+                .count()
+        };
+        let start = Instant::now();
+        let at = |seconds| {
+            shell
+                .status_at(start + Duration::from_secs(seconds))
+                .unwrap()
+        };
+
+        at(0);
+        at(3);
+        assert_eq!(offers(), 1, "a window that polls must not ask every time");
+        at(60);
+        assert_eq!(offers(), 2);
+        at(120);
+        assert_eq!(offers(), 2, "the wait grows with each failure");
+        at(180);
+        assert_eq!(offers(), 3);
+        at(100_000);
+        assert_eq!(offers(), 3, "accepted once is enough");
+    }
+
+    #[test]
+    fn a_service_that_is_already_current_is_not_asked_again_td385() {
+        let mut old = host_status_value();
+        old.version = "0.35.0".into();
+        let fake = FakeHost::new(
+            ServiceState::Running,
+            vec![
+                Ok(HostResponse::Status(Box::new(old.clone()))),
+                Ok(HostResponse::Error(
+                    IpcError::new(ErrorCode::ApplyFailed, "not newer")
+                        .with_param("reason", "not_newer"),
+                )),
+                Ok(HostResponse::Status(Box::new(old))),
+            ],
+        );
+        let shell = host_shell(fake, PathBuf::from("SECS 2R").join("secs2r-host-shell.exe"));
+        let start = Instant::now();
+        shell.status_at(start).unwrap();
+        shell
+            .status_at(start + Duration::from_secs(100_000))
+            .unwrap();
+        assert_eq!(shell.platform.actions().len(), 3);
     }
 
     #[test]
