@@ -563,3 +563,22 @@ fn fir_filename_collisions_are_rejected_td266() {
 
     ExportGraph::build(&chain(), None, LfeChoice::Omit).unwrap();
 }
+
+/// Every writer names a path's filters after its input and support, whatever
+/// its filter family: CamillaDSP's YAML would hold `mimo_L_SW1_gain` twice.
+#[test]
+fn paths_that_share_a_name_are_rejected_in_every_family_td355() {
+    let mut twice = mimo();
+    twice.paths.truncate(1);
+    twice.paths.push(twice.paths[0].clone());
+    let error = ExportGraph::build(&chain(), Some(&twice), LfeChoice::Omit).unwrap_err();
+    assert!(INVALID(&error), "{error:?}");
+    assert!(error.to_string().contains("mimo_L_SW1"), "{error}");
+
+    // One FIR and one IIR path of the same pair share the `_delay` filter.
+    twice.paths[1].filter = MimoFilter::Fir {
+        taps_48k: vec![0.1, -0.02],
+    };
+    let error = ExportGraph::build(&chain(), Some(&twice), LfeChoice::Omit).unwrap_err();
+    assert!(error.to_string().contains("mimo_L_SW1"), "{error}");
+}

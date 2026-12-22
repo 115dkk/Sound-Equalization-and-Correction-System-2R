@@ -320,11 +320,10 @@ impl FilterPlan {
     }
 }
 
-fn reserve_fir_name(names: &mut Vec<String>, name: String) -> Result<String, GraphError> {
+/// Takes the name the writers give a FIR's file and a MIMO path's filters.
+fn reserve_name(names: &mut Vec<String>, name: String) -> Result<String, GraphError> {
     if names.contains(&name) {
-        return Err(GraphError::Invalid(format!(
-            "colliding FIR filename {name}"
-        )));
+        return Err(GraphError::Invalid(format!("colliding filter name {name}")));
     }
     names.push(name.clone());
     Ok(name)
@@ -376,7 +375,7 @@ pub(crate) fn make(
         LfeChoice::Include { gain_db, lp_hz } => Some((gain_db, lp_hz)),
     };
     let lfe = !chain.subs.is_empty() && lfe_gain_db.is_some();
-    let mut fir_names = Vec::new();
+    let mut names = Vec::new();
     let mut plan = FilterPlan {
         inputs: chain.mains.iter().map(|main| main.role.clone()).collect(),
         outputs: chain
@@ -408,7 +407,7 @@ pub(crate) fn make(
             .collect::<Vec<_>>();
         if main.fir.len() > 1 {
             input.push(Op::Fir {
-                name: reserve_fir_name(&mut fir_names, format!("{}_fir", main.role))?,
+                name: reserve_name(&mut names, format!("{}_fir", main.role))?,
                 taps: main.fir.clone(),
                 fixed: false,
             });
@@ -501,6 +500,9 @@ pub(crate) fn make(
     }
     if let Some(paths) = mimo {
         for path in &paths.paths {
+            // Reserved for an IIR path too: CamillaDSP names its filters after
+            // the pair, and YAML must not hold one key twice.
+            let name = reserve_name(&mut names, format!("mimo_{}_{}", path.input, path.support))?;
             let mut ops = match &path.filter {
                 MimoFilter::Fir { taps_48k } => vec![
                     Op::Delay {
@@ -513,10 +515,7 @@ pub(crate) fn make(
                         fixed: false,
                     },
                     Op::Fir {
-                        name: reserve_fir_name(
-                            &mut fir_names,
-                            format!("mimo_{}_{}", path.input, path.support),
-                        )?,
+                        name,
                         taps: taps_48k.clone(),
                         fixed: false,
                     },
@@ -532,10 +531,7 @@ pub(crate) fn make(
                         fixed: false,
                     },
                     Op::FirLowRate {
-                        name: reserve_fir_name(
-                            &mut fir_names,
-                            format!("mimo_{}_{}", path.input, path.support),
-                        )?,
+                        name,
                         taps_low: taps_low.clone(),
                         fs_low: *fs_low,
                         fixed: false,
