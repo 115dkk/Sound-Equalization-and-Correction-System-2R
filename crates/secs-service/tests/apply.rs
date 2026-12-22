@@ -3526,7 +3526,7 @@ fn apply_while_the_first_stays_managed(
         );
         let events = Arc::new(Events::default());
         let job = apply_camilla(&service, events.clone());
-        let JobResult::Apply(result) = succeeded(events.wait(job.job)) else {
+        let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
             panic!("apply result is absent")
         };
         server.join().unwrap();
