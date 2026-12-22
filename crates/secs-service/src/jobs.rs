@@ -1,5 +1,6 @@
 // Adapted from Impulcifer-pip313 crates/impulcifer-jobs/src/registry.rs,
-// commit cac2217 (MIT). This port uses pushed events and one active job per group.
+// commit cac2217 (MIT, ../THIRD_PARTY_LICENSES.txt). This port uses pushed events and one
+// active job per group.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};

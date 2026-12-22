@@ -412,6 +412,14 @@ fn published_packages_carry_required_metadata_and_files() {
                 violations.push(format!("{name}: include is missing {required}"));
             }
         }
+        // The headers of ported files send the reader to this file, and its
+        // licences ask to travel with the source.
+        let notices = "THIRD_PARTY_LICENSES.txt";
+        if dir.join(notices).is_file()
+            && !includes.iter().any(|item| item.as_str() == Some(notices))
+        {
+            violations.push(format!("{name}: include is missing {notices}"));
+        }
         for item in includes.iter().filter_map(toml::Value::as_str) {
             let lower = item.to_ascii_lowercase();
             if ["tests", "examples", "benches"]
