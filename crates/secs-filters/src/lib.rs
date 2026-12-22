@@ -21,14 +21,10 @@ use secs_graph::emit::guard::find_ops;
 use secs_graph::emit::pyfmt::{format_fixed, round_ndigits};
 use secs_graph::emit::{grouped, guard};
 use secs_graph::files::{PreparedBundle, wav_bytes};
-use secs_graph::{
-    ExportGraph, GraphError, LFE_GAIN_DB, LFE_LP_HZ, LfeChoice, SAMPLE_RATE, is_negative_delay,
-};
+use secs_graph::{ExportGraph, GraphError, LFE_GAIN_DB, LFE_LP_HZ, LfeChoice, SAMPLE_RATE};
 pub use secs_graph::{FilterPlan, MimoFeed, Op, SubFeed};
 use secs_types::chain::{BandType, MimoPaths, SignalChain};
 use secs_types::ipc::{ExportBlock, ExportKind, filter_export_block};
-use std::borrow::Cow;
-
 use std::path::PathBuf;
 
 /// Equalizer APO application guide filename.
@@ -1510,7 +1506,6 @@ fn prepare_text_at(
         )));
     }
     let prefix = format!("{}_", ensure_safe_component(wav_prefix)?);
-    validate_plan_delays(plan)?;
     ctx.cancel().check()?;
     let (firs, wavs) = fir_files(plan, &prefix, output_rate, ctx)?;
     let text = utf8_bom(&filter_text_at(plan, &firs, title, info, output_rate)?);
@@ -1538,7 +1533,6 @@ fn prepare_eqapo_at(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     let safe = ensure_safe_component(name)?;
-    validate_plan_delays(plan)?;
     ctx.cancel().check()?;
     let (firs, wavs) = fir_files(plan, &format!("{safe}_"), output_rate, ctx)?;
     let body = eqapo_filters(plan, &firs, note)?.into_bytes();
@@ -2015,52 +2009,6 @@ fn finite(name: &str, value: f64) -> Result<(), FiltersError> {
     guard::finite(name, value).map_err(|_| FiltersError::Invalid(format!("non-finite {name}")))
 }
 
-/// A delay the writers emit: finite and not negative, by the export graph's
-/// rule ([`is_negative_delay`], #92 TD-94).
-fn emitted_delay(name: &str, channel: &str, ms: f64) -> Result<(), FiltersError> {
-    if ms.is_finite() && !is_negative_delay(ms) {
-        Ok(())
-    } else {
-        Err(FiltersError::Invalid(format!(
-            "{name} of {channel:?} must be finite and not negative, got {ms} ms"
-        )))
-    }
-}
-/// Plans may be built by hand or revived from a cache, so the writers check
-/// every delay again before their first file. A plan from
-/// [`ExportGraph::build`] always passes.
-fn validate_plan_delays(plan: &FilterPlan) -> Result<(), FiltersError> {
-    plan.check_structure()?;
-    let channels = plan
-        .input_ops
-        .iter()
-        .chain(&plan.main_ops)
-        .chain(&plan.send_ops)
-        .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops.as_slice()))
-        .chain(std::iter::once((
-            Cow::Borrowed("LFE"),
-            plan.lfe_ops.as_slice(),
-        )))
-        .chain(
-            plan.subs
-                .iter()
-                .map(|(role, feed)| (Cow::Borrowed(role.as_str()), feed.ops.as_slice())),
-        )
-        .chain(plan.mimo.iter().map(|path| {
-            (
-                Cow::Owned(format!("{}->{}", path.input, path.support)),
-                path.ops.as_slice(),
-            )
-        }));
-    for (channel, ops) in channels {
-        for op in ops {
-            if let Op::Delay { ms, .. } = op {
-                emitted_delay("delay", &channel, *ms)?;
-            }
-        }
-    }
-    Ok(())
-}
 /// A run's mode names the export files.
 fn identifier(name: &str, value: &str) -> Result<(), FiltersError> {
     guard::identifier(name, value, b"")

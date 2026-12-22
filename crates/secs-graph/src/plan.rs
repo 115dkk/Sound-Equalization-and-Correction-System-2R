@@ -5,6 +5,7 @@
 //! plan (#92 C11).
 
 use crate::emit::guard::find_ops;
+use crate::validate::non_negative_delay;
 use crate::{GraphError, LfeChoice, SAMPLE_RATE};
 use secs_dsp::Complex64;
 use secs_dsp::fft;
@@ -267,8 +268,11 @@ impl FilterPlan {
         out
     }
 
-    /// Check the references a hand-built or revived plan needs before a writer
-    /// traverses it.
+    /// Check a plan before a writer traverses it: its references, its FIR
+    /// stems, and every delay by the export graph's rule
+    /// ([`is_negative_delay`](crate::is_negative_delay)). A plan from
+    /// [`ExportGraph`](crate::ExportGraph) always passes; a hand-built or
+    /// revived plan may not.
     pub fn check_structure(&self) -> Result<(), GraphError> {
         for input in self.inputs.iter().filter(|input| input.as_str() != "LFE") {
             if find_ops(&self.input_ops, input).is_none() {
@@ -319,28 +323,45 @@ impl FilterPlan {
         }
 
         let firs = self.firs();
-        let operations = self
+        let channels = self
             .input_ops
             .iter()
-            .map(|(_, ops)| ops.as_slice())
-            .chain(self.main_ops.iter().map(|(_, ops)| ops.as_slice()))
-            .chain(self.send_ops.iter().map(|(_, ops)| ops.as_slice()))
-            .chain(std::iter::once(self.lfe_ops.as_slice()))
-            .chain(self.subs.iter().map(|(_, feed)| feed.ops.as_slice()))
-            .chain(self.mimo.iter().map(|feed| feed.ops.as_slice()));
-        for (name, view) in operations.flatten().filter_map(fir_of) {
-            match firs.iter().find(|(stem, _)| *stem == name) {
-                None => {
-                    return Err(GraphError::Invalid(format!(
-                        "FIR {name} is missing from plan FIRs"
-                    )));
+            .chain(&self.main_ops)
+            .chain(&self.send_ops)
+            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
+            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
+            .chain(
+                self.subs
+                    .iter()
+                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
+            )
+            .chain(self.mimo.iter().map(|feed| {
+                (
+                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
+                    &feed.ops,
+                )
+            }));
+        for (channel, ops) in channels {
+            for op in ops {
+                if let Op::Delay { ms, .. } = op {
+                    non_negative_delay(&format!("{channel}.delay_ms"), &channel, *ms)?;
                 }
-                Some((_, listed)) if !view.same_taps(*listed) => {
-                    return Err(GraphError::Invalid(format!(
-                        "FIR {name} is used with different taps"
-                    )));
+                let Some((name, view)) = fir_of(op) else {
+                    continue;
+                };
+                match firs.iter().find(|(stem, _)| *stem == name) {
+                    None => {
+                        return Err(GraphError::Invalid(format!(
+                            "FIR {name} is missing from plan FIRs"
+                        )));
+                    }
+                    Some((_, listed)) if !view.same_taps(*listed) => {
+                        return Err(GraphError::Invalid(format!(
+                            "FIR {name} is used with different taps"
+                        )));
+                    }
+                    Some(_) => {}
                 }
-                Some(_) => {}
             }
         }
         Ok(())

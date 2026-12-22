@@ -2076,6 +2076,36 @@ fn negative_delays_write_nothing_td94() {
 }
 
 #[test]
+fn writers_refuse_a_hand_built_plan_with_a_negative_delay_td358() {
+    let plan = |ms: f64| FilterPlan {
+        inputs: vec!["L".into()],
+        outputs: vec!["L".into()],
+        input_ops: vec![("L".into(), Vec::new())],
+        main_ops: vec![("L".into(), vec![Op::Delay { ms, fixed: false }])],
+        send_ops: Vec::new(),
+        lfe_ops: Vec::new(),
+        subs: Vec::new(),
+        mimo: Vec::new(),
+    };
+    let numbers = [("L".to_owned(), 1)];
+    for ms in [-5.0, f64::NAN] {
+        let plan = plan(ms);
+        for error in [
+            eqapo_filters(&plan, &[], "").unwrap_err(),
+            eqapo_config(&plan, "x.txt", 0.0, &numbers, &numbers, None).unwrap_err(),
+            filter_text(&plan, &[], "x", &[]).unwrap_err(),
+            render_paths(&plan, 1 << 16).unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains("delay"), "{ms}: {message}");
+            assert!(message.contains('L'), "{ms}: {message}");
+        }
+    }
+    // Half a sample of float noise is no delay, as in the export graph.
+    eqapo_filters(&plan(-0.4 / 48.0), &[], "").unwrap();
+}
+
+#[test]
 fn fir_responses_require_the_rfft_grid_td94() {
     let uniform = (0..=8)
         .map(|k| f64::from(k) * 48_000.0 / 16.0)

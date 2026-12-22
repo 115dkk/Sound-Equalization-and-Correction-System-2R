@@ -34,7 +34,11 @@ fn positive_q(name: &str, q: f64) -> Result<(), GraphError> {
 
 /// A delay the writers emit: finite and not negative (#92 TD-94). The
 /// message names the field and, as the filter writers did, the channel.
-fn non_negative_delay(name: &str, channel: &str, milliseconds: f64) -> Result<(), GraphError> {
+pub(crate) fn non_negative_delay(
+    name: &str,
+    channel: &str,
+    milliseconds: f64,
+) -> Result<(), GraphError> {
     finite(name, milliseconds)?;
     if is_negative_delay(milliseconds) {
         return Err(GraphError::Invalid(format!(
@@ -214,6 +218,13 @@ fn validate_mimo(chain: &SignalChain, mimo: &MimoPaths) -> Result<(), GraphError
             } => {
                 finite(&format!("{field}.gain_db"), *gain_db)?;
                 non_negative_delay(&format!("{field}.filter_delay_ms"), &channel, *delay_ms)?;
+                // The plan delays the path by the sum, where two amounts of
+                // float noise can make a negative sample.
+                non_negative_delay(
+                    &format!("{field}.delay_ms + filter_delay_ms"),
+                    &channel,
+                    path.delay_ms + *delay_ms,
+                )?;
                 polarity(&format!("{field}.polarity"), *sign)?;
                 peqs(&format!("{field}.peq"), peq)?;
                 allpasses(&format!("{field}.allpass"), allpass)?;

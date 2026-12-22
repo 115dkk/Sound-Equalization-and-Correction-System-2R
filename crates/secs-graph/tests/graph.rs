@@ -469,6 +469,15 @@ fn every_rule_rejects_its_input_and_names_the_field() {
             "mimo.paths[0].filter_delay_ms",
         ),
         (
+            "MIMO delays whose sum passes half a sample",
+            |_, m, _| {
+                m.paths[0].delay_ms = -0.4 / 48.0;
+                *iir(m).0 = -0.4 / 48.0;
+            },
+            INVALID,
+            "mimo.paths[0].delay_ms + filter_delay_ms",
+        ),
+        (
             "non-finite delay",
             |c, _, _| c.subs[0].delay_ms = f64::NAN,
             NON_FINITE,
