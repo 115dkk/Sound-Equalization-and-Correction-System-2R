@@ -976,13 +976,23 @@ fn mimo_compute_shared_preparation_bit_identical() {
         )
         .unwrap()
         .0;
+        let mut realization_notes = Vec::new();
         let supports = if fir {
             run::fir_supports(&ideal)
         } else {
             let prepared =
                 mimo::prepared::Prepared::before(&d, &case.measurements, &case.config).unwrap();
-            mimo::iir::design_mimo_iir_prepared(&d, &prepared, &ideal, &req, &case.tuning, &ctx)
-                .unwrap()
+            let realized = mimo::iir::design_mimo_iir_prepared(
+                &d,
+                &prepared,
+                &ideal,
+                &req,
+                &case.tuning,
+                &ctx,
+            )
+            .unwrap();
+            realization_notes = realized.notes;
+            realized
                 .supports
                 .into_iter()
                 .map(|(r, s)| {
@@ -993,7 +1003,7 @@ fn mimo_compute_shared_preparation_bit_identical() {
                 })
                 .collect()
         };
-        let before = run::assemble(
+        let mut before = run::assemble(
             &d,
             &case.measurements,
             &case.config,
@@ -1003,6 +1013,7 @@ fn mimo_compute_shared_preparation_bit_identical() {
             &ctx,
         )
         .unwrap();
+        before.notes.extend(realization_notes);
         let after = mimo::compute(
             &d,
             &case.measurements,

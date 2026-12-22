@@ -1,5 +1,8 @@
 //! P16 stage-boundary and statistical gates; no tolerance depends on a run.
-use crate::{C, Tuning, mimo::iir::*};
+use crate::{
+    C, Tuning,
+    mimo::{design::GuardStep, iir::*},
+};
 use faer::Mat;
 use secs_compute::{CancelToken, Context, MemoryBudget, NoProgress};
 use secs_dsp::optimize::NormalEquations;
@@ -360,6 +363,7 @@ fn mimo_iir_postprocessing_matches_oracle() {
         let o = fx.outputs();
         let x = fx.f64s(&o["reference"]["joint"]["x"]);
         let post = postprocess(&pb, &x, &pols(&fx), &t, &ctx).unwrap();
+        let removed: Vec<_> = post.removed.iter().map(|(role, _)| role).collect();
         let reference = &o["post"];
         let cut_error = (post.level_cut - number(&reference["level_cut"])).abs()
             / post.level_cut.abs().max(1.0);
@@ -371,11 +375,11 @@ fn mimo_iir_postprocessing_matches_oracle() {
         };
         eprintln!(
             "IIR_POST {} cut={cut_error:e} violations={error:e} removed={:?} steps={}",
-            fx.id, post.removed, post.gain_steps
+            fx.id, removed, post.gain_steps
         );
         if oracle_libm() {
             assert!(cut_error <= 1e-9 && error <= 1e-9);
-            assert_eq!(serde_json::json!(post.removed), reference["removed"]);
+            assert_eq!(serde_json::json!(removed), reference["removed"]);
             assert_eq!(
                 post.gain_steps,
                 reference["gain_steps"].as_u64().unwrap() as usize
@@ -434,7 +438,7 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
     let post = postprocess(&pb, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
     assert_eq!(post.gain_steps, 1);
     assert_eq!(post.supports[0].1.gain_db, -3.0);
-    let cause = crate::mimo::design::guard_cause(&[post.broadband.unwrap()], &[4, 6, 9]).unwrap();
+    let cause = crate::mimo::design::guard_cause(&[post.rejected.unwrap()], &[4, 6, 9]).unwrap();
     assert_eq!(cause.band_position, Some(4));
     let band = cause.band.unwrap();
     assert_eq!((band.lo_hz, band.hi_hz), (20.0, pb.fsiso));
@@ -447,16 +451,15 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
         g.push(vec![C::default(); pb.f.len()]);
     }
     let post = postprocess(&pb, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
-    assert_eq!(post.removed, [pb.roles[0].clone()]);
     assert_eq!(post.gain_steps, 0);
-    assert_eq!(post.broadband, None);
-    assert_eq!(post.removed_broadband.len(), 1);
-    assert_eq!(post.removed_broadband[0].0, pb.roles[0]);
-    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
+    assert_eq!(post.rejected, None);
+    assert_eq!(post.removed.len(), 1);
+    assert_eq!(post.removed[0].0, pb.roles[0]);
+    assert_eq!(post.removed[0].1.band_position, Some(0));
 
     // Path 0 triggers broadband (+5.11 dB) and is removed; the remaining path
-    // fails only narrowband (+1.58 dB) and passes at -6 dB. Removal cause must
-    // survive even though the later gain-reduction phase is narrowband-only.
+    // fails only narrowband (+1.58 dB) and passes at -6 dB. Each stage keeps
+    // its own cause.
     let mut pb_mixed = problem(&fixtures()[0]);
     pb_mixed.xs = super::mimo::broadband_seats();
     pb_mixed.roles.truncate(1);
@@ -476,17 +479,27 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
         })
         .collect();
     let post = postprocess(&pb_mixed, &[0.0; 4], &[1, 1], &t, &Context::serial()).unwrap();
-    assert_eq!(post.removed, [pb_mixed.roles[0].clone()]);
     assert_eq!(post.gain_steps, 2);
-    assert_eq!(post.broadband, None);
-    assert_eq!(post.removed_broadband.len(), 1);
-    assert_eq!(post.removed_broadband[0].0, pb_mixed.roles[0]);
-    assert_eq!(post.removed_broadband[0].1.band_position, Some(0));
-    assert!((post.removed_broadband[0].1.band_db - 20.0 * 1.8_f64.log10()).abs() < 1e-6);
+    let narrow = |step: Option<GuardStep>, db: f64, scale_db: f64| {
+        let step = step.expect("the last rejected trial");
+        let (lo, hi) = step.band_hz.unwrap();
+        assert!(hi - lo < 100.0, "not the broadband range: {lo}..{hi}");
+        assert_eq!(step.band_position, None);
+        assert!((step.band_db - db).abs() < 1e-6, "{}", step.band_db);
+        assert!((20.0 * step.scale.log10() - scale_db).abs() < 1e-9);
+    };
+    // The -3 dB trial is the last rejected one.
+    let gain = |a: f64| 20.0 * (1.0 + a).log10();
+    let down = 10f64.powf(-3.0 / 20.0);
+    narrow(post.rejected, gain(0.2 * down), -3.0);
+    assert_eq!(post.removed.len(), 1);
+    assert_eq!(post.removed[0].0, pb_mixed.roles[0]);
+    assert_eq!(post.removed[0].1.band_position, Some(0));
+    assert!((post.removed[0].1.band_db - 20.0 * 1.8_f64.log10()).abs() < 1e-6);
 
     // When every seat starts at 1.5x (+3.52 dB) and the final -12 dB step
     // still fails only narrowband (+1.03 dB <= +3 dB broadband), clearing the
-    // path must not misreport the earlier broadband exceedance as the cause.
+    // path names that step, not the earlier broadband exceedance.
     let mut pb_narrow = problem(&fixtures()[0]);
     pb_narrow.xs = super::mimo::broadband_seats();
     pb_narrow.roles.truncate(1);
@@ -503,7 +516,7 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
         .collect();
     let post = postprocess(&pb_narrow, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
     assert!(post.supports.is_empty());
-    assert_eq!(post.broadband, None);
+    narrow(post.rejected, gain(0.5 * down.powi(4)), -12.0);
 
     // When a single path still exceeds +3 dB broadband at seat 0 even at -12 dB
     // (+3.54 dB at seat 0, +0.76 dB aggregate narrowband <= +1 dB), the IIR
@@ -526,7 +539,7 @@ fn default_iir_guard_reduces_a_broadband_seat_violation() {
     let post = postprocess(&pb_exhaust, &[0.0, 0.0], &[1], &t, &Context::serial()).unwrap();
     assert!(post.supports.is_empty());
     let exhausted = post
-        .broadband
+        .rejected
         .expect("exhausted broadband disable must retain the -12 dB step");
     let cause = crate::mimo::design::guard_cause(&[exhausted], &[4, 6, 9]).unwrap();
     assert!((cause.rejected_db + 12.0).abs() < 1e-9);
@@ -649,11 +662,14 @@ fn mimo_iir_problem_from_replayed_design_matches_oracle() {
     }
 }
 
-fn whole(case_name: &str, threads: usize) -> crate::MimoIir {
+fn whole(case_name: &str, threads: usize, seat_guard: bool) -> crate::MimoIir {
     let case = super::cases::load(&crate::tests::Oracle, case_name);
     let d = super::design::replay(case_name);
     let ctx = context(threads);
-    let req = crate::MimoRequest::default();
+    let req = crate::MimoRequest {
+        seat_guard,
+        ..Default::default()
+    };
     // P14 owns ideal-FIR parity. P16's whole realization starts at its recorded
     // ideal support boundary, just as its oracle spread does.
     let mut ideal = crate::MimoDesign::default();
@@ -682,10 +698,56 @@ fn whole(case_name: &str, threads: usize) -> crate::MimoIir {
 }
 
 #[test]
+fn iir_realization_explains_every_path_it_takes_away() {
+    use crate::{MimoNote, Note};
+    // audit #266 TD-339: ADR 0036 promises a note with the cause, and with the
+    // position under the seat guard, whichever limit rejected the supports.
+    let mut taken = 0;
+    for seat_guard in [false, true] {
+        let got = whole("room", 4, seat_guard);
+        for (input, kept) in &got.supports {
+            let asked = problem(&Fixture::load("engine_mimo_iir", &format!("room_{input}"))).roles;
+            let (mut removed, mut disabled) = (Vec::new(), false);
+            for note in &got.notes {
+                let Note::Mimo { note } = note else { continue };
+                let cause = match note {
+                    MimoNote::GuardDisabled {
+                        role,
+                        support,
+                        cause,
+                    } if role == input => {
+                        match support {
+                            Some(support) => removed.push(support.clone()),
+                            None => disabled = true,
+                        }
+                        cause
+                    }
+                    MimoNote::GuardReduced { role, cause, .. } if role == input => cause,
+                    _ => continue,
+                };
+                assert!(cause.band.is_some() || cause.tail.is_some(), "{cause:?}");
+                assert!(!seat_guard || cause.band.is_none() || cause.band_position.is_some());
+                assert!(!seat_guard || cause.tail.is_none() || cause.tail_position.is_some());
+            }
+            let missing: Vec<_> = asked
+                .iter()
+                .filter(|role| !kept.iter().any(|(kept, _)| kept == *role))
+                .collect();
+            assert_eq!(disabled, kept.is_empty(), "{input}");
+            for role in &missing {
+                assert!(disabled || removed.contains(role), "{input} lost {role}");
+            }
+            taken += missing.len();
+        }
+    }
+    assert!(taken > 0, "`room` must exercise the guard");
+}
+
+#[test]
 fn mimo_iir_whole_path_within_spread_and_deterministic() {
     for case_name in ["room", "room_dba"] {
-        let one = whole(case_name, 1);
-        let four = whole(case_name, 4);
+        let one = whole(case_name, 1, false);
+        let four = whole(case_name, 4, false);
         assert_eq!(one, four);
         for ((_, a), (_, b)) in one.supports.iter().zip(&four.supports) {
             for ((_, a), (_, b)) in a.iter().zip(b) {

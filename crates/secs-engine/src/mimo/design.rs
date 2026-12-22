@@ -713,6 +713,7 @@ impl<'a> T60Guard<'a> {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn evaluate(&mut self, ys: &[Vec<f64>]) -> Result<f64, EngineError> {
         Ok(self.evaluate_mode(ys)?.0)
     }
