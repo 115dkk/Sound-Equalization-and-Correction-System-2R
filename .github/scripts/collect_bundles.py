@@ -25,7 +25,9 @@ console subsystem; the check reads the PE headers. The portable zip and the
 installer carry all three companions next to the app (release.yml adds them to
 the installer's resources). Every archive holds the licence and the
 third-party notices (third_party_notices.py); the installers take both from
-tauri.conf.json. Every CLI archive is checked by running the binary
+tauri.conf.json. The deb is listed here to see that they arrived;
+macos_app_check.py and manage_e2e.py look into the installed macOS and
+Windows apps. Every CLI archive is checked by running the binary
 it holds: `--version` must name this version.
 
 The pure functions are unit-tested in ``test_collect_bundles.py``.
@@ -179,6 +181,15 @@ def check_cli(binary: Path, version: str) -> None:
         raise SystemExit(f"{binary} reports '{reported}', expected '{expected_cli_version(version)}'")
 
 
+def check_deb_licences(deb: Path) -> None:
+    """Require the licence and the third-party notices among the deb's files."""
+    listing = subprocess.run(["dpkg-deb", "-c", str(deb)], capture_output=True, text=True,
+                             check=True).stdout.splitlines()
+    for name in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt"):
+        if not any(line.endswith(f"/{name}") for line in listing):
+            raise SystemExit(f"{deb.name} installs no {name}")
+
+
 def _one(pattern: str, root: Path) -> Path:
     found = sorted(root.glob(pattern))
     if len(found) != 1:
@@ -246,6 +257,7 @@ def collect(name: str, target: str, version: str, out: Path, repo: Path,
         shutil.copy2(_one("appimage/*.AppImage.sig", bundle), appimage_signature)
         deb = out / asset_name(version, "deb")
         shutil.copy2(_one("deb/*.deb", bundle), deb)
+        check_deb_licences(deb)
         deb_signature = out / asset_name(version, "deb-sig")
         shutil.copy2(_one("deb/*.deb.sig", bundle), deb_signature)
         made += [appimage, appimage_signature, deb, deb_signature]

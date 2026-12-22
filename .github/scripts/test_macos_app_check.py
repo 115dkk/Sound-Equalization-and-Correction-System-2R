@@ -209,6 +209,17 @@ class BundleTest(unittest.TestCase):
                          ["en.lproj/InfoPlist.strings is not a property list",
                           "ko.lproj/InfoPlist.strings has no NSMicrophoneUsageDescription"])
 
+    def test_the_bundle_carries_both_licence_texts(self):
+        with tempfile.TemporaryDirectory() as name:
+            resources = Path(name) / "Contents" / "Resources"
+            resources.mkdir(parents=True)
+            (resources / "LICENSE.txt").write_text("GPL", encoding="utf-8")
+            (resources / "THIRD-PARTY-NOTICES.txt").touch()
+            self.assertEqual(m.licence_problems(Path(name)),
+                             ["Contents/Resources has no THIRD-PARTY-NOTICES.txt"])
+            (resources / "THIRD-PARTY-NOTICES.txt").write_text("MIT", encoding="utf-8")
+            self.assertEqual(m.licence_problems(Path(name)), [])
+
     def test_hardened_runtime_needs_the_audio_input_entitlement(self):
         self.assertEqual(m.entitlement_problems({}, hardened=False), [])
         self.assertEqual(m.entitlement_problems({m.AUDIO_INPUT: True}, hardened=True), [])

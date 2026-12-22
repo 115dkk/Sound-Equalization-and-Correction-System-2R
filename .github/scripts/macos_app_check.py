@@ -22,7 +22,8 @@ bundle job, release.yml's build job, before the release is published):
    close SECS 2R.
 4. Entitlements: under the hardened runtime macOS gives the microphone only
    to an app signed with com.apple.security.device.audio-input.
-5. The app is launched through Launch Services, as a double click does, with
+5. Licences: the bundle carries LICENSE.txt and THIRD-PARTY-NOTICES.txt.
+6. The app is launched through Launch Services, as a double click does, with
    SECS2R_SELF_TEST set (apps/secs2r/src/self_test.rs): the screen must
    render, and a mock-room measurement, a calibration and two exports must
    succeed through the screen's own command. With --audio-device, the native
@@ -154,6 +155,13 @@ def entitlement_problems(entitlements: dict, hardened: bool) -> list[str]:
     if hardened and entitlements.get(AUDIO_INPUT) is not True:
         return [f"the hardened runtime is on but {AUDIO_INPUT} is not granted"]
     return []
+
+
+def licence_problems(app: Path) -> list[str]:
+    resources = app / "Contents" / "Resources"
+    return [f"Contents/Resources has no {name}"
+            for name in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt")
+            if not (resources / name).is_file() or (resources / name).stat().st_size == 0]
 
 
 def finite(value: object) -> bool:
@@ -502,6 +510,7 @@ def check(dmg: Path, work: Path, timeout: int, audio_device: str | None = None,
     problems, hardened = check_signature(app, certificate)
     problems += check_info_plist(app)
     problems += check_entitlements(app, hardened)
+    problems += licence_problems(app)
     problems += self_test(app, "arm64", work, timeout, audio_device)
     if rosetta():
         problems += self_test(app, "x86_64", work, timeout)
