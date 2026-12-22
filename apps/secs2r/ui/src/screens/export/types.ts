@@ -122,7 +122,7 @@ export type ExportView = {
   recalibrating: boolean;
   /** The kind of the running `export` job, or null. Export jobs run one at a time. */
   exporting: ExportKind | null;
-  /** The last export of each kind for the current result. The session host keeps it until a new result arrives (`exportRun.ts`). */
+  /** The last export of each kind for the current result (session host): `state/exportRun.ts` records it, and the `export.invalidate` rule in `state/effects.ts` clears it when a new result arrives. */
   runs: Partial<Record<ExportKind, ExportRun>>;
   /** Tutorial mode (the demo project): exports write nothing. */
   tutorial: boolean;
