@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use secs_project::{
     DspProfile, MeasurementStore, Project, PyJson, RemovedPosition, measured_positions,
@@ -13,6 +13,9 @@ use crate::jobs::JobContext;
 use crate::measurement_load::LoadedOriginals;
 use crate::results::CacheOwner;
 use crate::{EventSink, Service, ServiceError, lock};
+
+mod save_as;
+use save_as::SaveAs;
 
 #[derive(Debug, Default)]
 pub(crate) struct Session {
@@ -436,38 +439,17 @@ impl Session {
         self.info()
     }
 
-    pub fn save(&mut self, path: Option<PathBuf>) -> Result<ProjectInfo, ServiceError> {
+    /// Saves the project under the path it has.
+    pub fn save(&mut self) -> Result<(), ServiceError> {
         let open = self.require_mut()?;
-        if open.tutorial {
-            return Err(ServiceError::TutorialBlocked);
-        }
-        if let Some(path) = path
-            && path != open.path
-        {
-            refuse_empty_path(&path)?;
-            let next = prepare_save_as(open, &path).map_err(|error| match error {
-                ServiceError::Io(error) => ServiceError::ProjectWrite {
-                    path: path.clone(),
-                    source: error.into(),
-                },
-                ServiceError::Project(source) => ServiceError::ProjectWrite {
-                    path: path.clone(),
-                    source,
-                },
-                error => error,
+        open.store
+            .save()
+            .map_err(|source| ServiceError::ProjectWrite {
+                path: open.path.clone(),
+                source,
             })?;
-            open.path = path;
-            open.store = next.finish();
-        } else {
-            open.store
-                .save()
-                .map_err(|source| ServiceError::ProjectWrite {
-                    path: open.path.clone(),
-                    source,
-                })?;
-        }
         open.mark_saved();
-        self.info()
+        Ok(())
     }
 
     /// Closes an open tutorial, which removes its folder.
@@ -540,15 +522,47 @@ impl Service {
         Ok(read(open, &compute))
     }
 
+    /// Saves the open project, under `path` when that is another one. Returns
+    /// the session still locked, and what the save replaced.
+    fn save_open(
+        &self,
+        path: Option<PathBuf>,
+    ) -> Result<(MutexGuard<'_, Session>, Vec<PathBuf>), IpcError> {
+        let mut session = lock(&self.session);
+        let open = session.require()?;
+        if open.tutorial {
+            return Err(ServiceError::TutorialBlocked.into());
+        }
+        let Some(destination) = path.filter(|path| *path != open.path) else {
+            session.save()?;
+            return Ok((session, Vec::new()));
+        };
+        refuse_empty_path(&destination)?;
+        let source = open.path.clone();
+        let ticket = session.ticket()?;
+        drop(session);
+
+        let copy = SaveAs::copy(&source, &destination)?;
+
+        let mut session = lock(&self.session);
+        let open = session.holding(ticket)?;
+        if open.path != copy.source() {
+            return Err(IpcError::new(
+                ErrorCode::StaleInputs,
+                "the project was saved under another path meanwhile",
+            ));
+        }
+        let replaced = copy.install(open)?;
+        Ok((session, replaced))
+    }
+
     pub(crate) fn project_save(
         &self,
         params: secs_types::ipc::ProjectSaveParams,
         events: Arc<dyn EventSink>,
     ) -> Result<ProjectInfo, IpcError> {
-        let mut session = lock(&self.session);
-        let info = session
-            .save(params.path.map(Into::into))
-            .map_err(IpcError::from)?;
+        let (session, replaced) = self.save_open(params.path.map(PathBuf::from))?;
+        let info = session.info()?;
         let originals = session.snapshot().map_err(IpcError::from)?;
         let destination = originals.path.with_extension("mdat");
         let work = SideMdatWork {
@@ -558,6 +572,7 @@ impl Service {
             now_ms: (self.deps.unix_ms)(),
         };
         drop(session);
+        save_as::remove_replaced(&replaced, &self.deps.log);
 
         let queue = self.side_mdat_queue.clone();
         let start = {
@@ -723,191 +738,6 @@ fn refuse_empty_path(path: &Path) -> Result<(), ServiceError> {
             field: "path",
             detail: "a project needs a file path".into(),
         });
-    }
-    Ok(())
-}
-
-struct PreparedSaveAs {
-    store: MeasurementStore,
-    old_project: Option<PathBuf>,
-    old_irs: Option<PathBuf>,
-}
-
-impl PreparedSaveAs {
-    fn finish(self) -> MeasurementStore {
-        if let Some(path) = self.old_project {
-            let _ = remove_path(&path);
-        }
-        if let Some(path) = self.old_irs {
-            let _ = remove_path(&path);
-        }
-        self.store
-    }
-}
-
-fn prepare_save_as(open: &OpenProject, destination: &Path) -> Result<PreparedSaveAs, ServiceError> {
-    let source_irs = open.path.with_extension("irs");
-    let destination_irs = destination.with_extension("irs");
-    reject_nested_irs(&open.path, &source_irs, &destination_irs)?;
-    if destination.exists() && !destination.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::IsADirectory,
-            "project destination is not a file",
-        )
-        .into());
-    }
-    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let temporary_irs = unique_sibling(&destination_irs, "tmp")?;
-    fs::create_dir(&temporary_irs)?;
-    let temporary_project = unique_sibling(destination, "tmp")?;
-    let result = (|| {
-        if source_irs.is_dir() {
-            copy_tree_contents(&source_irs, &temporary_irs)?;
-        }
-        let mut project = open.project().clone();
-        rewrite_ir_directory(&mut project, &open.path, destination);
-        let mut staged = MeasurementStore::new(&temporary_project, project.clone());
-        staged.save()?;
-
-        let old_project = swap_aside(destination, "old")?;
-        let old_irs = match swap_aside(&destination_irs, "old") {
-            Ok(path) => path,
-            Err(error) => {
-                restore_aside(destination, old_project.as_deref());
-                return Err(error);
-            }
-        };
-        if let Err(error) = fs::rename(&temporary_irs, &destination_irs) {
-            restore_aside(&destination_irs, old_irs.as_deref());
-            restore_aside(destination, old_project.as_deref());
-            return Err(error.into());
-        }
-        if let Err(error) = fs::rename(&temporary_project, destination) {
-            let _ = fs::rename(&destination_irs, &temporary_irs);
-            restore_aside(&destination_irs, old_irs.as_deref());
-            restore_aside(destination, old_project.as_deref());
-            return Err(error.into());
-        }
-        Ok(PreparedSaveAs {
-            store: open.store().relocated(destination.to_path_buf(), project),
-            old_project,
-            old_irs,
-        })
-    })();
-    if result.is_err() {
-        let _ = remove_path(&temporary_project);
-        let _ = remove_path(&temporary_irs);
-    }
-    result
-}
-
-fn reject_nested_irs(
-    project: &Path,
-    source: &Path,
-    destination: &Path,
-) -> Result<(), ServiceError> {
-    let source_exists = source.is_dir();
-    let project = normalised_path(project)?;
-    let source = normalised_path(source)?;
-    let destination = normalised_path(destination)?;
-    if (destination == source && source_exists)
-        || destination.starts_with(&source) && destination != source
-        || source.starts_with(&destination) && source != destination
-        || project.starts_with(&destination)
-    {
-        return Err(ServiceError::InvalidRequest(
-            "cannot save a project inside its own measurement folder".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn normalised_path(path: &Path) -> Result<PathBuf, ServiceError> {
-    // A save destination may not exist yet. Resolve its deepest existing
-    // ancestor, then append the missing components without following links.
-    let mut existing = path;
-    let mut rest = Vec::new();
-    let resolved = loop {
-        match existing.canonicalize() {
-            Ok(path) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                rest.push(existing.file_name().ok_or_else(|| {
-                    ServiceError::ProjectMessage("invalid measurement folder".into())
-                })?);
-                existing = existing
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    Ok(rest
-        .iter()
-        .rev()
-        .fold(resolved, |resolved, part| resolved.join(part)))
-}
-
-fn unique_sibling(path: &Path, kind: &str) -> Result<PathBuf, std::io::Error> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("project");
-    static TEMP: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..100 {
-        let id = TEMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{name}.{kind}-{}-{id}", std::process::id()));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not reserve a project staging path",
-    ))
-}
-
-fn swap_aside(path: &Path, kind: &str) -> Result<Option<PathBuf>, ServiceError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let aside = unique_sibling(path, kind)?;
-    fs::rename(path, &aside)?;
-    Ok(Some(aside))
-}
-
-fn restore_aside(path: &Path, aside: Option<&Path>) {
-    let _ = remove_path(path);
-    if let Some(aside) = aside {
-        let _ = fs::rename(aside, path);
-    }
-}
-
-fn remove_path(path: &Path) -> Result<(), std::io::Error> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn copy_tree_contents(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let target = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            fs::create_dir(&target)?;
-            copy_tree_contents(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
     }
     Ok(())
 }
@@ -1162,37 +992,6 @@ fn side_mdat_error(destination: &Path, error: impl std::fmt::Display) -> IpcErro
     .with_param("path", destination.to_string_lossy())
 }
 
-fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
-    let old_irs = old.with_extension("irs");
-    let new_irs = new.with_extension("irs");
-    let Some(old_name) = old_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let Some(new_name) = new_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let PyJson::Array(records) = &mut project.measurements else {
-        return;
-    };
-    for record in records {
-        let PyJson::Object(fields) = record else {
-            continue;
-        };
-        let Some((_, PyJson::Object(irs))) = fields.iter_mut().find(|(key, _)| key == "ir") else {
-            continue;
-        };
-        for (_, value) in irs {
-            let PyJson::Str(path) = value else { continue };
-            if let Some(rest) = path
-                .strip_prefix(old_name)
-                .and_then(|value| value.strip_prefix(['/', '\\']))
-            {
-                *path = format!("{new_name}/{rest}");
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1260,7 +1059,10 @@ mod tests {
         open.dirty = true;
         let sources_before_save_as = session.require().unwrap().store().sources_by_position();
         assert!(!sources_before_save_as.is_empty());
-        let saved = session.save(Some(target.clone())).unwrap();
+        let copy = SaveAs::copy(&source, &target).unwrap();
+        let replaced = copy.install(session.require_mut().unwrap()).unwrap();
+        assert!(replaced.is_empty());
+        let saved = session.info().unwrap();
         assert_eq!(saved.path, target.to_string_lossy());
         assert!(!saved.dirty);
         assert_eq!(

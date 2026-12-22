@@ -288,6 +288,8 @@
   "error.project_io.wav.next": "Check that the measurement files in the project folder are intact.",
   "error.project_io.ir_path": "The project names a measurement file path that is not valid, so it could not be opened ({path}).",
   "error.project_io.ir_path.next": "Keep the measurement files inside the project folder and open it again.",
+  "error.project_io.save_rollback": "The project could not be saved, and the project that was there could not be put back ({path}).",
+  "error.project_io.save_rollback.next": "The previous project is intact at {backup}. Close other programs that use the file, then give it its original name.",
   "error.job_busy": "A job of the same kind is already running.",
   "error.job_busy.next": "Start it again once the running job ends or is canceled.",
   "error.job_not_found": "That job has already ended.",

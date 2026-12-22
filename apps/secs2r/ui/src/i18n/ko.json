@@ -288,6 +288,8 @@
   "error.project_io.wav.next": "프로젝트 폴더의 측정 파일이 그대로 있는지 확인하십시오.",
   "error.project_io.ir_path": "프로젝트에 적힌 측정 파일 경로가 올바르지 않아 열지 못했습니다({path}).",
   "error.project_io.ir_path.next": "측정 파일을 프로젝트 폴더 안에 두고 다시 여십시오.",
+  "error.project_io.save_rollback": "프로젝트를 저장하지 못했고, 그 자리에 있던 프로젝트를 되돌리지도 못했습니다({path}).",
+  "error.project_io.save_rollback.next": "이전 프로젝트는 {backup}에 그대로 있습니다. 파일을 사용하는 다른 프로그램을 닫은 뒤 원래 이름으로 바꾸십시오.",
   "error.job_busy": "같은 종류의 작업이 이미 진행 중입니다.",
   "error.job_busy.next": "진행 중인 작업이 끝나거나 취소된 뒤에 다시 시작하십시오.",
   "error.job_not_found": "이미 끝난 작업입니다.",

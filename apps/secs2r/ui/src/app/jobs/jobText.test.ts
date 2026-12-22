@@ -150,6 +150,13 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
   });
 
+  it("says where the previous project is when a failed save could not put it back (TD-410)", () => {
+    const text = errorText(t, ipcError("project_io", "private diagnostic", { reason: "save_rollback", path: "C:/rooms/a.secs", backup: "C:/rooms/.a.secs.old-7-0" }));
+    expect(text.cause).toContain("C:/rooms/a.secs");
+    expect(text.next).toContain("C:/rooms/.a.secs.old-7-0");
+    expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
+  });
+
   it("adds the lost REW subscription after a REW failure's cause", () => {
     const text = errorText(t, ipcError("rew_failed", "", { subscribe_error: "websocket closed" }));
     expect(text.cause).toBe(`${t("error.rew_failed")} ${t("error.rew.subscribe_error")}`);

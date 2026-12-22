@@ -74,6 +74,8 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "project_io.invalid": { cause: "error.project_io.invalid", next: "error.project_io.invalid.next", required: ["path"] },
   "project_io.wav": { cause: "error.project_io.wav", next: "error.project_io.wav.next", required: ["path"] },
   "project_io.ir_path": { cause: "error.project_io.ir_path", next: "error.project_io.ir_path.next", required: ["path"] },
+  // Saving over a project (secs-service `save_as.rs`): `backup` names what was set aside and could not be put back.
+  "project_io.save_rollback": { cause: "error.project_io.save_rollback", next: "error.project_io.save_rollback.next", required: ["path", "backup"] },
   "permission_denied.permission_denied": { cause: "error.permission_denied.permission_denied", next: "error.permission_denied.permission_denied.next", required: ["path"] },
   // The app settings file (secs-service project_edit.rs).
   "unsupported.newer_version": { cause: "error.unsupported.newer_version", next: "error.unsupported.newer_version.next", required: ["path"] },

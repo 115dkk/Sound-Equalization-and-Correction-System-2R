@@ -581,6 +581,18 @@ pub(crate) enum ServiceError {
         #[source]
         source: secs_project::ProjectError,
     },
+    /// Saving over an existing project failed after it was set aside, and it
+    /// could not be put back.
+    #[error(
+        "project I/O at {path:?}: {source}; the previous project stays in {backups:?}: {restore}"
+    )]
+    SaveRollback {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+        backups: Vec<PathBuf>,
+        restore: std::io::Error,
+    },
 }
 
 fn project_open_ipc(path: PathBuf, source: secs_project::ProjectError) -> IpcError {
@@ -634,6 +646,20 @@ impl From<ServiceError> for IpcError {
             // No `reason`: the reasons' sentences are about opening a file, and
             // the codes' own sentences about writing one.
             ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::SaveRollback {
+                ref path,
+                ref backups,
+                ..
+            } => fs::bad_file(path, &value)
+                .with_param("reason", "save_rollback")
+                .with_param(
+                    "backup",
+                    backups
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
         }
     }
 }

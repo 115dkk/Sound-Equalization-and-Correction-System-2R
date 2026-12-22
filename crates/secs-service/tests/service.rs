@@ -687,6 +687,50 @@ fn a_project_that_cannot_be_written_names_its_path_td208() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// A pipe in the measurement folder holds the copy for as long as nobody
+/// writes to it, as a slow disk would.
+#[cfg(unix)]
+#[test]
+fn other_requests_are_answered_while_save_as_copies_the_measurements_td409() {
+    let root = temp_root("save-as-lock");
+    fs::create_dir_all(root.join("copy")).unwrap();
+    let path = root.join("room.secs");
+    let service = Arc::new(service());
+    new_project(&service, &path);
+    fs::create_dir_all(path.with_extension("irs")).unwrap();
+    let pipe = Fifo::create(&path.with_extension("irs").join("slow.wav"), Vec::new());
+
+    let saving = {
+        let service = service.clone();
+        let path = root.join("copy/room.secs");
+        std::thread::spawn(move || {
+            service.call(
+                Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+                    path: Some(path.to_string_lossy().into_owned()),
+                }),
+                Arc::new(NoEvents),
+            )
+        })
+    };
+    // The copy has started once its staging folder is there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir(root.join("copy")).unwrap().next().is_none() {
+        assert!(Instant::now() < deadline, "save as did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let answered = call_within(&service, Request::ProjectInfo, Duration::from_secs(5));
+    // The pipe was just written, so it is read again with the session locked.
+    pipe.release().join().unwrap();
+    pipe.release().join().unwrap();
+    let saved = saving.join().unwrap();
+    assert!(
+        matches!(answered, Some(Envelope::Ok(_))),
+        "project_info waited for the copy"
+    );
+    assert!(matches!(saved, Envelope::Ok(_)), "{saved:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn tutorial_projects_block_save_without_writing() {
     let root = temp_root("tutorial");

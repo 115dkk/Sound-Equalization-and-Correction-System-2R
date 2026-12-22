@@ -1,0 +1,557 @@
+//! Save As: the open project under another path, with a copy of its
+//! measurement folder.
+//!
+//! The folder can hold hundreds of megabytes and the destination can be a slow
+//! disk, so it is copied without the session ([`SaveAs::copy`]) and only what
+//! changed meanwhile is copied again with it ([`SaveAs::install`]). The project
+//! file is written from the project as it is then, so nothing edited or
+//! measured during the copy is lost (docs/DEVIATIONS.md F25).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use secs_project::{MeasurementStore, Project, PyJson};
+
+use super::OpenProject;
+use crate::{LogLevel, LogSink, ServiceError};
+
+/// The staged copy of a project at `source`, not yet under its new name.
+/// Dropping it removes what is staged.
+#[derive(Debug)]
+pub(super) struct SaveAs {
+    source: PathBuf,
+    destination: PathBuf,
+    staged_project: PathBuf,
+    staged_irs: PathBuf,
+    copied: Copied,
+}
+
+/// The files a [`sync_tree`] copied, with what they were then. `None` when a
+/// later write could look the same, so the file is copied again.
+type Copied = BTreeMap<PathBuf, Option<(u64, SystemTime)>>;
+
+/// Some file systems keep modification times to two seconds (FAT).
+const COARSEST_MODIFIED: Duration = Duration::from_secs(3);
+
+impl SaveAs {
+    /// Checks `destination` and copies the measurement folder of the project
+    /// at `source` beside it.
+    pub(super) fn copy(source: &Path, destination: &Path) -> Result<Self, ServiceError> {
+        let failed = |error| write_failed(destination, error);
+        let source_irs = source.with_extension("irs");
+        let destination_irs = destination.with_extension("irs");
+        if nests(source, &source_irs, &destination_irs).map_err(failed)? {
+            return Err(ServiceError::InvalidRequest(
+                "cannot save a project inside its own measurement folder".into(),
+            ));
+        }
+        if destination.exists() && !destination.is_file() {
+            return Err(failed(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "project destination is not a file",
+            )));
+        }
+        let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(failed)?;
+        let staged_irs = unique_sibling(&destination_irs, "tmp").map_err(failed)?;
+        fs::create_dir(&staged_irs).map_err(failed)?;
+        let mut copy = Self {
+            source: source.to_owned(),
+            destination: destination.to_owned(),
+            staged_project: PathBuf::new(),
+            staged_irs,
+            copied: Copied::new(),
+        };
+        copy.staged_project = unique_sibling(destination, "tmp").map_err(failed)?;
+        sync_tree(&source_irs, &copy.staged_irs, &mut copy.copied).map_err(failed)?;
+        Ok(copy)
+    }
+
+    /// The path the project had when it was copied.
+    pub(super) fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// Puts the copy in place and moves `open` to it. Returns the project and
+    /// folder it replaced, set aside under other names, for the caller to
+    /// remove with [`remove_replaced`] once it has let the session go.
+    pub(super) fn install(self, open: &mut OpenProject) -> Result<Vec<PathBuf>, ServiceError> {
+        self.install_using(open, |from, to| fs::rename(from, to))
+    }
+
+    fn install_using(
+        mut self,
+        open: &mut OpenProject,
+        mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    ) -> Result<Vec<PathBuf>, ServiceError> {
+        let failed = |error| write_failed(&self.destination, error);
+        let destination_irs = self.destination.with_extension("irs");
+        let source_irs = self.source.with_extension("irs");
+        sync_tree(&source_irs, &self.staged_irs, &mut self.copied).map_err(failed)?;
+        let mut project = open.project().clone();
+        rewrite_ir_directory(&mut project, &self.source, &self.destination);
+        MeasurementStore::new(&self.staged_project, project.clone())
+            .save()
+            .map_err(|source| ServiceError::ProjectWrite {
+                path: self.destination.clone(),
+                source,
+            })?;
+
+        let mut moved = Vec::new();
+        let swapped = (|| {
+            for path in [&self.destination, &destination_irs] {
+                moved.push((path, set_aside(path, &mut rename)?));
+            }
+            rename(&self.staged_irs, &destination_irs)?;
+            // Last, so the project file never appears without its measurements.
+            rename(&self.staged_project, &self.destination)
+        })();
+        if let Err(source) = swapped {
+            let mut backups = Vec::new();
+            let mut restore = None;
+            for (path, aside) in moved.into_iter().rev() {
+                // What is at `path` now is this copy or nothing.
+                let cleared = remove_path(path);
+                let Some(aside) = aside else { continue };
+                if let Err(error) = cleared.and_then(|()| rename(&aside, path)) {
+                    backups.push(aside);
+                    restore = Some(error);
+                }
+            }
+            return Err(match restore {
+                None => failed(source),
+                Some(restore) => ServiceError::SaveRollback {
+                    path: self.destination.clone(),
+                    source,
+                    backups,
+                    restore,
+                },
+            });
+        }
+        let replaced = moved.into_iter().filter_map(|(_, aside)| aside).collect();
+        open.store = open.store().relocated(self.destination.clone(), project);
+        open.path = self.destination.clone();
+        open.mark_saved();
+        Ok(replaced)
+    }
+}
+
+impl Drop for SaveAs {
+    fn drop(&mut self) {
+        // Installed, both names are gone already.
+        let _ = remove_path(&self.staged_project);
+        let _ = remove_path(&self.staged_irs);
+    }
+}
+
+/// Removes what a save replaced. The save is complete either way; what stays
+/// is hidden and as large as the project, so the log names it.
+pub(super) fn remove_replaced(paths: &[PathBuf], log: &LogSink) {
+    remove_replaced_using(paths, log, remove_path);
+}
+
+fn remove_replaced_using(
+    paths: &[PathBuf],
+    log: &LogSink,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) {
+    for path in paths {
+        if let Err(error) = remove(path) {
+            log(
+                LogLevel::Warn,
+                "save",
+                &format!(
+                    "could not remove the replaced project file or folder {}: {error}",
+                    path.display()
+                ),
+            );
+        }
+    }
+}
+
+fn write_failed(destination: &Path, error: io::Error) -> ServiceError {
+    ServiceError::ProjectWrite {
+        path: destination.to_owned(),
+        source: error.into(),
+    }
+}
+
+/// Whether the source and destination folders of a save would contain one
+/// another, or the destination folder the project itself.
+fn nests(project: &Path, source: &Path, destination: &Path) -> io::Result<bool> {
+    let source_exists = source.is_dir();
+    let project = normalised_path(project)?;
+    let source = normalised_path(source)?;
+    let destination = normalised_path(destination)?;
+    Ok((destination == source && source_exists)
+        || destination.starts_with(&source) && destination != source
+        || source.starts_with(&destination) && source != destination
+        || project.starts_with(&destination))
+}
+
+fn normalised_path(path: &Path) -> io::Result<PathBuf> {
+    // A save destination may not exist yet. Resolve its deepest existing
+    // ancestor, then append the missing components without following links.
+    let mut existing = path;
+    let mut rest = Vec::new();
+    let resolved = loop {
+        match existing.canonicalize() {
+            Ok(path) => break path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                rest.push(existing.file_name().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid measurement folder")
+                })?);
+                existing = existing
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    Ok(rest
+        .iter()
+        .rev()
+        .fold(resolved, |resolved, part| resolved.join(part)))
+}
+
+fn unique_sibling(path: &Path, kind: &str) -> io::Result<PathBuf> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("project");
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let id = TEMP.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{kind}-{}-{id}", std::process::id()));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not reserve a project staging path",
+    ))
+}
+
+fn set_aside(
+    path: &Path,
+    rename: &mut impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Option<PathBuf>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let aside = unique_sibling(path, "old")?;
+    rename(path, &aside)?;
+    Ok(Some(aside))
+}
+
+fn remove_path(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Makes `destination` hold the files of `source`, copying those that are not
+/// in `copied` as they are now: everything the first time, and after that only
+/// what was written, added or removed since. Files may come and go meanwhile,
+/// as the temporary files of a running job do.
+fn sync_tree(source: &Path, destination: &Path, copied: &mut Copied) -> io::Result<()> {
+    if !source.is_dir() {
+        return Ok(());
+    }
+    let mut present = BTreeSet::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        fs::create_dir_all(destination.join(&folder))?;
+        for entry in fs::read_dir(source.join(&folder))? {
+            let entry = entry?;
+            let relative = folder.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                folders.push(relative);
+                continue;
+            }
+            match copy_changed(
+                &entry.path(),
+                &destination.join(&relative),
+                &relative,
+                copied,
+            ) {
+                Ok(()) => {
+                    present.insert(relative);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    for gone in copied.extract_if(.., |path, _| !present.contains(path)) {
+        remove_path(&destination.join(gone.0))?;
+    }
+    Ok(())
+}
+
+fn copy_changed(from: &Path, to: &Path, relative: &Path, copied: &mut Copied) -> io::Result<()> {
+    // Read before copying: a write during the copy then shows as a change.
+    let metadata = fs::metadata(from)?;
+    let modified = metadata.modified()?;
+    let now = (metadata.len(), modified);
+    if copied.get(relative) == Some(&Some(now)) {
+        return Ok(());
+    }
+    let settled = modified.elapsed().is_ok_and(|age| age > COARSEST_MODIFIED);
+    copied.insert(relative.to_owned(), settled.then_some(now));
+    // Not `fs::copy`: on Windows it can keep a job from replacing the file
+    // while it is copied, and it would carry a read-only mark along.
+    io::copy(&mut fs::File::open(from)?, &mut fs::File::create(to)?).map(drop)
+}
+
+fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
+    let old_irs = old.with_extension("irs");
+    let new_irs = new.with_extension("irs");
+    let Some(old_name) = old_irs.file_name().and_then(|v| v.to_str()) else {
+        return;
+    };
+    let Some(new_name) = new_irs.file_name().and_then(|v| v.to_str()) else {
+        return;
+    };
+    let PyJson::Array(records) = &mut project.measurements else {
+        return;
+    };
+    for record in records {
+        let PyJson::Object(fields) = record else {
+            continue;
+        };
+        let Some((_, PyJson::Object(irs))) = fields.iter_mut().find(|(key, _)| key == "ir") else {
+            continue;
+        };
+        for (_, value) in irs {
+            let PyJson::Str(path) = value else { continue };
+            if let Some(rest) = path
+                .strip_prefix(old_name)
+                .and_then(|value| value.strip_prefix(['/', '\\']))
+            {
+                *path = format!("{new_name}/{rest}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+    use secs_project::MeasurementResult;
+
+    struct Root(PathBuf);
+
+    impl Root {
+        fn new(name: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "secs-service-save-as-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        /// An open project at `<root>/<name>.secs` with one measurement.
+        fn project(&self, name: &str) -> Session {
+            let mut session = Session::default();
+            session
+                .create(
+                    self.0.join(format!("{name}.secs")),
+                    "2.0",
+                    0,
+                    false,
+                    false,
+                    &self.0,
+                )
+                .unwrap();
+            record(session.require_mut().unwrap(), "L", 1.0);
+            session
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(open: &mut OpenProject, role: &str, first: f32) {
+        open.store
+            .record(
+                MeasurementResult {
+                    role: role.into(),
+                    pos: 1,
+                    ir: vec![first, 0.5, 0.25],
+                    sample_rate: 48_000,
+                    t0_s: 0.0,
+                    spl_db: None,
+                    spl_offset_db: None,
+                    snr_db: None,
+                    uuid: Some(format!("{role}-{first}")),
+                    source: None,
+                    source_info: None,
+                },
+                None,
+            )
+            .unwrap();
+    }
+
+    fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().into(),
+                    fs::read(&path).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_changed_during_the_copy_is_in_the_saved_project_td409() {
+        let root = Root::new("changes");
+        let mut session = root.project("room");
+        let source = root.0.join("room.secs");
+        let source_irs = root.0.join("room.irs");
+        fs::write(source_irs.join("old.wav"), b"removed meanwhile").unwrap();
+        // Settled long ago, so only its new size and time show the rewrite.
+        let cache = source_irs.join("secs_run_cache.json");
+        fs::write(&cache, b"before").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&cache)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        let target = root.0.join("copy/moved.secs");
+
+        let copy = SaveAs::copy(&source, &target).unwrap();
+        let open = session.require_mut().unwrap();
+        // The same length and, on a coarse clock, the same time as the copied one.
+        record(open, "L", 2.0);
+        record(open, "R", 3.0);
+        fs::remove_file(source_irs.join("old.wav")).unwrap();
+        fs::write(&cache, b"after").unwrap();
+        open.edit(|project| project.name = "renamed during the copy".into());
+        copy.install(open).unwrap();
+
+        assert_eq!(open.path, target);
+        assert!(!open.is_dirty());
+        let saved = MeasurementStore::open(&target).unwrap();
+        assert_eq!(saved.project().name, "renamed during the copy");
+        assert_eq!(
+            saved.entry_for(1).unwrap().uuid,
+            BTreeMap::from([
+                ("L".to_owned(), Some("L-2".to_owned())),
+                ("R".to_owned(), Some("R-3".to_owned()))
+            ])
+        );
+        let copied = files(&root.0.join("copy/moved.irs"));
+        assert_eq!(copied, files(&source_irs));
+        assert_eq!(copied[Path::new("secs_run_cache.json")], b"after");
+        assert_eq!(files(&root.0.join("copy")).len(), 2, "staging was left");
+    }
+
+    #[test]
+    fn a_file_copied_once_is_not_copied_again_td409() {
+        let root = Root::new("once");
+        let (source, destination) = (root.0.join("from"), root.0.join("to"));
+        fs::create_dir_all(&source).unwrap();
+        let path = source.join("L_P1.wav");
+        fs::write(&path, b"measurement").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        let mut copied = Copied::new();
+        sync_tree(&source, &destination, &mut copied).unwrap();
+        let there = destination.join("L_P1.wav");
+        fs::write(&there, b"untouched").unwrap();
+        sync_tree(&source, &destination, &mut copied).unwrap();
+        assert_eq!(fs::read(&there).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410() {
+        for restore_fails in [false, true] {
+            let root = Root::new("rollback");
+            drop(root.project("taken"));
+            let taken = root.0.join("taken.secs");
+            let previous = fs::read(&taken).unwrap();
+            let previous_irs = files(&root.0.join("taken.irs"));
+            let mut session = root.project("room");
+            let source = root.0.join("room.secs");
+            let open = session.require_mut().unwrap();
+            let staged_irs = std::cell::RefCell::new(None);
+
+            let error = SaveAs::copy(&source, &taken)
+                .unwrap()
+                .install_using(open, |from, to| {
+                    let name = from.file_name().unwrap().to_string_lossy();
+                    if name.starts_with(".taken.irs.tmp") {
+                        *staged_irs.borrow_mut() = Some(from.to_owned());
+                        return Err(io::Error::other("the folder is in use"));
+                    }
+                    if restore_fails && name.starts_with(".taken.secs.old") {
+                        return Err(io::Error::other("the file is in use"));
+                    }
+                    fs::rename(from, to)
+                })
+                .unwrap_err();
+
+            assert_eq!(open.path, source, "the open project moved");
+            assert!(!staged_irs.into_inner().unwrap().exists());
+            assert_eq!(files(&root.0.join("taken.irs")), previous_irs);
+            let error = secs_types::ipc::IpcError::from(error);
+            assert_eq!(error.code, secs_types::ipc::ErrorCode::ProjectIo);
+            assert_eq!(error.params["path"], taken.to_string_lossy());
+            if restore_fails {
+                assert_eq!(error.params["reason"], "save_rollback");
+                assert_eq!(fs::read(&error.params["backup"]).unwrap(), previous);
+            } else {
+                assert!(!error.params.contains_key("backup"));
+                assert_eq!(fs::read(&taken).unwrap(), previous);
+            }
+        }
+    }
+
+    #[test]
+    fn a_replaced_project_that_cannot_be_removed_is_logged_td410() {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = lines.clone();
+        let log: LogSink = std::sync::Arc::new(move |level, _, line| {
+            sink.lock().unwrap().push((level, line.to_owned()));
+        });
+        remove_replaced_using(&["kept.old".into(), "gone.old".into()], &log, |path| {
+            if path == Path::new("kept.old") {
+                return Err(io::Error::other("in use"));
+            }
+            Ok(())
+        });
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, LogLevel::Warn);
+        assert!(lines[0].1.contains("kept.old"));
+    }
+}
