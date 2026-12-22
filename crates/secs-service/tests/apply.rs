@@ -1855,6 +1855,8 @@ fn apply_camilla_gives_each_design_its_own_folder_so_reload_reads_its_firs() {
     let (second, requests) = apply_once(&service, &again_config);
     assert_ne!(second.design_id, first.design_id);
     assert_ne!(second.folder, first.folder);
+    let second_yaml = fs::read_to_string(main_config(&second.folder)).unwrap();
+    assert!(second_yaml.contains(&format!("secs-design {}", second.design_id)));
     assert!(requests[2].contains(&second.design_id[..16]));
     assert!(PathBuf::from(&second.folder).join("coeffs").is_dir());
     assert!(!Path::new(&first.folder).exists());
