@@ -107,7 +107,8 @@ ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 �
 
 - JSON을 주고받는 호출자는 앱의 판과 상관없이 동작합니다. 파이썬, .NET, HTTP 호출자에게 가는 답, 상태, 종료 이벤트, 구독 이벤트는 이 크레이트의 닫힌 타입을 거치지 않으므로 모르는 필드와 코드, 이벤트 종류가 앱이 보낸 그대로 도착합니다. 그래서 `Secs::call_json`은 `Result<Response>`가 아니라 `Result<serde_json::Value>`를 돌려주고, `Secs::wait_job_json`, `Client::status_json`, `EventReceiver::recv_json_timeout`이 있습니다. 두 바인딩은 이 네 함수만 씁니다.
 - 이벤트의 공개 모양 `{"kind", "event"}`는 그대로입니다. 모르는 종류도 같은 규칙으로 담습니다.
-- 이 크레이트가 모르는 오류 코드는 `Error::UnknownApi(WireError)`로 전달합니다.
+- 이 크레이트가 모르는 오류 코드는 `Error::UnknownApi(WireError)`로 전달합니다. 아는 코드는 다른 필드가 어떻든 `Error::Api`입니다.
+- 오류도 앱이 보낸 그대로 도착합니다. 위에서 정한 다섯 필드에는 모르는 필드와 문자열이 아닌 `params` 값을 담을 수 없으므로, `WireError`에 여섯째 필드 `raw`가 있습니다. 서비스가 보낸 오류 객체 전체이고, `params["http_status"]`처럼 클라이언트가 더한 값은 들어 있지 않습니다. `params`에는 문자열이 아닌 값을 JSON 글로 적습니다. 파이썬은 `SecsError.raw`, C#은 `SecsException.Raw`로 읽습니다. 시한 초과나 연결 실패처럼 이쪽에서 만든 오류에는 `raw`가 없습니다. `Error::Api`는 `IpcError` 대신 같은 네 필드와 `raw`를 가진 `ApiError`를 담습니다.
 - 타입이 있는 러스트 함수는 답이 타입에 맞지 않으면 실패합니다. 앱의 `library_version`과 이 크레이트의 판을 함께 적은 `Error::Protocol`입니다. 구독에서 맞지 않는 이벤트는 `Event::Unrecognized { raw }`로 오고 구독은 이어집니다.
 - `API_VERSION`은 이미 있는 wire 필드를 없애거나 타입이나 뜻을 바꿀 때만 올립니다. 필드, 메서드, 이벤트 종류, 코드를 더하는 변경에는 올리지 않습니다.
 - 앱이 요청을 처리하기 전에 거절한 답(401, 403, 404, 408, 413)은 `Error::Api`이고 `params["http_status"]`에 HTTP 상태를 담습니다(TD-279). 이 답들의 코드는 모두 `invalid_request`이므로, 틀린 토큰과 잘못된 요청은 이 값으로 구별합니다. `Error::Transport`는 연결 실패와 앱이 보낸 것이 아닌 답에만 씁니다.

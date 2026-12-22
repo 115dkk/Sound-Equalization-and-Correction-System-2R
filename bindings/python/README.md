@@ -61,7 +61,7 @@ The application updates itself and this package does not, so the two are often o
 
 ## Errors
 
-Failures raise `SecsError` with `code`, `message`, `detail`, `params`, and `retryable`. Use `code` for program logic; `params` names details such as the rejected `field`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
+Failures raise `SecsError` with `code`, `message`, `detail`, `params`, `retryable`, and `raw`. Use `code` for program logic; `params` names details such as the rejected `field`, with every value as text. `raw` is the error object as the engine or the application sent it, including fields newer than this package; it is `None` when the error comes from the package itself, such as `timeout` or `transport_error`. `transport_error` means that the application is not running or did not answer. A request that the local API refuses before handling it has the code `invalid_request` and the HTTP status in `params["http_status"]`; `"401"` is a wrong token, so read the token file again.
 
 ## Stopping event iteration
 

@@ -48,6 +48,7 @@ public sealed class ClientWaitTests
                 Assert.Equal("job 7", error.Detail);
                 Assert.Empty(error.Params);
                 Assert.False(error.Retryable);
+                Assert.Null(error.Raw);
             }
             await server.WaitAsync(TimeSpan.FromSeconds(5));
         }

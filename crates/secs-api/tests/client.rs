@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sound_equalization_and_correction_system_rust_api::{
-    Client, Error, Event, JobId, Request, Secs, WireError, call_and_wait,
+    Client, Error, ErrorCode, Event, JobId, Request, Secs, WireError, call_and_wait,
 };
 
 /// An HTTP status with its body, or `None` to never answer.
@@ -127,23 +127,28 @@ fn untyped_calls_get_the_answer_of_another_app_version_unchanged_td271() {
 
 #[test]
 fn an_error_code_of_another_app_version_arrives_as_sent_td271() {
-    let client = app(Vec::new(), |_, _| {
-        Some((
-            200,
-            json!({"ok": false, "error": {
-                "code": "quota_exceeded", "detail": "too many\nrooms",
-                "params": {"limit": "3"}, "retryable": true,
-            }}),
-        ))
+    let client = app(Vec::new(), |_, error| {
+        Some((200, json!({"ok": false, "error": error})))
     });
-    let error = client
-        .call_json(json!({"method": "bootstrap"}))
-        .unwrap_err();
-    assert_eq!(
-        serde_json::to_value(WireError::from(&error)).unwrap(),
-        json!({"code": "quota_exceeded", "message": "quota_exceeded: too many rooms",
-               "detail": "too many\nrooms", "params": {"limit": "3"}, "retryable": true})
-    );
+    // A code this crate knows is typed, whatever else the app sent with it.
+    for (code, known) in [("job_busy", true), ("quota_exceeded", false)] {
+        let sent = json!({
+            "code": code, "detail": "too many\nrooms", "retryable": true, "retry_after_ms": 500,
+            "params": {"limit": "3", "jobs": [7, 8]},
+        });
+        let error = client.call_json(sent.clone()).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(WireError::from(&error)).unwrap(),
+            json!({"code": code, "message": format!("{code}: too many rooms"),
+                   "detail": "too many\nrooms", "params": {"limit": "3", "jobs": "[7,8]"},
+                   "retryable": true, "raw": sent})
+        );
+        assert_eq!(
+            matches!(&error, Error::Api(error) if error.code == ErrorCode::JobBusy),
+            known,
+            "{error:?}"
+        );
+    }
 }
 
 fn names_both_versions(error: &Error) {

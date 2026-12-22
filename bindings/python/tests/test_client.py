@@ -122,6 +122,8 @@ def test_client_wait_job_preserves_wire_error_fields(local_api, known, timeout, 
     assert error.detail == "job 7"
     assert error.params == {}
     assert error.retryable is False
+    # The package made this error; no application sent it.
+    assert error.raw is None
 
 
 # In a process of its own: an interrupt that comes too late would end the test run.
@@ -166,14 +168,16 @@ def test_client_passes_on_what_another_app_version_answers(local_api):
     assert status["results"] == data["data"]
     assert status["uptime_s"] == 7
 
-    state["answer"] = {"ok": False, "error": {
-        "code": "quota_exceeded", "detail": "too many rooms",
-        "params": {"limit": "3"}, "retryable": True}}
-    with pytest.raises(secs2r.SecsError) as raised:
-        client.call({"method": "bootstrap"})
-    assert raised.value.code == "quota_exceeded"
-    assert raised.value.params == {"limit": "3"}
-    assert raised.value.retryable is True
+    for code in ("quota_exceeded", "job_busy"):
+        error = {"code": code, "detail": "too many rooms", "retryable": True,
+                 "params": {"limit": "3", "jobs": [7, 8]}, "retry_after_ms": 500}
+        state["answer"] = {"ok": False, "error": error}
+        with pytest.raises(secs2r.SecsError) as raised:
+            client.call({"method": "bootstrap"})
+        assert raised.value.code == code
+        assert raised.value.params == {"limit": "3", "jobs": "[7,8]"}
+        assert raised.value.retryable is True
+        assert raised.value.raw == error
 
 
 def test_client_wait_job_passes_on_a_result_of_another_app_version(local_api):

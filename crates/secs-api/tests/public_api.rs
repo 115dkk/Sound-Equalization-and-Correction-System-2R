@@ -252,6 +252,8 @@ fn client_status_call_authentication_and_changed_event() {
         };
         assert_eq!(error.params["http_status"], status);
         assert_eq!(error.detail, detail);
+        // The status is the client's addition; the app did not write it.
+        assert_eq!(error.raw["params"], serde_json::json!({}));
     };
     let wrong = Client::new(server.port(), "wrong");
     let missing = "bearer token is missing or invalid";
@@ -325,9 +327,10 @@ open",
     api.retryable = true;
     for (error, expected) in [
         (
-            Error::Api(api),
+            Error::from(api),
             serde_json::json!({"code":"project_not_open","message":"project_not_open: no project open","detail":"no project
-open","params":{"field":"x"},"retryable":true}),
+open","params":{"field":"x"},"retryable":true,"raw":{"code":"project_not_open","params":{"field":"x"},"retryable":true,"detail":"no project
+open"}}),
         ),
         (
             Error::Transport("offline".into()),
@@ -432,7 +435,7 @@ fn dropping_the_engine_stops_its_jobs_within_three_seconds_td206() {
 fn error_display_prints_snake_case_codes() {
     use sound_equalization_and_correction_system_rust_api::{Error, ErrorCode, IpcError, JobId};
 
-    let api = Error::Api(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
+    let api = Error::from(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
     assert_eq!(api.to_string(), "project_not_open: no project");
     assert_eq!(
         Error::Timeout { job: JobId(7) }.to_string(),

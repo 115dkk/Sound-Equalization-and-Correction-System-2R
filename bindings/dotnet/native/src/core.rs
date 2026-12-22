@@ -560,11 +560,14 @@ mod tests {
         use std::io::{Read, Write};
 
         let status = json!({"library_version": "9.8.7", "jobs": [{"kind": "telepathy"}], "new": 1});
-        let error =
-            json!({"code": "quota_exceeded", "detail": "", "params": {}, "retryable": true});
+        let error = json!({"code": "quota_exceeded", "detail": "", "params": {"jobs": [7]},
+                           "retryable": true, "retry_after_ms": 500});
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let answers = [status.clone(), json!({ "ok": false, "error": error })];
+        let answers = [
+            status.clone(),
+            json!({ "ok": false, "error": error.clone() }),
+        ];
         let app = std::thread::spawn(move || {
             for answer in answers {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -584,6 +587,8 @@ mod tests {
         let refused = take_json(client_call(client, br#"{"method":"bootstrap"}"#));
         assert_eq!(refused["error"]["code"], "quota_exceeded");
         assert_eq!(refused["error"]["retryable"], true);
+        assert_eq!(refused["error"]["params"], json!({"jobs": "[7]"}));
+        assert_eq!(refused["error"]["raw"], error);
         client_free(client);
         app.join().unwrap();
     }
