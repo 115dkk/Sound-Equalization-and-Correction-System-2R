@@ -84,6 +84,17 @@ pub enum ConsoleEvent {
     Disconnect,
 }
 
+/// Who is signed in to the session a console event names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUser {
+    /// The user who started management.
+    Owner,
+    /// Somebody else.
+    Other,
+    /// Nobody yet: the logon screen, which is also what every boot starts with.
+    Nobody,
+}
+
 #[derive(Debug, Clone)]
 pub enum Input {
     SetManaged {
@@ -101,7 +112,7 @@ pub enum Input {
     Console {
         event: ConsoleEvent,
         session_id: u32,
-        owner_matches: bool,
+        user: SessionUser,
     },
     ConfigChanged {
         owner_session: Option<u32>,
@@ -334,6 +345,23 @@ fn schedule_restart(state: &mut State, effects: &mut Vec<Effect>, now: Instant) 
     }
 }
 
+/// Another user took the session over: management waits, logged once per takeover.
+fn yield_to_other_user(state: &mut State, effects: &mut Vec<Effect>, session_id: u32) {
+    if !state.other_user {
+        state.other_user = true;
+        effects.push(Effect::Log(event_line(
+            "other_user",
+            [("session".into(), session_id.to_string())],
+        )));
+    }
+    if state.running_child_session.take().is_some() || state.pending_takeover.is_some() {
+        effects.push(Effect::StopChild);
+    }
+    state.pending_takeover = None;
+    state.restart_due = None;
+    effects.push(Effect::SetCamillaState(ManagedProcessState::OtherUser));
+}
+
 pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
     let mut next = state.clone();
     let mut effects = Vec::new();
@@ -433,15 +461,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                         });
                     }
                 }
-                SessionEvent::Logon => {
-                    next.other_user = true;
-                    if next.running_child_session.is_some() || next.pending_takeover.is_some() {
-                        effects.push(Effect::StopChild);
-                    }
-                    next.pending_takeover = None;
-                    next.restart_due = None;
-                    effects.push(Effect::SetCamillaState(ManagedProcessState::OtherUser));
-                }
+                SessionEvent::Logon => yield_to_other_user(&mut next, &mut effects, session_id),
                 SessionEvent::Logoff if owner_matches => {
                     next.other_user = false;
                     if next.running_child_session.is_some()
@@ -472,7 +492,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         Input::Console {
             event,
             session_id,
-            owner_matches,
+            user,
         } => {
             effects.push(Effect::Log(event_line(
                 match event {
@@ -481,8 +501,8 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                 },
                 [("session".into(), session_id.to_string())],
             )));
-            match event {
-                ConsoleEvent::Connect if owner_matches => {
+            match (event, user) {
+                (ConsoleEvent::Connect, SessionUser::Owner) => {
                     next.other_user = false;
                     next.restart.on_stable();
                     if next.managed.owner_session_id != Some(session_id) {
@@ -500,18 +520,12 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                         });
                     }
                 }
-                ConsoleEvent::Connect => {
-                    next.other_user = true;
-                    if next.running_child_session.take().is_some()
-                        || next.pending_takeover.is_some()
-                    {
-                        effects.push(Effect::StopChild);
-                    }
-                    next.pending_takeover = None;
-                    next.restart_due = None;
-                    effects.push(Effect::SetCamillaState(ManagedProcessState::OtherUser));
+                (ConsoleEvent::Connect, SessionUser::Other) => {
+                    yield_to_other_user(&mut next, &mut effects, session_id);
                 }
-                ConsoleEvent::Disconnect if owner_matches => {
+                // The logon screen took the console, or the owner left it.
+                (ConsoleEvent::Connect, SessionUser::Nobody)
+                | (ConsoleEvent::Disconnect, SessionUser::Owner) => {
                     next.other_user = false;
                     if next.running_child_session.take().is_some()
                         || next.restart_due.is_some()
@@ -523,7 +537,7 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
                     next.restart_due = None;
                     effects.push(Effect::SetCamillaState(ManagedProcessState::NoSession));
                 }
-                ConsoleEvent::Disconnect => {
+                (ConsoleEvent::Disconnect, SessionUser::Other | SessionUser::Nobody) => {
                     next.other_user = false;
                     if next.running_child_session == Some(session_id)
                         || next.pending_takeover.as_ref().map(|work| work.session)
@@ -567,11 +581,15 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             detail,
             now,
         } => {
-            effects.push(Effect::Log(event_line(
-                "port_busy",
-                [("reason".into(), reason.into()), ("detail".into(), detail)],
-            )));
-            if next.managed.camilla.is_some() {
+            if let Some(camilla) = &next.managed.camilla {
+                effects.push(Effect::Log(event_line(
+                    "port_busy",
+                    [
+                        ("port".into(), camilla.port.to_string()),
+                        ("reason".into(), reason.into()),
+                        ("detail".into(), detail),
+                    ],
+                )));
                 schedule_restart(&mut next, &mut effects, now);
             }
         }
@@ -1050,7 +1068,7 @@ mod tests {
         let connect = Input::Console {
             event: ConsoleEvent::Connect,
             session_id: 7,
-            owner_matches: true,
+            user: SessionUser::Owner,
         };
 
         for input in [set_managed, logon, connect] {
@@ -1146,10 +1164,9 @@ mod tests {
             );
             if second == 0 {
                 assert_eq!(state.restart_due, Some(now + Duration::from_secs(1)));
-                assert!(effects.iter().any(|effect| matches!(
-                    effect,
-                    Effect::Log(line) if line.event == "port_busy"
-                )));
+                let line = logged(&effects, "port_busy");
+                assert_eq!(line["port"], "1234");
+                assert_eq!(line["reason"], "not_camilla");
             }
         }
 
@@ -1451,7 +1468,7 @@ mod tests {
             Input::Console {
                 event: ConsoleEvent::Disconnect,
                 session_id: 7,
-                owner_matches: true,
+                user: SessionUser::Owner,
             },
         );
 
@@ -1484,7 +1501,7 @@ mod tests {
             Input::Console {
                 event: ConsoleEvent::Connect,
                 session_id: 7,
-                owner_matches: true,
+                user: SessionUser::Owner,
             },
         );
 
@@ -1510,7 +1527,7 @@ mod tests {
             Input::Console {
                 event: ConsoleEvent::Connect,
                 session_id: 8,
-                owner_matches: false,
+                user: SessionUser::Other,
             },
         );
 
@@ -1523,6 +1540,79 @@ mod tests {
         assert!(effects.iter().any(|effect| matches!(
             effect,
             Effect::SetCamillaState(ManagedProcessState::OtherUser)
+        )));
+    }
+
+    #[test]
+    fn another_user_is_logged_once_until_the_owner_returns_td300() {
+        let connect = |state: &State, session_id, user| {
+            decide(
+                state,
+                Input::Console {
+                    event: ConsoleEvent::Connect,
+                    session_id,
+                    user,
+                },
+            )
+        };
+        let logs_other_user = |effects: &[Effect]| {
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Log(line) if line.event == "other_user"))
+        };
+
+        let state = State::new(managed_camilla(), Some(7));
+        let (other, effects) = connect(&state, 8, SessionUser::Other);
+        assert_eq!(logged(&effects, "other_user")["session"], "8");
+
+        let (other, effects) = decide(
+            &other,
+            Input::Session {
+                event: SessionEvent::Logon,
+                session_id: 8,
+                owner_matches: false,
+            },
+        );
+        assert!(!logs_other_user(&effects), "{effects:?}");
+
+        let (owner, effects) = connect(&other, 7, SessionUser::Owner);
+        assert!(!logs_other_user(&effects), "{effects:?}");
+        let (_, effects) = decide(
+            &owner,
+            Input::Session {
+                event: SessionEvent::Logon,
+                session_id: 9,
+                owner_matches: false,
+            },
+        );
+        assert_eq!(logged(&effects, "other_user")["session"], "9");
+    }
+
+    #[test]
+    fn the_logon_screen_waits_for_a_logon_instead_of_naming_another_user_td300() {
+        let (next, effects) = decide(
+            &State::new(managed_camilla(), Some(7)),
+            Input::Console {
+                event: ConsoleEvent::Connect,
+                session_id: 8,
+                user: SessionUser::Nobody,
+            },
+        );
+
+        assert!(!next.other_user);
+        assert_eq!(next.running_child_session(), None);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::StopChild))
+        );
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::SetCamillaState(ManagedProcessState::NoSession)
+        )));
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Log(line) if line.event == "other_user"
         )));
     }
 

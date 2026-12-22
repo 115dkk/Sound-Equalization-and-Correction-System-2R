@@ -30,7 +30,7 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 |---|---|---|
 | `ChildExited { pid: Option<u32>, exit_code: Option<u32>, now: Instant }` | 관리하는 CamillaDSP가 끝났음 | `main.rs:587-637` |
 | `PortBusy { reason: &'static str, detail: String, now: Instant }` | 띄우려는 포트를 남이 쥐고 있어 띄우지 못했음 | `main.rs:1177-1216`(`launch` 안의 백오프) |
-| `Console { event: ConsoleEvent, session_id: u32, owner_matches: bool }` | 빠른 사용자 전환으로 콘솔 세션이 바뀜(`ConsoleEvent::Connect`, `Disconnect`) | 없음(TD-240) |
+| `Console { event: ConsoleEvent, session_id: u32, user: SessionUser }` | 빠른 사용자 전환으로 콘솔 세션이 바뀜(`ConsoleEvent::Connect`, `Disconnect`) | 없음(TD-240) |
 | `WatcherFailed { detail: String }` | 시작이나 대상 변경에서 `config.txt` 감시자를 만들지 못함 | `main.rs:410`의 `?` |
 
 `State`가 재시작 정책을 가집니다. `rules::Supervisor`(5분 안에 다섯 번 끝나면 포기, 그 전에는 백오프 지연)를 `State.restart: Supervisor`로 옮기고, `restart_scheduled: bool`과 `main.rs`의 `restart_at: Option<Instant>`를 `State.restart_due: Option<Instant>` 하나로 바꿉니다. `running_child_session`은 `pub` 필드가 아니라 `State::running_child_session() -> Option<u32>` 읽기 전용 접근자가 되고, 바꾸는 곳은 `decide`와 `drive`뿐입니다. `ProcessRules`와 `ProcessEvent`, `ProcessAction`은 지웁니다.
@@ -111,3 +111,4 @@ Windows에서만 도는 코드라 Linux CI가 닿는 것은 `decide`의 순수 �
 - **인수와 예약된 재시작(TD-293).** 인수를 예약하면 `restart_due`를 지우고, `RestartTick`은 관리하는 자식이 없을 때만 인수를 예약합니다.
 - **종료 코드(TD-390).** `ChildExited.exit_code`는 Windows가 준 `u32` 그대로이고, 읽지 못했으면 `None`이며 `exit` 줄에 `unknown`으로 적습니다. `i32`로 줄이면 접근 위반(0xC0000005) 같은 비정상 종료가 모두 2147483647이 되어 원인이 사라집니다.
 - **띄우기 실패(TD-382).** 포트가 아닌 이유로 CamillaDSP를 띄우지 못하면(실행 파일이 없음, 포트를 조사하지 못함) `Input::LaunchFailed { detail, now }`입니다. 백오프는 `PortBusy`와 같지만 `port_busy`가 아니라 `launch_failed`를 적습니다. 로그인한 사용자가 없어 세션 토큰을 열지 못한 경우(`params.reason = "no_session"`)는 실패로 세지 않고 `TakeoverFinished { session: None }`으로 `NoSession`이 됩니다.
+- **포트와 다른 사용자의 기록(TD-300).** `port_busy` 줄은 관리하는 CamillaDSP의 `port`를 함께 적고, `other_user`는 다른 사용자가 콘솔을 넘겨받을 때 한 번 적습니다. `Console` 입력의 `user`는 `Owner`, `Other`, `Nobody` 가운데 하나입니다. 부팅 직후와 사용자 전환 중의 로그온 화면은 `Nobody`이며, 다른 사용자가 아니라 로그인 대기(`NoSession`)로 다룹니다.

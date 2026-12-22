@@ -32,7 +32,7 @@ use secs_types::ipc::{
 #[cfg(windows)]
 use transitions::{
     ConsoleEvent as TransitionConsoleEvent, Input as TransitionInput,
-    Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent,
+    Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent, SessionUser,
     State as TransitionState,
 };
 
@@ -457,12 +457,13 @@ fn service_loop(
         && (core.managed.camilla.is_some() || core.managed.eqapo.is_some())
         && let Some(session) = secs_sys::host::active_console_session()
     {
+        let user = console_user(&mut core, paths, session);
         let (next, effects) = transitions::decide(
             &transition_state,
             TransitionInput::Console {
                 event: TransitionConsoleEvent::Connect,
                 session_id: session,
-                owner_matches: false,
+                user,
             },
         );
         transition_state = next;
@@ -589,13 +590,13 @@ fn service_loop(
                     )?;
                 }
                 secs_sys::host::ServiceEvent::ConsoleConnect(session) => {
-                    let owner_matches = managing_session_or_none(&mut core, paths) == Some(session);
+                    let user = console_user(&mut core, paths, session);
                     let (next, effects) = transitions::decide(
                         &transition_state,
                         TransitionInput::Console {
                             event: TransitionConsoleEvent::Connect,
                             session_id: session,
-                            owner_matches,
+                            user,
                         },
                     );
                     transition_state = next;
@@ -611,13 +612,17 @@ fn service_loop(
                     )?;
                 }
                 secs_sys::host::ServiceEvent::ConsoleDisconnect(session) => {
-                    let owner_matches = transition_state.managed.owner_session_id == Some(session);
+                    let user = if transition_state.managed.owner_session_id == Some(session) {
+                        SessionUser::Owner
+                    } else {
+                        SessionUser::Other
+                    };
                     let (next, effects) = transitions::decide(
                         &transition_state,
                         TransitionInput::Console {
                             event: TransitionConsoleEvent::Disconnect,
                             session_id: session,
-                            owner_matches,
+                            user,
                         },
                     );
                     transition_state = next;
@@ -1076,13 +1081,37 @@ fn managing_session_for(managed: &HostManaged) -> Result<Option<u32>, IpcError> 
     let Some(active) = secs_sys::host::active_console_session() else {
         return Ok(None);
     };
-    let sid = secs_sys::host::session_user_identity(active)?;
+    let sid = match secs_sys::host::session_user_identity(active) {
+        Ok(sid) => sid,
+        Err(error) if is_no_session(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     Ok(rules::managed_user_allowed(managed.owner_user_sid.as_deref(), &sid).then_some(active))
 }
 
 #[cfg(windows)]
 fn managing_session(core: &Core) -> Result<Option<u32>, IpcError> {
     managing_session_for(&core.managed)
+}
+
+/// The console shows the logon screen; that is not a failed lookup.
+#[cfg(windows)]
+fn is_no_session(error: &IpcError) -> bool {
+    error
+        .params
+        .get("reason")
+        .is_some_and(|reason| reason == secs_sys::host::NO_SESSION_REASON)
+}
+
+#[cfg(windows)]
+fn console_user(core: &mut Core, paths: &Paths, session: u32) -> SessionUser {
+    if managing_session_or_none(core, paths) == Some(session) {
+        SessionUser::Owner
+    } else if secs_sys::host::session_user_identity(session).is_ok() {
+        SessionUser::Other
+    } else {
+        SessionUser::Nobody
+    }
 }
 
 #[cfg(windows)]
@@ -1290,14 +1319,7 @@ fn takeover_work(pending: &transitions::PendingTakeover) -> Result<TakeoverWorkR
                 takeover,
             })
         }
-        Err(error)
-            if error
-                .params
-                .get("reason")
-                .is_some_and(|reason| reason == secs_sys::host::NO_SESSION_REASON) =>
-        {
-            Ok(TakeoverWorkResult::NoSession)
-        }
+        Err(error) if is_no_session(&error) => Ok(TakeoverWorkResult::NoSession),
         Err(error) => Err(error),
     }
 }
