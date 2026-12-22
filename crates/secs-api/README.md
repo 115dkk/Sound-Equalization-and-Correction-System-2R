@@ -9,7 +9,7 @@
 
 The public API does not include SECS 2R's native operating-system audio adapters or GPU acceleration. An `engine` user may inject an implementation of `secs_audio::AudioBackend`; like every builder method that takes an internal crate's type, this is unstable and can change in any release.
 
-Both take the same requests. [`Request`](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) lists every method with what it needs, the job it starts, and the errors of its own.
+Both take the same requests. [`Request`](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) lists every method. The entries for projects, measuring, calculation, and export also say what the request needs, which job it starts, and which error codes to expect.
 
 ## Install
 

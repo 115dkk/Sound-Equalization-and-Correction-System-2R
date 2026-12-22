@@ -26,7 +26,7 @@ info = engine.call({"method": "bootstrap"})
 print(info["data"]["version"])
 ```
 
-A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, `params` holds the fields of its parameter type, and each entry says what the request needs, which job it starts, and which error codes are its own.
+A request is `{"method": ..., "params": {...}}`. The [list of methods](https://docs.rs/sound-equalization-and-correction-system-rust-api/latest/sound_equalization_and_correction_system_rust_api/enum.Request.html) is in the documentation of the Rust crate that this package is built on: a method is the variant's name in snake_case, and `params` holds the fields of its parameter type. The entries for projects, measuring, calculation, and export also say what the request needs, which job it starts, and which error codes to expect.
 
 Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine. Dropping an engine waits up to three seconds for a measurement to leave its device and for a save to write its mdat file; other Python threads keep running meanwhile.
 
