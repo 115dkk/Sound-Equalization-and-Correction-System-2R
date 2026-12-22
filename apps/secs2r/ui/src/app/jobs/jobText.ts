@@ -108,8 +108,24 @@ export function errorText(t: Translate, error: IpcError): { cause: string; next:
   };
 }
 
+/**
+ * A job refused for its memory reservation (`reason: memory_budget`). The
+ * amounts are bytes that can pass 4 GiB, so they are not among the u32
+ * params of `ENGINE_INPUT_TEXT`; without them the sentence is still about memory.
+ */
+function memoryText(t: Translate, { requested, total }: Record<string, string>): string {
+  const cause = t("error.engine_input.memory_budget");
+  const bytes = /^\d+$/;
+  if (!requested || !total || !bytes.test(requested) || !bytes.test(total)) return cause;
+  const mib = 1024 ** 2;
+  return `${cause} ${t("error.engine_input.memory_budget.amounts", { requested: integer.format(Math.ceil(Number(requested) / mib)), total: integer.format(Math.floor(Number(total) / mib)) })}`;
+}
+
 function codeText(t: Translate, error: IpcError): { cause: string; next: string; generic: boolean } {
   const reason = error.params.reason;
+  if (error.code === "engine_input" && reason === "memory_budget") {
+    return { cause: memoryText(t, error.params), next: t("error.engine_input.memory_budget.next"), generic: false };
+  }
   if (error.code === "engine_input" && reason && Object.hasOwn(ENGINE_INPUT_TEXT, reason)) {
     const keys = ENGINE_INPUT_TEXT[reason as keyof typeof ENGINE_INPUT_TEXT];
     if (keys.required.every((key) => key === "role" ? typeof error.params.role === "string" && error.params.role.trim().length > 0 : isU32(error.params[key]))) {

@@ -1953,14 +1953,19 @@ fn measurement_mdat_rejects_all_originals_that_exceed_one_budget_td130() {
         );
         let _ = events.wait(started.job, Duration::from_secs(10));
     }
-    assert!(matches!(
-        first,
-        Some(JobEvent::Finished {
-            status: JobStatus::Failed,
-            error: Some(ref error),
-            ..
-        }) if error.params.get("reason").map(String::as_str) == Some("memory_budget")
-    ));
+    let Some(JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    }) = first
+    else {
+        panic!("the export must be refused: {first:?}")
+    };
+    assert_eq!(error.params["reason"], "memory_budget");
+    // The screen says how much was needed and how much there was (TD-375).
+    let bytes = |name: &str| error.params[name].parse::<u64>().unwrap();
+    assert_eq!(bytes("total"), 64 * 1024 * 1024);
+    assert!(bytes("requested") > bytes("total"));
     fs::remove_dir_all(root).unwrap();
 }
 

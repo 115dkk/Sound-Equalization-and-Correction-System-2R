@@ -266,9 +266,11 @@ fn reserve_measurements<'a>(
             secs_compute::MemoryError::Cancelled => {
                 IpcError::new(ErrorCode::Cancelled, "cancelled")
             }
-            secs_compute::MemoryError::TooLarge { .. } => {
+            secs_compute::MemoryError::TooLarge { requested, total } => {
                 IpcError::new(ErrorCode::EngineInput, error.to_string())
                     .with_param("reason", "memory_budget")
+                    .with_param("requested", requested.to_string())
+                    .with_param("total", total.to_string())
             }
         })
 }

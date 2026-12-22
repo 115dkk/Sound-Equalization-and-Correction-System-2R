@@ -59,6 +59,26 @@ describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (loca
   });
 });
 
+describe.each(["ko", "en"] as const)("a calculation refused for memory (%s)", (locale) => {
+  const memory = locale === "ko" ? "메모리" : "memory";
+
+  it("names memory instead of sending the user to the measurements (TD-375)", () => {
+    // The service sends the amounts, but an answer without them is still about memory.
+    const text = words(locale, { reason: "memory_budget" });
+    expect(text.generic).toBe(false);
+    expect(text.cause.toLowerCase()).toContain(memory);
+    expect(text.cause).not.toMatch(/MB|undefined|NaN|[{}]/);
+    expect(text.next).not.toBe(translate(locale, "error.engine_input.next"));
+  });
+
+  it("adds what was needed and what there was in MB", () => {
+    const text = words(locale, { reason: "memory_budget", requested: String(6 * 1024 ** 3), total: String(1536 * 1024 ** 2 + 700_000) });
+    expect(text.cause).toContain("6,144 MB");
+    expect(text.cause).toContain("1,536 MB");
+    expect(words(locale, { reason: "memory_budget", requested: "many", total: "1024" })).toEqual(words(locale, { reason: "memory_budget" }));
+  });
+});
+
 describe.each(["ko", "en"] as const)("a calibrate that failed in its MIMO part (%s)", (locale) => {
   const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
 
