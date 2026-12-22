@@ -93,8 +93,21 @@ impl Service {
             )
             .map_err(engine_error)?;
             let design = Arc::new(calibration.design);
-            // The 2 s export view is built outside the session lock.
+            // The 2 s export view and the summary's sub sums are built outside
+            // the session lock.
             let late_energy = design.late_energy_until(&ctx).map_err(engine_error)?;
+            let mut summary = summarize(&design, &prepared.settings, &late_energy);
+            summary.notices = prepared.measurement_notices;
+            if calibration.resampled > 0 {
+                summary.notices.push(Notice {
+                    code: "measurement_resampled".into(),
+                    params: [
+                        ("count".into(), calibration.resampled.to_string()),
+                        ("target_hz".into(), "48000".into()),
+                    ]
+                    .into(),
+                });
+            }
             let ticket = prepared.ticket;
             let calibration_key = ProjectKeys {
                 config: prepared.config_key.clone(),
@@ -103,19 +116,6 @@ impl Service {
             }
             .run(&prepared.settings);
             let commit_calibration = |open: &mut session::OpenProject| {
-                let mut summary = summarize(&design, &prepared.settings, &late_energy);
-                let mut service_notices = prepared.measurement_notices.clone();
-                if calibration.resampled > 0 {
-                    service_notices.push(Notice {
-                        code: "measurement_resampled".into(),
-                        params: [
-                            ("count".into(), calibration.resampled.to_string()),
-                            ("target_hz".into(), "48000".into()),
-                        ]
-                        .into(),
-                    });
-                }
-                summary.notices.extend(service_notices);
                 let run = CalibrationRun::new(
                     summary,
                     prepared.settings.clone(),
