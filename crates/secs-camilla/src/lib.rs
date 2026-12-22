@@ -1398,12 +1398,14 @@ fn make_config_with_boundary(
                 filters.push((name.clone(), delay_samples(group.delay_samples)));
                 names.push(name);
             }
-            let name = format!("mimo_group{index}_hp");
-            filters.push((
-                name.clone(),
-                combo("LinkwitzRileyHighpass", group.low_hz, 4),
-            ));
-            names.push(name);
+            if group.low_hz != 0.0 {
+                let name = format!("mimo_group{index}_hp");
+                filters.push((
+                    name.clone(),
+                    combo("LinkwitzRileyHighpass", group.low_hz, 4),
+                ));
+                names.push(name);
+            }
             if !group.fir {
                 let name = format!("mimo_group{index}_lp");
                 filters.push((
@@ -1416,11 +1418,13 @@ fn make_config_with_boundary(
                 ));
                 names.push(name);
             }
-            pipeline.push(if options.design.is_some() {
-                pipeline_filter_meta(n_out + index, names, Some("secs:mimo"), None)
-            } else {
-                pipeline_filter(n_out + index, names)
-            });
+            if !names.is_empty() {
+                pipeline.push(if options.design.is_some() {
+                    pipeline_filter_meta(n_out + index, names, Some("secs:mimo"), None)
+                } else {
+                    pipeline_filter(n_out + index, names)
+                });
+            }
         }
         let mapping = (0..n_out)
             .map(|output| {

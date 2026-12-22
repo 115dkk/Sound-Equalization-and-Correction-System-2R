@@ -551,40 +551,35 @@ pub(crate) fn make(
             // Reserved for an IIR path too: CamillaDSP names its filters after
             // the pair, and YAML must not hold one key twice.
             let name = reserve_name(&mut names, format!("mimo_{}_{}", path.input, path.support))?;
+            // 0 turns the protective high-pass off (F24). The analogue
+            // prototype at 0 Hz is NaN, not a filter that passes everything.
+            let high_pass = (path.low_hz != 0.0).then_some(Op::Hp {
+                frequency: path.low_hz,
+                kind: BandType::Lr24,
+                fixed: false,
+            });
+            let fir_ops = |fir: Op| {
+                let delay = Op::Delay {
+                    ms: path.delay_ms,
+                    fixed: false,
+                };
+                std::iter::once(delay)
+                    .chain(high_pass.clone())
+                    .chain(std::iter::once(fir))
+                    .collect::<Vec<_>>()
+            };
             let mut ops = match &path.filter {
-                MimoFilter::Fir { taps_48k } => vec![
-                    Op::Delay {
-                        ms: path.delay_ms,
-                        fixed: false,
-                    },
-                    Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    },
-                    Op::Fir {
-                        name,
-                        taps: taps_48k.clone(),
-                        fixed: false,
-                    },
-                ],
-                MimoFilter::FirLowRate { taps_low, fs_low } => vec![
-                    Op::Delay {
-                        ms: path.delay_ms,
-                        fixed: false,
-                    },
-                    Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    },
-                    Op::FirLowRate {
-                        name,
-                        taps_low: taps_low.clone(),
-                        fs_low: *fs_low,
-                        fixed: false,
-                    },
-                ],
+                MimoFilter::Fir { taps_48k } => fir_ops(Op::Fir {
+                    name,
+                    taps: taps_48k.clone(),
+                    fixed: false,
+                }),
+                MimoFilter::FirLowRate { taps_low, fs_low } => fir_ops(Op::FirLowRate {
+                    name,
+                    taps_low: taps_low.clone(),
+                    fs_low: *fs_low,
+                    fixed: false,
+                }),
                 MimoFilter::Iir {
                     gain_db,
                     delay_ms,
@@ -614,11 +609,7 @@ pub(crate) fn make(
                         q,
                         fixed: false,
                     }));
-                    ops.push(Op::Hp {
-                        frequency: path.low_hz,
-                        kind: BandType::Lr24,
-                        fixed: false,
-                    });
+                    ops.extend(high_pass);
                     ops.push(Op::Lp {
                         frequency: paths.fsiso,
                         kind: BandType::Lr24,

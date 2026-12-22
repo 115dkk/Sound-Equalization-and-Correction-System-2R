@@ -292,7 +292,11 @@ fn expected(chain: &SignalChain, mimo: &MimoPaths, input: usize, f: f64, lfe: bo
             .iter()
             .filter(|path| path.input == chain.mains[input].role)
         {
-            let mut h = band(f, round_ndigits(path.low_hz, 3), true, BandType::Lr24);
+            let mut h = if path.low_hz == 0.0 {
+                C::new(1.0, 0.0)
+            } else {
+                band(f, round_ndigits(path.low_hz, 3), true, BandType::Lr24)
+            };
             h *= match &path.filter {
                 MimoFilter::Iir {
                     gain_db,
@@ -402,6 +406,59 @@ fn factored_graph_preserves_every_input_to_output_transfer_and_integer_delay() {
         max_expected >= 1e-3,
         "expected optimized graph responses are all silent ({max_expected})"
     );
+}
+
+/// F24 reads a low edge of 0 as "no protective high-pass", and so does the
+/// FIR playback. A group without delay then has no filter of its own at all.
+#[test]
+fn zero_low_edge_writes_no_mimo_high_pass_td354() {
+    let (chain, mut mimo) = sample();
+    for path in &mut mimo.paths {
+        path.low_hz = 0.0;
+        if path.filter.is_fir() {
+            path.delay_ms = 0.0;
+        }
+    }
+    let options = Options::default();
+    let config = make_config(
+        &chain,
+        Path::new("/tmp/graph"),
+        Path::new("/tmp/graph/configs"),
+        "secs_",
+        &options,
+        Some(&mimo),
+    )
+    .unwrap();
+    assert!(!config.yaml.contains("\"freq\": 0.0"));
+    assert!(
+        !config.yaml.contains("\"names\": []"),
+        "an empty filter step"
+    );
+    for input in 0..chain.mains.len() {
+        for f in [20.0, 43.0, 120.0, 1000.0] {
+            let expected = expected(&chain, &mimo, input, f, true);
+            let actual = support::camilla_graph::transfer(
+                &config.yaml,
+                &|name| {
+                    config
+                        .coeffs
+                        .iter()
+                        .find(|(path, _)| path.file_name().unwrap() == name)
+                        .unwrap()
+                        .1
+                        .clone()
+                },
+                input,
+                f,
+            );
+            for (output, (got, wanted)) in actual.iter().zip(&expected).enumerate() {
+                assert!(
+                    (*got - *wanted).norm() <= 2e-12 * wanted.norm().max(1.0),
+                    "input {input} output {output} f {f}: {got} != {wanted}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -591,3 +591,35 @@ fn paths_that_share_a_name_are_rejected_in_every_family_td355() {
     let error = ExportGraph::build(&chain(), Some(&twice), LfeChoice::Omit).unwrap_err();
     assert!(error.to_string().contains("mimo_L_SW1"), "{error}");
 }
+
+/// `low_hz` 0 turns the protective high-pass off (F24), so no writer may see
+/// a high-pass at 0 Hz: its response is NaN, which the headroom would drop.
+#[test]
+fn zero_low_edge_plans_no_high_pass_and_keeps_the_headroom_td354() {
+    let mut paths = mimo();
+    for path in &mut paths.paths {
+        path.low_hz = 0.0;
+    }
+    // L -> R at +12.04 dB, the largest boost of this graph.
+    paths.paths[2].filter = MimoFilter::Fir {
+        taps_48k: vec![4.0],
+    };
+    let graph = ExportGraph::build(&chain(), Some(&paths), LfeChoice::Omit).unwrap();
+    for feed in &graph.plan().mimo {
+        assert!(
+            !feed
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::Hp { fixed: false, .. })),
+            "{} -> {}: {:?}",
+            feed.input,
+            feed.support,
+            feed.ops
+        );
+    }
+    let headroom = secs_graph::headroom_db(graph.plan()).unwrap();
+    assert!(
+        (headroom - 12.041_199_826_559_248).abs() < 1e-9,
+        "{headroom}"
+    );
+}
