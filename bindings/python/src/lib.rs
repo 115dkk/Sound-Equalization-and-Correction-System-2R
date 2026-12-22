@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
@@ -183,10 +184,28 @@ fn wait_job(
     timeout: f64,
 ) -> PyResult<Py<PyAny>> {
     let timeout = event_timeout(Some(timeout))?.expect("explicit timeout");
-    let event = py
-        .detach(|| secs.wait_job_json(JobId(job_id), timeout))
-        .map_err(|error| secs_error(py, error))?;
-    json_to_python(py, &event)
+    let (event, raised) = py.detach(|| {
+        // What a signal handler raised: `KeyboardInterrupt` for Ctrl-C.
+        let raised = RefCell::new(None);
+        let keep_waiting = || match Python::try_attach(|py| py.check_signals()) {
+            Some(Ok(())) => true,
+            Some(Err(error)) => {
+                raised.replace(Some(error));
+                false
+            }
+            // The interpreter is shutting down.
+            None => false,
+        };
+        let event = secs.wait_job_json(JobId(job_id), timeout, &keep_waiting);
+        (event, raised.into_inner())
+    });
+    if let Some(error) = raised {
+        return Err(error);
+    }
+    match event.map_err(|error| secs_error(py, error))? {
+        Some(event) => json_to_python(py, &event),
+        None => Ok(py.None()),
+    }
 }
 
 fn event_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {

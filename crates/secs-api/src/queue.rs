@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::{DroppedEventCount, Event, JobEvent, Subscription, SubscriptionCloser};
 
 pub(crate) const CAPACITY: usize = 1024;
+/// How long a wait for a job goes on before it asks its caller again.
+pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(100);
 
 /// One queued event: one this process made, or the JSON a running app sent, in
 /// the shape an [`Event`] serializes to. The JSON is kept until it is read, so

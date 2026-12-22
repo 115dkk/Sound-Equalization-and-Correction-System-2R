@@ -109,7 +109,7 @@ pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 
 }
 
 fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
-    match secs.wait_job_json(JobId(job_id), Duration::from_millis(timeout_ms)) {
+    match secs.wait_job_json(JobId(job_id), Duration::from_millis(timeout_ms), &|| true) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }

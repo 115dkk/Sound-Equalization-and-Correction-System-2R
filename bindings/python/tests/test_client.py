@@ -5,6 +5,8 @@ import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -70,6 +72,7 @@ def local_api():
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    state["port"] = server.server_port
     worker = threading.Thread(target=server.serve_forever)
     worker.start()
     try:
@@ -119,6 +122,27 @@ def test_client_wait_job_preserves_wire_error_fields(local_api, known, timeout, 
     assert error.detail == "job 7"
     assert error.params == {}
     assert error.retryable is False
+
+
+# In a process of its own: an interrupt that comes too late would end the test run.
+def test_keyboard_interrupt_reaches_client_wait_job_td278(local_api):
+    _, state = local_api
+    state["jobs"] = [snapshot()]
+    script = """if True:
+        import _thread, sys, threading, time, secs2r
+        client = secs2r.Client(port=int(sys.argv[1]), token="test")
+        threading.Timer(0.2, _thread.interrupt_main).start()
+        started = time.monotonic()
+        try:
+            client.wait_job(7, 2.0)
+        except KeyboardInterrupt:
+            assert time.monotonic() - started < 1
+        else:
+            raise AssertionError("KeyboardInterrupt must propagate")
+    """
+    result = subprocess.run([sys.executable, "-c", script, str(state["port"])],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("timeout", [-1.0, float("nan"), float("inf")])

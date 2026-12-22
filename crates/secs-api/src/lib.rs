@@ -347,7 +347,15 @@ pub trait Secs {
     fn wait_job(&self, job: JobId, timeout: std::time::Duration) -> Result<JobEvent>;
     /// Waits like [`Secs::wait_job`] and returns the event as JSON, with every
     /// field as a running app of any version sent it.
-    fn wait_job_json(&self, job: JobId, timeout: std::time::Duration) -> Result<serde_json::Value>;
+    ///
+    /// `keep_waiting` is asked about ten times a second, for a caller that can
+    /// be interrupted. When it says no the answer is `None`, and the job goes on.
+    fn wait_job_json(
+        &self,
+        job: JobId,
+        timeout: std::time::Duration,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> Result<Option<serde_json::Value>>;
     /// Subscribes to events emitted after this call.
     fn subscribe(&self) -> Result<Subscription>;
 }
@@ -373,9 +381,8 @@ mod engine {
     use secs_types::compute::ComputePreference;
     use secs_types::ipc::{JobEvent, JobId, Request, Response};
 
-    use crate::{
-        Error, Event, Result, Secs, Subscription, SubscriptionCloser, envelope_result, queue,
-    };
+    use crate::queue::{self, WAIT_SLICE};
+    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, envelope_result};
 
     type AudioFactory = Arc<dyn Fn() -> Box<dyn secs_audio::AudioBackend> + Send + Sync>;
     type RewFactory = Arc<dyn Fn() -> Box<dyn secs_rew::Transport> + Send + Sync>;
@@ -697,34 +704,56 @@ mod engine {
         /// Returns [`Error::JobNotFound`] with `job: job_id` if the job is neither
         /// running nor among the retained terminal events.
         pub fn wait_job(&self, job_id: JobId, timeout: Duration) -> Result<JobEvent> {
+            self.wait(job_id, timeout, &|| true)?
+                .ok_or(Error::Timeout { job: job_id })
+        }
+
+        fn wait(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<JobEvent>> {
             let started = Instant::now();
             // Query the service before locking the observer. A finishing job may
             // hold the service state while it publishes its terminal event.
-            let running = self
-                .service
-                .status()
-                .jobs
-                .iter()
-                .any(|job| job.job == job_id);
-            let mut state = lock(&self.observer.state);
-            if !state.terminal.contains_key(&job_id) && !running {
-                return Err(Error::JobNotFound { job: job_id });
+            let known =
+                self.knows_job(job) || lock(&self.observer.state).terminal.contains_key(&job);
+            if !known {
+                return Err(Error::JobNotFound { job });
             }
             loop {
-                if let Some(event) = state.terminal.get(&job_id) {
-                    return Ok(event.clone());
-                }
                 let remaining = timeout.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    return Err(Error::Timeout { job: job_id });
-                }
-                let (next, _) = self
+                let (state, _) = self
                     .observer
                     .changed
-                    .wait_timeout(state, remaining)
+                    .wait_timeout_while(
+                        lock(&self.observer.state),
+                        remaining.min(WAIT_SLICE),
+                        |state| !state.terminal.contains_key(&job),
+                    )
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state = next;
+                if let Some(event) = state.terminal.get(&job) {
+                    return Ok(Some(event.clone()));
+                }
+                if remaining.is_zero() {
+                    return Err(Error::Timeout { job });
+                }
+                // Asked without the lock: the caller may need another lock to
+                // answer, Python's for example, and the thread that holds that
+                // one may be in `subscribe`.
+                drop(state);
+                if !keep_waiting() {
+                    return Ok(None);
+                }
             }
+        }
+
+        /// Whether the service lists `job`. The job list needs no session, which
+        /// opening a large project holds for long; the status does.
+        fn knows_job(&self, job: JobId) -> bool {
+            let jobs = envelope_result(self.service.call(Request::Jobs, Arc::new(NoEvents)));
+            matches!(jobs, Ok(Response::Jobs(jobs)) if jobs.iter().any(|item| item.job == job))
         }
 
         /// Unstable: returns the internal service for operations not wrapped by this crate.
@@ -757,8 +786,15 @@ mod engine {
             Engine::wait_job(self, job, timeout)
         }
 
-        fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<serde_json::Value> {
-            to_json(Engine::wait_job(self, job, timeout)?)
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<serde_json::Value>> {
+            self.wait(job, timeout, keep_waiting)?
+                .map(to_json)
+                .transpose()
         }
 
         fn subscribe(&self) -> Result<Subscription> {
@@ -912,7 +948,7 @@ mod client {
     use tungstenite::protocol::WebSocket;
     use tungstenite::stream::MaybeTlsStream;
 
-    use crate::queue::{self, Queued};
+    use crate::queue::{self, Queued, WAIT_SLICE};
     use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError};
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
@@ -1123,46 +1159,78 @@ mod client {
         /// Looking the job up in the app may take up to half a second, even
         /// with a shorter `timeout`.
         pub fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
-            let event = self.wait_job_json(job, timeout)?;
+            let event = self
+                .wait_job_json(job, timeout, &|| true)?
+                .ok_or(Error::Timeout { job })?;
             JobEvent::deserialize(&event).map_err(|error| self.unreadable("job event", &error))
         }
 
         /// Waits like [`Client::wait_job`] and returns the event as JSON, with
         /// every field as the app sent it.
-        pub fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<Value> {
+        ///
+        /// `keep_waiting` is asked about ten times a second. When it says no the
+        /// answer is `None`, and the job goes on.
+        pub fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<Value>> {
             let started = Instant::now();
-            let (subscription, status) = self.look_up(started, timeout.max(LOOKUP_TIMEOUT), job)?;
+            // On a thread of its own, because an app that holds its session
+            // keeps this waiting too. A caller that leaves abandons the thread,
+            // which ends by its own limit.
+            let (sender, found) = mpsc::channel();
+            let client = self.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(client.look_up(started, timeout.max(LOOKUP_TIMEOUT), job));
+            });
+            let (subscription, status) = loop {
+                match found.recv_timeout(WAIT_SLICE) {
+                    Ok(found) => break found?,
+                    Err(mpsc::RecvTimeoutError::Timeout) if keep_waiting() => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(Error::Transport("the job lookup stopped".into()));
+                    }
+                }
+            };
             // Only the job itself is read: the rest of the status, other jobs
             // included, may hold values this crate does not know.
             let snapshot = status["jobs"]
                 .as_array()
                 .and_then(|jobs| jobs.iter().find(|item| item["job"] == job.0));
             let Some(snapshot) = snapshot else {
-                subscription.closer.close();
                 return Err(Error::JobNotFound { job });
             };
             if JobStatus::deserialize(&snapshot["status"]).is_ok_and(JobStatus::is_terminal) {
-                subscription.closer.close();
-                return Ok(json!({
+                return Ok(Some(json!({
                     "event": "finished",
                     "job": job,
                     "status": snapshot["status"],
                     "result": null,
                     "error": snapshot["error"],
-                }));
+                })));
             }
+            let mut asked = Instant::now();
             loop {
                 let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
-                    subscription.closer.close();
                     return Err(Error::Timeout { job });
                 }
-                match subscription.receiver.recv_json_timeout(remaining) {
+                // The events of a busy job can keep every receive from timing out.
+                if asked.elapsed() >= WAIT_SLICE {
+                    if !keep_waiting() {
+                        return Ok(None);
+                    }
+                    asked = Instant::now();
+                }
+                let slice = remaining.min(WAIT_SLICE);
+                match subscription.receiver.recv_json_timeout(slice) {
                     Ok(mut event) => {
                         let found = &mut event["event"];
                         if found["event"] == "finished" && found["job"] == job.0 {
-                            subscription.closer.close();
-                            return Ok(found.take());
+                            return Ok(Some(found.take()));
                         }
                         if event["kind"] == "closed" {
                             return Err(Error::Transport(format!(
@@ -1171,10 +1239,7 @@ mod client {
                             )));
                         }
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        subscription.closer.close();
-                        return Err(Error::Timeout { job });
-                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         return Err(Error::Transport("event stream closed".into()));
                     }
@@ -1263,8 +1328,13 @@ mod client {
             Client::wait_job(self, job, timeout)
         }
 
-        fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<Value> {
-            Client::wait_job_json(self, job, timeout)
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<Value>> {
+            Client::wait_job_json(self, job, timeout, keep_waiting)
         }
 
         fn subscribe(&self) -> Result<Subscription> {

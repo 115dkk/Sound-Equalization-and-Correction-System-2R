@@ -19,7 +19,7 @@ type Answer = Option<(u16, Value)>;
 /// A loopback app that answers what `answer` says to a path and a request. It
 /// upgrades every event socket and first sends it `greeting`.
 fn app(
-    greeting: Vec<String>,
+    greeting: impl IntoIterator<Item = String> + Clone + Send + 'static,
     answer: impl Fn(&str, Value) -> Answer + Send + Sync + 'static,
 ) -> Client {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -36,7 +36,7 @@ fn app(
 
 fn serve(
     mut stream: TcpStream,
-    greeting: Vec<String>,
+    greeting: impl IntoIterator<Item = String>,
     answer: &(dyn Fn(&str, Value) -> Answer + Sync),
 ) {
     let mut line = [0; 14];
@@ -46,7 +46,9 @@ fn serve(
     if &line == b"GET /v1/events" {
         let mut socket = tungstenite::accept(stream).unwrap();
         for event in greeting {
-            socket.send(event.into()).unwrap();
+            if socket.send(event.into()).is_err() {
+                return;
+            }
         }
         while socket.read().is_ok() {}
         return;
@@ -163,7 +165,8 @@ fn wait_job_reads_only_its_own_job_from_the_status_td271() {
             Some((200, status(json!([other, running(7)]))))
         },
     );
-    assert_eq!(client.wait_job_json(JobId(7), WAIT).unwrap(), finished);
+    let waited = client.wait_job_json(JobId(7), WAIT, &|| true);
+    assert_eq!(waited, Ok(Some(finished)));
     names_both_versions(&client.wait_job(JobId(7), Duration::MAX).unwrap_err());
     names_both_versions(&client.status().unwrap_err());
     assert_eq!(
@@ -294,4 +297,25 @@ fn status_gives_up_on_an_app_that_does_not_answer_td280() {
         .recv_timeout(Duration::from_secs(20))
         .expect("status must have a time limit of its own");
     assert!(matches!(status, Err(Error::Transport(_))), "{status:?}");
+}
+
+/// The caller is asked while the app does not answer, and while the events of a
+/// busy job arrive without a pause.
+#[test]
+fn a_wait_ends_when_its_caller_says_so_td278() {
+    let progress = json!({"kind": "job", "event":
+        {"event": "progress", "job": 7, "stage": "x", "done": 1, "total": 2}});
+    let silent = app(Vec::new(), |_, _| None);
+    let busy = app(std::iter::repeat(progress.to_string()), |_, _| {
+        Some((200, status(json!([running(7)]))))
+    });
+    for client in [silent, busy] {
+        let started = Instant::now();
+        assert_eq!(client.wait_job_json(JobId(7), WAIT, &|| false), Ok(None));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 }

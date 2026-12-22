@@ -267,6 +267,25 @@ def test_keyboard_interrupt_reaches_a_blocked_next_td150(client: bool) -> None:
     ''', client)
 
 
+def test_keyboard_interrupt_reaches_engine_wait_job_td278() -> None:
+    _run_event_probe('''
+        import _thread, threading, time, secs2r
+        engine = secs2r.Engine()
+        # This job runs until it is stopped.
+        job = engine.call({"method": "status_watch_start"})["data"]["job"]
+        timer = threading.Timer(0.2, _thread.interrupt_main)
+        timer.start()
+        started = time.monotonic()
+        try:
+            engine.wait_job(job, 2.0)
+        except KeyboardInterrupt:
+            assert time.monotonic() - started < 1
+        else:
+            raise AssertionError("KeyboardInterrupt must propagate")
+        finally:
+            timer.join()
+    ''', False)
+
 
 def test_client_events_report_lagged_td161() -> None:
     import base64

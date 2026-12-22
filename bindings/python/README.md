@@ -26,7 +26,7 @@ info = engine.call({"method": "bootstrap"})
 print(info["data"]["version"])
 ```
 
-Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event.
+Long-running requests return a job identifier. Use `wait_job` for its terminal event or iterate over `events()` to receive every later job event. `wait_job` checks Python signals every 100 ms, so Ctrl-C ends the wait; the job itself goes on until you cancel it with `job_cancel` or drop the engine.
 
 ## Typed calculation notes
 
