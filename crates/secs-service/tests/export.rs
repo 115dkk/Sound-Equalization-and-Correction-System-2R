@@ -641,38 +641,44 @@ fn saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// A service whose first request for a UUID waits for the gate and then
-/// answers `first`. The side mdat job asks for one after it read the
-/// measurements, so a test can save again before the job writes its file.
-fn service_holding_its_first_uuid(
-    first: Result<u128, secs_export::ExportError>,
-) -> (
-    Service,
-    std::sync::mpsc::Receiver<()>,
-    Arc<(Mutex<bool>, Condvar)>,
-) {
-    let (blocked_tx, blocked_rx) = std::sync::mpsc::sync_channel(1);
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let worker_gate = gate.clone();
-    let mut first = Some(first);
-    let mut next = 0x1234_5678_9abc_def0;
-    let service = Service::new(Deps {
-        uuid: Arc::new(Mutex::new(Box::new(move || {
-            if let Some(first) = first.take() {
-                blocked_tx.send(()).unwrap();
-                let mut released = lock(&worker_gate.0);
-                while !*released {
-                    released = worker_gate.1.wait(released).unwrap();
+/// Holds the first request for a UUID. The side mdat job asks for one after it
+/// read the measurements, so a test can save again before the job writes its
+/// file.
+struct UuidGate {
+    blocked: std::sync::mpsc::Receiver<()>,
+    released: std::sync::mpsc::Sender<()>,
+}
+
+impl UuidGate {
+    /// The gate, and a service whose first UUID is `first`.
+    fn before(first: Result<u128, secs_export::ExportError>) -> (Service, Self) {
+        let (blocking, blocked) = std::sync::mpsc::channel();
+        let (released, release) = std::sync::mpsc::channel();
+        let mut first = Some(first);
+        let mut next = 0x1234_5678_9abc_def0;
+        let service = Service::new(Deps {
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                if let Some(first) = first.take() {
+                    blocking.send(()).unwrap();
+                    release.recv().unwrap();
+                    return first;
                 }
-                return first;
-            }
-            next += 1;
-            Ok(next)
-        }))),
-        unix_ms: Arc::new(|| FIXED_MS),
-        ..Deps::default()
-    });
-    (service, blocked_rx, gate)
+                next += 1;
+                Ok(next)
+            }))),
+            unix_ms: Arc::new(|| FIXED_MS),
+            ..Deps::default()
+        });
+        (service, Self { blocked, released })
+    }
+
+    fn wait(&self) {
+        self.blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    fn release(&self) {
+        self.released.send(()).unwrap();
+    }
 }
 
 /// Saves the open project, under `path` when one is given.
@@ -695,15 +701,14 @@ fn a_side_mdat_that_fails_does_not_hold_back_the_save_behind_it_td408() {
     let first_mdat = first.with_extension("mdat");
     let second_mdat = second.with_extension("mdat");
     fs::create_dir(&first_mdat).unwrap();
-    let (service, blocked, gate) = service_holding_its_first_uuid(Ok(1));
+    let (service, gate) = UuidGate::before(Ok(1));
     open(&service, &first);
     let events = Arc::new(Events::default());
 
     save_to(&service, None, events.clone());
-    blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait();
     save_to(&service, Some(&second), events.clone());
-    *lock(&gate.0) = true;
-    gate.1.notify_all();
+    gate.release();
     let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
     let JobEvent::Finished {
         status: JobStatus::Failed,
@@ -739,15 +744,14 @@ fn every_side_mdat_that_fails_in_one_job_is_named_td408() {
     for mdat in &mdats {
         fs::create_dir(mdat).unwrap();
     }
-    let (service, blocked, gate) = service_holding_its_first_uuid(Ok(1));
+    let (service, gate) = UuidGate::before(Ok(1));
     open(&service, &first);
     let events = Arc::new(Events::default());
 
     save_to(&service, None, events.clone());
-    blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait();
     save_to(&service, Some(&second), events.clone());
-    *lock(&gate.0) = true;
-    gate.1.notify_all();
+    gate.release();
     let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
     let JobEvent::Finished {
         error: Some(error), ..
@@ -769,15 +773,14 @@ fn a_side_mdat_that_fails_gives_way_to_a_newer_save_of_the_same_project_td408() 
     fs::create_dir_all(&root).unwrap();
     let (path, _) = write_case(&root, "room");
     let no_uuid = secs_export::ExportError::Random("no randomness".into());
-    let (service, blocked, gate) = service_holding_its_first_uuid(Err(no_uuid));
+    let (service, gate) = UuidGate::before(Err(no_uuid));
     open(&service, &path);
     let events = Arc::new(Events::default());
 
     save_to(&service, None, events.clone());
-    blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait();
     save_to(&service, None, events.clone());
-    *lock(&gate.0) = true;
-    gate.1.notify_all();
+    gate.release();
 
     let written = side_mdat_written(&events);
     assert_eq!(
@@ -818,7 +821,7 @@ fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
     let (first, _) = write_case(&root, "room");
     let second = root.join("second.secs");
     let second_mdat = second.with_extension("mdat");
-    let (service, blocked, gate) = service_holding_its_first_uuid(Ok(1));
+    let (service, gate) = UuidGate::before(Ok(1));
     let service = Arc::new(service);
     open(&service, &first);
     let sink = Arc::new(CancelAfterFile {
@@ -828,10 +831,9 @@ fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
     });
 
     save_to(&service, None, sink.clone());
-    blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    gate.wait();
     save_to(&service, Some(&second), sink.clone());
-    *lock(&gate.0) = true;
-    gate.1.notify_all();
+    gate.release();
     let job = sink
         .events
         .wait_started(JobKind::Export, Duration::from_secs(2));
