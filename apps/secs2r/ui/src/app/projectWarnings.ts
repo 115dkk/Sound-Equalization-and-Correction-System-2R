@@ -19,8 +19,13 @@ type BandOutputRow = { role: string; band: string; output: number };
 type WarningRow = PositionRow | BandOutputRow | { raw: string };
 type WarningGroup = { code: string; text: string; known: boolean; remeasure: boolean; patch: boolean; rows: WarningRow[] };
 
-/** A warning's identity, for dismissing it. */
-export const warningKey = (warning: ProjectWarning): string => `${warning.code}\n${warning.entry}`;
+/**
+ * A warning's identity, for dismissing it. The entry of a source left out is
+ * its file's path, and 다른 이름으로 저장 moves the file into the new project's
+ * folder: the file name, one per position and role, is what stays.
+ */
+export const warningKey = ({ code, entry }: ProjectWarning): string =>
+  `${code}\n${code.startsWith("measurement.source.") ? entry.replace(/^.*[\\/]/, "") : entry}`;
 
 /** "position 3, role FL" (secs-project `ir_path_of`) as its position and role. */
 function warningTarget(entry: string): { position: number; role: string } | null {
