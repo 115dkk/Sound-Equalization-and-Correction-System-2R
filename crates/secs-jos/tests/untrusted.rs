@@ -2,7 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 //! Small, filesystem-free regressions for adversarial Java stream graphs.
 
-use secs_jos::{JosError, Limits, Value, parse};
+use secs_jos::{JosError, Limits, Stream, Value, parse};
 
 fn header() -> Vec<u8> {
     vec![0xac, 0xed, 0, 5]
@@ -167,6 +167,14 @@ fn shared_signature_copies_obey_aggregate_allocation_budget() {
         parse(&bytes, &limits),
         Err(JosError::LimitExceeded { .. })
     ));
+}
+
+/// A cache behind a `RefCell` once took both traits from every type that holds
+/// a stream (audit #266 TD-351). This fails to compile when they go.
+#[test]
+fn a_stream_can_be_shared_between_threads_td351() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Stream>();
 }
 
 #[test]
