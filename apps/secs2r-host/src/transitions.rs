@@ -266,6 +266,9 @@ fn schedule_takeover(
         session,
         target: target.clone(),
     };
+    // This launch is the restart a backoff was waiting for: a deadline left
+    // standing would launch a second time and end the child it just started.
+    state.restart_due = None;
     if state.pending_takeover.as_ref() != Some(&pending) {
         state.pending_takeover = Some(pending);
         effects.push(Effect::LaunchChild { session, target });
@@ -610,7 +613,9 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
         }
         Input::RestartTick { owner_session } => {
             next.restart_due = None;
-            if let (Some(session), Some(target)) = (owner_session, next.managed.camilla.clone()) {
+            if next.running_child_session.is_none()
+                && let (Some(session), Some(target)) = (owner_session, next.managed.camilla.clone())
+            {
                 schedule_takeover(&mut next, &mut effects, session, target);
             }
         }
@@ -796,6 +801,12 @@ mod tests {
         }
     }
 
+    fn launches(effects: &[Effect]) -> bool {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LaunchChild { .. }))
+    }
+
     #[test]
     fn one_child_exit_schedules_the_first_backoff_and_counts_it() {
         let now = Instant::now();
@@ -896,6 +907,53 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::LaunchChild { session: 7, .. }))
         );
+    }
+
+    #[test]
+    fn a_launch_during_backoff_cancels_the_scheduled_restart_td293() {
+        let now = Instant::now();
+        let mut state = State::new(managed_camilla(), None);
+        state.restart_due = Some(now + Duration::from_secs(8));
+        let set_managed = Input::SetManaged {
+            update: managed_camilla(),
+            requester_session: 7,
+            requester_sid: "sid-a".into(),
+            managing_session: Some(7),
+        };
+        let logon = Input::Session {
+            event: SessionEvent::Logon,
+            session_id: 7,
+            owner_matches: true,
+        };
+        let connect = Input::Console {
+            event: ConsoleEvent::Connect,
+            session_id: 7,
+            owner_matches: true,
+        };
+
+        for input in [set_managed, logon, connect] {
+            let (next, effects) = decide(&state, input.clone());
+
+            assert!(launches(&effects), "{input:?} did not launch");
+            assert_eq!(next.restart_due, None, "{input:?} kept the old restart");
+        }
+    }
+
+    #[test]
+    fn restart_tick_leaves_a_running_child_alone_td293() {
+        let mut state = State::new(managed_camilla(), Some(7));
+        state.restart_due = Some(Instant::now());
+
+        let (next, effects) = decide(
+            &state,
+            Input::RestartTick {
+                owner_session: Some(7),
+            },
+        );
+
+        assert_eq!(next.restart_due, None);
+        assert_eq!(next.pending_takeover, None);
+        assert!(!launches(&effects));
     }
 
     #[test]
