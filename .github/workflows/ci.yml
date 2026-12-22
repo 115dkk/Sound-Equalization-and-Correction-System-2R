@@ -12,8 +12,10 @@ name: CI
 #             a dry run of publishing the crates.io crates
 #   test      cargo test on Linux, Windows and macOS (the engine also in
 #             release mode on the foreign-libm path, as release.yml tests it);
-#             on Linux also that every test features.toml names is one Cargo
-#             compiles and runs
+#             each lists the tests it compiles for features.toml
+#   feature-registry  the three lists merged: every test features.toml names
+#             must be compiled on some OS, and an ignored one must have a CI
+#             job that runs it
 #   frontend  typecheck, unit tests and build of the screen, and the IPC
 #             bindings regenerated from secs-types must match the committed copy
 #   python-wheels  when the Python package or its Rust dependencies change,
@@ -38,8 +40,8 @@ name: CI
 #             under Rosetta)
 #   docs      rustdoc with warnings denied
 #   deny      cargo-deny: advisories, GPL-compatible licenses, bans, sources
-#   miri      the parsers of untrusted files (secs-jos, secs-mdat, secs-dirac)
-#             under Miri
+#   miri      the parsers of untrusted files (secs-jos, secs-mdat, secs-dirac
+#             and the pure ones of secs-project) under Miri
 #   fuzz      every fuzz target (fuzz/) for a fixed time from a seed corpus
 #   integrity the CLI's mock flow and a four-position MIMO flow at 1, the
 #             default and 7 threads on every OS; the exports must be
@@ -56,6 +58,11 @@ name: CI
 #             issue #107)
 #   manage-e2e  installed Windows app and shell driven through WebDriver:
 #             real service takeover, restart, Equalizer APO repair and removal
+#   update-e2e  a signed update of the installed Windows app and its service,
+#             driven the same way. Neither of these two is a required check:
+#             they depend on the runner image's WebView2, which msedgedriver
+#             cannot start from runtime 133 on, so a new image can break them
+#             without a change in this repository
 #   art-reference  not a required check: the calculations that leave
 #             upstream (bass arrival, mode decay, the MIMO early window) run
 #             on private room measurements and are compared with Dirac ART

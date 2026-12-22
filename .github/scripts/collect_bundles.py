@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Copy what `tauri build` produced into one folder under stable names.
 
-Release asset names are an interface (download pages and, later, the
-updater depend on them), so they are fixed here and not left to Tauri's
+Release asset names are an interface (download pages and the updater's
+latest.json depend on them), so they are fixed here and not left to Tauri's
 product-name-based file names:
 
     SECS2R-<version>-windows-x64-setup.exe

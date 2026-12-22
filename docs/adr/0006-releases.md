@@ -14,7 +14,7 @@
   - 태그가 있고 그 뒤로 출하 파일이 바뀌었으면 버전을 올립니다. 출하 파일을 건드린 커밋 중에 `feat` 제목이나 `BREAKING CHANGE`가 있으면 minor, 아니면 patch입니다. 호환을 깨는 변경도 minor로 올립니다. major는 1.0 앞에서도 뒤에서도 손으로만 올리고, 게이트는 minor와 patch만 고릅니다.
   - 출하 파일이 바뀌지 않았으면 릴리스하지 않습니다.
 - 출하 파일은 `crates/`, `apps/`, `bindings/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `LICENSE`, `UPSTREAM.toml`에서 앱과 패키지에 들어가지 않는 것을 뺀 것입니다. 테스트, 벤치, 예제, 퍼즈, 문서, 화면 단위 테스트, 화면 갤러리와 그 견본·견본 데이터·모의 서비스, `secs-policy`, `secs-oracle`, `secs-engine-testkit`이 빠집니다. 정확한 목록은 `release_gate.py`의 `NOT_SHIPPED`에 있습니다. 업스트림 파이썬 트리는 출하하지 않습니다.
-- 버전을 올릴 때 게이트가 `Cargo.toml`과 `Cargo.lock`의 워크스페이스 버전을 고쳐 `chore(release): v0.x.y`로 main에 커밋합니다. 이 push는 저장소 비밀 `RELEASE_DEPLOY_KEY`에 든 쓰기 배포 키로 합니다. main에는 PR 검사를 모두 필수로 거는 'Required checks' 룰셋이 있고, 검사 결과가 없는 bump 커밋은 배포 키 우회로만 들어갈 수 있습니다(GitHub은 개인 저장소 룰셋에 GitHub Actions를 우회 주체로 받지 않습니다). 배포 키 push는 워크플로를 시작하므로 커밋 본문에 `[skip ci]`를 넣어 이 커밋이 release.yml과 ci.yml을 다시 부르지 않게 합니다. 앱의 버전은 `tauri.conf.json`이 아니라 크레이트 버전을 따르므로 두 파일만 고치면 됩니다.
+- 버전을 올릴 때 게이트가 `Cargo.toml`과 `Cargo.lock`의 워크스페이스 버전을 고쳐 `chore(release): v0.x.y`로 main에 커밋합니다. 이 push는 저장소 비밀 `RELEASE_DEPLOY_KEY`에 든 쓰기 배포 키로 합니다. main에는 PR 검사를 모두 필수로 거는 'Required checks' 룰셋이 있고, 검사 결과가 없는 bump 커밋은 배포 키 우회로만 들어갈 수 있습니다(GitHub은 개인 저장소 룰셋에 GitHub Actions를 우회 주체로 받지 않습니다). 배포 키 push는 워크플로를 시작하므로 커밋 본문에 `[skip ci]`를 넣어 이 커밋이 release.yml과 ci.yml을 다시 부르지 않게 합니다. 앱의 버전은 `tauri.conf.json`이 아니라 크레이트 버전을 따릅니다. 같은 커밋이 `fuzz/Cargo.lock`에 적힌 이 저장소 크레이트의 판도 맞추고, 라이브러리 판을 올릴 때는 그 크레이트들의 매니페스트도 고칩니다(ADR 0016).
 - 릴리스 자산의 이름은 인터페이스이므로 고정합니다(`collect_bundles.py`).
   - Windows: `SECS2R-<버전>-windows-x64-setup.exe`(NSIS, 사용자 단위 설치), `SECS2R-<버전>-windows-x64-portable.zip`(설치 없이 폴더째 실행)
   - macOS: `SECS2R-<버전>-macos-universal.dmg`
@@ -30,7 +30,7 @@
 ## 결과
 
 - 머지가 곧 릴리스 결정입니다. 문서나 CI만 바꾼 머지는 릴리스를 만들지 않습니다.
-- main에 보호 규칙을 걸어 봇의 push를 막으면 버전 올리기가 실패합니다. 그때는 github-actions에 우회를 허락하거나 이 ADR을 바꿉니다.
+- 버전 올리기는 배포 키가 'Required checks' 룰셋을 우회할 수 있어야 성공합니다. 키나 우회 설정을 지우면 bump의 push가 막혀 릴리스가 실패합니다. GitHub은 여기에 github-actions를 우회 주체로 받지 않으므로 키를 다시 등록해야 합니다.
 - 작업 브랜치는 머지 전에 main을 받아야 합니다. 버전 줄이 바뀌어 있을 수 있습니다.
 - PR마다 CI의 `bundle` 잡이 같은 설치본을 만들어 실행 아티팩트로 남기므로, 릴리스 전에 설치해 볼 수 있습니다.
 - CI(`ci.yml`)는 PR에서만 돕니다(2026-10-26 유지보수자 결정). PR의 CI가 main과 합친 결과를 이미 검사했으므로 머지한 커밋을 다시 검사하지 않고, 릴리스 빌드 잡이 패키징 전에 release 모드 테스트를 돌립니다. main의 캐시가 없어 PR마다 첫 CI는 캐시 없이 빌드합니다.
