@@ -1,7 +1,8 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 // Protocol parity with tests/test_rewapi_real.py (GPL-3.0-only); replies are
 // recorded protocol data, not a second implementation of the client.
+mod common;
+use common::{StableCallbacks, callback};
 use secs_rew::*;
 use serde_json::{Value, json};
 use std::{
@@ -24,9 +25,9 @@ fn post(path: &str, body: Value) -> RecordedExchange {
         data("ok"),
     )
 }
-fn client(script: Vec<RecordedExchange>) -> (RewClient<RecordedTransport>, RecordedTransport) {
+fn client(script: Vec<RecordedExchange>) -> (RewClient<StableCallbacks>, RecordedTransport) {
     let t = RecordedTransport::new(script);
-    (RewClient::new(t.clone()), t)
+    (RewClient::new(StableCallbacks::new(t.clone())), t)
 }
 fn test_plan(roles: &[&str], positions: &[u32]) -> MeasurementPlan {
     let mut plan = fake_plan(roles, positions);
@@ -64,17 +65,6 @@ fn test_is_running_and_version() {
     ]);
     assert!(c.is_running());
     assert_eq!(c.version().unwrap(), "5.40 Beta 124 API 0.9.4");
-    t.assert_finished();
-}
-#[test]
-fn test_pro_state_only_comes_from_set_pro() {
-    let (mut c, t) = client(vec![]);
-    assert_eq!(c.pro_state(), None);
-    assert!(c.is_pro());
-    c.set_pro(Some(false));
-    assert!(!c.is_pro());
-    c.set_pro(Some(true));
-    assert!(c.is_pro());
     t.assert_finished();
 }
 #[test]
@@ -362,16 +352,6 @@ fn test_current_audio_tolerates_errors_empty_and_unknown_values() {
 }
 
 #[test]
-fn test_sequential_channels_uses_channel_list_object() {
-    let (mut c, t) = client(vec![post(
-        "/measure/sequential-channels",
-        json!({"channels":["1","2"]}),
-    )]);
-    c.set_sequential_channels(&["1".into(), "2".into()])
-        .unwrap();
-    t.assert_finished();
-}
-#[test]
 fn test_timing_ref_output_uses_driver_specific_body() {
     for asio in [true, false] {
         let mut script = vec![get(
@@ -550,7 +530,7 @@ fn test_record_role_sequence_and_ir() {
 
 fn position_sequence_and_ir(per_role: bool) {
     let (mut c, t) = client(vec![]);
-    let url = c.callback_url("/measure-progress").unwrap();
+    let url = callback("measure-progress");
     for e in configure(1, "Acoustic", json!(1)) {
         t.push(e);
     }
@@ -628,7 +608,7 @@ fn position_sequence_and_ir(per_role: bool) {
 fn test_record_role_keeps_subscription_failure_and_sweep_result() {
     for sweep_fails in [false, true] {
         let (mut c, t) = client(vec![]);
-        let url = c.callback_url("measure-progress").unwrap();
+        let url = callback("measure-progress");
         let mut subscribe = post("/measure/subscribe", json!({"url":url,"parameters":{}}));
         subscribe.response = Ok(Response {
             status: 500,
@@ -709,7 +689,7 @@ fn test_record_role_cancelled_before_start_reports_without_requests() {
 #[test]
 fn test_run_position_keeps_completed_roles_on_cancel() {
     let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
-    let url = c.callback_url("measure-progress").unwrap();
+    let url = callback("measure-progress");
     t.push(post(
         "/measure/subscribe",
         json!({"url":url,"parameters":{}}),
@@ -748,7 +728,7 @@ fn test_run_position_keeps_completed_roles_on_cancel() {
 #[test]
 fn test_run_position_returns_first_role_error_and_unsubscribes() {
     let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
-    let url = c.callback_url("measure-progress").unwrap();
+    let url = callback("measure-progress");
     t.push(post(
         "/measure/subscribe",
         json!({"url":url,"parameters":{}}),
@@ -919,12 +899,6 @@ fn test_play_pink_uses_sine_for_subs() {
     t.assert_finished();
 }
 #[test]
-fn test_last_levels_is_available_as_a_polling_fallback() {
-    let (mut c, t) = client(vec![get("/input-levels/last-levels", data("levels"), 3)]);
-    assert_eq!(c.last_levels(), data("levels"));
-    t.assert_finished();
-}
-#[test]
 fn test_measure_level_dbfs_reads_the_real_shape() {
     let (mut c, t) = client(vec![get("/measure/level", data("measure_level"), 3)]);
     assert_eq!(c.measure_level_dbfs(), Some(-24.0));
@@ -987,7 +961,7 @@ fn test_recorded_transport_rejects_wrong_json() {
 // the real callback strings when REW would send them during the SPL command.
 #[derive(Debug)]
 struct CallingTransport {
-    recorded: RecordedTransport,
+    recorded: StableCallbacks,
     subscriber: Mutex<Option<String>>,
     delivered: Mutex<std::sync::mpsc::Receiver<()>>,
 }
@@ -1037,11 +1011,11 @@ fn test_rew_progress_strings_reach_the_progress_callback() {
     let recorded = RecordedTransport::new([]);
     let (sent, delivered) = std::sync::mpsc::channel();
     let mut c = RewClient::new(CallingTransport {
-        recorded: recorded.clone(),
+        recorded: StableCallbacks::new(recorded.clone()),
         subscriber: Mutex::new(None),
         delivered: Mutex::new(delivered),
     });
-    let url = c.callback_url("measure-progress").unwrap();
+    let url = callback("measure-progress");
     for e in configure(1, "Acoustic", json!(1)) {
         recorded.push(e);
     }
@@ -1093,7 +1067,7 @@ fn test_rew_progress_strings_reach_the_progress_callback() {
 // response, after the role reported `process` (Sol review on PR #233).
 #[derive(Debug)]
 struct LateProgressTransport {
-    recorded: RecordedTransport,
+    recorded: StableCallbacks,
     subscriber: Mutex<Option<String>>,
 }
 impl Transport for LateProgressTransport {
@@ -1131,10 +1105,10 @@ impl Transport for LateProgressTransport {
 fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
     let recorded = RecordedTransport::new([]);
     let mut c = RewClient::new(LateProgressTransport {
-        recorded: recorded.clone(),
+        recorded: StableCallbacks::new(recorded.clone()),
         subscriber: Mutex::new(None),
     });
-    let url = c.callback_url("measure-progress").unwrap();
+    let url = callback("measure-progress");
     for e in configure(1, "Acoustic", json!(1)) {
         recorded.push(e);
     }
@@ -1165,10 +1139,17 @@ fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
 }
 #[test]
 fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
-    let mut script = configure(1, "Acoustic", json!(1));
+    let mut script = vec![RecordedExchange {
+        request: Request::new("GET", "/version", None, Duration::from_secs(2)),
+        response: Err(RewError::Connection {
+            path: "/version".into(),
+            message: "refused".into(),
+        }),
+    }];
+    script.extend(configure(1, "Acoustic", json!(1)));
     script.extend(role_script("L", 1, 1, true));
     let (mut c, t) = client(script);
-    c.hold_offline(Duration::from_secs(60));
+    assert!(!c.is_running());
     c.poll_interval = Duration::ZERO;
     assert_eq!(
         c.run_position(&test_plan(&["L"], &[1]), 1, None, &CancelToken::default())
@@ -1192,11 +1173,11 @@ fn cancel_during_running(per_role: bool) {
     let recorded = RecordedTransport::new([]);
     let (sent, delivered) = std::sync::mpsc::channel();
     let mut c = RewClient::new(CallingTransport {
-        recorded: recorded.clone(),
+        recorded: StableCallbacks::new(recorded.clone()),
         subscriber: Mutex::new(None),
         delivered: Mutex::new(delivered),
     });
-    let url = c.callback_url("measure-progress").unwrap();
+    let url = callback("measure-progress");
     for e in configure(1, "Acoustic", json!(1)) {
         recorded.push(e);
     }

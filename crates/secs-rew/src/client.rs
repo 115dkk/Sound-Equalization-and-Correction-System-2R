@@ -106,7 +106,6 @@ pub struct RewClient<T: Transport> {
     pub poll_interval: Duration,
     pub level_index: usize,
     driver: Option<String>,
-    pro_hint: Option<bool>,
     down_until: Option<Instant>,
     cache: HashMap<String, (Instant, Value)>,
     callback: Option<CallbackServer>,
@@ -124,7 +123,6 @@ impl<T: Transport> RewClient<T> {
             poll_interval: Duration::from_millis(500),
             level_index: 0,
             driver: None,
-            pro_hint: None,
             down_until: None,
             cache: HashMap::new(),
             callback: None,
@@ -132,13 +130,6 @@ impl<T: Transport> RewClient<T> {
             progress_url: None,
             measuring: false,
         }
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn transport(&self) -> &T {
-        &self.transport
     }
     fn request(&mut self, request: Request, status_probe: bool) -> Result<Value, RewError> {
         let guarded = status_probe && !self.measuring;
@@ -199,29 +190,6 @@ impl<T: Transport> RewClient<T> {
     ) -> Result<Value, RewError> {
         self.request(Request::new("POST", path, Some(body), timeout), false)
     }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn hold_offline(&mut self, duration: Duration) {
-        self.down_until = Some(Instant::now() + duration);
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn probe(&mut self) -> bool {
-        self.down_until = None;
-        if self
-            .get_timeout("/version", Duration::from_secs(1), true)
-            .is_err()
-        {
-            self.down_until = Some(Instant::now() + PROBE_HOLD);
-            false
-        } else {
-            true
-        }
-    }
     pub fn is_running(&mut self) -> bool {
         self.get_timeout("/version", self.timeout.min(Duration::from_secs(2)), true)
             .is_ok()
@@ -241,28 +209,6 @@ impl<T: Transport> RewClient<T> {
                     .unwrap_or_else(|| data.to_string()),
             )
         }
-    }
-    /// Legacy per-client hint. Service code keeps the authoritative observation.
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn pro_state(&self) -> Option<bool> {
-        self.pro_hint
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn is_pro(&self) -> bool {
-        self.pro_hint.unwrap_or(true)
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn set_pro(&mut self, value: Option<bool>) {
-        self.pro_hint = value;
     }
     fn read_driver(&mut self) -> Result<String, RewError> {
         if let Some((until, value)) = self.cache.get("driver")
@@ -520,7 +466,8 @@ impl<T: Transport> RewClient<T> {
             reachable: true,
             running: true,
             driver,
-            pro: self.pro_hint,
+            // REW's API does not say; the caller learns it from refused sweeps.
+            pro: None,
             blocking,
             input_calibration_file,
             input_devices,
@@ -648,14 +595,6 @@ impl<T: Transport> RewClient<T> {
     }
     pub(crate) fn set_notes(&mut self, notes: &str) -> Result<(), RewError> {
         self.post("/measure/notes", json!(notes))?;
-        Ok(())
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn set_sequential_channels(&mut self, channels: &[String]) -> Result<(), RewError> {
-        self.post("/measure/sequential-channels", json!({"channels":channels}))?;
         Ok(())
     }
     pub fn open_plan_devices(&mut self, plan: &MeasurementPlan) -> Result<(), RewError> {
@@ -856,15 +795,6 @@ impl<T: Transport> RewClient<T> {
         server.start()?;
         Ok(server)
     }
-    /// Prepare the callback address without registering a REW subscription. Useful
-    /// for exact recorded scripts, since callback tokens are deliberately random.
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn callback_url(&mut self, path: &str) -> Result<String, RewError> {
-        Ok(self.ensure_callback()?.url_for(path))
-    }
     pub fn start(&mut self, on_level: LevelCallback) -> Result<(), RewError> {
         let index = self.level_index;
         let url = self.ensure_callback()?.route(
@@ -878,20 +808,6 @@ impl<T: Transport> RewClient<T> {
         )?;
         self.post("/input-levels/command", json!({"command":"Start"}))?;
         Ok(())
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn last_levels(&mut self) -> Value {
-        self.get_timeout(
-            "/input-levels/last-levels",
-            self.timeout.min(Duration::from_secs(3)),
-            true,
-        )
-        .ok()
-        .filter(Value::is_object)
-        .unwrap_or(json!({}))
     }
     pub fn stop(&mut self) {
         let _ = self.post("/input-levels/command", json!({"command":"Stop"}));
@@ -941,16 +857,6 @@ impl<T: Transport> RewClient<T> {
         if let Some(server) = &self.callback {
             server.unroute("/measure-progress");
         }
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn process_result(&mut self) -> Value {
-        self.get("/measurements/process-result")
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or(json!({}))
     }
     /// Explicit close only: never send generator Stop from Drop during a sweep.
     pub fn close(&mut self) {
@@ -1184,6 +1090,23 @@ fn segment(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_retries_after_the_window_and_uses_a_short_connect_timeout() {
+        let refused = || RecordedExchange {
+            request: Request::new("GET", "/version", None, Duration::from_secs(2)),
+            response: Err(RewError::connection("/version", "refused")),
+        };
+        let transport = RecordedTransport::new([refused(), refused()]);
+        let mut client = RewClient::new(transport.clone());
+        assert!(!client.is_running());
+        assert!(!client.is_running());
+        assert_eq!(transport.calls().len(), 1);
+        client.down_until = Some(Instant::now());
+        assert!(!client.is_running());
+        assert!(CONNECT_TIMEOUT <= Duration::from_secs(1));
+        transport.assert_finished();
+    }
 
     #[test]
     fn wait_for_new_measurement_propagates_the_first_transient_error() {

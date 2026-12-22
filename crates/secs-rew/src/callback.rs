@@ -3,7 +3,7 @@ use serde_json::Value;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
-    collections::{HashMap, VecDeque, hash_map::RandomState},
+    collections::{HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, ErrorKind, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -20,8 +20,6 @@ const CHUNK: usize = 64 * 1024;
 type Handler = Arc<dyn Fn(Value) + Send + Sync>;
 struct State {
     routes: HashMap<String, Handler>,
-    history: VecDeque<(String, Value)>,
-    keep_history: usize,
 }
 /// Loopback-only HTTP/1.1 subscriber, with a new unguessable path namespace per
 /// instance. Routes must be registered; unknown paths (including health) are 404.
@@ -44,11 +42,11 @@ impl std::fmt::Debug for CallbackServer {
 }
 impl Default for CallbackServer {
     fn default() -> Self {
-        Self::new(0)
+        Self::new()
     }
 }
 impl CallbackServer {
-    pub fn new(keep_history: usize) -> Self {
+    pub fn new() -> Self {
         // RandomState is seeded by the standard library's OS-backed randomness;
         // two independent seeds avoid a predictable timestamp/counter token.
         let token = (0..2)
@@ -63,8 +61,6 @@ impl CallbackServer {
             port: 0,
             state: Arc::new(Mutex::new(State {
                 routes: HashMap::new(),
-                history: VecDeque::new(),
-                keep_history,
             })),
             stop: CancelToken::default(),
             thread: None,
@@ -106,13 +102,6 @@ impl CallbackServer {
             self.token,
             path.trim_start_matches('/')
         ));
-    }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn history(&self) -> Vec<(String, Value)> {
-        self.state.lock().unwrap().history.iter().cloned().collect()
     }
     pub fn start(&mut self) -> Result<String, RewError> {
         self.start_accepting(TcpListener::accept)
@@ -396,20 +385,6 @@ fn serve(stream: TcpStream, state: Arc<Mutex<State>>, stop: CancelToken) -> std:
                     .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()))
             };
             reply(reader.get_mut(), 200, "OK")?;
-            {
-                let mut s = state.lock().unwrap();
-                if s.keep_history > 0 {
-                    let logical = path
-                        .split_once('/')
-                        .and_then(|(_, p)| p.split_once('/'))
-                        .map(|(_, p)| format!("/{p}"))
-                        .unwrap_or_default();
-                    s.history.push_back((logical, payload.clone()));
-                    while s.history.len() > s.keep_history {
-                        s.history.pop_front();
-                    }
-                }
-            }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(payload)));
         } else {
             reply(reader.get_mut(), 400, "Bad Request")?;
@@ -528,7 +503,7 @@ mod tests {
 
     #[test]
     fn callback_server_drops_a_connection_beyond_16_workers_td220() {
-        let mut server = CallbackServer::new(0);
+        let mut server = CallbackServer::default();
         server.start().unwrap();
         let url = server.route("held", Arc::new(|_| {}));
         let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());

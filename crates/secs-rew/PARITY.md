@@ -4,18 +4,18 @@ P22 implementation handoff. Source is this repository's pinned SECS 2 Python tre
 
 ## Service-facing API
 
-- `RewClient<T: Transport>::new(transport)` makes no network calls. Default real transport: `HttpTransport::default()` → `http://127.0.0.1:4735`, plain HTTP, no TLS, proxy or redirects. Connect timeout is 600 ms; ordinary read 5 s; sweep command 180 s. Upstream's per-endpoint overrides are retained (version 2 s, probe 1 s, measurement list 10 s, IR 15 s, meter 3 s).
+- `RewClient<T: Transport>::new(transport)` makes no network calls. Default real transport: `HttpTransport::default()` → `http://127.0.0.1:4735`, plain HTTP, no TLS, proxy or redirects. Connect timeout is 600 ms; ordinary read 5 s; sweep command 180 s. Upstream's per-endpoint overrides are retained (version 2 s, measurement list 10 s, IR 15 s, meter 3 s).
 - `Transport::request(&self, &Request) -> Result<Response, RewError>`; requests carry method, path, JSON body, ordered query pairs, timeout. `RecordedTransport` compares the entire next request and panics on mismatch, even if the client normally suppresses a connection error. Tests also call `assert_finished()`.
 - `RewStatus`, `DeviceLister`, `LevelMonitor`, `Measurer`, `IRProvider` are implemented by both `RewClient` and `FakeRew`. They are Rust capability interfaces, not IPC definitions.
-- Status: `is_running`, `version`, `probe`, `hold_offline`, `pro_state`, `is_pro`, `set_pro`. The Pro hint is never inferred from `/version`.
-- Device/configuration: `driver`, `output_devices`, `input_devices`, `output_channel_names`, `input_channel_names`, `set_output_channel`, `set_timing_ref_output`, `set_blocking`, `set_sample_rate`, `set_sweep`, `set_level`, `set_repetitions`, `set_timing_reference`, `set_naming`, `set_notes`, `set_sequential_channels`, `configure`.
+- Status: `is_running`, `version`. The adapter does not keep a Pro state: `info().pro` is always unknown, and the service learns it from refused and finished sweeps (deviation R6).
+- Device/configuration: `driver`, `output_devices`, `input_devices`, `output_channel_names`, `input_channel_names`, `set_output_channel`, `set_timing_ref_output`, `set_blocking`, `set_sample_rate`, `set_sweep`, `set_level`, `set_repetitions`, `set_timing_reference`, `set_naming`, `set_notes`, `configure`.
 - Measurement: `run_position(&MeasurementPlan, pos, Option<ProgressCallback>, &CancelToken) -> Result<Vec<MeasurementResult>, RewError>`, `start_sweep`, `abort`, `wait_for_new_measurement`, `sweep_wait_s`, `measurements_map`, `measurements`, `measurement_ids`.
-- Results: `impulse_response` returns `ImpulseResponse { ir: Vec<f32>, sample_rate, t0_s }`; `get_ir` returns `(Vec<f32>, u32)`. `MeasurementResult` includes role, position, optional UUID, name, IR, sample rate, t0, optional SPL/SNR/SPL offset. `spl`, `measure_level_dbfs`, `input_calibration_file`, `process_result` retain upstream fallback behavior.
-- Callbacks: `start`, `stop`, `last_levels`, `play_pink`, `stop_generator`, `subscribe_progress`, `unsubscribe_progress`, `close`. Handlers are `Arc<dyn Fn(...) + Send + Sync>`, invoked on callback threads; they must return promptly. `callback_url` prepares a random local URL so recorded scripts can expect the exact subscriber body. Pure parsers: `parse_progress`, `level_payload`, `b64_be_f32`, `channel_name_for`.
+- Results: `impulse_response` returns `ImpulseResponse { ir: Vec<f32>, sample_rate, t0_s }`; `get_ir` returns `(Vec<f32>, u32)`. `MeasurementResult` includes role, position, optional UUID, name, IR, sample rate, t0, optional SPL/SNR/SPL offset. `spl`, `measure_level_dbfs`, `input_calibration_file` retain upstream fallback behavior.
+- Callbacks: `start`, `stop`, `play_pink`, `stop_generator`, `subscribe_progress`, `unsubscribe_progress`, `close`. Handlers are `Arc<dyn Fn(...) + Send + Sync>`, invoked on callback threads; they must return promptly. The callback address holds a random token, so recorded scripts name it through `tests/common`. Pure parsers: `parse_progress`, `level_payload`, `b64_be_f32`, `channel_name_for`.
 - `CancelToken` is clonable; cancellation returns already completed channels and emits terminal `cancelled`, matching upstream. It is checked between polls and in fake delays. A synchronous HTTP call already in progress remains bounded by its endpoint timeout, not instantaneously interrupted. An application needing immediate remote cancellation can issue `abort` from a separate client while cancelling the token.
 - `FakeRew<S: IrSource>` accepts `IrSource::impulse_response(role, pos, sample_rate)` and optional `snr_db`. The source owns sample restrictions, synthesis, position variation and resampling. Defaults retain upstream fake status, devices, 50 ms sweep and 20 ms level period. Five `running` events span 18–90%; result data is cached by fake UUID. `fake_plan` is a minimal adapter plan helper.
 - The adapter's `MeasurementPlan` is independent of the project crate (which this crate must not depend on). P23 maps P20's project plan into it. `plan_from_project` and multiamp project expansion belong to P20, not this crate.
-- `launch::{find_rew_exe, launch, launch_external, launch_command, clean_env, ProcessProbe, rew_process_running}`. Launch uses `-api`, macOS uses `open -a … --args -api`; native Rust has no PyInstaller DLL search state. `ProcessProbe` is implemented by the application/P24, not this crate. Windows console suppression uses safe std API only.
+- `launch::{find_rew_exe, launch_command, ProcessProbe, rew_process_running}`. `launch_command` only describes the process (`-api`, on macOS `open -a … --args -api`); `secs_sys::rew::launch_with` starts it, with its console window hidden on Windows. Native Rust has no PyInstaller DLL search state, so upstream's environment cleaning is not ported. `ProcessProbe` is implemented by the application (`secs_sys::process`), not this crate.
 - Errors: `Connection`, `Http { status, path, message }`, `Schema { path, message }`, `ProRequired { status, path }`, `Cancelled`; `.code()` returns stable `rew.*` identifiers. Upstream-style optional read methods intentionally suppress errors. Explicit close performs remote stop/unsubscribe; Drop only closes local callbacks and does not send generator Stop during a sweep.
 
 ## Endpoint provenance
@@ -41,7 +41,6 @@ All line references below are `src/secs/rewapi/rew.py` in the pinned tree.
 | POST | `/measure/timing/reference` | 569 |
 | POST | `/measure/naming` | 577–579 |
 | POST | `/measure/notes` | 582 |
-| POST | `/measure/sequential-channels` | 591–592 |
 | GET | `/measurements` | 618 |
 | POST | `/measure/command` (`SPL`, `Cancel`) | 645–646, 651 |
 | GET | `/measurements/{uuid}/impulse-response?normalised=false` | 663–664 |
@@ -51,13 +50,11 @@ All line references below are `src/secs/rewapi/rew.py` in the pinned tree.
 | POST | `/input-levels/subscribe` | 908–911 |
 | POST | `/input-levels/command` (`Start`, `Stop`) | 912, 927 |
 | POST | `/input-levels/unsubscribe` | 928 |
-| GET | `/input-levels/last-levels` | 921 |
 | POST | `/generator/signal` | 992 |
 | POST | `/generator/signals/sine/configuration` | 994 |
 | POST | `/generator/level` | 995 |
 | POST | `/generator/command` (`Play`, `Stop`) | 996, 1000 |
 | POST | `/measure/subscribe`, `/measure/unsubscribe` | 1013, 1036 |
-| GET | `/measurements/process-result` | 1048 |
 
 Configuration order (`rew.py:596–610`): blocking → sample rate → sweep → level → (timing then repetitions for repetitions >1; repetitions then timing otherwise) → optional timing-reference output. Repetition POST is skipped when GET reports the desired value.
 
@@ -72,7 +69,6 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 | Rust name without `test_` | Upstream test / source |
 |---|---|
 | is_running_and_version | same |
-| pro_state_only_comes_from_set_pro | same |
 | configure_sends_documented_payloads | same |
 | configure_repetitions_before_acoustic_and_timing_before_multiple | configuration regression, `rew.py:552–610` |
 | sweep_length_is_mapped_to_a_rew_name | same |
@@ -81,7 +77,6 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 | output_channel_matches_asio_number_prefix | same |
 | output_channel_falls_back_to_number | same |
 | devices_are_plain_string_lists | same |
-| sequential_channels_uses_channel_list_object | same |
 | timing_ref_output_uses_driver_specific_body | `rew.py:505–525` |
 | test_r1_pro_required_uses_only_status | `test_pro_required_error_on_403`, R1 adversarial body/path/status matrix |
 | http_error_raises_rew_error | same |
@@ -97,7 +92,6 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 | parse_progress_reads_the_real_callback_strings | same |
 | level_payload_reads_input_levels_arrays | same; SPL −180 and exact clipping boundary |
 | play_pink_uses_sine_for_subs | same |
-| last_levels_is_available_as_a_polling_fallback | same |
 | measure_level_dbfs_reads_the_real_shape | same |
 | input_calibration_file_empty_loaded_and_per_input | `test_input_calibration_file_empty_means_not_loaded`, `test_input_calibration_file_returns_the_path_when_loaded`, `test_input_calibration_file_is_none_when_per_input_files_differ` |
 | spl_minus_180_is_none_and_missing_snr_is_none | `test_rew_progress_snr.py::test_missing_snr_is_none`, `rew.py:730–746` |
@@ -112,8 +106,7 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 | Rust name without `test_` | Upstream test / source |
 |---|---|
 | second_request_fails_without_touching_the_network | `test_rew_down_fast_fail.py`, same; also `test_rewapi_real.py::test_is_running_false_when_rew_is_down` |
-| retries_after_the_window_and_uses_a_short_connect_timeout | `test_rew_down_fast_fail.py`, same |
-| probe_ignores_the_hold_and_reopens_it_when_rew_is_down | `test_rew_deferred_connect.py`, same (non-Qt portion) |
+| retries_after_the_window_and_uses_a_short_connect_timeout (`src/client.rs`) | `test_rew_down_fast_fail.py`, same |
 | r2_probe_circuit_breaker_does_not_block_measurement_requests | R2: SPL and Cancel still reach transport |
 | measure_level_dbfs_and_input_calibration_file_are_none_when_down | `test_rewapi_real.py::test_measure_level_dbfs_is_none_when_rew_is_down`, `test_input_calibration_file_is_none_when_rew_is_down` |
 
@@ -125,7 +118,7 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 | route_receives_json_body | same |
 | query_string_and_unknown_path | same; unknown routes now 404 per R3, no catch-all handler |
 | handler_exception_does_not_kill_server | same (Rust unwind caught) |
-| history_and_get_health | same |
+| get_health | `test_history_and_get_health`, without the history nothing reads |
 | stop_closes_port_and_drop_closes_port | `test_stop_closes_port`, `test_context_manager` |
 | r3_random_token_wrong_path_404_and_oversized_body_drained | R3: rejects oversized body, then accepts next request on same connection |
 | reply_is_sent_before_dispatch | `callback.py:57–59`, handler waits for client to receive reply |
@@ -152,8 +145,6 @@ Every name in the first column has the `test_` prefix in Rust. Unless otherwise 
 
 | Rust test | Upstream test / source |
 |---|---|
-| `proc_launch::test_clean_env_drops_the_bundle_from_path` | `test_proc_launch.py`, same |
-| `proc_launch::test_clean_env_is_untouched_outside_a_bundle` | `test_proc_launch.py`, same |
 | `proc_launch::test_launch_external_runs_in_the_programs_own_folder` | `test_proc_launch.py`, same; tests command specification, not an installed application |
 | `proc_launch::test_find_rew_exe_searches_standard_install_locations` | `rew.py:148–156` |
 | `proc_launch::test_rew_process_running_uses_injected_probe` | `rew.py:162–172`, process-list seam replaces subprocess tasklist |

@@ -450,16 +450,4 @@ impl SplReference {
             offset_db: reference_spl_db - measured_dbfs,
         })
     }
-    /// Only for a device whose USB sensitivity convention and input gain have
-    /// been independently established. No vendor mapping is guessed here.
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn from_usb(calibration: &MicCalibration, input_gain_db: f64) -> Result<Self, AudioError> {
-        let sensitivity = calibration
-            .usb_sens_factor_db
-            .ok_or_else(|| invalid("no USB sensitivity"))?;
-        Self::from_reference(sensitivity + input_gain_db, 94.0)
-    }
 }
