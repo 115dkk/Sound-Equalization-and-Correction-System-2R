@@ -64,6 +64,8 @@ Console.WriteLine(status.GetProperty("app_name"));
 
 Pass `token` directly or use `tokenPath` for another token file. Like `Engine`, `Client` provides `WaitJob(ulong jobId, TimeSpan timeout)`. It returns the terminal job event or throws `SecsException` with code `timeout` or `job_not_found`; a timeout does not cancel the job. `Client.Events` connects to the running application's event socket on the calling thread; `Client.EventsAsync` connects on the thread pool and can be cancelled, for a UI thread.
 
+The application updates itself and this package does not, so the two are often of different versions. `Call`, `Status`, `WaitJob`, and `Events` return the application's JSON unchanged, including properties, codes, and event kinds that are newer than this package. Skip the ones your program does not know.
+
 ## Errors
 
 Engine, client, transport, protocol, and binding errors throw `SecsException`. Its `Code` is stable for program logic; `Message`, `Detail`, and `Retryable` carry the error text and retry guidance.

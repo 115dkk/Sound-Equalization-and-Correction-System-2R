@@ -53,6 +53,8 @@ print(status["app_name"], status["app_version"])
 
 You may pass `token` directly or use `token_path` for another token file. Like `Engine`, `Client` provides `wait_job(job_id, timeout)` with the timeout in seconds. It returns the terminal job event or raises `SecsError` with code `timeout` or `job_not_found`; a timeout does not cancel the job.
 
+The application updates itself and this package does not, so the two are often of different versions. `call`, `status`, `wait_job`, and `events` return the application's JSON unchanged, including fields, codes, and event kinds that are newer than this package. Skip the ones your program does not know.
+
 ## Stopping event iteration
 
 Both `Engine.events(timeout=None)` and `Client.events(timeout=None)` return iterators with `close()` and a `closed` property. Call `close()` from another thread to end a blocked `next()`. A finite, nonnegative timeout raises `TimeoutError` after that many seconds without an event; `None` waits indefinitely. Waiting checks Python signals every 100 ms, so `KeyboardInterrupt` can interrupt an idle iterator. Close a client iterator when finished to release its socket and reader thread.

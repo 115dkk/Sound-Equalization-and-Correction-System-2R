@@ -99,6 +99,7 @@
 //!         Event::Job(event) => println!("job: {event:?}"),
 //!         Event::Changed { method } => println!("changed: {method}"),
 //!         Event::Lagged { missed } => println!("missed: {missed}"),
+//!         Event::Unrecognized { raw } => println!("from another app version: {raw}"),
 //!         Event::Closed { reason } => println!("closed: {reason}"),
 //!     }
 //! }
@@ -107,6 +108,16 @@
 //! # #[cfg(not(feature = "client"))]
 //! # fn main() {}
 //! ```
+//!
+//! # An app of another version
+//!
+//! The desktop app updates itself, so a program with a fixed version of this
+//! crate meets newer apps. [`Secs::call_json`], [`Secs::wait_job_json`],
+//! `Client::status_json` and [`EventReceiver::recv_json_timeout`] give the
+//! app's JSON unchanged and work with any app. [`Secs::call`] and the other
+//! typed functions need every part of an answer to fit this crate's types; an
+//! answer that does not fit is an [`Error::Protocol`] that names both
+//! versions, and the request has run by then.
 
 use std::fmt;
 
@@ -123,6 +134,9 @@ pub use secs_types::ipc::{ErrorCode, IpcError, JobEvent, JobId, Request, Respons
 pub enum Error {
     /// A structured error returned by the SECS service.
     Api(IpcError),
+    /// A structured error of a running app whose [`ErrorCode`] this crate does
+    /// not know, because the app has another version.
+    UnknownApi(WireError),
     /// An HTTP, WebSocket, file, or socket operation failed.
     Transport(String),
     /// A peer returned data that does not follow the local-API protocol.
@@ -160,9 +174,31 @@ pub struct WireError {
     pub retryable: bool,
 }
 
+impl WireError {
+    fn new(
+        code: String,
+        detail: String,
+        params: std::collections::BTreeMap<String, String>,
+        retryable: bool,
+    ) -> Self {
+        let message = format!(
+            "{code}: {}",
+            detail.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        Self {
+            code,
+            message,
+            detail: Some(detail),
+            params,
+            retryable,
+        }
+    }
+}
+
 impl From<&Error> for WireError {
     fn from(error: &Error) -> Self {
         let (code, detail, params, retryable) = match error {
+            Error::UnknownApi(error) => return error.clone(),
             Error::Api(error) => (
                 serde_json::to_value(error.code)
                     .expect("error code serialization")
@@ -198,17 +234,7 @@ impl From<&Error> for WireError {
                 false,
             ),
         };
-        let message = format!(
-            "{code}: {}",
-            detail.split_whitespace().collect::<Vec<_>>().join(" ")
-        );
-        Self {
-            code,
-            message,
-            detail: Some(detail),
-            params,
-            retryable,
-        }
+        Self::new(code, detail, params, retryable)
     }
 }
 
@@ -238,6 +264,12 @@ pub enum Event {
     Lagged {
         /// Number of events no longer available.
         missed: u64,
+    },
+    /// An event of a running app that does not fit this crate's types, because
+    /// the app has another version. The subscription goes on.
+    Unrecognized {
+        /// The event as [`EventReceiver::recv_json_timeout`] gives it.
+        raw: serde_json::Value,
     },
     /// The event source ended the subscription.
     Closed {
@@ -300,10 +332,18 @@ pub struct Subscription {
 pub trait Secs {
     /// Handles one typed request and turns an error envelope into [`Error::Api`].
     fn call(&self, request: Request) -> Result<Response>;
-    /// Handles an untyped JSON request; an error envelope becomes [`Error::Api`].
-    fn call_json(&self, request: serde_json::Value) -> Result<Response>;
+    /// Handles an untyped JSON request and returns the answer's
+    /// `{"method", "data"}` object as JSON.
+    ///
+    /// An error envelope becomes [`Error::Api`], or [`Error::UnknownApi`] with
+    /// a code this crate does not know. A running app's answer arrives with
+    /// every field as it was sent, so this works with an app of any version.
+    fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value>;
     /// Waits for one job's terminal event.
     fn wait_job(&self, job: JobId, timeout: std::time::Duration) -> Result<JobEvent>;
+    /// Waits like [`Secs::wait_job`] and returns the event as JSON, with every
+    /// field as a running app of any version sent it.
+    fn wait_job_json(&self, job: JobId, timeout: std::time::Duration) -> Result<serde_json::Value>;
     /// Subscribes to events emitted after this call.
     fn subscribe(&self) -> Result<Subscription>;
 }
@@ -696,9 +736,16 @@ mod engine {
         }
     }
 
+    fn to_json(value: impl serde::Serialize) -> Result<serde_json::Value> {
+        serde_json::to_value(value)
+            .map_err(|error| Error::Protocol(format!("answer JSON: {error}")))
+    }
+
     impl Secs for Engine {
-        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
-            envelope_result(self.service.call_value(request, Arc::new(NoEvents)))
+        fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+            to_json(envelope_result(
+                self.service.call_value(request, Arc::new(NoEvents)),
+            )?)
         }
 
         fn call(&self, request: Request) -> Result<Response> {
@@ -707,6 +754,10 @@ mod engine {
 
         fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
             Engine::wait_job(self, job, timeout)
+        }
+
+        fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<serde_json::Value> {
+            to_json(Engine::wait_job(self, job, timeout)?)
         }
 
         fn subscribe(&self) -> Result<Subscription> {
@@ -851,14 +902,16 @@ mod client {
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use secs_types::ipc::{IpcError, JobEvent, JobId, Request, Response};
-    use secs_types::local_api::{self, ServerEvent, Status};
+    use secs_types::ipc::{IpcError, JobEvent, JobId, JobStatus, Request, Response};
+    use secs_types::local_api::{self, Status};
     use serde::Deserialize;
+    use serde_json::{Value, json};
     use tungstenite::client::ClientRequestBuilder;
     use tungstenite::protocol::WebSocket;
     use tungstenite::stream::MaybeTlsStream;
 
-    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, queue};
+    use crate::queue::{self, Queued};
+    use crate::{Error, Event, Result, Secs, Subscription, SubscriptionCloser, WireError};
 
     const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
     const BODY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -874,8 +927,8 @@ mod client {
     #[derive(Deserialize)]
     struct WireEnvelope {
         ok: bool,
-        data: Option<Response>,
-        error: Option<IpcError>,
+        data: Option<Value>,
+        error: Option<Value>,
     }
 
     /// Blocking client for a running SECS 2R app's authenticated loopback API.
@@ -935,10 +988,12 @@ mod client {
                 .join(local_api::TOKEN_FILE)
         }
 
-        /// Sends an untyped request value and returns its typed successful response.
+        /// Sends an untyped request and returns the answer's `{"method", "data"}`
+        /// object with every field as the app sent it.
         ///
-        /// Error envelopes become [`Error::Api`].
-        pub fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+        /// Error envelopes become [`Error::Api`], or [`Error::UnknownApi`] with
+        /// a code this crate does not know.
+        pub fn call_json(&self, request: Value) -> Result<Value> {
             let body = serde_json::to_vec(&request)
                 .map_err(|error| Error::Protocol(format!("request JSON: {error}")))?;
             let text = self.post(local_api::CALL_PATH, &body)?;
@@ -947,9 +1002,27 @@ mod client {
 
         /// Reads the aggregate state of the running app.
         pub fn status(&self) -> Result<Status> {
+            let status = self.status_json()?;
+            Status::deserialize(&status)
+                .map_err(|error| unreadable("status response", &error, library_version(&status)))
+        }
+
+        /// Reads the aggregate state of the running app as JSON, with every
+        /// field as the app sent it.
+        pub fn status_json(&self) -> Result<Value> {
             let text = self.get(local_api::STATUS_PATH)?;
             serde_json::from_str(&text)
                 .map_err(|error| Error::Protocol(format!("status response: {error}")))
+        }
+
+        /// The error for an answer of the running app that does not fit this
+        /// crate's types.
+        fn unreadable(&self, what: &str, error: &serde_json::Error) -> Error {
+            unreadable(
+                what,
+                error,
+                self.status_json().ok().as_ref().and_then(library_version),
+            )
         }
 
         /// Opens a blocking iterator over local-API WebSocket events.
@@ -1024,20 +1097,33 @@ mod client {
 
         /// Waits for a terminal event, or reports an unknown job or timeout.
         pub fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
+            let event = self.wait_job_json(job, timeout)?;
+            JobEvent::deserialize(&event).map_err(|error| self.unreadable("job event", &error))
+        }
+
+        /// Waits like [`Client::wait_job`] and returns the event as JSON, with
+        /// every field as the app sent it.
+        pub fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<Value> {
             let subscription = self.subscribe()?;
-            let snapshot = self.status()?.jobs.into_iter().find(|item| item.job == job);
+            // Only the job itself is read: the rest of the status, other jobs
+            // included, may hold values this crate does not know.
+            let status = self.status_json()?;
+            let snapshot = status["jobs"]
+                .as_array()
+                .and_then(|jobs| jobs.iter().find(|item| item["job"] == job.0));
             let Some(snapshot) = snapshot else {
                 subscription.closer.close();
                 return Err(Error::JobNotFound { job });
             };
-            if snapshot.status.is_terminal() {
+            if JobStatus::deserialize(&snapshot["status"]).is_ok_and(JobStatus::is_terminal) {
                 subscription.closer.close();
-                return Ok(JobEvent::Finished {
-                    job,
-                    status: snapshot.status,
-                    result: None,
-                    error: snapshot.error,
-                });
+                return Ok(json!({
+                    "event": "finished",
+                    "job": job,
+                    "status": snapshot["status"],
+                    "result": null,
+                    "error": snapshot["error"],
+                }));
             }
             let deadline = Instant::now() + timeout;
             loop {
@@ -1046,17 +1132,20 @@ mod client {
                     subscription.closer.close();
                     return Err(Error::Timeout { job });
                 }
-                match subscription.receiver.recv_timeout(remaining) {
-                    Ok(Event::Job(event @ JobEvent::Finished { job: found, .. }))
-                        if found == job =>
-                    {
-                        subscription.closer.close();
-                        return Ok(event);
+                match subscription.receiver.recv_json_timeout(remaining) {
+                    Ok(mut event) => {
+                        let found = &mut event["event"];
+                        if found["event"] == "finished" && found["job"] == job.0 {
+                            subscription.closer.close();
+                            return Ok(found.take());
+                        }
+                        if event["kind"] == "closed" {
+                            return Err(Error::Transport(format!(
+                                "event stream closed: {}",
+                                event["event"]["reason"].as_str().unwrap_or_default()
+                            )));
+                        }
                     }
-                    Ok(Event::Closed { reason }) => {
-                        return Err(Error::Transport(format!("event stream closed: {reason}")));
-                    }
-                    Ok(_) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         subscription.closer.close();
                         return Err(Error::Timeout { job });
@@ -1105,18 +1194,23 @@ mod client {
     }
 
     impl Secs for Client {
-        fn call_json(&self, request: serde_json::Value) -> Result<Response> {
+        fn call_json(&self, request: Value) -> Result<Value> {
             Client::call_json(self, request)
         }
 
         fn call(&self, request: Request) -> Result<Response> {
             let value = serde_json::to_value(request)
                 .map_err(|error| Error::Protocol(format!("request value: {error}")))?;
-            self.call_json(value)
+            let answer = self.call_json(value)?;
+            Response::deserialize(&answer).map_err(|error| self.unreadable("call response", &error))
         }
 
         fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
             Client::wait_job(self, job, timeout)
+        }
+
+        fn wait_job_json(&self, job: JobId, timeout: Duration) -> Result<Value> {
+            Client::wait_job_json(self, job, timeout)
         }
 
         fn subscribe(&self) -> Result<Subscription> {
@@ -1173,7 +1267,7 @@ mod client {
     }
 
     impl Iterator for RawEvents {
-        type Item = Result<Event>;
+        type Item = Result<Queued>;
 
         fn next(&mut self) -> Option<Self::Item> {
             if self.finished {
@@ -1185,19 +1279,11 @@ mod client {
                     // The caller ended the subscription: that is why the
                     // stream ends, whatever the socket said last.
                     self.finished = true;
-                    return Some(Ok(Event::Closed {
-                        reason: CLOSED_BY_CALLER.into(),
-                    }));
+                    return Some(Ok(closed(CLOSED_BY_CALLER)));
                 }
                 match read {
                     Ok(tungstenite::Message::Text(text)) => {
-                        return Some(
-                            serde_json::from_str::<ServerEvent>(text.as_ref())
-                                .map(map_server_event)
-                                .map_err(|error| {
-                                    Error::Protocol(format!("event response: {error}"))
-                                }),
-                        );
+                        return Some(Ok(public_event(text.as_ref())));
                     }
                     Ok(tungstenite::Message::Close(frame)) => {
                         self.finished = true;
@@ -1210,7 +1296,7 @@ mod client {
                                 }
                             })
                             .unwrap_or_else(|| "server closed the subscription".into());
-                        return Some(Ok(Event::Closed { reason }));
+                        return Some(Ok(closed(reason)));
                     }
                     Ok(_) => {}
                     // Nothing to read yet (a frame may be half arrived;
@@ -1222,9 +1308,7 @@ mod client {
                     }
                     Err(tungstenite::Error::ConnectionClosed) => {
                         self.finished = true;
-                        return Some(Ok(Event::Closed {
-                            reason: "connection closed".into(),
-                        }));
+                        return Some(Ok(closed("connection closed")));
                     }
                     Err(error) => {
                         self.finished = true;
@@ -1235,24 +1319,33 @@ mod client {
         }
     }
 
-    fn map_server_event(event: ServerEvent) -> Event {
-        match event {
-            ServerEvent::Job { event } => Event::Job(event),
-            ServerEvent::Changed { method } => Event::Changed { method },
-            ServerEvent::Lagged { missed } => Event::Lagged { missed },
+    fn closed(reason: impl Into<String>) -> Queued {
+        Queued::Event(Event::Closed {
+            reason: reason.into(),
+        })
+    }
+
+    /// Puts one text frame of the event socket in the shape an [`Event`]
+    /// serializes to. The server writes the fields of `changed` and `lagged`
+    /// beside `kind`, and the public shape has every payload under `event`; a
+    /// kind this crate does not know follows the same rule.
+    fn public_event(text: &str) -> Queued {
+        let frame = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+        match frame {
+            Value::Object(mut fields) if fields.get("kind").is_some_and(Value::is_string) => {
+                if fields.contains_key("event") {
+                    return Queued::Json(fields.into());
+                }
+                let kind = fields.shift_remove("kind");
+                Queued::Json(json!({ "kind": kind, "event": fields }))
+            }
+            raw => Queued::Event(Event::Unrecognized { raw }),
         }
     }
 
-    fn pump(events: impl Iterator<Item = Result<Event>>, sender: &queue::EventSender) {
+    fn pump(events: impl Iterator<Item = Result<Queued>>, sender: &queue::EventSender) {
         for item in events {
-            let event = match item {
-                Ok(event) => event,
-                Err(error) => Event::Closed {
-                    reason: error.to_string(),
-                },
-            };
-            let closed = matches!(event, Event::Closed { .. });
-            if !sender.push(event) || closed {
+            if !sender.push(item.unwrap_or_else(|error| closed(error.to_string()))) {
                 return;
             }
         }
@@ -1271,16 +1364,52 @@ mod client {
             .map_err(|error| Error::Transport(error.to_string()))
     }
 
-    fn decode_envelope(text: &str) -> Result<Response> {
+    fn decode_envelope(text: &str) -> Result<Value> {
         let envelope: WireEnvelope = serde_json::from_str(text)
             .map_err(|error| Error::Protocol(format!("call response: {error}")))?;
-        match (envelope.ok, envelope.data, envelope.error) {
-            (true, Some(response), None) => Ok(response),
-            (false, None, Some(error)) => Err(Error::Api(error)),
-            _ => Err(Error::Protocol(
-                "call response has an inconsistent envelope".into(),
-            )),
+        let error = match (envelope.ok, envelope.data, envelope.error) {
+            (true, Some(response), None) => return Ok(response),
+            (false, None, Some(error)) => api_error(&error),
+            _ => None,
+        };
+        Err(error.unwrap_or_else(|| {
+            Error::Protocol("call response has an inconsistent envelope".into())
+        }))
+    }
+
+    /// Reads the `error` object of an envelope; `None` when it has no code.
+    fn api_error(error: &Value) -> Option<Error> {
+        if let Ok(error) = IpcError::deserialize(error) {
+            return Some(Error::Api(error));
         }
+        let params = error["params"].as_object().into_iter().flatten();
+        Some(Error::UnknownApi(WireError::new(
+            error["code"].as_str()?.to_owned(),
+            error["detail"].as_str().unwrap_or_default().to_owned(),
+            params
+                .map(|(name, value)| {
+                    let text = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    (name.clone(), text)
+                })
+                .collect(),
+            error["retryable"].as_bool().unwrap_or(false),
+        )))
+    }
+
+    fn library_version(status: &Value) -> Option<&str> {
+        status["library_version"].as_str()
+    }
+
+    /// Two versions that do not fit are told apart by their numbers, so the
+    /// error has both.
+    fn unreadable(what: &str, error: &serde_json::Error, app: Option<&str>) -> Error {
+        Error::Protocol(format!(
+            "{what}: {error} (the app has library version {}, this client {})",
+            app.unwrap_or("unknown"),
+            env!("CARGO_PKG_VERSION")
+        ))
     }
 
     fn websocket_error(error: tungstenite::Error) -> Error {

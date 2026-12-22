@@ -113,7 +113,7 @@ fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
         Ok(timeout) => timeout,
         Err(detail) => return invalid_argument(detail),
     };
-    match secs.wait_job(JobId(job_id), timeout) {
+    match secs.wait_job_json(JobId(job_id), timeout) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }
@@ -207,7 +207,7 @@ pub(crate) fn client_status(handle: u64) -> u64 {
         Some(client) => client,
         None => return invalid_handle("client", handle),
     };
-    match client.status() {
+    match client.status_json() {
         Ok(status) => success!(status),
         Err(error) => api_error(error),
     }
@@ -244,12 +244,8 @@ pub(crate) fn events_next(handle: u64, timeout_ms: u64) -> u64 {
     if subscription.closed {
         return success!(event_data(None, true, dropped));
     }
-    match subscription.inner.receiver.recv_timeout(timeout) {
-        Ok(event) => success!(event_data(
-            Some(serde_json::to_value(event).expect("event serialization")),
-            false,
-            dropped,
-        )),
+    match subscription.inner.receiver.recv_json_timeout(timeout) {
+        Ok(event) => success!(event_data(Some(event), false, dropped)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             success!(event_data(None, false, dropped))
         }
@@ -542,6 +538,41 @@ mod tests {
         assert_eq!(result["error"]["code"], "transport_error");
         assert!(started.elapsed() < Duration::from_secs(5));
         client_free(client);
+    }
+
+    /// The app updates itself and an installed package does not, so a caller
+    /// gets everything the app says as it was sent (audit #266 TD-271).
+    #[test]
+    fn client_answers_of_another_app_version_pass_unchanged_td271() {
+        use std::io::{Read, Write};
+
+        let status = json!({"library_version": "9.8.7", "jobs": [{"kind": "telepathy"}], "new": 1});
+        let error =
+            json!({"code": "quota_exceeded", "detail": "", "params": {}, "retryable": true});
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answers = [status.clone(), json!({ "ok": false, "error": error })];
+        let app = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                let body = answer.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = take_json(client_new(port, b"test", b""));
+        let client = client["data"]["handle"].as_u64().unwrap();
+        assert_eq!(take_json(client_status(client))["data"], status);
+        let refused = take_json(client_call(client, br#"{"method":"bootstrap"}"#));
+        assert_eq!(refused["error"]["code"], "quota_exceeded");
+        assert_eq!(refused["error"]["retryable"], true);
+        client_free(client);
+        app.join().unwrap();
     }
 
     #[test]

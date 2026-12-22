@@ -100,3 +100,13 @@ ADR 0016의 결정 첫 항목에 한 문장을 추가합니다. '판 호환을 �
 - '요청을 보내고 시작된 작업이 끝날 때까지 기다리기'는 `secs_api::call_and_wait`가 맡습니다. 어떤 응답이 끝나는 작업을 시작했는지는 `Response::finite_job`이 모든 variant를 나열해 답하므로, 작업을 시작하는 응답이 새로 생기면 컴파일 오류가 납니다. CLI는 이 함수를 부릅니다.
 - 파이썬 `Client.wait_job`, C ABI `secs_client_wait_job`, C# `Client.WaitJob`을 추가해 세 바인딩의 client 쪽에도 대기가 있습니다(ADR 0032의 함수 목록과 CI의 선언 수 검사를 16으로 고쳤습니다).
 - 남은 일: `ProjectSave` 응답은 곁 mdat 작업의 번호를 싣지 않습니다. `call_and_wait`는 구독에서 본 내보내기 작업의 시작을 그 작업으로 여기므로, 저장과 내보내기가 겹치면 어느 작업을 기다리는지 확정할 수 없습니다.
+
+## 보충: 앱과 클라이언트의 판이 다른 상태(2026-12-22)
+
+감사 이슈 #266을 처리하며 위 결정의 일부를 바꿨습니다. 앱은 스스로 갱신되지만(ADR 0020) 설치된 파이썬, .NET, 러스트 클라이언트는 그대로 남으므로, 둘의 판이 다른 것이 보통입니다(TD-271).
+
+- JSON을 주고받는 호출자는 앱의 판과 상관없이 동작합니다. 파이썬, .NET, HTTP 호출자에게 가는 답, 상태, 종료 이벤트, 구독 이벤트는 이 크레이트의 닫힌 타입을 거치지 않으므로 모르는 필드와 코드, 이벤트 종류가 앱이 보낸 그대로 도착합니다. 그래서 `Secs::call_json`은 `Result<Response>`가 아니라 `Result<serde_json::Value>`를 돌려주고, `Secs::wait_job_json`, `Client::status_json`, `EventReceiver::recv_json_timeout`이 있습니다. 두 바인딩은 이 네 함수만 씁니다.
+- 이벤트의 공개 모양 `{"kind", "event"}`는 그대로입니다. 모르는 종류도 같은 규칙으로 담습니다.
+- 이 크레이트가 모르는 오류 코드는 `Error::UnknownApi(WireError)`로 전달합니다.
+- 타입이 있는 러스트 함수는 답이 타입에 맞지 않으면 실패합니다. 앱의 `library_version`과 이 크레이트의 판을 함께 적은 `Error::Protocol`입니다. 구독에서 맞지 않는 이벤트는 `Event::Unrecognized { raw }`로 오고 구독은 이어집니다.
+- `API_VERSION`은 이미 있는 wire 필드를 없애거나 타입이나 뜻을 바꿀 때만 올립니다. 필드, 메서드, 이벤트 종류, 코드를 더하는 변경에는 올리지 않습니다.

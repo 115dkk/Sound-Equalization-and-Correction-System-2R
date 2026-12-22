@@ -1,0 +1,211 @@
+#![cfg(feature = "client")]
+#![forbid(unsafe_code)]
+//! The client against an app that is not of its own version, answers late or
+//! refuses. The running-app tests are in `public_api.rs`.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sound_equalization_and_correction_system_rust_api::{
+    Client, Error, Event, JobId, Request, Secs, WireError,
+};
+
+/// An HTTP status with its body, or `None` to never answer.
+type Answer = Option<(u16, Value)>;
+
+/// A loopback app that answers what `answer` says to a path and a request. It
+/// upgrades every event socket and first sends it `greeting`.
+fn app(
+    greeting: Vec<String>,
+    answer: impl Fn(&str, Value) -> Answer + Send + Sync + 'static,
+) -> Client {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (answer, greeting) = (answer.clone(), greeting.clone());
+            std::thread::spawn(move || serve(stream, greeting, answer.as_ref()));
+        }
+    });
+    Client::new(port, "token")
+}
+
+fn serve(
+    mut stream: TcpStream,
+    greeting: Vec<String>,
+    answer: &(dyn Fn(&str, Value) -> Answer + Sync),
+) {
+    let mut line = [0; 14];
+    while stream.peek(&mut line).unwrap_or(line.len()) < line.len() {
+        std::thread::yield_now();
+    }
+    if &line == b"GET /v1/events" {
+        let mut socket = tungstenite::accept(stream).unwrap();
+        for event in greeting {
+            socket.send(event.into()).unwrap();
+        }
+        while socket.read().is_ok() {}
+        return;
+    }
+    let mut request = Vec::new();
+    let mut byte = [0];
+    while !request.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).unwrap_or(0) == 0 {
+            return;
+        }
+        request.push(byte[0]);
+    }
+    let head = String::from_utf8(request).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length: ")?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0);
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    let path = head.split(' ').nth(1).unwrap();
+    let request = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let Some((status, body)) = answer(path, request) else {
+        // Keep the connection open and silent until the client gives up.
+        let _ = stream.read(&mut byte);
+        return;
+    };
+    let body = body.to_string();
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn status(jobs: Value) -> Value {
+    json!({
+        "api": 1, "app_name": "SECS 2R", "app_version": "9.9.0", "library_version": "9.8.7",
+        "project": null, "jobs": jobs, "last_export": null,
+        // A note and a mode no released crate knows, and no `mimo_export`.
+        "results": {"calibration": {"mode": "psychic", "notes": [{"code": "from_the_future"}]}},
+    })
+}
+
+fn running(job: u64) -> Value {
+    json!({"job": job, "kind": "export", "status": "running",
+           "cancellable": true, "progress": null, "error": null})
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+#[test]
+fn untyped_calls_get_the_answer_of_another_app_version_unchanged_td271() {
+    let answer = json!({
+        "method": "results",
+        "data": {"new_field": {"nested": [1, 2.5]}, "mimo": null,
+                 "calibration": {"notes": [{"code": "from_the_future", "hz": 41.5}]}},
+    });
+    let sent = answer.clone();
+    let client = app(Vec::new(), move |path, _| {
+        Some(match path {
+            "/v1/status" => (200, status(json!([]))),
+            _ => (200, json!({"ok": true, "data": sent})),
+        })
+    });
+
+    let received = client.call_json(json!({"method": "results"})).unwrap();
+    assert_eq!(received, answer);
+    // This crate's types cannot hold the answer.
+    names_both_versions(&client.call(Request::Results).unwrap_err());
+}
+
+#[test]
+fn an_error_code_of_another_app_version_arrives_as_sent_td271() {
+    let client = app(Vec::new(), |_, _| {
+        Some((
+            200,
+            json!({"ok": false, "error": {
+                "code": "quota_exceeded", "detail": "too many\nrooms",
+                "params": {"limit": "3"}, "retryable": true,
+            }}),
+        ))
+    });
+    let error = client
+        .call_json(json!({"method": "bootstrap"}))
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(WireError::from(&error)).unwrap(),
+        json!({"code": "quota_exceeded", "message": "quota_exceeded: too many rooms",
+               "detail": "too many\nrooms", "params": {"limit": "3"}, "retryable": true})
+    );
+}
+
+fn names_both_versions(error: &Error) {
+    assert!(matches!(error, Error::Protocol(_)), "{error}");
+    for version in ["9.8.7", env!("CARGO_PKG_VERSION")] {
+        assert!(error.to_string().contains(version), "{error}");
+    }
+}
+
+#[test]
+fn wait_job_reads_only_its_own_job_from_the_status_td271() {
+    let other = json!({"job": 1, "kind": "telepathy", "status": "pondering"});
+    let finished = json!({"event": "finished", "job": 7, "status": "succeeded", "took_ms": 5,
+                          "result": {"kind": "hologram", "data": {}}, "error": null});
+    let client = app(
+        vec![json!({"kind": "job", "event": finished}).to_string()],
+        move |path, _| {
+            assert_eq!(path, "/v1/status");
+            Some((200, status(json!([other, running(7)]))))
+        },
+    );
+    assert_eq!(client.wait_job_json(JobId(7), WAIT).unwrap(), finished);
+    names_both_versions(&client.wait_job(JobId(7), WAIT).unwrap_err());
+    names_both_versions(&client.status().unwrap_err());
+    assert_eq!(
+        client.status_json().unwrap()["results"]["calibration"]["mode"],
+        "psychic"
+    );
+}
+
+#[test]
+fn events_of_another_app_version_arrive_and_do_not_end_the_subscription_td271() {
+    let sent = [
+        json!({"kind": "job", "event": {"event": "paused", "job": 7}}),
+        json!({"kind": "weather", "sky": "clear"}),
+        json!([1]),
+        json!({"kind": "changed", "method": "project_open", "by": "screen"}),
+    ];
+    let read = [
+        json!({"kind": "job", "event": {"event": "paused", "job": 7}}),
+        json!({"kind": "weather", "event": {"sky": "clear"}}),
+        json!({"kind": "unrecognized", "event": {"raw": [1]}}),
+        json!({"kind": "changed", "event": {"method": "project_open", "by": "screen"}}),
+    ];
+    let client = app(sent.map(|event| event.to_string()).to_vec(), |_, _| None);
+
+    let subscription = client.subscribe().unwrap();
+    for event in &read {
+        assert_eq!(
+            &subscription.receiver.recv_json_timeout(WAIT).unwrap(),
+            event
+        );
+    }
+
+    let subscription = client.subscribe().unwrap();
+    let typed = |raw: &Value| Event::Unrecognized { raw: raw.clone() };
+    for event in [
+        typed(&read[0]),
+        typed(&read[1]),
+        typed(&json!([1])),
+        Event::Changed {
+            method: "project_open".into(),
+        },
+    ] {
+        assert_eq!(subscription.receiver.recv_timeout(WAIT).unwrap(), event);
+    }
+}
