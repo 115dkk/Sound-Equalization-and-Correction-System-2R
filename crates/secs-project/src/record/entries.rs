@@ -31,6 +31,11 @@ pub(super) fn pos_of_or_minus_one(value: &PyJson) -> i64 {
     crate::project::integer(Some(value), -1, "measurement.pos").unwrap_or(-1)
 }
 
+/// The label upstream gives a position the user has not named.
+pub(super) fn position_label(pos: i64) -> String {
+    format!("위치 {pos}")
+}
+
 pub(super) fn new_entry(pos: i64, label: String) -> PyJson {
     PyJson::Object(vec![
         ("pos".into(), PyJson::Int(pos.to_string())),

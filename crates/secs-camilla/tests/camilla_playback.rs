@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 use secs_apply::camilla::{Camilla, WsTransport};
-use secs_camilla::pyfmt::round_ndigits;
 use secs_camilla::{
     CamillaError, DesignLabels, Device, DeviceValue, Options,
     prepare_config as prepare_config_with_graph, round_ties_even_i64,
@@ -10,6 +9,7 @@ use secs_compute::Context;
 use secs_dsp::Complex64;
 use secs_dsp::fft::rfft;
 use secs_filters::{FilterPlan, Op, headroom_db, make_plan, plan_responses, render_paths};
+use secs_graph::emit::pyfmt::round_ndigits;
 use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::Fixture;
 use secs_types::chain::{

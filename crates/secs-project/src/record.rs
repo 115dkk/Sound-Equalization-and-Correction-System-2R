@@ -236,7 +236,6 @@ impl RemovedPosition {
     }
 }
 
-#[allow(deprecated)]
 impl MeasurementStore {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, ProjectError> {
         Self::open_with_source_budget(path, MAX_PROJECT_SOURCE_BYTES)
@@ -409,16 +408,8 @@ impl MeasurementStore {
             .collect()
     }
 
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn label_for(&self, pos: i64) -> String {
-        format!("위치 {pos}")
-    }
-
     pub fn start_position(&mut self, pos: i64) -> MeasurementRecord {
-        let entry = new_entry(pos, self.label_for(pos));
+        let entry = new_entry(pos, position_label(pos));
         let records = measurement_values_mut(&mut self.project);
         if let Some(index) = records.iter().position(|entry| pos_of(entry) == Some(pos)) {
             records[index] = entry;
@@ -476,7 +467,7 @@ impl MeasurementStore {
         // have to undo both files.
         let _ = self.cache.remember(&path, &result.ir, result.sample_rate);
         let relative = relative_to_project(&self.path, &path);
-        let label = self.label_for(result.pos);
+        let label = position_label(result.pos);
         let role = result.role.clone();
         let records = measurement_values_mut(&mut self.project);
         let index = records
@@ -774,44 +765,6 @@ impl MeasurementStore {
         self.entry_for(pos)
             .and_then(|entry| entry.t0.get(role).copied())
             .unwrap_or(0.0)
-    }
-
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn t0_by_role(&self, pos: i64) -> BTreeMap<String, f64> {
-        self.entry_for(pos).map_or_else(BTreeMap::new, |entry| {
-            entry
-                .ir
-                .iter()
-                .filter(|(_, path)| !path.is_empty())
-                .map(|(role, _)| (role.clone(), entry.t0.get(role).copied().unwrap_or(0.0)))
-                .collect()
-        })
-    }
-
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    #[allow(clippy::type_complexity)]
-    pub fn irs_by_role(
-        &mut self,
-        pos: i64,
-    ) -> Result<BTreeMap<String, (Arc<[f32]>, u32)>, ProjectError> {
-        let roles = self.entry_for(pos).map_or_else(Vec::new, |entry| {
-            entry
-                .ir
-                .iter()
-                .filter(|(_, path)| !path.is_empty())
-                .map(|(role, _)| role.clone())
-                .collect()
-        });
-        roles
-            .into_iter()
-            .map(|role| self.ir_of(&role, pos).map(|value| (role, value)))
-            .collect()
     }
 
     pub fn warnings(&self) -> &[MigrationWarning] {

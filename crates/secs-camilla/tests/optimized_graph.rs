@@ -6,10 +6,11 @@ mod support;
 
 use secs_camilla::{
     CamillaError, Config, DesignLabels, Device, DeviceValue, Options,
-    prepare_config as prepare_config_with_graph, pyfmt::round_ndigits, round_ties_even_i64,
+    prepare_config as prepare_config_with_graph, round_ties_even_i64,
 };
 use secs_compute::Context;
 use secs_dsp::Complex64 as C;
+use secs_graph::emit::pyfmt::round_ndigits;
 use secs_graph::{ExportGraph, LfeChoice};
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, Peq, SignalChain, SubChannel,

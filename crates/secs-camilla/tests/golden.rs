@@ -4,12 +4,12 @@
 mod support;
 
 use secs_camilla::note;
-use secs_camilla::pyfmt::{format_fixed, format_g, repr_f64, round_ndigits};
 use secs_camilla::{
     CamillaError, Config, Device, DeviceValue, Options, PreparedConfig, RunLabels,
     prepare_config as prepare_config_with_graph,
 };
 use secs_compute::Context;
+use secs_graph::emit::pyfmt::{format_fixed, format_g, repr_f64, round_ndigits};
 use secs_graph::{ExportGraph, LfeChoice};
 use secs_oracle::{Fixture, goldens};
 use secs_types::calibration::RcBand;
@@ -1026,7 +1026,7 @@ fn mimo_note_names_the_support_cap() {
         let labels = labels_with_cap(&fixture, cap);
         let written = export(&chain(&fixture), &temp.0, &labels, Some(&mimo)).unwrap();
         let yaml = fs::read_to_string(&written[0]).unwrap();
-        let fsiso = secs_camilla::pyfmt::format_g(mimo.fsiso, false);
+        let fsiso = format_g(mimo.fsiso, false);
         assert!(
             yaml.contains(&format!("support paths {n} (Fsiso {fsiso} Hz{tail}")),
             "cap {cap}"

@@ -222,15 +222,6 @@ impl<'a> FirView<'a> {
         }
         .map_err(|error| GraphError::Invalid(error.to_string()))
     }
-
-    /// The 48 kHz taps, expanding a low-rate recipe.
-    #[deprecated(since = "0.22.0", note = "use FirView::materialize_at")]
-    pub fn materialize(self) -> Cow<'a, [f64]> {
-        match self {
-            Self::Full(taps) => Cow::Borrowed(taps),
-            Self::LowRate(taps, fs_low) => Cow::Owned(secs_dsp::fir::lowrate_to_48k(taps, fs_low)),
-        }
-    }
 }
 
 /// The stem and taps of a FIR operation.

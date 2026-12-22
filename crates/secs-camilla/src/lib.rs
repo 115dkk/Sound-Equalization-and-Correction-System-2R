@@ -12,10 +12,11 @@
 //! only its own options. Every check runs before the first file is written.
 
 pub mod note;
-pub mod pyfmt;
 
-use pyfmt::{format_fixed, format_g, format_i3, format_s30, repr_f64, round_ndigits};
 use secs_graph::emit::guard;
+use secs_graph::emit::pyfmt::{
+    format_fixed, format_g, format_i3, format_s30, repr_f64, round_ndigits,
+};
 use secs_graph::files::PreparedBundle;
 use secs_graph::{ExportGraph, FilterPlan, GraphError, LfeChoice, Op};
 use secs_types::chain::{BandFamily, BandType, MimoFilter, MimoPath, SignalChain, SubChannel};
@@ -1538,13 +1539,6 @@ fn make_config_with_boundary(
     boundary("serialize");
     Ok(config)
 }
-
-/// Deprecated compatibility name for the shared atomic byte writer.
-#[deprecated(
-    since = "0.22.0",
-    note = "use secs_types::fs::write_atomic_bytes (ADR 0045)"
-)]
-pub use secs_types::fs::write_atomic_bytes as atomic_write;
 
 fn without_correction(chain: &SignalChain) -> SignalChain {
     let mut chain = chain.clone();

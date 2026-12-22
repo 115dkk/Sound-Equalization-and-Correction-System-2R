@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 
 use secs_mdat::{Boxed, CalInfo, SourceDate, SourceInfo};
@@ -7,7 +6,7 @@ use secs_project::{
     IrCache, MAX_IR_BYTES, MAX_PROJECT_BYTES, MeasurementResult, MeasurementStore, Project,
     ProjectError, PyJson, RecordError, TargetCurve, calibration_fingerprint,
     calibration_from_project, dumps, loads, save_ir, save_source, source_path, store_calibration,
-    write_wav_float32,
+    try_write_wav_float32,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -445,7 +444,7 @@ fn store_reads_and_updates_calibration_fingerprints() {
 
     reopened.replace_source("L", 1, Some(&replacement)).unwrap();
     let outside = directory.0.join("outside.wav");
-    fs::write(&outside, write_wav_float32(&[0.5], 48_000)).unwrap();
+    fs::write(&outside, try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
     save_source(&outside, Some(&meter_source(12.0))).unwrap();
     let PyJson::Array(entries) = &mut reopened.project_mut().measurements else {
         panic!("measurements must be an array")
@@ -582,7 +581,6 @@ fn test_t0_is_stored_in_secs_because_wav_cannot_hold_it_and_defaults_to_zero() {
     store.record(result("L", 1, "one"), Some(&roles)).unwrap();
     assert_eq!(store.t0_of("L", 1), -0.25);
     assert_eq!(store.t0_of("R", 1), 0.0);
-    assert_eq!(store.t0_by_role(1).get("L"), Some(&-0.25));
     assert_eq!(store.t0_of("L", 99), 0.0);
 }
 
@@ -600,13 +598,12 @@ fn test_reload_project_restores_irs_by_role() {
         store.record(result(role, 1, role), Some(&roles)).unwrap();
     }
     let mut reopened = MeasurementStore::open(path).unwrap();
-    let restored = reopened.irs_by_role(1).unwrap();
-    assert_eq!(restored.len(), 3);
-    assert!(
-        restored
-            .values()
-            .all(|(_, sample_rate)| *sample_rate == 48_000)
-    );
+    assert_eq!(reopened.entry_for(1).unwrap().ir.len(), 3);
+    for role in &roles {
+        let (samples, sample_rate) = reopened.ir_of(role, 1).unwrap();
+        assert_eq!(&*samples, &result(role, 1, role).ir[..]);
+        assert_eq!(sample_rate, 48_000);
+    }
     assert_eq!(reopened.t0_of("L", 1), -0.25);
 }
 
@@ -856,7 +853,7 @@ fn ir_wav_replacement_is_atomic_and_failed_rename_leaves_no_temporary_file_td15(
     fs::create_dir_all(&irs).unwrap();
     let wav = irs.join("L_P1.wav");
     let backup = directory.0.join("old.wav");
-    let old = write_wav_float32(&[0.25], 48_000);
+    let old = try_write_wav_float32(&[0.25], 48_000).unwrap();
     fs::write(&wav, &old).unwrap();
     fs::hard_link(&wav, &backup).unwrap();
 
@@ -884,9 +881,9 @@ fn f5_absolute_parent_and_symlink_escapes_are_rejected_but_in_tree_reads() {
     let irs = path.with_extension("irs");
     fs::create_dir_all(&irs).unwrap();
     let good = irs.join("good.wav");
-    fs::write(&good, write_wav_float32(&[0.25], 48_000)).unwrap();
+    fs::write(&good, try_write_wav_float32(&[0.25], 48_000).unwrap()).unwrap();
     let outside = directory.0.join("outside.wav");
-    fs::write(&outside, write_wav_float32(&[0.5], 48_000)).unwrap();
+    fs::write(&outside, try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
 
     for raw in [
         good.strip_prefix(path.parent().unwrap())
@@ -936,10 +933,10 @@ fn project_sources_are_read_only_inside_the_irs_folder_td43() {
         ..SourceInfo::default()
     };
     let good = irs.join("good.wav");
-    fs::write(&good, write_wav_float32(&[0.25], 48_000)).unwrap();
+    fs::write(&good, try_write_wav_float32(&[0.25], 48_000).unwrap()).unwrap();
     save_source(&good, Some(&info)).unwrap();
     let outside = directory.0.join("outside.wav");
-    fs::write(&outside, write_wav_float32(&[0.5], 48_000)).unwrap();
+    fs::write(&outside, try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
     save_source(&outside, Some(&info)).unwrap();
 
     // Only Unix adds the symlink rows below.
@@ -954,7 +951,11 @@ fn project_sources_are_read_only_inside_the_irs_folder_td43() {
         use std::os::unix::fs::symlink;
         // An in-tree IR whose sidecar links outside.
         let linked_source = irs.join("linked.wav");
-        fs::write(&linked_source, write_wav_float32(&[0.75], 48_000)).unwrap();
+        fs::write(
+            &linked_source,
+            try_write_wav_float32(&[0.75], 48_000).unwrap(),
+        )
+        .unwrap();
         symlink(source_path(&outside), source_path(&linked_source)).unwrap();
         entries.push(entry_at(4, "측정.irs/linked.wav"));
         // An IR that links outside, with an in-tree sidecar.
@@ -984,7 +985,7 @@ fn ir_writes_reject_symlinked_store_and_destination_td16() {
     let outside = directory.0.join("outside");
     fs::create_dir(&outside).unwrap();
     let outside_wav = outside.join("L_P1.wav");
-    let old = write_wav_float32(&[0.25], 48_000);
+    let old = try_write_wav_float32(&[0.25], 48_000).unwrap();
     fs::write(&outside_wav, &old).unwrap();
     symlink(&outside, path.with_extension("irs")).unwrap();
 
@@ -1015,7 +1016,7 @@ fn oversized_measurement_source_sidecar_is_absent_on_open_td112() {
     let irs = project_path.with_extension("irs");
     fs::create_dir_all(&irs).unwrap();
     let wav = irs.join("shared.wav");
-    fs::write(&wav, write_wav_float32(&[0.25], 48_000)).unwrap();
+    fs::write(&wav, try_write_wav_float32(&[0.25], 48_000).unwrap()).unwrap();
     let source = source_path(&wav);
     fs::File::create(&source)
         .unwrap()
@@ -1040,7 +1041,7 @@ fn shared_source_materialisation_keeps_only_entries_within_budget_td112() {
     let irs = project_path.with_extension("irs");
     fs::create_dir_all(&irs).unwrap();
     let wav = irs.join("shared.wav");
-    fs::write(&wav, write_wav_float32(&[0.25], 48_000)).unwrap();
+    fs::write(&wav, try_write_wav_float32(&[0.25], 48_000).unwrap()).unwrap();
     let info = SourceInfo {
         notes: Some("x".repeat(8 * 1024 * 1024)),
         ..SourceInfo::default()
@@ -1071,8 +1072,8 @@ fn load_project_sources_skips_only_the_bad_sidecar_td112() {
     fs::create_dir_all(&irs).unwrap();
     let good = irs.join("good.wav");
     let bad = irs.join("bad.wav");
-    fs::write(&good, write_wav_float32(&[0.25], 48_000)).unwrap();
-    fs::write(&bad, write_wav_float32(&[0.5], 48_000)).unwrap();
+    fs::write(&good, try_write_wav_float32(&[0.25], 48_000).unwrap()).unwrap();
+    fs::write(&bad, try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
     let info = SourceInfo {
         notes: Some("kept".into()),
         ..SourceInfo::default()
@@ -1109,7 +1110,7 @@ fn oversized_project_and_wav_reads_are_rejected_td19() {
     assert!(message.contains(&MAX_PROJECT_BYTES.to_string()));
 
     let wav_path = directory.0.join("oversized.wav");
-    let mut wav = write_wav_float32(&[], 48_000);
+    let mut wav = try_write_wav_float32(&[], 48_000).unwrap();
     wav[40..44].copy_from_slice(&u32::try_from(MAX_IR_BYTES + 1).unwrap().to_le_bytes());
     fs::write(&wav_path, wav).unwrap();
     let error = IrCache::default().load(&wav_path).unwrap_err();
@@ -1123,11 +1124,11 @@ fn ir_cache_rereads_changed_file_and_evicts_to_cap() {
     let directory = TempDir::new();
     let a = directory.0.join("a.wav");
     let b = directory.0.join("b.wav");
-    fs::write(&a, write_wav_float32(&[1.0], 48_000)).unwrap();
-    fs::write(&b, write_wav_float32(&[2.0, 2.0], 48_000)).unwrap();
+    fs::write(&a, try_write_wav_float32(&[1.0], 48_000).unwrap()).unwrap();
+    fs::write(&b, try_write_wav_float32(&[2.0, 2.0], 48_000).unwrap()).unwrap();
     let mut cache = IrCache::new(8);
     assert_eq!(&*cache.load(&a).unwrap().0, &[1.0]);
-    fs::write(&a, write_wav_float32(&[3.0, 4.0, 5.0], 48_000)).unwrap();
+    fs::write(&a, try_write_wav_float32(&[3.0, 4.0, 5.0], 48_000).unwrap()).unwrap();
     assert_eq!(&*cache.load(&a).unwrap().0, &[3.0, 4.0, 5.0]);
     cache.load(&b).unwrap();
     assert_eq!(cache.len(), 1);
@@ -1142,7 +1143,7 @@ fn ir_cache_keeps_its_byte_cap_and_evicts_least_recently_used_td44() {
     let directory = TempDir::new();
     let wav = |name: &str, samples: &[f32]| {
         let path = directory.0.join(name);
-        fs::write(&path, write_wav_float32(samples, 48_000)).unwrap();
+        fs::write(&path, try_write_wav_float32(samples, 48_000).unwrap()).unwrap();
         path
     };
 

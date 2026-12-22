@@ -218,7 +218,7 @@ fn sample_load_synthetic_structure_and_determinism() {
             )
             .unwrap();
             assert_eq!(a, b, "{role} position {position}");
-            let (values, rate) = secs_project::read_wav_float32(&a).unwrap();
+            let (values, rate) = secs_project::read_mono_float_wav(&a).unwrap();
             assert_eq!(rate, 48_000);
             assert_eq!(values.len(), 48_000);
             let direct = 144 + ((position - 1) as f64 * 0.35e-3 * 48_000.0).round() as usize;

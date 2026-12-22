@@ -101,8 +101,12 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
     fs::create_dir_all(&root).unwrap();
     let (path, mut settings) = write_case(&root, "room_dba");
     let ir_path = secs_project::ir_file(&path, "L", 1);
-    let (samples, _) = secs_project::read_wav_float32(&fs::read(&ir_path).unwrap()).unwrap();
-    fs::write(&ir_path, secs_project::write_wav_float32(&samples, 96_000)).unwrap();
+    let (samples, _) = secs_project::read_mono_float_wav(&fs::read(&ir_path).unwrap()).unwrap();
+    fs::write(
+        &ir_path,
+        secs_project::try_write_wav_float32(&samples, 96_000).unwrap(),
+    )
+    .unwrap();
     let original = fs::read(&ir_path).unwrap();
     let original_project: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -211,7 +215,10 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
         96_000
     );
     assert_eq!(fs::read(&ir_path).unwrap(), original);
-    assert_eq!(secs_project::read_wav_float32(&original).unwrap().1, 96_000);
+    assert_eq!(
+        secs_project::read_mono_float_wav(&original).unwrap().1,
+        96_000
+    );
     let saved_project: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
@@ -1181,7 +1188,7 @@ fn cached_resample_replay_releases_read_memory_before_calibrating_td130() {
     let large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
     fs::write(
         secs_project::ir_file(&path, "L", 1),
-        secs_project::write_wav_float32(&large_samples, 44_100),
+        secs_project::try_write_wav_float32(&large_samples, 44_100).unwrap(),
     )
     .unwrap();
 
