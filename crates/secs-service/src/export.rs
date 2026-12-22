@@ -731,6 +731,7 @@ impl Service {
                     description,
                     destination: Destination {
                         staging: final_folder.clone(),
+                        staging_is_ours: false,
                         final_folder,
                         index_root: None,
                         explicit_unnamed: !params.folder.is_empty(),
@@ -907,6 +908,9 @@ impl Service {
                 description,
                 destination: Destination {
                     staging,
+                    // An apply passes the staging folder it named as `folder`.
+                    staging_is_ours: requested_design_name.is_some()
+                        || purpose == ExportPurpose::Apply,
                     final_folder,
                     index_root,
                     explicit_unnamed,
@@ -981,6 +985,10 @@ impl Service {
                 spl_offset,
                 now_ms,
             } = plan;
+            // Dropped last, after `complete` has installed the folder or failed.
+            let _staging = destination.staging_is_ours.then(|| {
+                crate::design_export::StagingGuard::new(destination.staging.clone(), log.clone())
+            });
             job.cancel()
                 .check()
                 .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;

@@ -249,6 +249,37 @@ pub(crate) fn staging_folder(destination: &Path) -> PathBuf {
     secs_graph::files::staging_folder(destination)
 }
 
+/// Owns a staging folder the service made for one export or apply. Installing
+/// the bundle renames the folder away; what is still there when the job ends,
+/// on whichever path, is removed (audit #266 TD-311).
+pub(crate) struct StagingGuard {
+    folder: PathBuf,
+    log: LogSink,
+}
+
+impl StagingGuard {
+    pub(crate) fn new(folder: PathBuf, log: LogSink) -> Self {
+        Self { folder, log }
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => (self.log)(
+                LogLevel::Warn,
+                "export",
+                &format!(
+                    "could not remove staging folder {}: {error}",
+                    self.folder.display()
+                ),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn replace_folder(staged: &Path, destination: &Path) -> Result<(), DesignExportError> {
     replace_folder_with_log(staged, destination, &crate::Deps::default().log)

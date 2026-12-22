@@ -389,6 +389,62 @@ fn exported(event: JobEvent) -> ExportResult {
 }
 
 #[test]
+fn a_failed_export_leaves_no_staging_folder_and_keeps_the_chosen_one_td311() {
+    let root = root();
+    let service = calibrated_without_subs(&root);
+    let failed = |event| {
+        assert!(
+            matches!(
+                event,
+                JobEvent::Finished {
+                    status: JobStatus::Failed,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+    };
+    // A folder where the design record goes makes the export fail after its
+    // files are written.
+    let chosen = root.join("chosen");
+    fs::create_dir_all(chosen.join("secs-design.json")).unwrap();
+    fs::write(chosen.join("notes.bin"), b"unrelated bytes").unwrap();
+    failed(export(
+        &service,
+        ExportKind::FilterText,
+        &chosen,
+        None,
+        None,
+    ));
+    assert_eq!(
+        fs::read(chosen.join("notes.bin")).unwrap(),
+        b"unrelated bytes"
+    );
+
+    // A folder cannot be renamed over a dangling link, so replacing the named
+    // slot fails after the bundle is complete in its staging folder.
+    #[cfg(unix)]
+    {
+        let base = root.join("named");
+        fs::create_dir_all(&base).unwrap();
+        std::os::unix::fs::symlink("nowhere", base.join("SECS_filter_text_living")).unwrap();
+        failed(export(
+            &service,
+            ExportKind::FilterText,
+            &base,
+            Some("living"),
+            None,
+        ));
+        let left = fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(left, ["SECS_filter_text_living"]);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_relative_export_folder_is_neither_stored_nor_used_td401() {
     let root = root();
     let path = root.join("room.secs");

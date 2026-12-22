@@ -2470,6 +2470,68 @@ fn failed_eqapo_generation_install_preserves_every_previous_byte() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// What an apply stages beside its folder goes when the folder refuses the
+/// generation: a file has its name.
+#[test]
+fn an_apply_that_cannot_install_leaves_no_staging_folder_td311() {
+    let root = root("apply-staging");
+    let config_root = root.join("EqualizerAPO/config");
+    fs::create_dir_all(&config_root).unwrap();
+    fs::write(config_root.join("SECS2R"), b"a file").unwrap();
+    let applied = root.join("app-data/applied");
+    fs::create_dir_all(&applied).unwrap();
+    fs::write(applied.join("camilladsp"), b"a file").unwrap();
+    let install = EqApoInstall {
+        config_path: config_root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO-XT/current".into(),
+        variant: EqApoVariant::Xt,
+    };
+    let service = calibrated_service(
+        &root,
+        Deps {
+            eqapo_install: Arc::new(move || Some(install.clone())),
+            ..Deps::default()
+        },
+    );
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address: "127.0.0.1:1234".into(),
+            exe_path: None,
+        },
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    for (request, folder, name) in [
+        (Request::ApplyEqapo, &config_root, "SECS2R"),
+        (
+            Request::ApplyCamilla(ApplyCamillaParams {
+                camilla_devices: None,
+            }),
+            &applied,
+            "camilladsp",
+        ),
+    ] {
+        let events = Arc::new(Events::default());
+        let job = started(&service, request, events.clone());
+        assert!(matches!(
+            events.wait(job.job),
+            JobEvent::Finished {
+                status: JobStatus::Failed,
+                ..
+            }
+        ));
+        let left = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(left, [name]);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn failed_eqapo_restore_keeps_the_generation_the_entry_may_reference() {
     let root = root("eqapo-restore-failure");
