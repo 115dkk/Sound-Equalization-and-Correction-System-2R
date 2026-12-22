@@ -806,40 +806,77 @@ impl std::fmt::Debug for SideMdatQueue {
     }
 }
 
-struct SideMdatRunningGuard {
+/// One job's turn at the queue. It ends in one step with finding the queue
+/// empty, so a save made after that finds no job running and starts its own.
+struct SideMdatRun {
     queue: Arc<Mutex<SideMdatQueue>>,
-    armed: bool,
+    /// Saves whose file could not be written. They go back only when the run
+    /// ends, for the next job to try again: back in the queue at once, a file
+    /// that cannot be written would keep this job from ever ending.
+    failed: BTreeMap<PathBuf, (u64, SideMdatWork, IpcError)>,
+    errors: Vec<IpcError>,
+    ended: bool,
 }
 
-impl SideMdatRunningGuard {
+impl SideMdatRun {
     fn new(queue: Arc<Mutex<SideMdatQueue>>) -> Self {
-        Self { queue, armed: true }
-    }
-
-    fn stop(&mut self) {
-        if self.armed {
-            lock(&self.queue).running = false;
-            self.armed = false;
+        Self {
+            queue,
+            failed: BTreeMap::new(),
+            errors: Vec::new(),
+            ended: false,
         }
     }
 
-    fn requeue_and_stop(&mut self, destination: PathBuf, generation: u64, work: SideMdatWork) {
-        let mut queue = lock(&self.queue);
-        let replace = queue
-            .pending
-            .get(&destination)
-            .is_none_or(|(pending_generation, _)| *pending_generation < generation);
-        if replace {
-            queue.pending.insert(destination, (generation, work));
+    /// Takes the next save to write, or ends the run when there is none or the
+    /// job was cancelled.
+    fn next(&mut self, cancelled: bool) -> Option<(PathBuf, u64, SideMdatWork)> {
+        let queue = self.queue.clone();
+        let mut queue = lock(&queue);
+        if !cancelled && let Some((destination, (generation, work))) = queue.pending.pop_first() {
+            // A save made after one that failed replaces it: how the newest
+            // version ends is what the job reports.
+            self.failed.remove(&destination);
+            return Some((destination, generation, work));
+        }
+        self.end(&mut queue);
+        None
+    }
+
+    fn end(&mut self, queue: &mut SideMdatQueue) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        for (destination, (generation, work, error)) in std::mem::take(&mut self.failed) {
+            // A save already waiting for this file was made after the failed one.
+            queue
+                .pending
+                .entry(destination)
+                .or_insert((generation, work));
+            self.errors.push(error);
         }
         queue.running = false;
-        self.armed = false;
+    }
+
+    /// What the ended run could not write. A job reports one error, so the
+    /// details of the others follow the first one's.
+    fn into_error(mut self) -> Option<IpcError> {
+        let mut errors = std::mem::take(&mut self.errors).into_iter();
+        let mut first = errors.next()?;
+        for error in errors {
+            first.detail.push_str("; ");
+            first.detail.push_str(&error.detail);
+        }
+        Some(first)
     }
 }
 
-impl Drop for SideMdatRunningGuard {
+impl Drop for SideMdatRun {
+    /// A job that panicked must not keep the next save from starting one.
     fn drop(&mut self) {
-        self.stop();
+        let queue = self.queue.clone();
+        self.end(&mut lock(&queue));
     }
 }
 
@@ -847,39 +884,26 @@ fn write_side_mdat_queue(
     queue: Arc<Mutex<SideMdatQueue>>,
     job: JobContext,
 ) -> Result<secs_types::ipc::JobResult, IpcError> {
-    let mut running = SideMdatRunningGuard::new(queue.clone());
+    let mut run = SideMdatRun::new(queue);
     let mut completed = None;
-    loop {
-        let next = {
-            let mut pending = lock(&queue);
-            if job.cancel().is_cancelled() {
-                pending.running = false;
-                running.armed = false;
-                return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
-            }
-            match pending.pending.pop_first() {
-                Some((destination, (generation, work))) => Some((destination, generation, work)),
-                None => {
-                    pending.running = false;
-                    running.armed = false;
-                    None
-                }
-            }
-        };
-        let Some((destination, generation, work)) = next else {
-            return completed.ok_or_else(|| {
-                IpcError::new(ErrorCode::Internal, "side mdat queue finished without work")
-            });
-        };
-        match write_side_mdat_entry(&queue, generation, &work, &job) {
+    while let Some((destination, generation, work)) = run.next(job.cancel().is_cancelled()) {
+        job.end_commit();
+        match write_side_mdat_entry(&run.queue, generation, &work, &job) {
             Ok(Some(result)) => completed = Some(result),
             Ok(None) => {}
             Err(error) => {
-                running.requeue_and_stop(destination, generation, work);
-                return Err(error);
+                run.failed.insert(destination, (generation, work, error));
             }
         }
     }
+    if job.cancel().is_cancelled() {
+        return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
+    }
+    if let Some(error) = run.into_error() {
+        return Err(error);
+    }
+    completed
+        .ok_or_else(|| IpcError::new(ErrorCode::Internal, "side mdat queue finished without work"))
 }
 
 fn write_side_mdat_entry(
@@ -917,8 +941,9 @@ fn write_side_mdat_entry(
     let bytes = crate::export::mdat_bytes(&inputs, None, work.now_ms, &work.uuid, &context)
         .map_err(|error| side_mdat_error(&work.destination, error))?;
     // The queue is free while the file is written, so a save returns at once
-    // meanwhile. One job writes at a time, and it takes what that save left in
-    // the queue next: the newest version is always the last one written.
+    // meanwhile. That save starts no job: this one writes it next, whether or
+    // not this file could be written, so the newest version is always the last
+    // one written.
     let superseded = lock(queue)
         .pending
         .get(&work.destination)

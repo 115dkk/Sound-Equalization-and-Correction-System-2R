@@ -179,6 +179,18 @@ impl JobContext {
         job.snapshot.cancellable = false;
         Ok(())
     }
+
+    /// Lets the job be cancelled again after [`begin_commit`](Self::begin_commit),
+    /// for a job that goes on to a piece of work of its own.
+    pub(crate) fn end_commit(&self) {
+        if let Some(job) = lock(&self.registry.inner)
+            .jobs
+            .iter_mut()
+            .find(|job| job.snapshot.job == self.id)
+        {
+            job.snapshot.cancellable = true;
+        }
+    }
 }
 impl Service {
     pub(crate) fn start_job(
@@ -659,6 +671,42 @@ mod tests {
         gate.1.notify_all();
         events.wait_finished(Duration::from_secs(2));
         assert_eq!(registry.running(JobKind::Export), None);
+    }
+
+    #[test]
+    fn a_job_that_goes_on_after_a_commit_can_be_cancelled_again_td408() {
+        let registry = JobRegistry::default();
+        let events = Arc::new(Events::default());
+        let (step, steps) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel::<()>();
+        let started = registry
+            .start(JobKind::Export, events.clone(), memory(), move |job| {
+                job.begin_commit()?;
+                step.send(()).unwrap();
+                resumed.recv().unwrap();
+                job.end_commit();
+                step.send(()).unwrap();
+                resumed.recv().unwrap();
+                job.begin_commit()?;
+                Ok(JobResult::Stopped)
+            })
+            .unwrap();
+        let cancelled = || {
+            steps.recv_timeout(Duration::from_secs(2)).unwrap();
+            let status = registry.cancel(started.job).unwrap().status;
+            resume.send(()).unwrap();
+            status == JobStatus::CancelRequested
+        };
+        assert!(!cancelled(), "a commit must not be cancelled");
+        assert!(cancelled(), "the work after it must be");
+        let values = events.wait_finished(Duration::from_secs(2));
+        assert!(matches!(
+            values.last(),
+            Some(JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            })
+        ));
     }
 
     #[test]
