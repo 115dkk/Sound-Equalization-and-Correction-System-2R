@@ -959,6 +959,32 @@ mod source_budget_tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "uses temporary files")]
+    fn sidecars_filling_sixty_percent_of_the_budget_all_open_td363() {
+        let (root, project_path) = three_source_project("sixty-percent");
+        for name in ["L_P1", "R_P1", "L_P2"] {
+            let wav = project_path
+                .with_extension("irs")
+                .join(format!("{name}.wav"));
+            save_source(
+                &wav,
+                Some(&SourceInfo {
+                    notes: Some("x".repeat(20_000)),
+                    ..SourceInfo::default()
+                }),
+            )
+            .unwrap();
+        }
+
+        let store = MeasurementStore::open_with_source_budget(&project_path, 100_000).unwrap();
+
+        assert_eq!(store.warnings(), []);
+        assert_eq!(store.sources_by_position()[&1].len(), 2);
+        assert_eq!(store.sources_by_position()[&2].len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "uses temporary files")]
     fn unreadable_sidecar_is_reported_as_a_migration_warning_td183() {
         let (root, project_path, sidecar) = sidecar_project("malformed", b"{not json");
 

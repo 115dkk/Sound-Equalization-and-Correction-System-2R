@@ -290,12 +290,7 @@ pub(crate) fn load_project_sources_within(
                     let info = match load_source_checked(&path) {
                         Ok(Some(info)) => {
                             let bytes = source_info_bytes(&info);
-                            if !budget.spend(bytes) {
-                                skip(&mut skipped, pos, &role, &sidecar, SourceSkipReason::Budget);
-                                None
-                            } else {
-                                Some((Arc::new(info), bytes))
-                            }
+                            Some((Arc::new(info), bytes))
                         }
                         Ok(None) => None,
                         Err(error) => {
@@ -314,6 +309,10 @@ pub(crate) fn load_project_sources_within(
                 }
             };
             if let Some((info, bytes)) = info {
+                // Counted here only, once per entry like `keep_source`: the map
+                // and the cache share one `Arc`, and counting the parse too
+                // halved what opens again (audit #266 TD-363). The one parse
+                // that finds the budget spent is bounded by `MAX_SOURCE_BYTES`.
                 if !budget.spend(bytes) {
                     skip(&mut skipped, pos, &role, &sidecar, SourceSkipReason::Budget);
                     continue;
