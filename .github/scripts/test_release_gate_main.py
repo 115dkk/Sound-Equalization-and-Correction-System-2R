@@ -485,6 +485,22 @@ edition.workspace = true
         )
         self.assert_versions("0.10.1", API_VERSION)
 
+    def test_a_shipped_file_with_a_non_ascii_name_releases(self):
+        self.tag_current_versions()
+        self.commit_change("apps/secs2r/src/音.txt", "feat: add an app file")
+
+        outputs = self.invoke()
+
+        self.assertEqual(
+            outputs,
+            self.expected_outputs(
+                should_release=True,
+                version="0.11.0",
+                previous_tag=f"v{APP_VERSION}",
+                release_sha=self.head(),
+            ),
+        )
+
     def test_feat_to_shipped_app_file_pushes_minor_bump(self):
         self.tag_current_versions()
         trigger = self.commit_change("apps/secs2r/src/main.rs", "feat: add app behavior")

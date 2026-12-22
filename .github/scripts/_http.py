@@ -20,6 +20,7 @@ class FetchError(RuntimeError):
 
 
 def strict_json(raw):
+    """json.loads that refuses duplicate keys and NaN or Infinity."""
     def pairs(items):
         result = {}
         for key, value in items:
