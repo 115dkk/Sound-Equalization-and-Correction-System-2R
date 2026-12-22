@@ -381,7 +381,7 @@ impl CamillaWriter<'_> {
         log: &crate::LogSink,
         ctx: &secs_compute::Context,
     ) -> Result<(Written, std::path::PathBuf), IpcError> {
-        let written = install_writer_bundle(
+        let mut written = install_writer_bundle(
             self.prepared
                 .expect("CamillaDSP writer was prepared")
                 .into_bundle(),
@@ -389,6 +389,16 @@ impl CamillaWriter<'_> {
             log,
             ctx,
         )?;
+        // The writer leaves an `in.raw` that is already there, which may be the
+        // user's own signal by now. The configuration reads it all the same, so
+        // it stays among the bundle's files.
+        let input = std::path::PathBuf::from("in.raw");
+        let reads_input = self
+            .devices
+            .is_none_or(|devices| matches!(devices.capture, CamillaCaptureDevice::File));
+        if reads_input && !written.bundle.contains(&input) {
+            written.bundle.push(input);
+        }
         Ok((written, self.main_config))
     }
 }
