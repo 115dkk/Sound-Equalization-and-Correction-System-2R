@@ -21,7 +21,7 @@ fn default_true() -> bool {
 }
 
 fn default_mimo_early_ms() -> f64 {
-    60.0
+    crate::rules::MIMO_EARLY_DEFAULT_MS
 }
 
 fn is_true(value: &bool) -> bool {
@@ -836,7 +836,7 @@ calibration_settings! {
     bundle_layouts: Vec<(String, BundleLayoutEntry)> = Vec::new(); identity(); none; project(manual, manual);
     infra_boost_max_db: f64 = 24.0; clamp(infra_boost); number; project(number, number);
     xo_peq_on: bool = true; identity(); none; project(boolean, boolean);
-    boost_max_db: f64 = 10.0; clamp(boost); number; project(number, number);
+    boost_max_db: f64 = crate::rules::BOOST_DEFAULT_DB; clamp(boost); number; project(number, number);
     xo_peq_lo: f64 = 0.0; clamp(xo_peq); number; project(number, number);
     xo_peq_hi: f64 = 0.0; clamp(xo_peq); number; project(number, number);
     }

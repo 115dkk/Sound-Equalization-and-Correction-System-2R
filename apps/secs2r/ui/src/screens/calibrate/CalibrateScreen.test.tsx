@@ -17,6 +17,7 @@ import { settingEdit } from "../../state/settingsEdits";
 import type { PlotScale, ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader } from "./CalibrateScreen";
 import { LOADING_DELAY_MS } from "./ResultGraph";
+import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import * as fx from "./fixtures";
 import { SETTING_ROWS } from "./settingRows";
 import { LOW_LIMIT_MANUAL_START_HZ, rangeRejection, type RangeRejection } from "./settingsView";
@@ -2535,6 +2536,31 @@ describe("single-sub BA editor (ADR 0062)", () => {
 });
 
 describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
+  it.each([["mode", "modeAdvanced"], ["range", "rangeAdvanced"], ["mimo", "mimoAdvanced"]] as const)("names every changed row of the %s card's 고급 in its folded summary", (card, advanced) => {
+    // Every row has a meaning here: a phase budget, a room volume, MIMO on with enough positions.
+    const view: CalibrateView = { ...fx.mimoView, settings: { ...fx.mimoView.settings, mode: "linear", room_volume_m3: 60, mimo_on: true } };
+    const rowsDrawn = (open: boolean, settings = view.settings) => {
+      cleanupAll();
+      setup({ ...view, settings }, { initial: { [advanced]: open } });
+      return SETTING_ROWS.filter((row) => ui(row.id) !== null);
+    };
+    const folded = rowsDrawn(false);
+    expect(ui(`calibrate.${card}.advanced.summary`)).toBeNull();
+    const rows = rowsDrawn(true).filter((row) => !folded.includes(row));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const now = view.settings[row.field];
+      const changed = "nullable" in row ? row.nullable.start
+        : row.control === "toggle" ? !now
+          : row.control === "number" ? CALIBRATION_LIMITS[row.limits][0]
+            : row.choices.find((choice) => choice.value !== now)!.value;
+      expect(changed, row.id).not.toEqual(now);
+      rowsDrawn(false, { ...view.settings, [row.field]: changed });
+      expect(must(`calibrate.${card}.advanced.summary`).querySelector(".ui-advanced__changed")?.textContent, row.id).toBe("바뀐 설정 1개");
+    }
+    // The whole screen once per row: past the 5 s default on a loaded runner.
+  }, 30_000);
+
   it("shows an inline summary on Mode 고급 only when folded with main_delay_off active and toggles without resetting", async () => {
     const actions = setup(fx.mainDelayOffViews.on);
     const adv = must("calibrate.mode.advanced");

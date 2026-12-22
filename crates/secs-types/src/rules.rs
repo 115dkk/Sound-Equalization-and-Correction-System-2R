@@ -91,6 +91,10 @@ pub const CALIBRATION_LIMITS: CalibrationLimits = CalibrationLimits {
 /// (500 Hz times the transition factor, secs-engine) is another value.
 pub const RC_HI_FALLBACK_HZ: f64 = 500.0;
 
+/// Defaults of settings under 고급 whose folded summary names a changed value.
+pub const BOOST_DEFAULT_DB: f64 = 10.0;
+pub const MIMO_EARLY_DEFAULT_MS: f64 = 60.0;
+
 /// Safe calibration defaults stored in newly created projects (ADR 0062).
 pub const NEW_PROJECT_DIP_LIMIT: bool = true;
 pub const NEW_PROJECT_MIMO_MAX_SUPPORTS: i64 = 4;
@@ -454,6 +458,8 @@ mod typescript {
                 &LOW_LIMIT_MANUAL_START_HZ,
             ),
             constant("RC_HI_FALLBACK_HZ", None, &RC_HI_FALLBACK_HZ),
+            constant("BOOST_DEFAULT_DB", None, &BOOST_DEFAULT_DB),
+            constant("MIMO_EARLY_DEFAULT_MS", None, &MIMO_EARLY_DEFAULT_MS),
             constant("REPETITIONS", None, &REPETITIONS),
             constant("NEW_PROJECT_PRESETS", None, &NEW_PROJECT_PRESETS),
             constant("NEW_PROJECT_DIP_LIMIT", None, &NEW_PROJECT_DIP_LIMIT),
@@ -542,6 +548,8 @@ mod tests {
             "MAX_OUTPUT_NUMBER",
             "TARGET_POINT_LIMITS",
             "RC_HI_FALLBACK_HZ",
+            "BOOST_DEFAULT_DB",
+            "MIMO_EARLY_DEFAULT_MS",
             "REPETITIONS",
             "NEW_PROJECT_PRESETS",
             "NEW_PROJECT_DIP_LIMIT",
