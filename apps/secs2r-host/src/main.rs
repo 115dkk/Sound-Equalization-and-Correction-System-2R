@@ -12,6 +12,9 @@ mod files;
 mod rules;
 #[cfg(any(target_os = "windows", test))]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod setup;
+#[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod transitions;
 
 #[cfg(windows)]
@@ -142,27 +145,14 @@ fn run(cli: Cli) -> Result<(), IpcError> {
             })?;
             let paths = rules::host_install_paths(&program_files_root()?);
             prepare_service_directory(&paths.directory)?;
-            let existed = secs_sys::host::stop_service_for_update()?;
-            let action = rules::install_action(existed);
-            let installed =
-                files::replace_host_executable(&mut files::RealUpdateFileOps, &source, &paths)
-                    .map_err(|error| {
-                        IpcError::new(
-                            ErrorCode::ApplyFailed,
-                            format!("install {}: {error}", paths.executable.display()),
-                        )
-                    })
-                    .and_then(|()| {
-                        secs_sys::host::register_service(
-                            &paths.executable,
-                            action == rules::InstallAction::ReplaceAndUpdate,
-                        )
-                    });
-            if installed.is_err() && existed {
-                // Management goes on with the version that was there.
-                let _ = secs_sys::host::start_service();
-            }
-            installed
+            setup::install(&mut OsSetup {
+                stopping: None,
+                replace: &|| {
+                    files::replace_host_executable(&mut files::RealUpdateFileOps, &source, &paths)
+                },
+                executable: &paths.executable,
+                log: &Paths::from_env().log,
+            })
         }
         Action::Uninstall => {
             let paths = rules::host_install_paths(&program_files_root()?);
@@ -226,6 +216,74 @@ fn run(cli: Cli) -> Result<(), IpcError> {
     }
 }
 
+/// The real service, seen from the program that installs or updates it.
+#[cfg(windows)]
+struct OsSetup<'a> {
+    /// The service this program asked to stop. An update leaves it empty: the
+    /// service stops by itself.
+    stopping: Option<secs_sys::host::StoppingService>,
+    replace: &'a dyn Fn() -> std::io::Result<()>,
+    executable: &'a Path,
+    log: &'a Path,
+}
+
+#[cfg(windows)]
+impl setup::ServiceSetup for OsSetup<'_> {
+    fn request_stop(&mut self) -> Result<bool, IpcError> {
+        self.stopping = secs_sys::host::request_service_stop()?;
+        Ok(self.stopping.is_some())
+    }
+
+    fn wait_until_stopped(&mut self) -> Result<(), IpcError> {
+        if let Some(stopping) = &self.stopping {
+            return stopping.wait();
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while secs_sys::host::service_state() != secs_types::ipc::ServiceState::Stopped {
+            if Instant::now() >= deadline {
+                return Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "the service did not stop within 30 seconds",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn replace_executable(&mut self) -> Result<(), IpcError> {
+        (self.replace)().map_err(|error| {
+            IpcError::new(
+                ErrorCode::ApplyFailed,
+                format!("replace {}: {error}", self.executable.display()),
+            )
+        })
+    }
+
+    fn register(&mut self, action: rules::InstallAction) -> Result<(), IpcError> {
+        secs_sys::host::register_service(
+            self.executable,
+            action == rules::InstallAction::ReplaceAndUpdate,
+        )
+    }
+
+    fn set_recovery(&mut self) -> Result<(), IpcError> {
+        secs_sys::host::set_service_recovery()
+    }
+
+    fn recovery_failed(&mut self, error: &IpcError) {
+        let line = rules::log_line(
+            HostLogEvent::RecoveryFailed,
+            [("detail".to_owned(), error.detail.clone())],
+        );
+        append_log_nonfatal(self.log, &line);
+    }
+
+    fn start(&mut self) -> Result<(), IpcError> {
+        secs_sys::host::start_service()
+    }
+}
+
 #[cfg(windows)]
 fn finish_update() -> Result<(), IpcError> {
     let current = std::env::current_exe().map_err(|error| {
@@ -245,56 +303,30 @@ fn finish_update() -> Result<(), IpcError> {
     // The service starts the verified copy as this helper, so its own version
     // is the one being installed.
     let version = || ("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if secs_sys::host::service_state() == secs_types::ipc::ServiceState::Stopped {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let line = rules::log_line(HostLogEvent::UpdateTimeout, [version()]);
-            append_log_nonfatal(&paths.log, &line);
-            if secs_sys::host::service_state() == secs_types::ipc::ServiceState::Stopped {
-                secs_sys::host::start_service()?;
-            }
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-
-    let replace_result = files::replace_staged_update(&mut files::RealUpdateFileOps, &update_paths)
-        .map_err(|error| {
-            IpcError::new(
-                ErrorCode::ApplyFailed,
-                format!("finish host update: {error}"),
-            )
-        });
-    if let Err(error) = secs_sys::host::set_service_recovery() {
-        let line = rules::log_line(
-            HostLogEvent::RecoveryFailed,
-            [("detail".to_owned(), error.detail)],
-        );
-        append_log_nonfatal(&paths.log, &line);
-    }
-    let result = match replace_result {
-        Ok(()) => secs_sys::host::start_service(),
-        Err(error) => {
-            let _ = secs_sys::host::start_service();
-            Err(error)
-        }
-    };
-    match &result {
-        Ok(()) => {
-            let line = rules::log_line(HostLogEvent::UpdateDone, [version()]);
-            append_log_nonfatal(&paths.log, &line);
-        }
-        Err(error) => {
-            let line = rules::log_line(
+    let result = setup::finish_update(&mut OsSetup {
+        stopping: None,
+        replace: &|| files::replace_staged_update(&mut files::RealUpdateFileOps, &update_paths),
+        executable: &update_paths.executable,
+        log: &paths.log,
+    });
+    let (line, result) = match result {
+        Ok(()) => (
+            rules::log_line(HostLogEvent::UpdateDone, [version()]),
+            Ok(()),
+        ),
+        Err(setup::UpdateError::Timeout) => (
+            rules::log_line(HostLogEvent::UpdateTimeout, [version()]),
+            Ok(()),
+        ),
+        Err(setup::UpdateError::Failed(error)) => (
+            rules::log_line(
                 HostLogEvent::UpdateFailed,
                 [version(), ("reason".to_owned(), error.detail.clone())],
-            );
-            append_log_nonfatal(&paths.log, &line);
-        }
-    }
+            ),
+            Err(error),
+        ),
+    };
+    append_log_nonfatal(&paths.log, &line);
     result
 }
 

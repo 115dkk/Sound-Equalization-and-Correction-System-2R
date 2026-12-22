@@ -970,32 +970,53 @@ pub fn spawn_detached(_executable: &Path, _args: &[&str]) -> Result<(), IpcError
     Err(unsupported("detached process launch"))
 }
 
-/// Stops the service and waits until its process is gone. Needs `QUERY_STATUS`
-/// and `STOP`.
+/// The service after it was asked to stop.
 #[cfg(windows)]
-fn stop_and_wait(service: &windows_service::service::Service) -> Result<(), IpcError> {
-    let status = service
-        .query_status()
-        .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
-    // SCM reports Stopped before the process has exited; its executable
-    // cannot be deleted until then.
-    let process = status.process_id.and_then(|pid| {
-        win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
-    });
-    if status.current_state != windows_service::service::ServiceState::Stopped {
-        service
-            .stop()
-            .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
+pub struct StoppingService {
+    service: windows_service::service::Service,
+    process: Option<win_custody::Process>,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for StoppingService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoppingService")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(windows)]
+impl StoppingService {
+    /// Asks an open service to stop, unless it already has. Needs
+    /// `QUERY_STATUS` and `STOP`.
+    fn request(service: windows_service::service::Service) -> Result<Self, IpcError> {
+        let status = service
+            .query_status()
+            .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?;
+        // SCM reports Stopped before the process has exited; its executable
+        // cannot be deleted until then.
+        let process = status.process_id.and_then(|pid| {
+            win_custody::Process::open(pid, win_custody::ProcessAccess::Synchronize).ok()
+        });
+        if status.current_state != windows_service::service::ServiceState::Stopped {
+            service
+                .stop()
+                .map_err(|error| ipc_error(format!("stop {SERVICE_NAME}: {error}")))?;
+        }
+        Ok(Self { service, process })
+    }
+
+    /// Waits up to 30 seconds for the service, then for its process.
+    pub fn wait(&self) -> Result<(), IpcError> {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if service
-                .query_status()
-                .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
-                .current_state
-                == windows_service::service::ServiceState::Stopped
-            {
-                break;
-            }
+        while self
+            .service
+            .query_status()
+            .map_err(|error| ipc_error(format!("query {SERVICE_NAME}: {error}")))?
+            .current_state
+            != windows_service::service::ServiceState::Stopped
+        {
             if std::time::Instant::now() >= deadline {
                 return Err(ipc_error(format!(
                     "stop {SERVICE_NAME}: timed out after 30 seconds"
@@ -1003,38 +1024,47 @@ fn stop_and_wait(service: &windows_service::service::Service) -> Result<(), IpcE
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        if let Some(process) = &self.process {
+            let _ = process.wait(Some(Duration::from_secs(10)));
+        }
+        Ok(())
     }
-    if let Some(process) = process {
-        let _ = process.wait(Some(Duration::from_secs(10)));
-    }
-    Ok(())
 }
 
-/// Stops the existing host service before its protected executable is replaced.
-/// Returns whether the service was registered.
+#[cfg(not(target_os = "windows"))]
+#[derive(Debug)]
+pub struct StoppingService;
+
+#[cfg(not(target_os = "windows"))]
+impl StoppingService {
+    pub fn wait(&self) -> Result<(), IpcError> {
+        Err(unsupported("service update"))
+    }
+}
+
+/// Asks the existing host service to stop, so that its protected executable can
+/// be replaced. `None` when it is not registered.
 #[cfg(windows)]
-pub fn stop_service_for_update() -> Result<bool, IpcError> {
+pub fn request_service_stop() -> Result<Option<StoppingService>, IpcError> {
     use windows_service::service::ServiceAccess;
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|error| ipc_error(format!("open service manager: {error}")))?;
-    let service = match manager.open_service(
+    match manager.open_service(
         SERVICE_NAME,
         ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
     ) {
-        Ok(service) => service,
+        Ok(service) => StoppingService::request(service).map(Some),
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
-            return Ok(false);
+            Ok(None)
         }
-        Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
-    };
-    stop_and_wait(&service)?;
-    Ok(true)
+        Err(error) => Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn stop_service_for_update() -> Result<bool, IpcError> {
+pub fn request_service_stop() -> Result<Option<StoppingService>, IpcError> {
     Err(unsupported("service update"))
 }
 
@@ -1072,19 +1102,11 @@ fn failure_actions() -> windows_service::service::ServiceFailureActions {
     }
 }
 
-/// Has the Service Control Manager restart the service after a crash and after
-/// a nonzero exit code. Without the second part it ignores the code that a
-/// failed worker reports (audit #266 TD-295).
-#[cfg(windows)]
-fn configure_recovery(service: &windows_service::service::Service) -> Result<(), IpcError> {
-    service
-        .update_failure_actions(failure_actions())
-        .and_then(|()| service.set_failure_actions_on_non_crash_failures(true))
-        .map_err(|error| ipc_error(format!("set {SERVICE_NAME} recovery: {error}")))
-}
-
-/// Sets the recovery of an installed service. An update replaces only the
-/// executable, so a service registered by an older version has none.
+/// Has the Service Control Manager restart the registered service after a crash
+/// and after a nonzero exit code. Without the second part it ignores the code
+/// that a failed worker reports (audit #266 TD-295). An update has to ask for
+/// it too: it replaces only the executable, and a service that an older version
+/// registered has no recovery.
 #[cfg(windows)]
 pub fn set_service_recovery() -> Result<(), IpcError> {
     use windows_service::service::ServiceAccess;
@@ -1099,7 +1121,10 @@ pub fn set_service_recovery() -> Result<(), IpcError> {
             ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
         )
         .map_err(|error| ipc_error(format!("open {SERVICE_NAME}: {error}")))?;
-    configure_recovery(&service)
+    service
+        .update_failure_actions(failure_actions())
+        .and_then(|()| service.set_failure_actions_on_non_crash_failures(true))
+        .map_err(|error| ipc_error(format!("set {SERVICE_NAME} recovery: {error}")))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1107,10 +1132,11 @@ pub fn set_service_recovery() -> Result<(), IpcError> {
     Err(unsupported("service recovery"))
 }
 
-/// Registers or updates an automatic LocalSystem service. The caller must already be elevated.
+/// Registers or updates an automatic LocalSystem service without starting it.
+/// The caller must already be elevated.
 #[cfg(windows)]
 pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), IpcError> {
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use windows_service::service::{
         ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType, ServiceType,
     };
@@ -1135,10 +1161,7 @@ pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), I
     };
     let service = if service_exists {
         let service = manager
-            .open_service(
-                SERVICE_NAME,
-                ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
-            )
+            .open_service(SERVICE_NAME, ServiceAccess::CHANGE_CONFIG)
             .map_err(|error| ipc_error(format!("open {SERVICE_NAME}: {error}")))?;
         service
             .change_config(&info)
@@ -1146,16 +1169,12 @@ pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), I
         service
     } else {
         manager
-            .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
+            .create_service(&info, ServiceAccess::CHANGE_CONFIG)
             .map_err(|error| ipc_error(format!("register {SERVICE_NAME}: {error}")))?
     };
     service
         .set_description("Keeps managed CamillaDSP and Equalizer APO configurations active")
-        .map_err(|error| ipc_error(format!("describe {SERVICE_NAME}: {error}")))?;
-    configure_recovery(&service)?;
-    service
-        .start::<&OsStr>(&[])
-        .map_err(|error| ipc_error(format!("start {SERVICE_NAME}: {error}")))
+        .map_err(|error| ipc_error(format!("describe {SERVICE_NAME}: {error}")))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1203,8 +1222,10 @@ pub fn unregister_service() -> Result<(), IpcError> {
         }
         Err(error) => return Err(ipc_error(format!("open {SERVICE_NAME}: {error}"))),
     };
-    stop_and_wait(&service)?;
-    service
+    let stopping = StoppingService::request(service)?;
+    stopping.wait()?;
+    stopping
+        .service
         .delete()
         .map_err(|error| ipc_error(format!("delete {SERVICE_NAME}: {error}")))
 }
