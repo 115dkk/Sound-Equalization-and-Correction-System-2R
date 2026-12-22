@@ -77,7 +77,7 @@ from workspace_crates import (  # noqa: E402
 
 
 def _git(*args):
-    return _shared_git(*args, quotepath=False, runner=_run)
+    return _shared_git(*args, runner=_run)
 
 
 SHIP = (
