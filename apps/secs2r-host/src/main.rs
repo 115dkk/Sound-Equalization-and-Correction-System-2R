@@ -256,6 +256,10 @@ fn finish_update() -> Result<(), IpcError> {
                 format!("finish host update: {error}"),
             )
         });
+    if let Err(error) = secs_sys::host::set_service_recovery() {
+        let line = rules::log_line("recovery_failed", [("detail".to_owned(), error.detail)]);
+        append_log_nonfatal(&paths.log, &line);
+    }
     let result = match replace_result {
         Ok(()) => secs_sys::host::start_service(),
         Err(error) => {

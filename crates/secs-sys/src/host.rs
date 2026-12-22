@@ -1024,6 +1024,75 @@ pub fn stop_service_for_update() -> Result<bool, IpcError> {
     Err(unsupported("service update"))
 }
 
+/// Waits before the Service Control Manager starts a failed service again. It
+/// repeats the last one for every later failure.
+#[cfg(any(target_os = "windows", test))]
+const RECOVERY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+/// A service that ran this long without failing starts over at the first wait.
+#[cfg(any(target_os = "windows", test))]
+const RECOVERY_RESET: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[cfg(windows)]
+fn failure_actions() -> windows_service::service::ServiceFailureActions {
+    use windows_service::service::{
+        ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
+    };
+
+    ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(RECOVERY_RESET),
+        reboot_msg: None,
+        command: None,
+        actions: Some(
+            RECOVERY_DELAYS
+                .into_iter()
+                .map(|delay| ServiceAction {
+                    action_type: ServiceActionType::Restart,
+                    delay,
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// Has the Service Control Manager restart the service after a crash and after
+/// a nonzero exit code. Without the second part it ignores the code that a
+/// failed worker reports (audit #266 TD-295).
+#[cfg(windows)]
+fn configure_recovery(service: &windows_service::service::Service) -> Result<(), IpcError> {
+    service
+        .update_failure_actions(failure_actions())
+        .and_then(|()| service.set_failure_actions_on_non_crash_failures(true))
+        .map_err(|error| ipc_error(format!("set {SERVICE_NAME} recovery: {error}")))
+}
+
+/// Sets the recovery of an installed service. An update replaces only the
+/// executable, so a service registered by an older version has none.
+#[cfg(windows)]
+pub fn set_service_recovery() -> Result<(), IpcError> {
+    use windows_service::service::ServiceAccess;
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|error| ipc_error(format!("open service manager: {error}")))?;
+    // Windows asks for START because the recovery itself starts the service.
+    let service = manager
+        .open_service(
+            SERVICE_NAME,
+            ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+        )
+        .map_err(|error| ipc_error(format!("open {SERVICE_NAME}: {error}")))?;
+    configure_recovery(&service)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_service_recovery() -> Result<(), IpcError> {
+    Err(unsupported("service recovery"))
+}
+
 /// Registers or updates an automatic LocalSystem service. The caller must already be elevated.
 #[cfg(windows)]
 pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), IpcError> {
@@ -1069,6 +1138,7 @@ pub fn register_service(executable: &Path, service_exists: bool) -> Result<(), I
     service
         .set_description("Keeps managed CamillaDSP and Equalizer APO configurations active")
         .map_err(|error| ipc_error(format!("describe {SERVICE_NAME}: {error}")))?;
+    configure_recovery(&service)?;
     service
         .start::<&OsStr>(&[])
         .map_err(|error| ipc_error(format!("start {SERVICE_NAME}: {error}")))
@@ -1321,6 +1391,26 @@ mod tests {
             service_dispatch::exit_code_for(&Err::<(), _>(ipc_error("worker failed"))),
             ServiceExitCode::ServiceSpecific(1)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_service_is_always_started_again_td295() {
+        use windows_service::service::ServiceActionType;
+
+        let actions = failure_actions().actions.expect("no recovery action");
+        assert_eq!(actions.len(), RECOVERY_DELAYS.len());
+        for (action, delay) in actions.iter().zip(RECOVERY_DELAYS) {
+            assert_eq!(action.action_type, ServiceActionType::Restart);
+            assert_eq!(action.delay, delay);
+        }
+    }
+
+    #[test]
+    fn service_recovery_waits_longer_after_each_failure_td295() {
+        assert!(RECOVERY_DELAYS.is_sorted_by(|earlier, later| earlier < later));
+        // A service that fails at every start must not count as recovered.
+        assert!(RECOVERY_RESET > RECOVERY_DELAYS.iter().sum());
     }
 
     #[cfg(windows)]
