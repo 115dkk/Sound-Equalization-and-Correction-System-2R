@@ -302,10 +302,6 @@ pub fn integer(v: &Value) -> u64 {
 /// Relative budget for comparisons that are exact on the oracle's libm.
 pub const PLATFORM_RTOL: f64 = 1e-9;
 
-/// Whether Rust's `f64` math here is bit for bit the oracle's C library
-/// (`oracle/goldens/libm/probe.json`). Exact gates hold only there; elsewhere
-/// they widen to [`PLATFORM_RTOL`]. `SECS_ORACLE_FOREIGN_LIBM=1` forces the
-/// foreign path so it can be exercised on the oracle's own libm.
 /// sin/cos over the phases the engine evaluates on its design grid
 /// (`secs-engine` `measurement::ramp_phase`): glibc versions that agree on the
 /// probe's fixed points can still differ in the last bit on some of these.
@@ -333,6 +329,10 @@ fn design_phases_match(probe: &Fixture) -> bool {
         })
 }
 
+/// Whether Rust's `f64` math here is bit for bit the oracle's C library
+/// (`oracle/goldens/libm/probe.json`). Exact gates hold only there; elsewhere
+/// they widen to [`PLATFORM_RTOL`]. `SECS_ORACLE_FOREIGN_LIBM=1` forces the
+/// foreign path so it can be exercised on the oracle's own libm.
 pub fn oracle_libm() -> bool {
     static SAME: OnceLock<bool> = OnceLock::new();
     *SAME.get_or_init(|| {
