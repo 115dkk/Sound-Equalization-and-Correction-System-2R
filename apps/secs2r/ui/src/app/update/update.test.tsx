@@ -183,6 +183,31 @@ describe("update badge", () => {
     expect(actions.restart).toHaveBeenCalledTimes(1);
   });
 
+  it("counts a calculation as work a restart stops, and not the status stream every session keeps running", async () => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => {
+      await session.start();
+      await session.call({ method: "project_open", params: { path: "/saved.secs" } });
+      await session.call({ method: "calibrate", params: { settings: null, subs_only: false } });
+    });
+    const running = () => session.jobs.getSnapshot().jobs.filter((job) => job.status === "running").map((job) => job.kind);
+    expect(running()).toEqual(expect.arrayContaining(["status_watch", "calibrate"]));
+    fireEvent.click(need("update.restart"));
+    expect(need("update.restart.confirm").textContent).toContain("진행 중인 작업은 멈춥니다.");
+    fireEvent.click(need("update.restart.confirm.cancel"));
+
+    await act(async () => {
+      mock.drain(); await session.settled();
+      await session.call({ method: "project_save", params: { path: null } });
+    });
+    expect(running()).toEqual(["status_watch"]);
+    fireEvent.click(need("update.restart"));
+    expect(ui("update.restart.confirm")).toBeNull();
+    await settle();
+    expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+  });
+
   it("opens a portable copy's release page through openRelease and draws a plain bar while downloading", () => {
     const portable = makeApi({ phase: { kind: "portable", version: "1.3.0-rc.1", url: URL } });
     renderWith(<UpdateBadge api={portable.api} />);

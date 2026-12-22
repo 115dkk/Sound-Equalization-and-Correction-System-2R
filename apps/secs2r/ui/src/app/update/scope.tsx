@@ -8,7 +8,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import type { UpdatePolicy } from "../../ipc/bindings/UpdatePolicy";
 import type { UpdateStatus } from "../../ipc/bindings/UpdateStatus";
-import { activeJobs } from "../../state/jobLedger";
+import { activeJobs, trayJobs } from "../../state/jobLedger";
 import { useOptionalSession, useResource } from "../../state/react";
 import { useJobLedger } from "../../state/useJobLedger";
 import { useUpdate } from "../../state/update";
@@ -20,7 +20,7 @@ export type UpdateView = {
   userAction: boolean;
   /** The project has changes that are not saved. */
   dirty: boolean;
-  /** Jobs are running. */
+  /** Jobs the tray shows are running: the monitors the session keeps running are not work a restart stops. */
   busy: boolean;
 };
 
@@ -79,7 +79,7 @@ function LiveScope({ children, userAction }: { children: ReactNode; userAction: 
   const update = useUpdate();
   const ledger = useJobLedger();
   const project = useResource("project");
-  const busy = activeJobs(ledger).length > 0;
+  const busy = activeJobs(trayJobs(ledger)).length > 0;
   const status = update.status;
   const [mark, setMark] = useState<Mark>(userAction ? "answered" : "none");
   const [seen, setSeen] = useState(status);
