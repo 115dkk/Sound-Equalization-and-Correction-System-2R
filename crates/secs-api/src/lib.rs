@@ -169,8 +169,8 @@ pub struct WireError {
     pub code: String,
     /// Single-line diagnostic message, beginning with the code.
     pub message: String,
-    /// Original diagnostic detail, when available.
-    pub detail: Option<String>,
+    /// Original diagnostic detail; `message` has it on one line.
+    pub detail: String,
     /// Structured error parameters.
     pub params: std::collections::BTreeMap<String, String>,
     /// Whether retrying the same operation can succeed.
@@ -191,7 +191,7 @@ impl WireError {
         Self {
             code,
             message,
-            detail: Some(detail),
+            detail,
             params,
             retryable,
         }
