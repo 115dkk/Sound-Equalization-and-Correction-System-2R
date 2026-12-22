@@ -1215,7 +1215,7 @@ mod client {
             let started = Instant::now();
             // On a thread of its own, because an app that holds its session
             // keeps this waiting too. A caller that leaves abandons the thread,
-            // which ends by its own limit.
+            // which ends when the app answers or the wait's own time is up.
             let (sender, found) = mpsc::channel();
             let client = self.clone();
             std::thread::spawn(move || {
