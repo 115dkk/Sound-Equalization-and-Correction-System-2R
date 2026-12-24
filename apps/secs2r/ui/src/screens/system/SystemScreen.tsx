@@ -8,13 +8,14 @@ import { HelpTip } from "../../ui/HelpTip";
 // the timing reference) and 내보낼 DSP (U2). The start delay and the sweep
 // length are set on 측정·가져오기 only (P58). Changes that clear
 // measurements ask first and offer undo (U5).
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
 import type { Translate } from "../../i18n/react";
 import { useNumber, useT } from "../../i18n/react";
 import type { ConfigSpeaker } from "../../ipc/bindings/ConfigSpeaker";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { OutputRateChoice } from "../../ipc/bindings/OutputRateChoice";
+import { MAX_OUTPUT_NUMBER } from "../../ipc/bindings/rules";
 import {
   Advanced,
   ArrangementMap,
@@ -107,7 +108,7 @@ function useClearingChange(view: SystemView, actions: SystemActions) {
       return token;
     },
     undo: actions.undo,
-    // Failures reach the user through P33's error path; a change that cleared nothing has no undo.
+    // Failures reach the user as the session's notice (`session.call` reports them); a change that cleared nothing has no undo.
     onError: () => {},
   });
   const ask = (next: SystemChange) => {
@@ -119,18 +120,6 @@ function useClearingChange(view: SystemView, actions: SystemActions) {
     request();
   };
   return { ask, dialog };
-}
-
-/** Keeps Enter and Space inside a cell control (the sheet's rows also answer to them). */
-function CellKeys({ children }: { children: ReactNode }) {
-  const keep = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
-  };
-  return (
-    <div className="system-cell" onKeyDown={keep}>
-      {children}
-    </div>
-  );
 }
 
 export function SystemScreen({
@@ -329,11 +318,9 @@ function NoticeList({ view }: { view: SystemView }) {
   );
 }
 
-/** The service stores output numbers 1..=256 (P74, the project's output rule), so no output select lists past it. */
-export const OUTPUT_LIMIT = 256;
 
 /**
- * Outputs 1…`count`, never past OUTPUT_LIMIT, and a stored value outside them
+ * Outputs 1…`count`, never past the highest number a project stores, and a stored value outside them
  * as one more option (`outside` names it), not a range up to it: a number in
  * an opened project file never decides how many options the screen draws.
  */
@@ -344,7 +331,7 @@ function outputChoices(
   names: readonly string[],
   outside: (label: string) => string = (label) => label,
 ): Option<string>[] {
-  const shown = Math.max(0, Math.min(count, OUTPUT_LIMIT));
+  const shown = Math.max(0, Math.min(count, MAX_OUTPUT_NUMBER));
   const options: Option<string>[] = Array.from({ length: shown }, (_, i) => ({ value: String(i + 1), label: outputLabel(t, i + 1, names) }));
   if (stored < 1 || stored > shown) options.push({ value: String(stored), label: outside(outputLabel(t, stored, names)) });
   return options;
@@ -365,7 +352,7 @@ function PatchTable({
   const { config, outputChannels, outputNames } = view;
   const duplicates = new Set(config.summary.duplicate_outputs);
   // Upstream lists 1…channels (64 while the device is unknown) and adds the stored value when it is past the end.
-  // An unknown device lists up to the largest stored output here, within OUTPUT_LIMIT.
+  // An unknown device lists up to the largest stored output here, within MAX_OUTPUT_NUMBER.
   const count = outputChannels ?? Math.max(64, config.summary.max_channel);
   const outputOptions = (out: number): Option<string>[] =>
     outputChoices(t, count, out, outputNames, (output) => t("system.output.out_of_range", { output }));
@@ -380,7 +367,7 @@ function PatchTable({
       key: "role",
       header: t("system.patch.channel"),
       cell: ({ index, speaker }) => (
-        <CellKeys>
+        <div className="system-cell">
           <CellSelect
             id={`system.patch.${speaker.role}.role`}
             label={t("system.patch.channel.aria", { code: roleCode(speaker.role) })}
@@ -394,7 +381,7 @@ function PatchTable({
               </>
             }
           />
-        </CellKeys>
+        </div>
       ),
     },
     {
@@ -405,7 +392,7 @@ function PatchTable({
         roleKind(speaker.role) === "sub" ? (
           <StatusPill>{t("system.size.sub")}</StatusPill>
         ) : (
-          <CellKeys>
+          <div className="system-cell">
             <CellSelect
               id={`system.patch.${speaker.role}.size`}
               label={t("system.patch.size.aria", { code: roleCode(speaker.role) })}
@@ -416,7 +403,7 @@ function PatchTable({
               ]}
               onChange={(size) => actions.setSize(index, size)}
             />
-          </CellKeys>
+          </div>
         ),
     },
     {
@@ -433,7 +420,7 @@ function PatchTable({
               const duplicate = duplicates.has(band.out);
               const suffix = b === 0 ? "" : `.${b}`;
               return (
-                <CellKeys key={b}>
+                <div key={b} className="system-cell">
                   <div className="system-out">
                     <CellSelect
                       id={`system.patch.${speaker.role}.out${suffix}`}
@@ -447,7 +434,7 @@ function PatchTable({
                     {duplicate && <StatusPill tone="danger">{t("system.output.duplicate")}</StatusPill>}
                     {range && <StatusPill tone="danger">{t("system.output.range")}</StatusPill>}
                   </div>
-                </CellKeys>
+                </div>
               );
             })}
           </div>
@@ -462,7 +449,7 @@ function PatchTable({
           {speaker.bands.map((band, b) => {
             const inverted = band.pol === "-";
             return (
-              <CellKeys key={b}>
+              <div key={b} className="system-cell">
                 <button
                   type="button"
                   className="system-polarity"
@@ -473,7 +460,7 @@ function PatchTable({
                 >
                   {inverted ? t("system.polarity.inverted") : t("system.polarity.normal")}
                 </button>
-              </CellKeys>
+              </div>
             );
           })}
         </div>
@@ -484,7 +471,7 @@ function PatchTable({
       header: <span className="visually-hidden">{t("system.patch.remove")}</span>,
       width: "3.5rem",
       cell: ({ index, speaker }) => (
-        <CellKeys>
+        <div className="system-cell">
           <IconButton
             icon="close"
             size="sm"
@@ -492,7 +479,7 @@ function PatchTable({
             data-ui={`system.patch.${speaker.role}.remove`}
             onClick={() => actions.removeSpeaker(index)}
           />
-        </CellKeys>
+        </div>
       ),
     },
   ];
@@ -516,6 +503,7 @@ function PatchTable({
         groups={groups}
         rowKey={(row) => String(row.index)}
         selectedKey={selected === null ? null : String(selected)}
+        // By pointer only: the cells hold their own controls, and the keyboard chooses a speaker on the room map.
         onSelect={(row) => onSelect(row.index)}
         empty={t("system.patch.empty")}
       />

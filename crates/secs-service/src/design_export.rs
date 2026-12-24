@@ -249,6 +249,37 @@ pub(crate) fn staging_folder(destination: &Path) -> PathBuf {
     secs_graph::files::staging_folder(destination)
 }
 
+/// Owns a staging folder the service made for one export or apply. Installing
+/// the bundle renames the folder away; what is still there when the job ends,
+/// on whichever path, is removed (audit #266 TD-311).
+pub(crate) struct StagingGuard {
+    folder: PathBuf,
+    log: LogSink,
+}
+
+impl StagingGuard {
+    pub(crate) fn new(folder: PathBuf, log: LogSink) -> Self {
+        Self { folder, log }
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => (self.log)(
+                LogLevel::Warn,
+                "export",
+                &format!(
+                    "could not remove staging folder {}: {error}",
+                    self.folder.display()
+                ),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn replace_folder(staged: &Path, destination: &Path) -> Result<(), DesignExportError> {
     replace_folder_with_log(staged, destination, &crate::Deps::default().log)
@@ -308,11 +339,15 @@ where
     Ok(())
 }
 
-/// Writes the design manifest. Reading every exported file back is where this
+/// Writes the design manifest of the bundle at `folder`: `files` are the paths
+/// this export installed there, relative to it. An unnamed export can go to a
+/// folder that holds other files, so the folder itself does not say what
+/// belongs to the design. Reading every exported file back is where this
 /// step's time goes, so non-empty work is reported as `export.manifest` through
 /// the compute context.
 pub(crate) fn write_manifest(
     folder: &Path,
+    files: &[PathBuf],
     metadata: &DesignMetadata,
     ctx: &secs_compute::Context,
 ) -> Result<(PathBuf, String), DesignExportError> {
@@ -348,7 +383,7 @@ pub(crate) fn write_manifest(
             .any(|main| main.xo_hz.is_some_and(|hz| hz != 0.0)),
         mimo,
     };
-    let mut files = collect_files(folder, ctx)?;
+    let mut files = record_files(folder, files, ctx)?;
     files.sort_by(|left, right| left.path.cmp(&right.path));
     let source = crate::upstream();
     let manifest = Manifest {
@@ -385,36 +420,19 @@ pub(crate) fn write_manifest(
     Ok((path, design_id))
 }
 
-fn collect_files(
+fn record_files(
     folder: &Path,
+    files: &[PathBuf],
     ctx: &secs_compute::Context,
 ) -> Result<Vec<FileRecord>, DesignExportError> {
-    // The names first, so the count is known before the first file is read.
-    fn visit(at: &Path, out: &mut Vec<PathBuf>) -> Result<(), DesignExportError> {
-        for entry in fs::read_dir(at)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                visit(&path, out)?;
-            } else if path.file_name().and_then(|value| value.to_str()) != Some(MANIFEST_NAME) {
-                out.push(path);
-            }
-        }
-        Ok(())
-    }
-    let mut paths = Vec::new();
-    visit(folder, &mut paths)?;
-    let total = u64::try_from(paths.len()).expect("manifest file count fits in u64");
+    let total = u64::try_from(files.len()).expect("manifest file count fits in u64");
     let progress =
         (total != 0).then(|| ctx.stage(secs_types::rules::stage::EXPORT_MANIFEST, total));
-    let mut out = Vec::with_capacity(paths.len());
-    for (index, path) in paths.iter().enumerate() {
-        let bytes = fs::read(path)?;
+    let mut out = Vec::with_capacity(files.len());
+    for (index, path) in files.iter().enumerate() {
+        let bytes = fs::read(folder.join(path))?;
         out.push(FileRecord {
-            path: path
-                .strip_prefix(folder)
-                .expect("descendant")
-                .to_string_lossy()
-                .replace('\\', "/"),
+            path: path.to_string_lossy().replace('\\', "/"),
             bytes: bytes.len() as u64,
             sha256: Sha256::digest(&bytes)
                 .iter()
@@ -426,6 +444,11 @@ fn collect_files(
         }
     }
     Ok(out)
+}
+
+/// The design index of the exports below `base`.
+pub(crate) fn index_path(base: &Path) -> PathBuf {
+    base.join(INDEX_NAME)
 }
 
 #[cfg(test)]
@@ -696,7 +719,7 @@ fn rebuild_index_from(
     fs::create_dir_all(base)?;
     let mut entries = Vec::new();
     if let Some(selected) = selected {
-        if let Ok(bytes) = fs::read(base.join(INDEX_NAME))
+        if let Ok(bytes) = fs::read(index_path(base))
             && let Ok(existing) = serde_json::from_slice::<Vec<DesignIndexEntry>>(&bytes)
         {
             for entry in existing {
@@ -733,7 +756,7 @@ fn rebuild_index_from(
     });
     let mut bytes = serde_json::to_vec_pretty(&entries)?;
     bytes.push(b'\n');
-    let path = base.join(INDEX_NAME);
+    let path = index_path(base);
     secs_types::fs::write_atomic_bytes(&path, &bytes)?;
     Ok(path)
 }
@@ -955,8 +978,13 @@ mod tests {
         let first = staging_folder(&destination);
         fs::create_dir_all(first.join("nested")).unwrap();
         fs::write(first.join("nested/a.txt"), b"first").unwrap();
-        let (_, first_id) =
-            write_manifest(&first, &metadata(), &secs_compute::Context::serial()).unwrap();
+        let (_, first_id) = write_manifest(
+            &first,
+            &["nested/a.txt".into()],
+            &metadata(),
+            &secs_compute::Context::serial(),
+        )
+        .unwrap();
         replace_folder(&first, &destination).unwrap();
         fs::write(base.join(INDEX_NAME), b"corrupt").unwrap();
         rebuild_index(&base).unwrap();
@@ -975,8 +1003,13 @@ mod tests {
         let second = staging_folder(&destination);
         fs::create_dir_all(&second).unwrap();
         fs::write(second.join("new.txt"), b"second").unwrap();
-        let (_, second_id) =
-            write_manifest(&second, &metadata(), &secs_compute::Context::serial()).unwrap();
+        let (_, second_id) = write_manifest(
+            &second,
+            &["new.txt".into()],
+            &metadata(),
+            &secs_compute::Context::serial(),
+        )
+        .unwrap();
         assert_eq!(first_id, second_id);
         replace_folder(&second, &destination).unwrap();
         rebuild_index(&base).unwrap();

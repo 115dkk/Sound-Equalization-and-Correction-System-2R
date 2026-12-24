@@ -177,7 +177,7 @@ export function FrameBox({
       headerStatus={header ? header.status : headerStatus}
       projectActions={{ onNew: () => {}, onOpen: () => {}, onSave: () => {}, onSaveAs: () => {} }}
       onHelp={() => {}}
-      version={{ version: bootstrapInfo.version, prerelease: true }}
+      version={bootstrapInfo}
       tray={<JobTray api={staticApi(jobs, now)} defaultOpen={trayOpen} />}
       aside={aside}
       shortcuts={false}
@@ -220,7 +220,7 @@ function LiveFrameInner({ start, label }: { start: () => void; label: string }) 
       primary={{ id: "calibrate.compute", label, onClick: start, busy: running }}
       projectActions={{ onNew: () => {}, onOpen: () => {}, onSave: () => {}, onSaveAs: () => {} }}
       onHelp={() => {}}
-      version={{ version: bootstrapInfo.version, prerelease: true }}
+      version={bootstrapInfo}
       tray={<JobTray api={api} />}
       shortcuts={false}
     >

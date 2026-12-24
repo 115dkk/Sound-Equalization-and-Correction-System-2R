@@ -1,19 +1,24 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
+
+mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secs_dirac::test_support::{SyntheticChannel, SyntheticProject, write};
-use secs_service::dirac_import::{self, base_role};
+use secs_service::dirac_import::base_role;
 use secs_service::mdat_import::Assignment;
-use secs_service::{Deps, EventSink, NoEvents, Service};
+use secs_service::{Deps, NoEvents, Service};
 use secs_types::ipc::*;
+use support::Events;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// How long a job may take on a loaded machine.
+const JOB_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct TempDir(PathBuf);
 
@@ -32,37 +37,6 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-
-impl Events {
-    fn wait(&self, job: JobId) -> JobEvent {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let mut values = self.values.lock().unwrap();
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|event| matches!(event, JobEvent::Finished { job: id, .. } if *id == job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
     }
 }
 
@@ -289,7 +263,7 @@ fn dirac_import_records_irs_t0_and_source() {
         panic!()
     };
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Succeeded,
             result: Some(result),
@@ -374,7 +348,7 @@ fn import_dirac(service: &Service, source: &Path) {
         panic!()
     };
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Succeeded,
             ..
@@ -393,7 +367,7 @@ fn calibrate(service: &Service) {
         panic!()
     };
     assert!(matches!(
-        events.wait(started.job),
+        events.wait(started.job, JOB_TIMEOUT),
         JobEvent::Finished {
             status: JobStatus::Succeeded,
             ..
@@ -436,6 +410,7 @@ fn dirac_content_identity_marks_changed_ir_stale_but_not_identical_reimport() {
 
 #[test]
 fn dirac_import_skips_unplanned_and_outside_rows_and_rejects_bad_files() {
+    use secs_service::measurement_file;
     let directory = TempDir::new("invalid");
     let source = directory.0.join("valid.liveproject");
     fs::write(&source, write(&SyntheticProject::minimal())).unwrap();
@@ -460,14 +435,16 @@ fn dirac_import_skips_unplanned_and_outside_rows_and_rejects_bad_files() {
             position: Some(2),
         },
     ];
-    assert_eq!(
-        dirac_import::import(&mut direct, &source, &assignments).unwrap(),
-        0
-    );
+    let roles = secs_service::plan_for(direct.project(), &Default::default()).roles;
+    let reader = measurement_file::open(&source, &roles, None, 1).unwrap();
+    let import = |store: &mut secs_project::MeasurementStore, assignments: &[Assignment]| {
+        measurement_file::import(store, reader.as_ref(), "valid.liveproject", assignments)
+    };
+    assert_eq!(import(&mut direct, &assignments).unwrap(), 0);
     assert_eq!(direct.project().save_text(), before_direct);
     assert!(!direct_path.with_extension("irs").exists());
     assert!(matches!(
-        dirac_import::import(&mut direct, &source, &assignments[..2]),
+        import(&mut direct, &assignments[..2]),
         Err(secs_service::MeasureError::Input(_))
     ));
     assert_eq!(direct.project().save_text(), before_direct);

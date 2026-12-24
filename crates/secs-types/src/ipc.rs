@@ -18,13 +18,25 @@ use crate::calibration::{CalibrationSettings, Mode};
 use crate::compute::{ComputePreference, ComputeReport, ComputeStatus};
 use crate::local_api::MethodAccess;
 use crate::notes::Note;
+use crate::rules::HostLogEvent;
 pub use crate::settings_edit::CalibrationSettingsEditParams;
 
-/// A call from the screen.
+/// A call from the screen, the local API or an embedding program. On the wire it
+/// is `{"method": "project_open", "params": {"path": "room.secs"}}`: the method
+/// is the variant in snake_case, and `params` is left out when it has none.
 ///
-/// The method names come from the variant names in one place: serde and
-/// strum both rename them to snake_case, and `method_names_match_the_wire`
-/// checks that the two agree.
+/// Requests about a project fail with `project_not_open` while none is open, and
+/// those that write its files with `project_io` when that fails.
+/// Requests that start a job answer with its [`JobStarted`] at once, or with
+/// `job_busy` while another job of its group runs
+/// ([`crate::rules::JOB_GROUPS`]). What goes wrong later is in the `error` of
+/// the job's `finished` event: `stale_inputs`, for example, when another project
+/// was opened before the job could store its result. The local API refuses
+/// requests that open a window or start a program with `ui_only`
+/// ([`Request::access`]).
+// The method names come from the variant names in one place: serde and strum
+// both rename them to snake_case, and `method_names_match_the_wire` checks that
+// the two agree.
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, TS, strum::VariantNames, strum::IntoStaticStr,
 )]
@@ -35,34 +47,84 @@ pub enum Request {
     /// Version, the upstream release this build is ported from, and the
     /// platform. The first call the screen makes.
     Bootstrap,
-    /// The `ProjectNew` Request variant.
+    /// Creates a project from a speaker preset, saves it at `path` and opens it.
+    /// The project that was open closes, with its unsaved changes. `sample` takes
+    /// the layout of the sample room instead of the preset. `tutorial` does so too
+    /// and saves nothing at `path`: such a project cannot be saved or exported.
+    /// An unknown preset fails with `project_io`.
     ProjectNew(ProjectNewParams),
-    /// The `ProjectOpen` Request variant.
+    /// Opens a `.secs` file. The project that was open closes, with its unsaved
+    /// changes; when the file cannot be read it stays open. Results saved beside
+    /// the file are restored, so [`Request::Results`] can answer without a new
+    /// calculation. Fails with `project_io` or `permission_denied`.
     ProjectOpen(ProjectPathParams),
-    /// The `ProjectSave` Request variant.
+    /// Saves the open project; a `path` saves it there and continues with that
+    /// file. The answer comes when the project file is written. The measurements
+    /// follow in the job [`ProjectSaved::side_mdat_job`], which writes them beside
+    /// the project as a REW mdat and ends with [`JobResult::Export`]. A tutorial
+    /// session fails with `tutorial_blocked`.
     ProjectSave(ProjectSaveParams),
-    /// The `ProjectInfo` Request variant.
+    /// Returns the open project's path, layout, measured positions and whether it
+    /// has unsaved changes.
     ProjectInfo,
-    /// The `SampleLoad` Request variant.
+    /// Replaces the project's measurements with those of a sample room, so that
+    /// everything after measuring can be tried without a microphone. The job ends
+    /// with [`JobResult::Measurement`]. A refused `positions` fails with
+    /// `measurement_input`.
     SampleLoad(SampleLoadParams),
-    /// The `Calibrate` Request variant.
+    /// Computes the correction from the project's measurements. The job ends with
+    /// the marker [`JobResult::Calibration`]; read the result with
+    /// [`Request::Results`]. It fails with `engine_input` when no main speaker has
+    /// been measured. With `mimo`, and without `subs_only`, it goes on to MIMO.
+    /// That needs `mimo_on` in the settings and three measured positions
+    /// (`engine_input` at once). When it designs FIR supports and
+    /// [`AppSettings::compute`] demands a GPU, it also needs one that works
+    /// (`compute_unavailable` at once, with a `params.reason`). A setting out of
+    /// its range fails with `invalid_request` and its name in `params.field`.
     Calibrate(CalibrateParams),
-    /// The `RecommendXo` Request variant.
+    /// Scores the crossover candidates of each speaker group and stores the best
+    /// ones in the project's settings. The job ends with [`JobResult::Xo`], the
+    /// only place that has the scores. It fails with `engine_input` when no main
+    /// speaker has been measured or the project has no subwoofer.
     #[ts(untagged)]
     RecommendXo(#[ts(as = "RecommendXoRequest")] Option<RecommendXoParams>),
-    /// The `Mimo` Request variant.
+    /// Computes the MIMO support paths on top of the calibration. The job ends
+    /// with the marker [`JobResult::Mimo`]; read the result with
+    /// [`Request::Results`]. It needs `mimo_on` in the settings, three measured
+    /// positions and a calibration computed since the project was opened
+    /// (`engine_input`), and that calibration must still match the project
+    /// (`stale_inputs`). It fails with `compute_unavailable` as
+    /// [`Request::Calibrate`] does.
     Mimo(MimoParams),
-    /// The `Results` Request variant.
+    /// Returns the summaries of the latest calibration and MIMO, whether they still
+    /// match the project, and which exports they allow. A summary is `null` until
+    /// there is a result.
     Results,
-    /// The `Export` Request variant.
+    /// Writes one bundle for a DSP or REW. The job ends with
+    /// [`JobResult::Export`]: the files, their folder and sample rate. It needs a
+    /// calibration (`engine_input`), except for a REW mdat of the measurements
+    /// alone. `export_scope` names in `params.reason` the [`ExportBlock`] that
+    /// keeps this kind from carrying the result. A folder that is not absolute, or
+    /// an option of another kind, fails with `invalid_request` and a
+    /// `params.reason`, and a tutorial session with `tutorial_blocked`. In the job,
+    /// a bundle that cannot be written fails with `export_failed`.
     Export(ExportParams),
-    /// The `JobCancel` Request variant.
+    /// Asks a job to stop and returns its state. The job ends as `cancelled` at
+    /// its next check; one that has ended or is storing its result is left alone.
+    /// An unknown number fails with `job_not_found`.
     JobCancel(JobCancelParams),
-    /// The `Jobs` Request variant.
+    /// Returns every running job and the last ones that ended
+    /// ([`crate::rules::JOB_HISTORY_MAX`]), with progress or error. It needs no
+    /// project. Results are not kept: they are in the `finished` event or in
+    /// [`Request::Results`].
     Jobs,
-    /// The `MeasureMethods` Request variant.
+    /// Returns the measurement methods that work now, the audio devices and the
+    /// state of REW. It asks the devices and REW each time.
     MeasureMethods,
-    /// The `MeasureConfigure` Request variant.
+    /// Stores how [`Request::MeasurePosition`] measures: the method, devices,
+    /// channels and sweep. A field left out keeps its value. A refused one fails
+    /// with `measurement_input` and its name in `params.field`. REW's devices
+    /// cannot change while a measurement runs (`job_busy`).
     MeasureConfigure(MeasureConfigureParams),
     /// Returns the measurement settings stored in the open project.
     MeasureConfigGet,
@@ -82,17 +144,32 @@ pub enum Request {
     LevelsFillDefaults,
     /// Stops the current 2.5-second level burst without stopping its monitor.
     LevelStop,
-    /// The `MeasurePosition` Request variant.
+    /// Measures every speaker at one position with the stored method, after the
+    /// project's start delay. This plays sweeps through the speakers. The job ends
+    /// with [`JobResult::Measurement`]. A position outside the layout or a method
+    /// that cannot measure fails with `measurement_input`; in the job, devices fail
+    /// with `device_unavailable`, `recording_failed` or `share_mode_refused`, and
+    /// REW with `rew_unreachable`, `rew_pro_required` or `rew_failed`.
     MeasurePosition(MeasurePositionParams),
-    /// The `PositionClear` Request variant.
+    /// Removes the measurements of one position and saves the project. The answer
+    /// has a token for [`Request::Undo`]. A position without measurements fails
+    /// with `invalid_request`.
     PositionClear(PositionClearParams),
-    /// The `Undo` Request variant.
+    /// Takes back one change that answered with an undo token. A token works once,
+    /// and not after the position has been measured again (`invalid_request`).
     Undo(UndoParams),
-    /// The `RewLaunch` Request variant.
+    /// Starts REW if it is not running, and answers before REW can be used:
+    /// [`Request::MeasureMethods`] tells when it can. Fails with `rew_failed` and a
+    /// `params.reason`.
     RewLaunch,
-    /// The `MdatScan` Request variant.
+    /// Lists the measurements in a REW `.mdat` or a Dirac Live `.liveproject`, with
+    /// a suggested role and position for each. It changes nothing, needs no
+    /// project, and answers when the whole file has been read. A file that
+    /// cannot be read or is of another kind fails with `measurement_input`.
     MdatScan(MdatScanParams),
-    /// The `MdatImport` Request variant.
+    /// Imports measurements of such a file into the project, by the roles and
+    /// positions the caller assigns. The job ends with [`JobResult::MdatImport`],
+    /// or fails with `measurement_input` when the file or an assignment is refused.
     MdatImport(MdatImportParams),
     /// Returns the editable speaker configuration.
     ConfigGet,
@@ -809,35 +886,35 @@ impl Request {
 #[serde(tag = "method", content = "data", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Response {
-    /// The `Bootstrap` Response variant.
+    /// Answers [`Request::Bootstrap`].
     Bootstrap(BootstrapInfo),
-    /// The `ProjectNew` Response variant.
+    /// Answers [`Request::ProjectNew`].
     ProjectNew(ProjectInfo),
-    /// The `ProjectOpen` Response variant.
+    /// Answers [`Request::ProjectOpen`].
     ProjectOpen(ProjectInfo),
-    /// The `ProjectSave` Response variant.
-    ProjectSave(ProjectInfo),
-    /// The `ProjectInfo` Response variant.
+    /// Answers [`Request::ProjectSave`].
+    ProjectSave(ProjectSaved),
+    /// Answers [`Request::ProjectInfo`].
     ProjectInfo(ProjectInfo),
-    /// The `SampleLoad` Response variant.
+    /// Answers [`Request::SampleLoad`].
     SampleLoad(JobStarted),
-    /// The `Calibrate` Response variant.
+    /// Answers [`Request::Calibrate`].
     Calibrate(JobStarted),
-    /// The `RecommendXo` Response variant.
+    /// Answers [`Request::RecommendXo`].
     RecommendXo(JobStarted),
-    /// The `Mimo` Response variant.
+    /// Answers [`Request::Mimo`].
     Mimo(JobStarted),
-    /// The `Results` Response variant.
+    /// Answers [`Request::Results`].
     Results(ResultsSummary),
-    /// The `Export` Response variant.
+    /// Answers [`Request::Export`].
     Export(JobStarted),
-    /// The `JobCancel` Response variant.
+    /// Answers [`Request::JobCancel`].
     JobCancel(JobSnapshot),
-    /// The `Jobs` Response variant.
+    /// Answers [`Request::Jobs`].
     Jobs(Vec<JobSnapshot>),
-    /// The `MeasureMethods` Response variant.
+    /// Answers [`Request::MeasureMethods`].
     MeasureMethods(MeasureMethodsResult),
-    /// The `MeasureConfigure` Response variant.
+    /// Answers [`Request::MeasureConfigure`].
     MeasureConfigure(MeasureConfigResult),
     /// Measurement settings stored in the open project.
     MeasureConfigGet(MeasureConfigResult),
@@ -857,59 +934,59 @@ pub enum Response {
     LevelsFillDefaults(LevelsResult),
     /// Confirms that the current level burst was stopped.
     LevelStop(()),
-    /// The `MeasurePosition` Response variant.
+    /// Answers [`Request::MeasurePosition`].
     MeasurePosition(JobStarted),
-    /// The `PositionClear` Response variant.
+    /// Answers [`Request::PositionClear`].
     PositionClear(UndoResult),
-    /// The `Undo` Response variant.
+    /// Answers [`Request::Undo`].
     Undo(ProjectInfo),
-    /// The `RewLaunch` Response variant.
+    /// Answers [`Request::RewLaunch`].
     RewLaunch(RewStatusResult),
-    /// The `MdatScan` Response variant.
+    /// Answers [`Request::MdatScan`].
     MdatScan(MdatScanResult),
-    /// The `MdatImport` Response variant.
+    /// Answers [`Request::MdatImport`].
     MdatImport(JobStarted),
-    /// The `ConfigGet` Response variant.
+    /// Answers [`Request::ConfigGet`].
     ConfigGet(ConfigResult),
-    /// The `ConfigApplyPreset` Response variant.
+    /// Answers [`Request::ConfigApplyPreset`].
     ConfigApplyPreset(ConfigMutationResult),
-    /// The `ConfigSetSubCount` Response variant.
+    /// Answers [`Request::ConfigSetSubCount`].
     ConfigSetSubCount(ConfigMutationResult),
-    /// The `ConfigSetSpeaker` Response variant.
+    /// Answers [`Request::ConfigSetSpeaker`].
     ConfigSetSpeaker(ConfigResult),
-    /// The `ConfigAddSpeaker` Response variant.
+    /// Answers [`Request::ConfigAddSpeaker`].
     ConfigAddSpeaker(ConfigResult),
-    /// The `ConfigRemoveSpeaker` Response variant.
+    /// Answers [`Request::ConfigRemoveSpeaker`].
     ConfigRemoveSpeaker(ConfigResult),
-    /// The `ConfigRenumber` Response variant.
+    /// Answers [`Request::ConfigRenumber`].
     ConfigRenumber(ConfigResult),
-    /// The `ConfigValidate` Response variant.
+    /// Answers [`Request::ConfigValidate`].
     ConfigValidate(Vec<Notice>),
-    /// The `PatchSheetCsv` Response variant.
+    /// Answers [`Request::PatchSheetCsv`].
     PatchSheetCsv(PathResult),
-    /// The `DspGet` Response variant.
+    /// Answers [`Request::DspGet`].
     DspGet(DspResult),
-    /// The `DspSet` Response variant.
+    /// Answers [`Request::DspSet`].
     DspSet(DspResult),
-    /// The `LayoutGet` Response variant.
+    /// Answers [`Request::LayoutGet`].
     LayoutGet(LayoutResult),
-    /// The `LayoutSet` Response variant.
+    /// Answers [`Request::LayoutSet`].
     LayoutSet(LayoutMutationResult),
-    /// The `PositionEstimate` Response variant.
+    /// Answers [`Request::PositionEstimate`].
     PositionEstimate(PositionEstimateResult),
-    /// The `TargetGet` Response variant.
+    /// Answers [`Request::TargetGet`].
     TargetGet(TargetResult),
-    /// The `TargetSetPoints` Response variant.
+    /// Answers [`Request::TargetSetPoints`].
     TargetSetPoints(TargetResult),
-    /// The `TargetApplyPreset` Response variant.
+    /// Answers [`Request::TargetApplyPreset`].
     TargetApplyPreset(TargetResult),
-    /// The `TargetSave` Response variant.
+    /// Answers [`Request::TargetSave`].
     TargetSave(PathResult),
-    /// The `TargetLoad` Response variant.
+    /// Answers [`Request::TargetLoad`].
     TargetLoad(TargetResult),
-    /// The `CalibrationSettingsGet` Response variant.
+    /// Answers [`Request::CalibrationSettingsGet`].
     CalibrationSettingsGet(CalibrationSettings),
-    /// The `CalibrationSettingsSet` Response variant.
+    /// Answers [`Request::CalibrationSettingsSet`].
     CalibrationSettingsSet(CalibrationSettings),
     /// Settings after one edit.
     CalibrationSettingsEdit(CalibrationSettings),
@@ -919,11 +996,11 @@ pub enum Response {
     RewInfo(RewInfoResult),
     /// Current REW facts after changing its driver.
     RewDriverSet(RewInfoResult),
-    /// The `ModeSpec` Response variant.
+    /// Answers [`Request::ModeSpec`].
     ModeSpec(ModeSpecResult),
-    /// The `AppSettingsGet` Response variant.
+    /// Answers [`Request::AppSettingsGet`].
     AppSettingsGet(AppSettings),
-    /// The `AppSettingsSet` Response variant.
+    /// Answers [`Request::AppSettingsSet`].
     AppSettingsSet(AppSettings),
     /// Current state of both application targets.
     ApplyStatus(ApplyStatus),
@@ -1013,12 +1090,12 @@ impl Response {
             | Self::ApplyEqapo(started)
             | Self::MeasurePosition(started)
             | Self::MdatImport(started) => Some(started.job),
+            Self::ProjectSave(saved) => saved.side_mdat_job,
             // These jobs run until explicitly stopped.
             Self::LevelMonitorStart(_) | Self::StatusWatchStart(_) => None,
             Self::Bootstrap(_)
             | Self::ProjectNew(_)
             | Self::ProjectOpen(_)
-            | Self::ProjectSave(_)
             | Self::ProjectInfo(_)
             | Self::Results(_)
             | Self::JobCancel(_)
@@ -1125,6 +1202,20 @@ mod response_tests {
         ] {
             assert_eq!(response.finite_job(), Some(started.job));
         }
+        // An answer without the field is from an older app.
+        let saved = |side_mdat_job| {
+            let mut answer = serde_json::json!({"method": "project_save", "data": {
+                "path": "room.secs", "name": "room", "preset": "2.0", "sub_count": 0,
+                "positions": [], "dirty": false, "tutorial": false, "migration_warnings": [],
+            }});
+            if let Some(job) = side_mdat_job {
+                answer["data"]["side_mdat_job"] = serde_json::json!(job);
+            }
+            let response: Response = serde_json::from_value(answer).unwrap();
+            response.finite_job()
+        };
+        assert_eq!(saved(Some(42)), Some(JobId(42)));
+        assert_eq!(saved(None), None);
         assert_eq!(
             Response::LevelMonitorStart(started.clone()).finite_job(),
             None
@@ -1448,7 +1539,7 @@ pub struct Platform {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProjectNewParams {
-    /// Destination `.secs` file path.
+    /// Destination `.secs` file path. Only a tutorial may leave it empty.
     pub path: String,
     /// Speaker-layout preset name.
     pub preset: String,
@@ -1506,6 +1597,19 @@ pub struct ProjectInfo {
     pub tutorial: bool,
     /// Warnings produced while loading legacy project entries.
     pub migration_warnings: Vec<MigrationWarning>,
+}
+/// The saved project, and the job that writes its measurements beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectSaved {
+    /// The project as it was saved.
+    #[serde(flatten)]
+    pub project: ProjectInfo,
+    /// The export job that writes the REW mdat beside the project file. It may
+    /// have been running for an earlier save, which this one then joined.
+    /// Absent in the answer of an app older than this field.
+    #[serde(default)]
+    pub side_mdat_job: Option<JobId>,
 }
 /// A project migration warning code and affected entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1601,6 +1705,10 @@ pub enum JobKind {
     StatusWatch,
 }
 /// The current lifecycle state of a job.
+///
+/// A status added to this list has to be an end. An installed client that waits
+/// for a job takes a status it does not know for the end: nothing would tell it
+/// that such a job is over, and it would wait for an event that is long gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -1691,7 +1799,8 @@ pub enum JobEvent {
         result: Option<Box<JobResult>>,
         error: Option<IpcError>,
     },
-    /// Reports a live input level at the monitor cadence.
+    /// Reports a live input level at the monitor cadence. Every level is
+    /// finite: a silent input reads [`crate::rules::METER_FLOOR_DBFS`].
     Meter {
         job: JobId,
         rms_dbfs: f64,
@@ -2260,7 +2369,8 @@ pub struct ExportResult {
     pub files: Vec<String>,
     /// Sample rate of the files in Hz. REW mdat always reports 48000.
     pub output_rate: u32,
-    /// Informational notices produced while resolving the output rate.
+    /// Notices about how the export went, such as an output rate that could
+    /// not be read from the device or a side mdat that was left alone.
     #[serde(default)]
     pub notes: Vec<Notice>,
     /// Actual export folder written by the job.
@@ -2360,11 +2470,13 @@ pub struct OpenFolderParams {
     /// Folder path.
     pub path: String,
 }
-/// Optional role to associate with a level-monitor start.
+/// What a level monitor checks before it starts. The monitor shows the input
+/// level only; `level_play` plays a role while it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
 pub struct LevelMonitorStartParams {
-    /// Speaker role initially selected for playback.
+    /// Speaker role that must be in the measurement plan. The start fails when
+    /// it is not, and nothing is played either way.
     pub role: Option<String>,
 }
 /// Role and output level for one 2.5-second level-check burst.
@@ -2380,7 +2492,8 @@ pub struct LevelPlayParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ExportFolderSetParams {
-    /// Folder path to store in the open project.
+    /// Absolute folder path to store in the open project. An empty one
+    /// returns to the default folder.
     pub folder: String,
 }
 /// Current export base folder and whether it came from project storage.
@@ -3270,6 +3383,23 @@ pub struct HostManaged {
     pub owner_user_sid: Option<String>,
 }
 
+/// A processor the host service can manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HostTarget {
+    Camilla,
+    Eqapo,
+}
+
+/// What the managed-host pipe understands, reported in [`HostStatus::protocol`].
+///
+/// 1 added [`HostRequest::ReleaseTarget`]. The app is updated before the
+/// service it talks to, and a service of protocol 0 closes the pipe on a
+/// request it does not know, which its client can only take for a service that
+/// hangs. Read the status first, and raise this number with every new request.
+pub const HOST_PROTOCOL: u32 = 1;
+
 /// A request sent over the local managed-host pipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -3278,6 +3408,10 @@ pub enum HostRequest {
     Status,
     SetManaged(HostManaged),
     StopManaging,
+    /// Stops managing one target and leaves the other as it is.
+    ReleaseTarget {
+        target: HostTarget,
+    },
     Log {
         lines: u32,
     },
@@ -3299,6 +3433,30 @@ pub struct HostLogLine {
     /// Event-specific string values such as a PID, path, or reason.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, String>,
+}
+
+impl HostLogLine {
+    #[must_use]
+    pub fn new(
+        timestamp: String,
+        event: HostLogEvent,
+        fields: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let fields: BTreeMap<_, _> = fields.into_iter().collect();
+        debug_assert!(
+            event
+                .fields()
+                .iter()
+                .all(|field| fields.contains_key(*field)),
+            "{event:?} without one of {:?}: {fields:?}",
+            event.fields()
+        );
+        Self {
+            timestamp,
+            event: event.name().to_owned(),
+            fields,
+        }
+    }
 }
 
 /// Why a managed CamillaDSP process is not simply running.
@@ -3339,10 +3497,19 @@ impl Default for ManagedProcess {
 #[ts(export)]
 pub struct HostStatus {
     pub version: String,
+    /// The service's [`HOST_PROTOCOL`]; 0 from a service older than the field.
+    #[serde(default)]
+    #[ts(skip)]
+    pub protocol: u32,
     pub managed: HostManaged,
     pub camilla: ManagedProcess,
     pub eqapo_include: IncludeState,
     pub last_repair: Option<String>,
+    /// Why the service cannot look after Equalizer APO's lines now: the last
+    /// repair failed, or `config.txt` is not being watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub eqapo_error: Option<String>,
 }
 
 /// One response returned over the local managed-host pipe.
@@ -3415,8 +3582,14 @@ pub struct EqApoApplyStatus {
     pub installed: bool,
     pub variant: EqApoVariant,
     pub config_path: Option<String>,
+    /// `absent` when `error` says that `config.txt` could not be read.
     pub include: IncludeState,
     pub applied_design_id: Option<String>,
+    /// Why this installation's configuration could not be read. CamillaDSP and
+    /// the managed service answer for themselves beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<IpcError>,
 }
 
 /// Current state of both application targets.
@@ -3579,7 +3752,17 @@ pub enum UpdatePhase {
     /// A newer release exists, but this portable copy is replaced by hand.
     Portable { version: String, url: String },
     /// The last check, download or install failed.
-    Failed { reason: String },
+    Failed { step: UpdateStep, reason: String },
+}
+
+/// What the updater was doing when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum UpdateStep {
+    Check,
+    Download,
+    Install,
 }
 
 /// Shown once when the app starts a newer version than it ran last time.
@@ -3726,7 +3909,8 @@ pub struct IpcError {
     pub code: ErrorCode,
     /// Values for the message template of `code` (file names, counts, ...).
     pub params: BTreeMap<String, String>,
-    /// Whether trying the same call again can succeed.
+    /// Whether trying the same call again can succeed. For API callers: the
+    /// screen offers the action each code calls for and does not read this.
     pub retryable: bool,
     /// The raw error text, for the details view and the log only.
     pub detail: String,
@@ -3771,9 +3955,9 @@ impl IpcError {
 /// (`Envelope`); `envelope_wire_shape` below pins the JSON both sides rely on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Envelope {
-    /// The `Ok` Envelope variant.
+    /// The answer of a request that succeeded.
     Ok(Box<Response>),
-    /// The `Err` Envelope variant.
+    /// Why a request failed.
     Err(IpcError),
 }
 impl Serialize for Envelope {

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useHost, useResource, useSession } from "../../state/react";
 import { useJobLedger } from "../../state/useJobLedger";
 import { isActiveJob, isMonitorJob } from "../../state/jobRetention";
+import type { ResultCurvesParams } from "../../ipc/bindings/ResultCurvesParams";
 import type { CalibrateActions, CalibrateJob, CalibrateView } from "./types";
 import { groupOf, xoGroups } from "./text";
 import { DESIGN_RATE, countedRate } from "../system/outputRate";
@@ -40,9 +41,17 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
       const group = role ? groupOf(config, role) : null;
       return group && xoGroups(config).includes(group) ? group : null;
     };
-    const refresh = () => {
+    const curveParams = (): ResultCurvesParams => {
       const h = session.host.getSnapshot();
-      session.run(() => session.refreshCurves({ tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null }));
+      return { tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
+    };
+    const refresh = () => session.run(() => session.refreshCurves(curveParams()));
+    /** The graph shows, or is waiting for, the curves the selection asks for. A read that failed left none. */
+    const curvesAsked = () => {
+      const held = session.stores.resultCurves.getSnapshot();
+      const asked = held?.pending ?? (held?.curves ? held.params : null);
+      const wanted = curveParams();
+      return asked !== null && (Object.keys(wanted) as (keyof ResultCurvesParams)[]).every((key) => asked[key] === wanted[key]);
     };
     return {
       goToMeasurements: goToMeasurements ?? (() => session.navigate("measure")),
@@ -77,7 +86,8 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
       }),
       selectTab: (tab) => {
         session.host.set({ tab, previewHz: null, ...(tab === "xo" ? { xoGroup: selectedGroup(session.host.getSnapshot().channel) } : {}) });
-        refresh();
+        // The tutorial chooses its card's tab over and over; pressing a tab again retries a failed read.
+        if (!curvesAsked()) refresh();
       },
       selectChannel: (channel) => {
         session.host.set({ channel, previewHz: null, ...(session.host.getSnapshot().tab === "xo" ? { xoGroup: selectedGroup(channel) } : {}) });

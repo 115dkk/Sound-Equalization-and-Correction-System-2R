@@ -9,6 +9,7 @@ import { AppFrame } from "../../app/AppFrame";
 import { useT, type Translate } from "../../i18n/react";
 import { translate } from "../../i18n";
 import { renderWith } from "../../test/render";
+import { failureText } from "./apply";
 import { ExportScreen, exportHeader } from "./ExportScreen";
 import {
   applyCamillaApplied,
@@ -30,6 +31,7 @@ import {
   applyEqapoOther,
   applyEqapoPresent,
   applyEqapoReverted,
+  applyEqapoUnreadable,
   exportDone,
   exportFrame,
   exportReady,
@@ -58,6 +60,7 @@ const STATES: Record<string, ExportView> = {
   applyEqapoOther,
   applyEqapoPresent,
   applyEqapoReverted,
+  applyEqapoUnreadable,
 };
 
 function actions() {
@@ -377,6 +380,29 @@ describe("적용", () => {
       );
       unmount();
     }
+  });
+
+  it("says why config.txt could not be read in Equalizer APO's own row, without guessing its line or design (TD-292)", () => {
+    const { unmount } = renderWith(<Mounted view={applyEqapoUnreadable} act={actions()} />);
+    expect(ui("export.apply.eqapo.state")?.textContent).toBe("Equalizer APO XT");
+    expect(ui("export.apply.eqapo.folder")?.textContent).toBe(applyEqapoUnreadable.apply.status!.eqapo.config_path);
+    expect(ui("export.apply.eqapo.line")?.textContent).toBe("미확인");
+    const error = applyEqapoUnreadable.apply.status!.eqapo.error!;
+    expect(ui("export.apply.eqapo.line_note")?.textContent).toBe(`${t("error.apply_failed.config_encoding", error.params)} ${t("error.apply_failed.config_encoding.next")}`);
+    expect(screen.getByText(`[apply_failed] ${error.detail}`).closest("details")?.open).toBe(false);
+    expect(ui("export.apply.eqapo.revert")).toBeNull();
+    expect(ui("export.apply.eqapo.design")).toBeNull();
+    unmount();
+    // A read that failed for no named reason is not "보정을 적용하지 못했습니다".
+    const denied = { ...applyEqapoUnreadable.apply.status!, eqapo: { ...applyEqapoUnreadable.apply.status!.eqapo, error: { ...error, code: "permission_denied" as const, params: { path: "config.txt" } } } };
+    renderWith(<Mounted view={{ ...applyEqapoUnreadable, apply: { ...applyEqapoUnreadable.apply, status: denied } }} act={actions()} />);
+    expect(ui("export.apply.eqapo.line_note")?.textContent).toBe(`${t("export.apply.eqapo.unreadable")} ${t("export.apply.eqapo.unreadable.next")}`);
+  });
+
+  it("names a refused config folder instead of a missing install (TD-292)", () => {
+    const refused = (params: Record<string, string>) => failureText(t, "eqapo", { code: "unsupported", params, retryable: false, detail: "raw" });
+    expect(refused({ reason: "eqapo_config_path", path: "apo/config" }).cause).toBe(t("error.unsupported.eqapo_config_path", { path: "apo/config" }));
+    expect(refused({ target: "equalizer_apo" }).cause).toBe(t("export.apply.eqapo.not_installed.cause"));
   });
 
   it("asks once in one sentence before taking SECS 2R's line out of config.txt", () => {

@@ -30,14 +30,14 @@ public sealed class EventStream : IAsyncEnumerable<JsonElement>, IAsyncDisposabl
 
     /// <summary>
     /// Gets how many events the native queue of this stream dropped because they were read too
-    /// slowly, as of its latest poll. Terminal, lagged and closed events wait for queue space and
-    /// are not included in this count.
+    /// slowly, as of its latest poll. A full queue drops a new event; a finished job, lagged or
+    /// closed event is always kept and drops the oldest other event instead. Both count here.
     /// </summary>
     public ulong DroppedEvents => unchecked((ulong)Interlocked.Read(ref _droppedEvents));
 
     /// <summary>Polls the subscription until it closes or the enumeration is cancelled.</summary>
     /// <param name="cancellationToken">Stops polling and frees the native subscription.</param>
-    /// <returns>An enumerator of event JSON values.</returns>
+    /// <returns>An enumerator of public event JSON values: <c>kind</c> and <c>event</c>.</returns>
     /// <exception cref="InvalidOperationException">The stream was already enumerated.</exception>
     public IAsyncEnumerator<JsonElement> GetAsyncEnumerator(CancellationToken cancellationToken = default)
     {

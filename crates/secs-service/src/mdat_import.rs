@@ -1,14 +1,8 @@
 //! Port of wizard/step5_measure.py and mdat_loader.py (SECS 2, GPL-3.0-only).
-use crate::measure::{MeasureError, MeasurementSettings, plan_for};
+use crate::measure::MeasureError;
 use crate::measurement_file::{self, FileRow, ImportedIr, MeasurementReader};
-use secs_project::{MeasurementStore, PyJson};
-use secs_types::role::{role_code, role_from_title};
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
-};
+use secs_types::role::role_from_title;
+use std::{collections::BTreeSet, path::Path};
 
 pub fn split_position(title: &str) -> (String, i64) {
     let text = title.trim();
@@ -178,42 +172,6 @@ pub fn looks_like_sub(samples: &[f64], sample_rate: i64) -> bool {
         && 10.0 * ((high / f64::from(nh) + 1e-30) / (low / f64::from(nl) + 1e-30)).log10() < -30.0
 }
 
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn problems(assignment: &[Option<String>], positions: &[i64]) -> String {
-    let chosen = assignment
-        .iter()
-        .zip(positions)
-        .filter_map(|(r, p)| r.as_ref().filter(|r| !r.is_empty()).map(|r| (*p, r)))
-        .collect::<Vec<_>>();
-    let mut seen = BTreeSet::new();
-    let mut doubles = BTreeSet::new();
-    for item in &chosen {
-        if !seen.insert(*item) {
-            doubles.insert(*item);
-        }
-    }
-    if !doubles.is_empty() {
-        let several = chosen.iter().map(|(p, _)| p).collect::<BTreeSet<_>>().len() > 1;
-        let names = doubles
-            .iter()
-            .map(|(p, r)| {
-                if several {
-                    format!("{} P{p}", role_code(r))
-                } else {
-                    role_code(r).into()
-                }
-            })
-            .collect::<Vec<String>>();
-        return format!("같은 역할이 두 번 배정됐습니다: {}", names.join(", "));
-    }
-    if chosen.is_empty() {
-        return "불러올 측정이 없습니다. 하나 이상 역할을 고르세요.".into();
-    }
-    String::new()
-}
 /// Presentation-neutral twin of the upstream assignment-dialog validation.
 pub fn problem_notices(
     assignment: &[Option<String>],
@@ -258,7 +216,6 @@ pub struct MdatMeasurement {
 #[derive(Debug, Clone)]
 pub struct MdatScan {
     pub measurements: Vec<MdatMeasurement>,
-    pub problems: String,
 }
 
 /// Reads and classifies `path` like upstream `load_mdat` does before its
@@ -274,9 +231,7 @@ pub fn scan_for(
 }
 
 type MdatIr = Option<(Vec<f64>, i64)>;
-pub(crate) type ScannedMdat = (PathBuf, u64, SystemTime, Arc<MdatReader>);
 
-#[allow(deprecated)]
 fn scan_loaded(
     loaded: &secs_mdat::LoadedMdatProject,
     roles: &[String],
@@ -346,20 +301,7 @@ fn scan_loaded(
             measurements[i].role = r;
         }
     }
-    let problem = problems(
-        &measurements
-            .iter()
-            .map(|m| m.role.clone())
-            .collect::<Vec<_>>(),
-        &measurements.iter().map(|m| m.position).collect::<Vec<_>>(),
-    );
-    (
-        MdatScan {
-            measurements,
-            problems: problem,
-        },
-        irs,
-    )
+    (MdatScan { measurements }, irs)
 }
 pub use crate::measurement_file::Assignment;
 
@@ -368,7 +310,9 @@ pub use crate::measurement_file::Assignment;
 pub(crate) struct MdatReader {
     scan: MdatScan,
     rows: Vec<FileRow>,
-    irs: Vec<MdatIr>,
+    /// As the file and the project keep them, in half the memory of
+    /// [`MdatIr`]: a scanned reader outlives its scan.
+    irs: Vec<Option<(Vec<f32>, i64)>>,
 }
 
 impl MdatReader {
@@ -395,6 +339,10 @@ impl MdatReader {
                 position_tagged: m.title_base != m.info.title.trim(),
             })
             .collect();
+        let irs = irs
+            .into_iter()
+            .map(|ir| ir.map(|(ir, rate)| (ir.into_iter().map(|v| v as f32).collect(), rate)))
+            .collect();
         Ok(Self { scan, rows, irs })
     }
 }
@@ -417,104 +365,11 @@ impl MeasurementReader for MdatReader {
             .and_then(Option::as_ref)
             .ok_or_else(|| MeasureError::Input("mdat measurement has no IR".into()))?;
         Ok(ImportedIr {
-            samples: ir.iter().map(|v| *v as f32).collect(),
+            samples: ir.clone(),
             sample_rate: crate::measure::positive(*rate, "sample rate")?,
             t0_s: info.start_time_s,
             uuid: info.uuid.clone(),
             source_info: Some(info.source_info.clone()),
         })
     }
-}
-
-/// Upstream `load_mdat(path, assignment, position)` without its dialog:
-/// `assignment` is per row in file order (missing rows are skipped, as
-/// upstream pads it with `None`); without one every row takes its
-/// suggested role and position.
-#[deprecated(since = "0.23.0", note = "use measurement_file::import")]
-pub fn import(
-    store: &mut MeasurementStore,
-    path: &Path,
-    assignment: Option<&[Assignment]>,
-    position: Option<i64>,
-) -> Result<usize, MeasureError> {
-    let plan = plan_for(store.project(), &MeasurementSettings::default());
-    let current = store
-        .pending_positions(&plan.positions, &plan.roles)
-        .first()
-        .copied()
-        .unwrap_or(1);
-    let reader = MdatReader::read(path, &plan.roles, position, current)?;
-    let assignments = reader
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| match assignment {
-            Some(assignment) => assignment.get(i).cloned().unwrap_or(Assignment {
-                role: None,
-                position: None,
-            }),
-            None => Assignment {
-                role: row.role.clone(),
-                position: Some(row.position),
-            },
-        })
-        .collect::<Vec<_>>();
-    measurement_file::import(
-        store,
-        &reader,
-        &measurement_file::file_name(path),
-        &assignments,
-    )
-}
-
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn mdat_sources(store: &MeasurementStore) -> std::collections::BTreeMap<i64, String> {
-    let mut out = std::collections::BTreeMap::new();
-    if let PyJson::Array(entries) = &store.project().measurements {
-        for entry in entries {
-            let pos = match entry.get("pos") {
-                Some(PyJson::Int(v)) => v.parse::<i64>().unwrap_or(-1),
-                _ => -1,
-            };
-            if pos <= 0 {
-                continue;
-            }
-            let Some(irs) = entry.get("ir").and_then(PyJson::object) else {
-                continue;
-            };
-            let mut names = Vec::new();
-            for (role, path) in irs {
-                if path.str().is_none_or(str::is_empty) {
-                    continue;
-                }
-                let name = entry
-                    .get("source")
-                    .and_then(|s| s.get(role))
-                    .and_then(PyJson::str)
-                    .unwrap_or("");
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-            if names.is_empty() {
-                continue;
-            }
-            out.insert(
-                pos,
-                if names.iter().all(|s| s.is_empty()) {
-                    String::new()
-                } else {
-                    names
-                        .iter()
-                        .map(|s| if s.is_empty() { "직접 측정" } else { s })
-                        .collect::<Vec<_>>()
-                        .join(" + ")
-                },
-            );
-        }
-    }
-    out
 }

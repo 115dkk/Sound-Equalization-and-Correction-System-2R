@@ -1,5 +1,6 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
+
+mod support;
 
 use secs_service::{Deps, EventSink, MockMeasurer, NoEvents, Service, plan_for, sample};
 use secs_types::ipc::*;
@@ -11,45 +12,8 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use support::Events;
 
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-impl Events {
-    fn wait_until(&self, timeout: Duration, predicate: impl Fn(&[JobEvent]) -> bool) {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        while !predicate(&values) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "event timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-
-    fn wait(&self, job: JobId, timeout: Duration) -> JobEvent {
-        let deadline = Instant::now() + timeout;
-        let mut values = self.values.lock().unwrap();
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|e| matches!(e,JobEvent::Finished{job:id,..} if *id==job))
-            {
-                return event.clone();
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job timeout: {values:?}");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-}
 fn root(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "../../target/measure-ipc-{}-{name}",
@@ -218,7 +182,7 @@ fn sample_load_synthetic_structure_and_determinism() {
             )
             .unwrap();
             assert_eq!(a, b, "{role} position {position}");
-            let (values, rate) = secs_project::read_wav_float32(&a).unwrap();
+            let (values, rate) = secs_project::read_mono_float_wav(&a).unwrap();
             assert_eq!(rate, 48_000);
             assert_eq!(values.len(), 48_000);
             let direct = 144 + ((position - 1) as f64 * 0.35e-3 * 48_000.0).round() as usize;
@@ -558,17 +522,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let root = root("cancel");
     let path = root.join("room.secs");
     let service = Service::new(Deps {
-        mock_measurer: {
-            let calls = std::sync::atomic::AtomicUsize::new(0);
-            Arc::new(move || {
-                let delay = if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                    Duration::ZERO
-                } else {
-                    Duration::from_secs(5)
-                };
-                MockMeasurer::with_rooms(rooms()).with_delay(delay)
-            })
-        },
+        mock_measurer: Arc::new(|| MockMeasurer::with_rooms(rooms())),
         ..Default::default()
     });
     new(&service, &path);
@@ -577,7 +531,8 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     let job = measure(&service, 1, first.clone());
     succeeded(&first, job);
     let before = fs::read(&path).unwrap();
-    let events = Arc::new(Events::default());
+    // The measurement waits at its first progress report until it is cancelled.
+    let events = Arc::new(Events::holding_progress());
     let job = measure(&service, 1, events.clone());
     assert!(matches!(
         service.call(
@@ -600,6 +555,7 @@ fn device_group_exclusion_and_cancel_preserve_project() {
     std::thread::sleep(Duration::from_millis(50));
     let start = Instant::now();
     call(&service, Request::JobCancel(JobCancelParams { job }));
+    events.release_progress();
     assert!(matches!(
         events.wait(job, Duration::from_secs(1)),
         JobEvent::Finished {
@@ -646,6 +602,7 @@ fn measuring_another_position_marks_calibration_stale() {
 }
 #[test]
 fn mdat_scan_and_import_match_direct_oracle_bytes() {
+    use secs_service::measurement_file;
     let root = root("mdat");
     let path = root.join("import.secs");
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -675,14 +632,27 @@ fn mdat_scan_and_import_match_direct_oracle_bytes() {
         .collect::<Vec<_>>();
     let project = secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
     let mut direct = secs_project::MeasurementStore::new(root.join("direct/import.secs"), project);
-    let picks = assignments
+    let mut picks = assignments
         .iter()
-        .map(|a| secs_service::mdat_import::Assignment {
+        .map(|a| measurement_file::Assignment {
             role: Some(a.role.clone()),
             position: a.position,
         })
         .collect::<Vec<_>>();
-    secs_service::mdat_import::import(&mut direct, &source, Some(&picks), Some(1)).unwrap();
+    // The third row, which the request leaves out.
+    picks.push(measurement_file::Assignment {
+        role: None,
+        position: None,
+    });
+    let roles = plan_for(direct.project(), &Default::default()).roles;
+    let reader = measurement_file::open(&source, &roles, Some(1), 1).unwrap();
+    measurement_file::import(
+        &mut direct,
+        reader.as_ref(),
+        "build_3_96000_bytes.bin",
+        &picks,
+    )
+    .unwrap();
     let expected = fs::read(root.join("direct/import.secs")).unwrap();
     let events = Arc::new(Events::default());
     let Response::MdatImport(job) = ok(
@@ -955,12 +925,7 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
             get("/spl-meter/1/levels", json!({"spl":78.5}), 3),
             get(
                 &format!("/measurements/{role}"),
-                json!({"signalToNoisedB":12.9}),
-                5,
-            ),
-            get(
-                &format!("/measurements/{role}"),
-                json!({"splOffsetdB":116.12}),
+                json!({"signalToNoisedB":12.9,"splOffsetdB":116.12}),
                 5,
             ),
         ]);
@@ -1885,6 +1850,62 @@ fn sample_load_positions_stop_at_the_largest_layout() {
         panic!("17 positions must load");
     };
     assert_eq!(info.positions, (1..=17).collect::<Vec<i64>>());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Cancels its job at the first progress it reports.
+#[derive(Debug)]
+struct CancelFirstProgress {
+    service: Arc<Service>,
+    events: Events,
+}
+impl EventSink for CancelFirstProgress {
+    fn send(&self, event: JobEvent) {
+        if let JobEvent::Progress { job, .. } = event {
+            call(&self.service, Request::JobCancel(JobCancelParams { job }));
+        }
+        self.events.send(event);
+    }
+}
+
+#[test]
+fn a_sample_load_cancelled_while_it_prepares_keeps_the_measurements_td405() {
+    let root = root("sample-load-cancel");
+    let path = root.join("room.secs");
+    let service = Arc::new(Service::new(Deps::default()));
+    new(&service, &path);
+    sample_load(&service, Some(2), Arc::new(Events::default()));
+    let before = fs::read(&path).unwrap();
+
+    let events = Arc::new(CancelFirstProgress {
+        service: service.clone(),
+        events: Events::default(),
+    });
+    let Response::SampleLoad(started) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams {
+            positions: Some(17),
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.events.wait(started.job, Duration::from_secs(180));
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+    let Response::ProjectInfo(info) = call(&service, Request::ProjectInfo) else {
+        panic!()
+    };
+    assert_eq!(info.positions, [1, 2]);
+    assert_eq!(fs::read(&path).unwrap(), before);
     fs::remove_dir_all(root).unwrap();
 }
 

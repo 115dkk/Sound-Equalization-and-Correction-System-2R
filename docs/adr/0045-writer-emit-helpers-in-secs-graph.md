@@ -1,6 +1,6 @@
 # 0045. 작성기 공용 emit module을 secs-graph로
 
-상태: 제안, 2026-11-06
+상태: 채택, 2026-11-07
 
 감사 이슈 #186, 아키텍처 리뷰 A4. 해결하는 기술 부채 발견: TD-222(작성기 사이의 작은 복사본), TD-218의 원자적 교체 사본, TD-267(`pyfmt`의 비유한값), TD-224(머리 주석의 줄바꿈). 관련 ADR: 0004(골든), 0016(공개 크레이트), 0017(출력 레이트), 0021(설계 식별).
 
@@ -33,7 +33,7 @@ secs_graph::emit
 ```
 
 - `secs-filters`와 `secs-export`는 `secs-camilla` 의존을 지웁니다. `secs-camilla`는 `secs-graph`를 의존하므로 같은 함수를 `secs_graph::emit`에서 씁니다.
-- 공개 크레이트 API(ADR 0016): `secs_camilla::pyfmt`는 한 판 동안 `#[deprecated] pub use secs_graph::emit::pyfmt::*`로 남기고 다음 minor에서 지웁니다. `secs_camilla::atomic_write`는 `secs_types::fs::write_atomic_bytes`로 같은 방식으로 넘어갑니다.
+- 공개 크레이트 API(ADR 0016): `secs_camilla::pyfmt`는 한 판 동안 `#[deprecated] pub use secs_graph::emit::pyfmt::*`로 남기고 다음 minor에서 지웁니다. `secs_camilla::atomic_write`는 `secs_types::fs::write_atomic_bytes`로 같은 방식으로 넘어갑니다. (둘 다 1.0.0 전에 지웠습니다. 감사 #266 TD-367.)
 - 원자적 교체 네 벌은 `secs_types::fs::write_atomic_bytes`를 쓰고, 오류 종류가 필요한 서비스는 `ErrorCode`를 인자로 받는 도우미 하나(`secs-service/src/fs.rs`, A25의 결정)로 모읍니다.
 - 48,000 상수 넷(`SAMPLE_RATE`, `DESIGN_RATE`, 재생 `SAMPLE_RATE: f64`, 내보내기 `SR`)은 `secs_dsp::rate::DESIGN_RATE` 하나를 가리키고, '모든 내보낸 FIR의 샘플레이트'라고 된 낡은 doc은 '설계 레이트'로 고칩니다(ADR 0017 이후의 뜻). 반 dB 헤드룸 올림 셋은 `secs_graph::headroom_db_half_db`, ties-to-even 구현 둘은 `f64::round_ties_even`, 서포트 묶기 둘은 `ExportGraph::support_groups_rounded`가 됩니다.
 

@@ -27,6 +27,7 @@ import type { ChannelScore } from "./bindings/ChannelScore";
 import type { MeasureConfigResult } from "./bindings/MeasureConfigResult";
 import type { MeasureMethodsResult } from "./bindings/MeasureMethodsResult";
 import type { MetricsSummary } from "./bindings/MetricsSummary";
+import type { MimoNote } from "./bindings/MimoNote";
 import type { MimoSummary } from "./bindings/MimoSummary";
 import type { ProjectInfo } from "./bindings/ProjectInfo";
 import type { ResultsSummary } from "./bindings/ResultsSummary";
@@ -34,7 +35,7 @@ import type { RewStatusResult } from "./bindings/RewStatusResult";
 import type { SignalChain } from "./bindings/SignalChain";
 import type { XoRecommendation } from "./bindings/XoRecommendation";
 
-import { ARRANGEMENT_COUNTS, CALIBRATION_LIMITS, CONFIG_GROUPS, ROLE_TABLE } from "./bindings/rules";
+import { ARRANGEMENT_COUNTS, CONFIG_GROUPS, ROLE_TABLE } from "./bindings/rules";
 import { recorded, recordedCalibration, recordedExportState } from "./recorded";
 import { arrangementPoints } from "../ui/maps/geometry";
 
@@ -45,7 +46,8 @@ export const SAMPLE_SUBS = SAMPLE_ROLES.filter((role) => role.startsWith("SW"));
 export const bootstrapInfo: BootstrapInfo = {
   app_name: "SECS 2R",
   version: __BUILD_INFO__.version,
-  prerelease: true,
+  // The service's rule: 0.x releases are pre-releases (ADR 0006).
+  prerelease: __BUILD_INFO__.version.startsWith("0."),
   upstream: { ...__BUILD_INFO__.upstream, repository: "https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2" },
   platform: { os: "windows", arch: "x86_64" },
 };
@@ -241,6 +243,22 @@ export const cpuComputeReport: import("./bindings/ComputeReport").ComputeReport 
   requested: "auto", backend: "cpu", device: null, stage: null, accelerated_systems: 0, cpu_systems: 11, fallbacks: 0, reason: "no_device",
 };
 
+/**
+ * The notes a MIMO run leaves in this order (secs-engine mimo/design.rs, mimo/run.rs): the support band of every
+ * main and sub (the heights here have no bass to give), the limit per input when there is one, and the FIR budget.
+ */
+export function mimoNotes(roles: readonly string[], run: { fsiso: number; maxSupports: number; fir: { supports: number; taps: number } | null }): MimoSummary["notes"] {
+  const lowest = (role: string) => (role.startsWith("SW") ? 22 : 60);
+  const notes: MimoNote[] = [{
+    code: "support_ranges",
+    ranges: [...roles.filter((role) => !role.startsWith("SW")), ...roles.filter((role) => role.startsWith("SW"))]
+      .map((role) => ({ role, value: role.startsWith("T") ? null : { lo_hz: lowest(role), hi_hz: run.fsiso } })),
+  }];
+  if (run.maxSupports > 0) notes.push({ code: "support_limit", max_supports: run.maxSupports });
+  if (run.fir) notes.push({ code: "fir_budget", support_count: run.fir.supports, taps_total: run.fir.taps });
+  return notes.map((note) => ({ code: "mimo", note }));
+}
+
 // Synthetic MIMO: no service recording has this room's MIMO scores and supports.
 export const mimoSummary: MimoSummary = {
   compute: cpuComputeReport,
@@ -250,7 +268,7 @@ export const mimoSummary: MimoSummary = {
   support_count: 24,
   fir_taps_total: 0,
   fir_taps_by_rate: [],
-  notes: [],
+  notes: mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: null }),
   notices: [],
   input_count: SAMPLE_MAINS.length,
   scorecard: scorecard.map((score) => ({ role: score.role,
@@ -448,12 +466,6 @@ export const rewInfo: RewInfoResult = {
   output_devices: [{ id: "hdmi", name: "AVR (HDMI)", channels: 16 }, { id: "speakers", name: "Speakers (Realtek)", channels: 0 }], input_channel_names: ["Input 1", "Input 2"],
   sample_rate: 48000, sweep: { start_hz: 10, end_hz: 20000, length: "256k" }, level_dbfs: -12,
 };
-/** File label from secs_types::mode_label, not the localized screen label. */
-export function modeLabel(mode: Mode, ultra: number): string {
-  const [lo, hi] = CALIBRATION_LIMITS.ultra_ms;
-  if (mode === "ultra") return `초고지연 모드 ${Number(Math.min(hi, Math.max(lo, ultra)).toPrecision(6))} ms`;
-  return { zero: "최소 지연 모드", mixed: "저지연 모드", linear: "표준 모드" }[mode];
-}
 
 /**
  * A mode's spec as `mode_spec` answers it (recorded). The ultra mode is

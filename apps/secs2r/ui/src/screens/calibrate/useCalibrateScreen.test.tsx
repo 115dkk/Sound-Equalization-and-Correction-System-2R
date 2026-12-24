@@ -291,7 +291,7 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.xoGroup).toBe("프론트");
     await perform(() => result.current.actions.selectXoGroup("센터"));
     expect(result.current.view?.xoGroup).toBe("센터");
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
     await perform(() => result.current.actions.selectTab("xo"));
     expect(result.current.view?.xoGroup).toBeNull();
   });
@@ -362,7 +362,7 @@ describe("useCalibrateScreen", () => {
 
   it("keeps the preview channel list empty without position-one measurements", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.1", sub_count: 1, sample: false, tutorial: false } }));
     expect(result.current.view).toMatchObject({ positions: [], measuredRoles: [], channel: null });
     await perform(() => session.configure({ method: "mock" }));
     await perform(() => session.call({ method: "measure_position", params: { position: 2 } }));
@@ -615,11 +615,11 @@ describe("useCalibrateScreen", () => {
     await perform(mock.drain);
     // The recorded calculation with it on notes no channel of the sample room.
     const lines = () => [...at("calibrate.verdict.notes")!.querySelectorAll("li")].map((li) => li.textContent ?? "");
-    expect(lines().some((line) => line.startsWith("극저역 보호"))).toBe(false);
+    expect(lines().some((line) => line.startsWith("저역 하한"))).toBe(false);
     expect(at("calibrate.verdict.low_protect")).toBeNull();
     // A stored result with an unheld sub-bus bound is a warning, not a note.
     await storeWithNotes({ code: "low_protect", role: "SW1 + SW2", rolloff_hz: 22, hp_hz: null, limited: false, reduced: 0, cuts: 0 });
-    expect(at("calibrate.verdict.low_protect")!.textContent).toContain("극저역 보호: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
+    expect(at("calibrate.verdict.low_protect")!.textContent).toContain("저역 하한: SW1 + SW2 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
     expect(lines().some((line) => line.includes("SW1 + SW2"))).toBe(false);
   });
 
@@ -654,6 +654,32 @@ describe("useCalibrateScreen", () => {
     // Choosing another basis replaces it.
     await perform(() => a.changeSetting({ kind: "rc_hi_basis", basis: "lenient" }));
     expect(result.current.view?.rangeRejection).toBeNull();
+  });
+
+  it("asks for a tab's curves once however often the tab is chosen, and again after a read that failed or a preview", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    const a = result.current.actions;
+    const requests = () => mock.calls.filter((call) => call.method === "result_curves").length;
+    await perform(() => a.selectTab("gd"));
+    const first = requests();
+    // The tutorial's cards choose their tab every 3.6 seconds (quests.ts onTab).
+    await perform(() => { a.selectTab("gd"); a.selectTab("gd"); });
+    await perform(() => a.selectTab("gd"));
+    expect(requests()).toBe(first);
+    // Two presses before the answer are one request too.
+    await perform(() => { a.selectTab("xo"); a.selectTab("xo"); });
+    expect(requests()).toBe(first + 1);
+    const group = result.current.view!.xoGroup!;
+    await perform(() => a.previewXo(group, 95));
+    await perform(() => a.selectTab("xo"));
+    expect(requests()).toBe(first + 3);
+    expect(session.host.getSnapshot().previewHz).toBeNull();
+    mock.failNext("result_curves", "internal", "no curves");
+    await perform(() => a.selectTab("spl"));
+    expect(result.current.view?.curves).toBeNull();
+    await perform(() => a.selectTab("spl"));
+    expect(requests()).toBe(first + 5);
+    expect(result.current.view?.curves).not.toBeNull();
   });
 
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
@@ -774,8 +800,7 @@ describe("useCalibrateScreen", () => {
       expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
       expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
-      // 2) Live IIR MIMO job (fallbacks: 0) and live FIR MIMO jobs with fallbacks > 0 under
-      //    non-fallback reasons (small_problem, iir_reference) never latch computeStatus or gpuFallbackEventId.
+      // 2) A live IIR MIMO job (fallbacks: 0) never latches computeStatus or gpuFallbackEventId.
       await performGpu(() => result.current.actions.changeSetting({ kind: "xo_rec_include", on: false }));
       await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_on", on: true }));
       await performGpu(() => gpuSession.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } }));
@@ -788,16 +813,6 @@ describe("useCalibrateScreen", () => {
       expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
 
       await performGpu(() => result.current.actions.changeSetting({ kind: "mimo_fir", on: true }));
-      for (const reason of ["small_problem", "iir_reference"] as const) {
-        gpuMock.failNextGpuFallback(reason);
-        await performGpu(result.current.actions.computeMimo);
-        await performGpu(gpuMock.drain);
-        const report = gpuSession.stores.results.getSnapshot()?.mimo?.compute;
-        expect(report?.fallbacks).toBeGreaterThan(0);
-        expect(report?.reason).toBe(reason);
-        expect(result.current.view?.compute.status).toEqual(gpuComputeStatus);
-        expect(gpuSession.host.getSnapshot().gpuFallbackEventId).toBeNull();
-      }
 
       // 3) Live FIR MIMO fallback with insufficient_memory raises gpuFallbackEventId without latching GPU off.
       gpuMock.failNextGpuFallback("insufficient_memory");

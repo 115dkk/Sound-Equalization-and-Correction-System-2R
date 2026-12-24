@@ -1,6 +1,6 @@
 // The host shell's state: the service read every 2 s while the window is
-// visible (not at all while it is hidden, at once when it shows again), its
-// log while it runs, and the four actions, each followed by a fresh read.
+// visible (not at all while it is hidden, at once when it shows again), the
+// log, and the four actions, each followed by a fresh read.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n/react";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
@@ -21,7 +21,7 @@ export type HostShellView = {
   service: ServiceState | null;
   /** Its status over the pipe while it runs and answers. */
   host: HostState | null;
-  /** The latest log lines, oldest first (the page draws them newest first). */
+  /** The latest log lines, oldest first (the page draws them newest first): the shell's own, and the service's while it runs. */
   log: HostLogLine[];
   /** The last read failed; the page keeps reading. */
   readError: IpcError | null;
@@ -59,8 +59,8 @@ export function useHostShell(api: HostShellApi, { intervalMs = POLL_MS }: { inte
   const read = useCallback(async () => {
     try {
       const { service, host } = await api.status();
-      // The log comes over the same pipe: only a running service has one, and a failed read keeps the lines already shown.
-      const log = service === "running" && host ? await api.log(LOG_LINES).catch(() => null) : [];
+      // The service's lines come over the same pipe, so only while it answers. The shell's own are read in every state: a failed update of SECS 2R shows nowhere else. A failed read keeps the lines already shown.
+      const log = await api.log(LOG_LINES, service === "running" && host !== null).catch(() => null);
       setState((latest) => ({ ...latest, service, host, log: log ?? latest.log, readError: null }));
     } catch (error) {
       setState((latest) => ({ ...latest, readError: toIpcError(error) }));

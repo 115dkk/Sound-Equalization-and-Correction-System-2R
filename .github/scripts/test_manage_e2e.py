@@ -254,6 +254,20 @@ class InstallationTest(unittest.TestCase):
             with self.assertRaises(m.CheckError):
                 m.installed_folder(lambda: entries)
 
+    def test_an_installer_without_the_licence_texts_fails(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            (folder / "SECS-setup.exe").touch()
+            (folder / "LICENSE.txt").touch()
+            with (mock.patch.object(m, "runner_only"), mock.patch.object(m, "command"),
+                  mock.patch.object(m, "find_installed_app", return_value=folder),
+                  mock.patch.dict(m.os.environ, {"GITHUB_ENV": str(folder / "env")})):
+                with self.assertRaisesRegex(m.CheckError, "THIRD-PARTY-NOTICES.txt"):
+                    m.install_app(folder)
+                (folder / "THIRD-PARTY-NOTICES.txt").touch()
+                m.install_app(folder)
+                self.assertIn(f"SECS_MANAGE_INSTALL={folder}", (folder / "env").read_text())
+
     def test_matching_edge_download_only_uses_microsoft(self):
         self.assertEqual(m.edge_download("142.0.3595.10", "142.0.3595.20"),
                          "https://msedgedriver.microsoft.com/142.0.3595.20/edgedriver_win64.zip")

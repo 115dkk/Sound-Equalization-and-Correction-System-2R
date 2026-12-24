@@ -1,6 +1,6 @@
 # 0055. 보정 설정은 선언 하나에서 필드, 편집, 한도, 검증이 나온다
 
-상태: 제안, 2026-11-06
+상태: 채택, 2026-11-08
 
 근거: 감사 이슈 #186, 아키텍처 리뷰 A14. 이 ADR이 해결하는 기술 부채 발견은 TD-248의 공개 API 클램프(`CalibrateParams.settings`가 편집 검증을 거치지 않음)이고, TD-174의 손 사본 가운데 설정 한도는 ADR 0052의 `SCALAR_EDITS` 표로 여기서 나옵니다.
 
@@ -103,3 +103,7 @@ type SettingRow = { id: string; field: keyof CalibrationSettings; kind: SettingE
 - `secs-project`의 생략 키는 선언의 쓰기 정책에서 14개를 얻고, `rc_bands`, `xo_rec_key`, `xo_rec_include`만 손 목록에 남습니다.
 - 구조 설정 다섯을 손 코드로 둔 결정은 그대로입니다. 그 손 코드 안의 숫자는 `SUB_LIMITS`와 `CALIBRATION_LIMITS`를 읽고, RC 추가 대역의 판정식은 `rc_band_is_valid` 하나를 다섯 곳이 부릅니다.
 - `calibration_settings_set`도 저장 전에 `checked()`를 돌립니다. 이 ADR은 `snapshot`만 이름으로 들었지만 같은 규칙을 적용합니다.
+
+## 보충: 생략하는 스칼라 키는 모두 선언에서 나옵니다(2026-12-22)
+
+위 보충은 `rc_bands`, `xo_rec_key`, `xo_rec_include`만 손 목록에 남긴다고 적었습니다. 뒤의 둘은 구조 설정이 아니라 스칼라이고, 매크로가 쓰기 방식 `nonempty_text`와 `false_only`를 몰라 '늘 쓴다'로 보았기 때문에 남은 것이었습니다(감사 #266 TD-334). 이제 매크로가 쓰기 방식 열셋을 모두 이름으로 알고, 둘은 선언에서 나옵니다. 모르는 방식은 컴파일되지 않습니다. 손 목록에는 구조 설정 `rc_bands`와 다른 모양으로 저장하는 `low_limit`, 없앤 키 둘이 남습니다.

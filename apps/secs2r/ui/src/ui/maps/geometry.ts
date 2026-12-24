@@ -1,13 +1,12 @@
 // Map geometry fixtures, copied from upstream SECS 2 (GPL-3.0, the same
 // licence as SECS 2R) at the commit in UPSTREAM.toml (Beta 1.2.0,
 // 60ac53ad3a3d9304da115e5dda3183a475d2d7dd):
-//   - src/secs/wizard/layout_map.py: arr_points(), ARRANGEMENTS, the 1.55 /
-//     1.9 px-per-cm scale, the chair and sofa outlines;
+//   - src/secs/wizard/layout_map.py: the 1.55 / 1.9 px-per-cm scale, the
+//     chair and sofa outlines;
 //   - src/secs/model.py: ROLE_POSITIONS, ROLE_CODES, CHINFO kinds, ROLES order, PRESETS.
-// The service will send positions and geometry later (P26 `layout_get`); the
-// maps take everything as props, so these stay as fixtures and test data.
+// The numbers the service has too come generated from secs-types' rules.
 
-import { PRESETS, ROLES, ROLE_TABLE } from "../../ipc/bindings/rules";
+import { ARRANGEMENT_POINTS, PRESETS, ROLES, ROLE_TABLE } from "../../ipc/bindings/rules";
 
 /** A microphone position in cm around the listening head: x right +, y toward the screen +, h = ±20 cm. */
 export type MicPoint = { x: number; y: number; h: -1 | 0 | 1 };
@@ -15,35 +14,9 @@ export type MicPoint = { x: number; y: number; h: -1 | 0 | 1 };
 /** Arrangements by position count (upstream ARRANGEMENTS), as the service has them. */
 export { ARRANGEMENT_COUNTS } from "../../ipc/bindings/rules";
 
-const RING1: readonly MicPoint[] = [
-  { x: 35, y: 0, h: 0 },
-  { x: -35, y: 0, h: 0 },
-  { x: 0, y: 35, h: 0 },
-  { x: 0, y: -30, h: 0 },
-  { x: 25, y: 25, h: 1 },
-  { x: -25, y: 25, h: 1 },
-  { x: 25, y: -20, h: -1 },
-  { x: -25, y: -20, h: -1 },
-];
-const RING2: readonly MicPoint[] = [
-  { x: 70, y: 0, h: 0 },
-  { x: -70, y: 0, h: 0 },
-  { x: 0, y: 70, h: 1 },
-  { x: 0, y: -55, h: 0 },
-];
-const RING3: readonly MicPoint[] = [
-  { x: 55, y: 50, h: 0 },
-  { x: -55, y: 50, h: 0 },
-  { x: 55, y: -50, h: -1 },
-  { x: -55, y: -50, h: -1 },
-];
-
-/** Upstream arr_points(n): position 1 is the listening position at ear height. */
+/** The points of an arrangement of `count`, as `layout_get` answers them (upstream arr_points): position 1 is the listening position at ear height. */
 export function arrangementPoints(count: number): MicPoint[] {
-  const points: MicPoint[] = [{ x: 0, y: 0, h: 0 }, ...RING1];
-  if (count >= 13) points.push(...RING2);
-  if (count >= 17) points.push(...RING3);
-  return points.slice(0, count);
+  return ARRANGEMENT_POINTS.slice(0, count).map(([x, y, h]) => ({ x, y, h }));
 }
 
 export type RoleKind = (typeof ROLE_TABLE)[number]["kind"];

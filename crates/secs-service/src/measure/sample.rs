@@ -241,26 +241,13 @@ pub fn room(plan: &MeasurementPlan, pos: i64) -> Result<(secs_audio::SimRoom, f6
 #[derive(Debug, Default)]
 pub struct MockMeasurer {
     rooms: Option<BTreeMap<i64, secs_audio::SimRoom>>,
-    delay: std::time::Duration,
 }
 impl MockMeasurer {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn with_rooms(rooms: BTreeMap<i64, secs_audio::SimRoom>) -> Self {
-        Self {
-            rooms: Some(rooms),
-            delay: std::time::Duration::ZERO,
-        }
-    }
-    /// Adds a cancellable simulated device wait, without changing room samples.
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn with_delay(mut self, delay: std::time::Duration) -> Self {
-        self.delay = delay;
-        self
+        Self { rooms: Some(rooms) }
     }
     pub(crate) fn level_check_streaming(
         &mut self,
@@ -344,16 +331,6 @@ impl Measurer for MockMeasurer {
         progress: Option<&JobContext>,
         cancel: &CancelToken,
     ) -> Result<Vec<MeasurementResult>, MeasureError> {
-        let start = std::time::Instant::now();
-        while start.elapsed() < self.delay {
-            if cancel.is_cancelled() {
-                return Ok(vec![]);
-            }
-            std::thread::sleep(
-                (self.delay - start.elapsed().min(self.delay))
-                    .min(std::time::Duration::from_millis(5)),
-            );
-        }
         let (mut native, plan, origin) = self.native(plan, pos)?;
         let mut results = native.measure_position(&plan, pos, progress, cancel)?;
         for result in &mut results {

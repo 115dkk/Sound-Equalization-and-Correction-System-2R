@@ -1,7 +1,7 @@
 // Per-user display settings: language, theme, skin, logo, and the
 // tutorial accent. The app applies them to <html>; the gallery applies them
-// to a subtree so light and dark specimens sit side by side. Persistence
-// goes through the service's app settings (P26/P33); here they are state.
+// to a subtree so light and dark specimens sit side by side. Here they are
+// state; App.tsx reads and stores them through the service's app settings.
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Locale } from "../i18n";
 import type { AppIcon } from "../ipc/bindings/AppIcon";
@@ -19,6 +19,9 @@ export const SKINS: readonly SkinChoice[] = ["default", "rack", "matrix"];
 /** `icon` is the logo choice; scopes that leave it out show upstream's logo. `skin` left out is the default skin. */
 export type Prefs = { locale: Locale; theme: ThemeChoice; accent: AccentChoice; icon?: AppIcon; skin?: SkinChoice };
 
+/** The fields the app settings store. */
+const STORED = ["locale", "theme", "icon", "skin"] as const satisfies readonly (keyof Prefs)[];
+
 type PrefsValue = Prefs & { set: (patch: Partial<Prefs>) => void };
 
 const PrefsContext = createContext<PrefsValue | null>(null);
@@ -35,6 +38,8 @@ export function usePrefs(): PrefsValue {
  * `onChange` gets each change; when it returns the save, the scope shows the
  * change once the service accepts it and keeps the old value when the save
  * fails, as the compute choice does (one failure policy for app settings, TD-68).
+ * A stored field of `initial` that changes later (another client saved it, the
+ * local API) shows at once; the accent is this window's own.
  */
 export function PrefsScope({
   initial,
@@ -52,6 +57,11 @@ export function PrefsScope({
   children: ReactNode;
 }) {
   const [prefs, setPrefs] = useState(initial);
+  const [stored, setStored] = useState(initial);
+  if (STORED.some((field) => stored[field] !== initial[field])) {
+    setStored(initial);
+    setPrefs({ ...initial, accent: prefs.accent });
+  }
   const value = useMemo<PrefsValue>(
     () => ({
       ...prefs,

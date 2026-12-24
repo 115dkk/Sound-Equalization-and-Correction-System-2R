@@ -1,7 +1,6 @@
 //! Filesystem discovery and child launch only. OS process lists belong to secs-sys.
 use crate::RewError;
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -70,40 +69,6 @@ pub fn find_rew_exe_for(platform: Platform, exists: impl Fn(&Path) -> bool) -> O
         Platform::Other => &[],
     };
     candidates.iter().map(PathBuf::from).find(|p| exists(p))
-}
-/// Rust is not a PyInstaller bundle and never changes SetDllDirectory. This
-/// pure helper supports hosts which deliberately supply a bundled environment.
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn clean_env(
-    env: &BTreeMap<OsString, OsString>,
-    bundle: Option<&Path>,
-) -> BTreeMap<OsString, OsString> {
-    let mut env = env.clone();
-    let Some(bundle) = bundle else {
-        return env;
-    };
-    if let Some(path) = env.get(&OsString::from("PATH")) {
-        let paths = std::env::split_paths(path)
-            .filter(|p| !p.starts_with(bundle))
-            .collect::<Vec<_>>();
-        if let Ok(path) = std::env::join_paths(paths) {
-            env.insert("PATH".into(), path);
-        }
-    }
-    for key in [
-        "PYTHONHOME",
-        "PYTHONPATH",
-        "QT_PLUGIN_PATH",
-        "QML2_IMPORT_PATH",
-        "TCL_LIBRARY",
-        "TK_LIBRARY",
-    ] {
-        env.remove(&OsString::from(key));
-    }
-    env
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchCommand {

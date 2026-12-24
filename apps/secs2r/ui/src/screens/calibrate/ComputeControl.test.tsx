@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../../i18n";
 import { renderWith } from "../../test/render";
 import { cpuComputeReport } from "../../ipc/fixtures";
-import { ComputeControl, gpuDeviceFailed, isGpuFallbackReport, requestedGpuBlocked } from "./ComputeControl";
+import { ComputeControl, gpuDeviceFailed, requestedGpuBlocked } from "./ComputeControl";
 import * as fx from "./fixtures";
 import { noActions } from "./specimens";
 
@@ -104,18 +104,7 @@ describe("compute preference and fallback", () => {
     expect(screen.getByText(translate(locale, "compute.selected.unavailable.next"))).toBeTruthy();
     expect(document.getElementById("calibrate.compute.unavailable_reason")?.className).toContain("calibrate-compute__state");
   });
-  it("never disables GPU on small_problem or iir_reference reports", () => {
-    expect(isGpuFallbackReport(null)).toBe(false);
-    expect(isGpuFallbackReport(undefined)).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "small_problem", fallbacks: 0 })).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "small_problem", fallbacks: 1 })).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "iir_reference", fallbacks: 0 })).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "iir_reference", fallbacks: 1 })).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "device_failure", fallbacks: 0 })).toBe(false);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "device_failure", fallbacks: 1 })).toBe(true);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "insufficient_memory", fallbacks: 1 })).toBe(true);
-    expect(isGpuFallbackReport({ ...cpuComputeReport, reason: "recommended", fallbacks: 1 })).toBe(true);
-
+  it("disables GPU only from the device status, never from a small_problem report", () => {
     const smallProblemView = {
       ...fx.gpuView,
       results: {

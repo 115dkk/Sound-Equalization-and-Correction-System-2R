@@ -95,6 +95,9 @@ fn note_value(note: &crate::notes::Note) -> Value {
         } => json!({"RcLimit": {"hz": hz, "auto": auto, "schroeder_hz": schroeder_hz}}),
         Note::RcBands { bands } => json!({"RcBands": {"bands": bands
             .iter().map(|band| (band.lo_hz, band.hi_hz)).collect::<Vec<_>>()}}),
+        Note::RcRangeCrossed { lo_hz, hi_hz } => {
+            json!({"RcRangeCrossed": {"lo_hz": lo_hz, "hi_hz": hi_hz}})
+        }
         Note::LfAlign {
             role,
             strength,
@@ -929,6 +932,7 @@ fn design_matches_recorded_stages() {
                 crate::notes::Note::SubFilters { .. } => "SubFilters",
                 crate::notes::Note::RcLimit { .. } => "RcLimit",
                 crate::notes::Note::RcBands { .. } => "RcBands",
+                crate::notes::Note::RcRangeCrossed { .. } => "RcRangeCrossed",
                 crate::notes::Note::LfAlign { .. } => "LfAlign",
                 crate::notes::Note::ModeDecay { .. } => "ModeDecay",
                 crate::notes::Note::HfPhase { .. } => "HfPhase",

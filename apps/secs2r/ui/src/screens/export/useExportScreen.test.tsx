@@ -21,6 +21,8 @@ async function perform(work: () => unknown) {
 }
 beforeEach(async () => {
   mock = createMockService({ tickMs: 0 }); session = createSession(mock); await session.start();
+  // The hook runs on every step (App.tsx); the apply status is read only while 내보내기 is the one on show.
+  session.host.set({ current: "export" });
   mock.calls.length = 0;
 });
 afterEach(async () => { cleanup(); await session.monitor(false); session.dispose(); mock.dispose(); vi.restoreAllMocks(); });
@@ -59,8 +61,9 @@ describe("useExportScreen", () => {
     if (field === "executable") expect(session.host.getSnapshot().applyExeDraft).toBe("C:/new/camilladsp.exe");
   });
   it("waits for settings and does no I/O for tutorial exports", async () => {
+    await act(async () => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
     const { result } = renderHook(useExportScreen, { wrapper });
-    await perform(() => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
+    await perform(() => {});
     for (const kind of EXPORT_KINDS) {
       await perform(() => result.current.actions.exportFiles(kind));
       expect(result.current.view?.runs[kind]).toEqual({ status: "tutorial" });
@@ -184,7 +187,7 @@ describe("useExportScreen", () => {
     expect(reopened.result.current.view?.designName).toBe("Cinema");
     await perform(() => session.call(method === "project_open"
       ? { method, params: { path: "/projects/cinema.secs" } }
-      : { method, params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+      : { method, params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
     expect(reopened.result.current.view).toMatchObject({ designName: "", camillaDevices: devices });
   });
 
@@ -216,7 +219,7 @@ describe("useExportScreen", () => {
     // The run keeps what the service answered (the recorded export's rate).
     expect(result.current.view?.runs.convolution).toMatchObject({ status: "done", rate: 48000 });
     // Kept for the session, across projects.
-    await perform(() => session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    await perform(() => session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
     expect(result.current.view?.extraRates).toEqual([192000, 44100]);
     // The rate is chosen on 시스템.
     await perform(result.current.actions.goToSystem);
@@ -384,7 +387,8 @@ describe("useExportScreen 적용", () => {
     mock.calls.length = 0;
   }
 
-  it("reads no status while both targets write files, and writes the whole ApplySettings when a level changes", async () => {
+  it("reads no status before 내보내기 is shown while both targets write files, and writes the whole ApplySettings when a level changes", async () => {
+    session.host.set({ current: "calibrate" });
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => {});
     expect(statusReads()).toBe(0);
@@ -393,7 +397,9 @@ describe("useExportScreen 적용", () => {
     expect(applySets()).toEqual([{ camilla: { level: "apply", address: "127.0.0.1:1234" }, eqapo: { level: "files" } }]);
     expect(result.current.view?.apply.settings.camilla.level).toBe("apply");
     expect(session.stores.appSettings.getSnapshot()?.apply.camilla.level).toBe("apply");
-    // Turning to 적용 reads the status once.
+    // A target at 적용 has the status read once the screen is on show.
+    expect(statusReads()).toBe(0);
+    await perform(() => session.host.set({ current: "export" }));
     expect(statusReads()).toBe(1);
     expect(result.current.view?.apply.status).toEqual(fx.applyStatus);
     expect(result.current.view?.apply.checking).toBe(false);
@@ -405,6 +411,46 @@ describe("useExportScreen 적용", () => {
     const before = statusReads();
     await perform(result.current.actions.refreshApplyStatus);
     expect(statusReads()).toBe(before + 1);
+  });
+
+  it("reads the status each time 내보내기 is shown, and on no other step", async () => {
+    session.host.set({ current: "calibrate" });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("eqapo", "apply"));
+    expect(statusReads()).toBe(0);
+    await withResult();
+    expect(statusReads()).toBe(0);
+    await perform(() => session.host.set({ current: "export" }));
+    expect(statusReads()).toBe(1);
+    expect(result.current.view?.apply.status?.eqapo.installed).toBe(false);
+    // Equalizer APO is installed while another step is on show: coming back finds it.
+    await perform(() => session.host.set({ current: "calibrate" }));
+    mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt });
+    expect(statusReads()).toBe(1);
+    await perform(() => session.host.set({ current: "export" }));
+    expect(statusReads()).toBe(2);
+    expect(result.current.view?.apply.status?.eqapo).toEqual(fx.eqapoXt);
+  });
+
+  it("reads the status again for a project opened while 내보내기 is on show", async () => {
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    expect(result.current.view?.apply.status).not.toBeNull();
+    mock.calls.length = 0;
+    // Neither project has a result, so nothing but the replacement itself asks for the read.
+    await perform(() => session.call({ method: "project_new", params: { path: "/projects/next.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    expect(statusReads()).toBe(1);
+    expect(result.current.view?.apply.status).toEqual(fx.applyStatus);
+  });
+
+  it("does not repeat a status read that failed", async () => {
+    session.host.set({ current: "calibrate" });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    mock.failNext("apply_status", "internal", "no answer");
+    await perform(() => session.host.set({ current: "export" }));
+    expect(statusReads()).toBe(1);
+    expect(result.current.view?.apply.status).toBeNull();
   });
 
   it("builds each level change from the latest stored settings, so a change elsewhere is kept", async () => {
@@ -553,8 +599,6 @@ describe("useExportScreen 관리 갱신", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-    // 관리 is polled only while 내보내기 is on show.
-    session.host.set({ current: "export" });
   });
   afterEach(() => vi.useRealTimers());
   const tick = (ms = 3000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -573,12 +617,14 @@ describe("useExportScreen 관리 갱신", () => {
     await act(async () => session.host.set({ current: "calibrate" }));
     await tick(9000);
     expect(reads()).toBe(initial + 2);
+    // Back on show: read at once, then every three seconds.
     await act(async () => session.host.set({ current: "export" }));
-    await tick();
     expect(reads()).toBe(initial + 3);
+    await tick();
+    expect(reads()).toBe(initial + 4);
     unmount();
     await tick(9000);
-    expect(reads()).toBe(initial + 3);
+    expect(reads()).toBe(initial + 4);
   });
 
   it("pauses while hidden and refreshes immediately when visible again", async () => {
@@ -625,6 +671,58 @@ describe("useExportScreen 관리 갱신", () => {
     await tick(9000);
     await perform(() => document.dispatchEvent(new Event("visibilitychange")));
     expect(reads()).toBe(initial);
+  });
+
+  it("polls while the service still manages a target at another level (TD-291)", async () => {
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    expect(result.current.view?.apply.host.status?.managed.eqapo).toBeDefined();
+    const initial = reads();
+    await tick();
+    expect(reads()).toBe(initial + 1);
+  });
+
+  it("asks once at 파일만 when 내보내기 is shown whether the service still manages a target, and polls while it does (TD-291)", async () => {
+    // Nothing managed: one read, and no other for the rest of the run.
+    await act(async () => session.host.set({ current: "system" }));
+    const { unmount } = renderHook(useExportScreen, { wrapper });
+    await tick(9000);
+    expect(reads()).toBe(0);
+    for (const current of ["export", "system", "export"] as const) {
+      await perform(() => session.host.set({ current }));
+      await tick(9000);
+      expect(reads(), current).toBe(1);
+    }
+    unmount();
+
+    // A service from before 1.0 went on after the level had left 관리.
+    await act(async () => session.stores.applyStatus.set(null));
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    mock.calls.length = 0;
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    expect(result.current.view?.apply.settings).toMatchObject({ camilla: { level: "files" }, eqapo: { level: "files" } });
+    expect(result.current.view?.apply.host.status?.managed.camilla).toBeDefined();
+    const initial = reads();
+    await tick();
+    expect(reads()).toBe(initial + 1);
+    await perform(() => result.current.actions.stopManaging("camilla"));
+    const stopped = reads();
+    await tick(9000);
+    expect(reads()).toBe(stopped);
+  });
+
+  it("asks nothing at 파일만 where no service can run (TD-291)", async () => {
+    await act(async () => session.stores.bootstrap.set({ ...session.stores.bootstrap.getSnapshot()!, platform: { os: "linux", arch: "x86_64" } }));
+    const { unmount } = renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    unmount();
+    await act(async () => session.stores.bootstrap.set({ ...session.stores.bootstrap.getSnapshot()!, platform: { os: "windows", arch: "x86_64" } }));
+    await act(async () => session.stores.project.set({ ...session.stores.project.getSnapshot()!, tutorial: true }));
+    renderHook(useExportScreen, { wrapper });
+    await perform(() => {});
+    expect(reads()).toBe(0);
   });
 
   it("skips ticks and visibility refreshes while another status request is in flight", async () => {
@@ -745,5 +843,14 @@ describe("useExportScreen 관리", () => {
     await perform(() => result.current.actions.stopManaging("eqapo"));
     expect(result.current.view?.apply.host.failure).toMatchObject({ action: "stop", target: "eqapo" });
     expect(session.errors.getSnapshot()).toBeNull();
+  });
+
+  it("reads the status again once a target left 관리, so the row stops showing it managed (TD-291)", async () => {
+    mock.setApplyStatus({ ...fx.applyStatus, host: "running", host_status: fx.hostManaging });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
+    expect(result.current.view?.apply.host.status?.managed.camilla).toBeDefined();
+    await perform(() => result.current.actions.setApplyLevel("camilla", "files"));
+    expect(result.current.view?.apply.host.status?.managed).toEqual({ eqapo: fx.managedEqapo });
   });
 });

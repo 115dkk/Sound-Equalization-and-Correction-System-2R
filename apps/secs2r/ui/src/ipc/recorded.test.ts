@@ -4,16 +4,16 @@ import type { Request } from "./bindings/Request";
 import type { UpdatePhase } from "./bindings/UpdatePhase";
 import { SCALAR_EDITS } from "./bindings/rules";
 import { createMockService, ipcError, updateStates, type MockService } from "./mock";
-import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
-import { newProjectSettings } from "./fixtures";
+import { RECORDED, RECORDED_EDITS, RECORDED_EXPORTS, RECORDED_RESULTS, RECORDED_RESULT_LINES, RECORDED_UPDATE_TRANSITIONS, recordedEngineKey, correctionKey, recordedCalibration, RECORDED_XO, RECORDED_MIMO_REFUSALS, RECORDED_LEVELS, RECORDED_POSITION_ESTIMATES, RECORDED_COMPUTE_STATUS, RECORDED_MIMO_DECISIONS, type MimoState, same, RECORDED_CALIBRATION_REFUSALS, RECORDED_DSP, RECORDED_DSP_EDITS } from "./recorded";
+import { computeStatus, gpuComputeStatus, mimoSummary, newProjectSettings } from "./fixtures";
 
 // Each recorded file is replayed on the project crates/secs-service/tests/recorded.rs
 // answered it on, and the mock must answer as recorded (ADR 0014, ADR 0052).
 
 const created = (sample: boolean, preset = "2.0"): Request => ({ method: "project_new", params: { path: "/recorded.secs", preset, sub_count: sample ? 3 : 0, sample, tutorial: false } });
 
-async function withMock(run: (mock: MockService) => Promise<void>) {
-  const mock = createMockService({ tickMs: 0, project: null });
+async function withMock(run: (mock: MockService) => Promise<void>, options: Parameters<typeof createMockService>[0] = {}) {
+  const mock = createMockService({ tickMs: 0, project: null, ...options });
   try { await run(mock); } finally { mock.dispose(); }
 }
 
@@ -154,8 +154,20 @@ describe("recorded XO recommendation", () => {
   }));
 });
 
+/** Every request that runs MIMO: alone, or after its correction in one job. */
+const MIMO_RUNS: Request[] = [
+  { method: "mimo", params: { settings: null } },
+  { method: "calibrate", params: { settings: null, subs_only: false, mimo: true } },
+];
+
 describe("recorded prerequisite refusals", () => {
-  it.each(RECORDED_MIMO_REFUSALS)("returns the recorded MIMO refusal for $params", (entry) => withMock(async (mock) => {
+  // Recorded with no project open: the device check comes before that too.
+  it.each(RECORDED_MIMO_REFUSALS.filter((entry) => entry.params.fir !== undefined))("refuses an explicit GPU for $params", ({ params, data }) => withMock(async (mock) => {
+    for (const request of MIMO_RUNS) expect(await mock.invoke("secs_call", { request })).toEqual({ ok: false, error: data });
+    expect(await mock.request({ method: "jobs" })).toEqual([]);
+  }, { appSettings: { compute: params.preference! }, computeStatus: { ...computeStatus, gpu_available: params.gpu_available!, reason: params.reason! } }));
+
+  it.each(RECORDED_MIMO_REFUSALS.filter((entry) => entry.params.fir === undefined))("returns the recorded MIMO refusal for $params", (entry) => withMock(async (mock) => {
     await mock.request(created(true));
     await mock.request({ method: "sample_load", params: { positions: entry.params.positions ?? 3 } }); mock.drain();
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: entry.params.enabled ?? true } } });
@@ -177,6 +189,122 @@ describe("recorded prerequisite refusals", () => {
     mock.events.subscribe((event) => { if (event.event === "finished") finished.push(event.error); });
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
     expect(finished).toEqual([entry.data]);
+  }));
+});
+
+describe("recorded compute status after a GPU failure", () => {
+  it.each(RECORDED_COMPUTE_STATUS)("answers $data for $params", ({ params, data }) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: 3 } }); mock.drain();
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    mock.failNextGpuFallback("device_failure");
+    await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }); mock.drain();
+    const settings = await mock.request({ method: "app_settings_get" });
+    await mock.request({ method: "app_settings_set", params: { settings: { ...settings, compute: params.preference } } });
+    expect(await mock.request({ method: "compute_status" })).toEqual({ ...gpuComputeStatus, preference: params.preference, ...data });
+  }, { computeStatus: gpuComputeStatus }));
+});
+
+/** What the service decided for this state, in the order `ResultBook::mimo` asks. */
+const decided = (state: MimoState) => RECORDED_MIMO_DECISIONS.find((entry) => same(entry.params, state))!.data;
+
+describe("recorded MIMO decisions", () => {
+  it.each(RECORDED_MIMO_DECISIONS)("answers $data for $params", ({ params, data }) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: params.enough_positions ? 3 : 2 } }); mock.drain();
+    mock.setResults(resultFixture({
+      calibration: RECORDED_RESULTS[0]!.data.calibration, mimo_export: "off",
+      mimo: params.has_result ? { ...mimoSummary, stale: params.stale, support_count: params.has_supports ? 1 : 0 } : null,
+    }));
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: params.mimo_on } } });
+    const results = await mock.request({ method: "results" });
+    expect(results.mimo_export).toBe(data);
+    expect(results.mimo?.stale).toBe(params.has_result ? params.stale : undefined);
+  }));
+
+  /** A current correction with MIMO on it, computed in one job. */
+  const computed = async (mock: MockService) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: 3 } }); mock.drain();
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }); mock.drain();
+    expect((await mock.request({ method: "results" })).mimo_export).toBe("included");
+  };
+
+  it("leaves a MIMO result behind when mic curves are attached to its measurements", () => withMock(async (mock) => {
+    await computed(mock);
+    await mock.request({ method: "mic_calibration_set", params: { path: "/mic.txt" } });
+    await mock.request({ method: "mic_calibration_attach" });
+    const results = await mock.request({ method: "results" });
+    expect(results.mimo).toMatchObject({ stale: true });
+    expect(results.mimo_export).toBe(decided({ mimo_on: true, enough_positions: true, has_result: true, stale: true, has_supports: true }));
+    expect(results.mimo_shown).toBe(false);
+  }));
+
+  it("says MIMO is off, not stale, after an edit that makes the correction stale", () => withMock(async (mock) => {
+    await computed(mock);
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: false } } });
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "boost_max", db: 4 } } });
+    const results = await mock.request({ method: "results" });
+    expect(results).toMatchObject({ calibration: { stale: true }, mimo: { stale: true } });
+    expect(results.mimo_export).toBe(decided({ mimo_on: false, enough_positions: true, has_result: true, stale: true, has_supports: true }));
+  }));
+
+  it("says the positions are too few when MIMO is turned on with two", () => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: 2 } }); mock.drain();
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    expect((await mock.request({ method: "results" })).mimo_export)
+      .toBe(decided({ mimo_on: true, enough_positions: false, has_result: false, stale: false, has_supports: false }));
+  }));
+
+  // The commit of a job stores the settings it ran on, and the service answers from the stored ones.
+  it.each([false, true])("decides on the settings a calibration stores (subs only: %s)", (subs_only) => withMock(async (mock) => {
+    await mock.request(created(true));
+    await mock.request({ method: "sample_load", params: { positions: 3 } }); mock.drain();
+    const settings = { ...await mock.request({ method: "calibration_settings_get" }), mimo_on: true };
+    await mock.request({ method: "calibrate", params: { settings, subs_only } }); mock.drain();
+    expect((await mock.request({ method: "calibration_settings_get" })).mimo_on).toBe(true);
+    expect((await mock.request({ method: "results" })).mimo_export)
+      .toBe(decided({ mimo_on: true, enough_positions: true, has_result: false, stale: false, has_supports: false }));
+  }));
+
+  it("leaves the correction and its MIMO behind when a subs-only run stores other correction settings", () => withMock(async (mock) => {
+    await computed(mock);
+    const settings = { ...await mock.request({ method: "calibration_settings_get" }), boost_max_db: 4 };
+    await mock.request({ method: "calibrate", params: { settings, subs_only: true } }); mock.drain();
+    const results = await mock.request({ method: "results" });
+    expect(results).toMatchObject({ calibration: { stale: true, stale_reason: "settings" }, mimo: { stale: true } });
+    expect(results.mimo_export).toBe(decided({ mimo_on: true, enough_positions: true, has_result: true, stale: true, has_supports: true }));
+  }));
+
+  it("counts the positions the correction ran on, not the ones measured since", () => withMock(async (mock) => {
+    await computed(mock);
+    await mock.request({ method: "position_clear", params: { position: 3 } });
+    // The live run used three: its MIMO is behind the measurements, not short of positions.
+    expect((await mock.request({ method: "results" })).mimo_export).toBe("stale");
+    await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } }); mock.drain();
+    expect((await mock.request({ method: "results" })).mimo_export).toBe("too_few_positions");
+  }));
+});
+
+describe("recorded measurement answers", () => {
+  it("fills the levels the service fills", () => withMock(async (mock) => {
+    await mock.request(created(true));
+    const { roles } = await mock.request({ method: "measure_config_get" });
+    const expected = Object.fromEntries(roles.map((role) => [role, RECORDED_LEVELS.levels[role]]));
+    expect((await mock.request({ method: "levels_fill_defaults" })).levels).toEqual(expected);
+  }));
+
+  it.each(RECORDED_POSITION_ESTIMATES)("estimates $data.per_position_seconds s for $params.configure.timing timing, ×$params.configure.repetitions", ({ params, data }) => withMock(async (mock) => {
+    await mock.request(created(params.sample));
+    await mock.request({ method: "measure_configure", params: params.configure });
+    await mock.request({ method: "layout_set", params: params.layout });
+    const estimate = await mock.request({ method: "position_estimate" });
+    expect(estimate.positions).toBe(data.positions);
+    expect(estimate.per_position_seconds).toBeCloseTo(data.per_position_seconds, 9);
+    expect(estimate.total_seconds).toBeCloseTo(data.total_seconds, 9);
   }));
 });
 

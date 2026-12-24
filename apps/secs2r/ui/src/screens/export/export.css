@@ -373,11 +373,6 @@
   font-weight: var(--weight-semibold);
 }
 
-.export-item__body {
-  max-width: 64ch;
-  color: var(--text-muted);
-}
-
 /* What lands in the folder, under its path; without a folder line (the tutorial, the staged mdat) from the names' column. */
 .export-item__where {
   display: flex;

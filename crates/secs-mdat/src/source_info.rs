@@ -7,7 +7,10 @@ use secs_jos::{
 
 use crate::{AllocationBudget, MdatError};
 
-const STRING_FIELDS: [&str; 7] = [
+/// REW text fields a measurement's source information keeps. This and the
+/// other lists here are also what `secs-project` accepts from a `.src.json`
+/// sidecar, so a field added here survives saving and opening a project.
+pub const STRING_FIELDS: [&str; 7] = [
     "outputName",
     "sourceFileName",
     "timingRefName",
@@ -17,7 +20,8 @@ const STRING_FIELDS: [&str; 7] = [
     "sigGenLevelSt",
 ];
 const PERSONAL_BOXED: [&str; 3] = ["inputVolume", "outputVolume", "micSensitivity"];
-const BOXED_FIELDS: [&str; 8] = [
+/// REW boxed-number fields the source information keeps.
+pub const BOXED_FIELDS: [&str; 8] = [
     "inputVolume",
     "outputVolume",
     "micSensitivity",
@@ -27,10 +31,12 @@ const BOXED_FIELDS: [&str; 8] = [
     "usesEmbeddedCalData",
     "calDataLimitApplied",
 ];
-const CAL_FIELDS: [&str; 2] = ["meterCal", "scCal"];
+/// REW calibration objects the source information keeps.
+pub const CAL_FIELDS: [&str; 2] = ["meterCal", "scCal"];
 const CAL_ARRAYS: [&str; 3] = ["freqArray", "gainArray", "phaseArray"];
 const CAL_STRINGS: [&str; 2] = ["sourceName", "sourcePath"];
-const CAL_BOXED: [&str; 4] = ["sensitivitydB", "sensitivitydBFS", "serialNum", "revision"];
+/// Boxed-number fields of a calibration object.
+pub const CAL_BOXED: [&str; 4] = ["sensitivitydB", "sensitivitydBFS", "serialNum", "revision"];
 
 const DOUBLE_UID: i64 = -9_172_774_392_245_257_468;
 const INTEGER_UID: i64 = 1_360_826_667_806_852_920;
@@ -148,6 +154,14 @@ fn float_array(
     }
 }
 
+/// A measurement's date. Zero is a file without one.
+pub(crate) fn source_date(stream: &Stream, measurement: NodeId) -> Option<i64> {
+    match stream.get(measurement, "sourceFileDate") {
+        Some(Value::Long(value)) if *value > 0 => Some(*value),
+        _ => None,
+    }
+}
+
 /// Copy one measurement's source information, charging `budget` before every
 /// string and array copy. Several measurements may reference the same
 /// calibration array; each copy is charged.
@@ -160,12 +174,10 @@ pub fn extract(
     // A fixed 4 KiB covers the field-name keys, boxed values, CalInfo records
     // and their vector growth; strings and arrays are charged as copied.
     budget.charge(4096)?;
-    let mut info = SourceInfo::default();
-    if let Some(Value::Long(value)) = stream.get(measurement, "sourceFileDate")
-        && *value > 0
-    {
-        info.date = Some(SourceDate::Int(*value));
-    }
+    let mut info = SourceInfo {
+        date: source_date(stream, measurement).map(SourceDate::Int),
+        ..SourceInfo::default()
+    };
     if !notes.is_empty() {
         budget.charge(notes.len())?;
         info.notes = Some(notes.to_owned());

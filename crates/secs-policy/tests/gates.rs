@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 mod common;
 
-use common::{read_toml, repo_root, workspace_member_dirs};
+use common::{included_paths, read_toml, repo_root, rust_files, workspace_member_dirs};
 
 #[derive(Clone)]
 struct FirstPartyCrate {
@@ -104,36 +104,6 @@ fn workspace_members_are_all_covered_by_policy_gates() {
             "{dir} must be covered by policy gates"
         );
     }
-}
-
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-
-    while let Some(current) = stack.pop() {
-        let entries =
-            fs::read_dir(&current).unwrap_or_else(|error| panic!("{}: {error}", current.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| {
-                panic!(
-                    "{}: failed to read directory entry: {error}",
-                    current.display()
-                )
-            });
-            let path = entry.path();
-            if path.is_dir() {
-                if path.file_name().is_some_and(|name| name == "target") {
-                    continue;
-                }
-                stack.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-    }
-
-    files.sort();
-    files
 }
 
 fn direct_rust_files(dir: &Path, roots: &mut Vec<PathBuf>) {
@@ -745,6 +715,119 @@ fn registry_violations_name_a_repeated_id_and_an_unknown_milestone() {
     );
 }
 
+/// The `#[test]` functions under a crate's directory, ignored ones included.
+fn test_functions(dir: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for file in rust_files(dir) {
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("{}: {error}", relative_path(&file)));
+        let code = strip_comments_and_literals(&source);
+        for (index, _) in code.match_indices("#[test]") {
+            let Some((_, rest)) = code[index..].split_once("fn ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|&character| is_identifier_character(character))
+                .collect();
+            names.insert(name);
+        }
+    }
+    names
+}
+
+/// The statuses docs/DEVIATIONS.md defines above its first table.
+const LEDGER_STATUSES: [&str; 5] = ["계획", "적용", "보류", "닫힘", "철회"];
+
+/// A row's evidence is a code span: `crate::test`, `crate::{one,other}` or
+/// `crate::module::test`. A span whose last segment is a type names no test.
+/// A test named without its crate, or under a crate that does not exist,
+/// would leave the check unnoticed, so both are violations.
+fn ledger_violations(ledger: &str, tests: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
+    let mut violations = Vec::new();
+    for line in ledger.lines() {
+        let mut cells = line.trim().split('|').map(str::trim);
+        let Some(id) = cells.nth(1).filter(|id| {
+            id.starts_with(|first: char| first.is_ascii_uppercase())
+                && id[1..].starts_with(|second: char| second.is_ascii_digit())
+        }) else {
+            continue;
+        };
+        let status = cells.nth_back(1).unwrap_or_default();
+        if !LEDGER_STATUSES.contains(&status) {
+            violations.push(format!("{id}: status '{status}' is not one of the five"));
+        }
+        for span in line.split('`').skip(1).step_by(2) {
+            let Some((name, path)) = span.split_once("::") else {
+                if tests.values().any(|known| known.contains(span)) {
+                    violations.push(format!("{id}: test {span} is named without its crate"));
+                }
+                continue;
+            };
+            let Some(known) = tests.get(name) else {
+                if name.starts_with("secs-") || name.starts_with("secs2r") {
+                    violations.push(format!("{id}: no crate {name}"));
+                }
+                continue;
+            };
+            let group = path
+                .strip_prefix('{')
+                .and_then(|path| path.strip_suffix('}'));
+            let last = path.rsplit("::").next().unwrap_or(path);
+            for test in group.unwrap_or(last).split(',').map(str::trim) {
+                if !test.starts_with(|first: char| first.is_ascii_uppercase())
+                    && !known.contains(test)
+                {
+                    violations.push(format!("{id}: no test {name}::{test}"));
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn deviation_ledger_names_existing_tests_and_defined_statuses() {
+    let tests = first_party_crates()
+        .into_iter()
+        .map(|krate| (krate.name, test_functions(&krate.dir)))
+        .collect();
+    let ledger = fs::read_to_string(repo_root().join("docs/DEVIATIONS.md")).unwrap();
+    let violations = ledger_violations(&ledger, &tests);
+    assert!(
+        violations.is_empty(),
+        "docs/DEVIATIONS.md:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn ledger_violations_read_groups_paths_and_statuses() {
+    let tests = BTreeMap::from([(
+        "secs-x".to_owned(),
+        BTreeSet::from(["one".to_owned(), "two".to_owned()]),
+    )]);
+    let ledger = "\
+| 번호 | 업스트림 동작 | 바꾸는 동작 | 출처 | 상태 |
+|---|---|---|---|---|
+| D1 | `a::b` | `secs-x::{one,gone}` | `a.py:1` | 적용 |
+| F2 | | `secs-x::inner::two`, `secs-x::inner::lost` | | 계획 |
+| U3 | | `secs-x::inner::Type`, `other::missing` | | 구현(P1) |
+| U4 | | `secs-y::one`, `secs2r-y::one`, `two`, `three` | | 적용 |
+";
+    assert_eq!(
+        ledger_violations(ledger, &tests),
+        [
+            "D1: no test secs-x::gone",
+            "F2: no test secs-x::lost",
+            "U3: status '구현(P1)' is not one of the five",
+            "U4: no crate secs-y",
+            "U4: no crate secs2r-y",
+            "U4: test two is named without its crate",
+        ]
+    );
+}
+
 fn has_identifier_boundaries(code: &str, start: usize, length: usize) -> bool {
     let bytes = code.as_bytes();
     let before_ok =
@@ -861,6 +944,85 @@ fn check_dependency_table(
     }
 }
 
+/// The workspace crates each crate builds against: `[dependencies]` on every
+/// platform and with every feature, without dev and build dependencies.
+fn first_party_dependencies() -> BTreeMap<String, BTreeSet<String>> {
+    let workspace_packages = workspace_dependency_packages();
+    let crates = first_party_crates();
+    let names: BTreeSet<_> = crates.iter().map(|krate| krate.name.as_str()).collect();
+    crates
+        .iter()
+        .map(|krate| {
+            let manifest = read_toml(&krate.manifest);
+            let targets = manifest
+                .get("target")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(toml::Table::values);
+            let dependencies = std::iter::once(&manifest)
+                .chain(targets)
+                .filter_map(|section| section.get("dependencies")?.as_table())
+                .flatten()
+                .map(|(alias, specification)| {
+                    dependency_package(alias, specification, &workspace_packages)
+                })
+                .filter(|package| names.contains(package.as_str()))
+                .collect();
+            (krate.name.clone(), dependencies)
+        })
+        .collect()
+}
+
+#[test]
+fn architecture_dependency_list_matches_the_manifests() {
+    let document = fs::read_to_string(repo_root().join("docs/ARCHITECTURE.md")).unwrap();
+    let documented: BTreeMap<String, BTreeSet<String>> = document
+        .lines()
+        .skip_while(|line| line.trim_end() != "```deps")
+        .skip(1)
+        .take_while(|line| line.trim_end() != "```")
+        .map(|line| {
+            let (name, dependencies) = line
+                .split_once(':')
+                .unwrap_or_else(|| panic!("the deps list needs `crate: dependency, ...`: {line}"));
+            let dependencies = dependencies
+                .split(',')
+                .map(str::trim)
+                .filter(|dependency| !dependency.is_empty())
+                .map(str::to_owned)
+                .collect();
+            (name.trim().to_owned(), dependencies)
+        })
+        .collect();
+    let line = |name: &str, dependencies: Option<&BTreeSet<String>>| {
+        dependencies.map(|dependencies| {
+            let dependencies: Vec<_> = dependencies.iter().map(String::as_str).collect();
+            format!("{name}: {}", dependencies.join(", "))
+        })
+    };
+    let actual = first_party_dependencies();
+    let mut differences = Vec::new();
+    for name in documented
+        .keys()
+        .chain(actual.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let (listed, built) = (documented.get(name), actual.get(name));
+        if listed != built {
+            differences.push(format!(
+                "listed   {}\nmanifest {}",
+                line(name, listed).unwrap_or_else(|| "nothing".to_owned()),
+                line(name, built).unwrap_or_else(|| "nothing".to_owned()),
+            ));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "the ```deps list of docs/ARCHITECTURE.md differs from the manifests:\n{}",
+        differences.join("\n")
+    );
+}
+
 #[test]
 fn gpu_native_dependencies_stay_in_isolation() {
     let packages = BTreeMap::new();
@@ -889,6 +1051,106 @@ fn gpu_native_dependencies_stay_in_isolation() {
     }
 }
 
+/// Whether the manifest's `include` list packages `path`. The published crates
+/// use exact names and `folder/**`; another pattern needs a rule here first.
+fn packaged(include: &[String], path: &str) -> bool {
+    include.iter().any(|pattern| {
+        let folder = pattern.strip_suffix("**");
+        assert!(
+            !folder.unwrap_or(pattern).contains(['*', '?', '[', '!']),
+            "include pattern {pattern:?} is not understood by this gate"
+        );
+        folder.map_or(pattern == path, |folder| path.starts_with(folder))
+    })
+}
+
+#[test]
+fn included_paths_reads_every_form_and_reports_what_it_cannot() {
+    let source = r##"
+const A: &str = include_str!("data/a.txt");
+const B: &[u8] = include_bytes!(
+    "../b.bin",
+);
+let c = serde_json::from_str(include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../oracle/c.json"
+)));
+include!(concat!(env!("OUT_DIR"), "/d.rs"));
+#[path = "tests/e.rs"]
+mod e;
+// include_str!("comment.txt")
+let f = my_include!("not/the/macro");
+let g = include_str!(PATH);
+"##;
+    let path = |path: &str| Some(path.to_owned());
+    assert_eq!(
+        included_paths(source),
+        [
+            (2, path("data/a.txt")),
+            (3, path("../b.bin")),
+            (6, path("$CARGO_MANIFEST_DIR/../../oracle/c.json")),
+            (10, None),
+            (11, path("tests/e.rs")),
+            (15, None),
+        ]
+    );
+}
+
+#[test]
+fn packaged_follows_the_include_list_not_the_crate_folder() {
+    let include = ["Cargo.toml", "src/**"].map(str::to_owned);
+    assert!(packaged(&include, "Cargo.toml"));
+    assert!(packaged(&include, "src/tests/data.bin"));
+    assert!(!packaged(&include, "tests/data/minimal.liveproject"));
+}
+
+#[test]
+fn named_files_follows_a_source_outside_src() {
+    // A `#[path]` file travels with the package, so what it reads counts too.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("named_files");
+    for (path, text) in [
+        (
+            "src/lib.rs",
+            "#[path = \"../examples/case.rs\"]\nmod case;\ninclude_str!(PATH);\n",
+        ),
+        (
+            "examples/case.rs",
+            "include_str!(\"../data.txt\");\ninclude_str!(\"../../named_files_outside.txt\");\n",
+        ),
+        ("examples/unnamed.rs", "include_str!(\"missing.txt\");\n"),
+        ("data.txt", ""),
+        ("../named_files_outside.txt", ""),
+    ] {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found: Vec<_> = common::named_files(&dir)
+        .into_iter()
+        .map(|(place, file)| (place, file.ok()))
+        .collect();
+    let inside = |file: &str| Some(Some(file.to_owned()));
+    let place = str::to_owned;
+    assert_eq!(
+        found,
+        [
+            (
+                place("src/lib.rs:1 (../examples/case.rs)"),
+                inside("examples/case.rs")
+            ),
+            (place("src/lib.rs:3"), None),
+            (
+                place("examples/case.rs:1 (../data.txt)"),
+                inside("data.txt")
+            ),
+            (
+                place("examples/case.rs:2 (../../named_files_outside.txt)"),
+                Some(None)
+            ),
+        ]
+    );
+}
+
 #[test]
 fn published_crate_sources_read_nothing_outside_the_crate() {
     let mut violations = Vec::new();
@@ -899,56 +1161,26 @@ fn published_crate_sources_read_nothing_outside_the_crate() {
         if !common::publishes(&manifest, &workspace) {
             continue;
         }
+        let include: Vec<_> = manifest["package"]["include"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{}: package.include", krate.name))
+            .iter()
+            .map(|pattern| pattern.as_str().expect("include pattern").to_owned())
+            .collect();
 
-        let crate_dir = krate
-            .dir
-            .canonicalize()
-            .unwrap_or_else(|error| panic!("{}: {error}", krate.dir.display()));
-        for source in rust_files(&krate.dir.join("src")) {
-            let code = fs::read_to_string(&source)
-                .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
-            for (index, line) in code.lines().enumerate() {
-                for include in ["include_bytes!(", "include_str!("] {
-                    let Some(start) = line.find(include) else {
-                        continue;
-                    };
-                    let tail = line[start + include.len()..].trim_start();
-                    let Some(literal) = tail
-                        .strip_prefix('"')
-                        .and_then(|tail| tail.split('"').next())
-                    else {
-                        continue;
-                    };
-                    if !literal.contains("../") {
-                        continue;
-                    }
-                    let included = source
-                        .parent()
-                        .expect("Rust source must have a parent")
-                        .join(literal)
-                        .canonicalize()
-                        .unwrap_or_else(|error| {
-                            panic!(
-                                "{}:{}: cannot resolve {literal}: {error}",
-                                source.display(),
-                                index + 1
-                            )
-                        });
-                    if !included.starts_with(&crate_dir) {
-                        violations.push(format!(
-                            "{}:{}: published source reads outside its crate with {include}",
-                            relative_path(&source),
-                            index + 1
-                        ));
-                    }
-                }
-            }
+        for (place, file) in common::named_files(&krate.dir) {
+            let problem = match file {
+                Err(error) => error,
+                Ok(Some(inside)) if packaged(&include, &inside) => continue,
+                Ok(_) => "not in the package".to_owned(),
+            };
+            violations.push(format!("{}: {place}: {problem}", krate.name));
         }
     }
 
     assert!(
         violations.is_empty(),
-        "published crate sources must not read outside their crate:\n{}",
+        "published crate sources may read only files their package holds:\n{}",
         violations.join("\n")
     );
 }
@@ -1038,10 +1270,14 @@ fn no_assembly_kernels_that_leave_avx_state_dirty() {
     );
 }
 
-/// Files that may start other processes: the REW launcher and ADR 0018's
-/// managed-host launcher/elevation boundary.
-const SUBPROCESS_ALLOWLIST: [&str; 2] =
-    ["crates/secs-sys/src/rew.rs", "crates/secs-sys/src/host.rs"];
+/// The one file that constructs a process command. Its `hidden_command` keeps
+/// a console program from opening a window over the GUI apps, a flag no test
+/// can read back from a `Command` (audit #266 TD-296).
+const SUBPROCESS_FILE: &str = "crates/secs-sys/src/process.rs";
+
+/// ADR 0018's elevation boundary: it starts the host through `runas::Command`,
+/// and nothing else.
+const ELEVATION_FILE: &str = "crates/secs-sys/src/host.rs";
 
 fn contains_command_constructor(source: &str) -> bool {
     source.match_indices("Command").any(|(index, _)| {
@@ -1096,9 +1332,16 @@ fn aliases_process(code: &str) -> bool {
 /// or reaches `std::process` and constructs something literally called
 /// `Command`. clap's `Command::new("secs2r")` never reaches `std::process`.
 fn forbidden_subprocess(relative: &str, source: &str) -> bool {
-    if SUBPROCESS_ALLOWLIST.contains(&relative) {
+    if relative == SUBPROCESS_FILE {
         return false;
     }
+    let elevated;
+    let source = if relative == ELEVATION_FILE {
+        elevated = source.replace("runas::Command", "");
+        &elevated
+    } else {
+        source
+    };
     let code = strip_comments_and_literals(source);
     if names_process_command(&code) || code.contains("std::process::*") || aliases_process(&code) {
         return true;
@@ -1122,7 +1365,7 @@ fn no_shell_subprocesses() {
     }
     assert!(
         violations.is_empty(),
-        "process spawning outside {SUBPROCESS_ALLOWLIST:?}:\n{}",
+        "process spawning outside {SUBPROCESS_FILE}:\n{}",
         violations.join("\n")
     );
 }
@@ -1144,8 +1387,10 @@ fn subprocess_scanner_checks_code_raw_text_and_exact_allowlist() {
         "use std::{fs, process as run};\nrun::Command::new(\"sh\")",
     ] {
         assert!(forbidden_subprocess(service, source), "{source}");
-        assert!(!forbidden_subprocess(SUBPROCESS_ALLOWLIST[0], source));
+        assert!(!forbidden_subprocess(SUBPROCESS_FILE, source));
         for impostor in [
+            ELEVATION_FILE,
+            "crates/secs-sys/src/rew.rs",
             "crates/secs-service/src/launch.rs",
             "apps/secs-rew/src/launch.rs",
             "crates/secs-rew/src/nested/launch.rs",
@@ -1163,6 +1408,9 @@ fn subprocess_scanner_checks_code_raw_text_and_exact_allowlist() {
     ] {
         assert!(!forbidden_subprocess(service, source), "{source}");
     }
+    let elevation = "use std::process::Stdio;\nrunas::Command::new(executable)";
+    assert!(!forbidden_subprocess(ELEVATION_FILE, elevation));
+    assert!(forbidden_subprocess(service, elevation));
 }
 
 /// Every IPC method the screen can call is a registered feature `ipc.<method>`.
@@ -1299,56 +1547,4 @@ fn example_and_binary_names_are_unique() {
         clashes.is_empty(),
         "target names must be unique across the workspace: {clashes:#?}"
     );
-}
-
-#[test]
-fn engine_note_codes_are_catalog_keys() {
-    let root = repo_root();
-    let source = fs::read_to_string(root.join("crates/secs-engine/src/notes.rs"))
-        .unwrap()
-        .replace("\r\n", "\n");
-    let records = source
-        .split_once("const RECORD_CODES: &[&str] = &[")
-        .expect("RECORD_CODES declaration")
-        .1
-        .split_once("];\n")
-        .expect("RECORD_CODES terminator")
-        .0;
-    let codes = records
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
-        .collect::<BTreeSet<_>>();
-    assert!(
-        !codes.is_empty(),
-        "RECORD_CODES must list engine note codes"
-    );
-
-    let catalog = fs::read_to_string(root.join("apps/secs2r/ui/src/i18n/ko.json")).unwrap();
-    let aliases = [
-        ("sub_filter_peq", "notice.sub_filters"),
-        ("rc_limit", "notice.rc_limit.manual"),
-        ("phase_band", "notice.phase_strength"),
-    ];
-    // These pre-existing MIMO metadata records have no screen sentence yet. Keep
-    // the baseline explicit so a new missing catalog key still fails this gate.
-    let unpresented = BTreeSet::from([
-        "mimo_iir_seed_fallback",
-        "mimo_insufficient_positions",
-        "mimo_support_excluded",
-        "mimo_support_range",
-        "mimo_support_limit",
-        "mimo_fir_budget",
-    ]);
-    for code in codes {
-        let has_key = aliases
-            .iter()
-            .find_map(|(candidate, key)| {
-                (*candidate == code).then(|| catalog.contains(&format!("\"{key}\"")))
-            })
-            .unwrap_or_else(|| catalog.contains(&format!("\"notice.{code}\"")));
-        assert!(
-            unpresented.contains(code) || has_key,
-            "missing Korean catalog key for notice record {code}"
-        );
-    }
 }

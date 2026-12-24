@@ -1,7 +1,6 @@
 // 측정·가져오기: what the screen draws (MeasureView) and what the user can
-// do on it (MeasureActions). The screen never calls the service; P33 builds
-// the view from the IPC and implements the actions (docs/packets/P31a,
-// M5-screens-common.md). Upstream: src/secs/wizard/step5_measure.py.
+// do on it (MeasureActions). The screen never calls the service;
+// useMeasureScreen.ts builds the view from the IPC and implements the actions. Upstream: src/secs/wizard/step5_measure.py.
 import type { BlockedReason, StepState } from "../../app/model";
 import { START_DELAYS } from "../../ipc/bindings/rules";
 import type { JobId } from "../../ipc/bindings/JobId";
@@ -41,7 +40,7 @@ export type SweepOption = { samples: number; seconds: number };
 /**
  * The running job of the service's device group (measure, sample_load,
  * mdat_import, level_monitor): only one runs at a time, and
- * while it runs nothing on this screen may start another. P33 keeps it from
+ * while it runs nothing on this screen may start another. The job ledger keeps it from
  * the `jobs` snapshot and the pushed `JobEvent`s.
  */
 export type DeviceJob = {
@@ -105,13 +104,13 @@ export type MeasureView = {
   job: DeviceJob | null;
   /** A finite level playback running inside the continuous level monitor. */
   playing?: boolean;
-  /** Low S/N notices per position, from the measure job's `log` events (P33 keeps the last measurement's). */
+  /** Low S/N notices per position, from the measure job's `log` events (the last measurement's are kept). */
   warnings: PositionWarnings[];
-  /** The position picked on the map or the list (null: the next one not measured). P33 keeps it across visits and clears it after a measurement, as upstream does. */
+  /** The position picked on the map or the list (null: the next one not measured). The session host keeps it across visits and clears it after a measurement, as upstream does. */
   selected: number | null;
-  /** The graph is hidden and the map drawn larger. P33 keeps it across visits. */
+  /** The graph is hidden and the map drawn larger. Kept across visits. */
   graphHidden: boolean;
-  /** The measurement graph's axis range from its popover (null limits: the graph's own). P33 keeps it for the run, as upstream does. */
+  /** The measurement graph's axis range from its popover (null limits: the graph's own). Kept while the window is open, as upstream does. */
   plotRange: AxisRangeValue;
   /** An mdat file waiting in the assignment dialog; null when the dialog is closed. */
   mdat: MdatPending | null;
@@ -120,7 +119,7 @@ export type MeasureView = {
 export type MeasureActions = {
   /**
    * `measure_position { position }` (job). When `view.project.path` is "",
-   * P33 first asks for a file with `dialog_save_project` and saves there
+   * the action first asks for a file with `dialog_save_project` and saves there
    * (`project_save { path }`); a cancelled dialog starts nothing. Upstream
    * created `~/Documents/SECS/측정 YYYYMMDD-HHMM.secs` without asking.
    */
@@ -149,7 +148,7 @@ export type MeasureActions = {
    * 관리 row). A cancelled file dialog changes nothing.
    */
   pickMdat: (position: number | null) => void | Promise<void>;
-  /** `mdat_import` (job) with the dialog's assignments; P33 then clears `view.mdat`. */
+  /** `mdat_import` (job) with the dialog's assignments, then clears `view.mdat`. */
   importMdat: (params: MdatImportParams) => void | Promise<void>;
   /** Host: clears `view.mdat` (the assignment dialog was closed without importing). */
   closeMdat: () => void;

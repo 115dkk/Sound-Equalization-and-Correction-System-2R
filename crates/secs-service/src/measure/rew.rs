@@ -1,13 +1,7 @@
 use super::*;
 use crate::{Deps, lock};
 use secs_project::{MeasurementPlan, MeasurementResult};
-use std::{
-    fs,
-    io::Read,
-    sync::{Arc as SyncArc, Mutex},
-};
-
-const MAX_CALIBRATION_BYTES: u64 = 4 * 1024 * 1024;
+use std::sync::{Arc as SyncArc, Mutex};
 
 /// The service's one link to REW: it builds clients on the configured
 /// transport and keeps what REW said about the Pro license.
@@ -250,30 +244,16 @@ fn rew_progress(progress: Option<&JobContext>) -> Option<secs_rew::ProgressCallb
 }
 
 fn read_calibration(path: &str) -> Result<Vec<u8>, (&'static str, String)> {
-    let mut file = fs::File::open(path)
-        .map_err(|error| ("measurement_calibration_unreadable", error.to_string()))?;
-    let length = file
-        .metadata()
-        .map_err(|error| ("measurement_calibration_unreadable", error.to_string()))?
-        .len();
-    if length > MAX_CALIBRATION_BYTES {
-        return Err((
-            "measurement_calibration_too_large",
-            format!("calibration file is {length} bytes"),
-        ));
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.by_ref()
-        .take(MAX_CALIBRATION_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| ("measurement_calibration_unreadable", error.to_string()))?;
-    if bytes.len() as u64 > MAX_CALIBRATION_BYTES {
-        return Err((
+    let limit = crate::fs::CALIBRATION_FILE_LIMIT;
+    secs_project::read_bounded(path.as_ref(), limit, "calibration").map_err(|error| match error {
+        secs_project::ProjectError::Io(error) => {
+            ("measurement_calibration_unreadable", error.to_string())
+        }
+        _ => (
             "measurement_calibration_too_large",
             "calibration file exceeds 4 MiB".into(),
-        ));
-    }
-    Ok(bytes)
+        ),
+    })
 }
 
 struct RecordedRole {

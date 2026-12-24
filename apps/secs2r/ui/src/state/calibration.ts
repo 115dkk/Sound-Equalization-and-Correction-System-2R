@@ -1,7 +1,7 @@
 import type { IpcError } from "../ipc/bindings/IpcError";
 import { IpcFailure } from "../ipc/client";
 import { recommendXoRequest } from "../ipc/recommendXo";
-import { mimoIncluded, xoRecInclude } from "../screens/calibrate/settingsView";
+import { gpuBlocked, mimoIncluded, xoRecInclude } from "../screens/calibrate/settingsView";
 import { subRoles } from "../screens/calibrate/text";
 import type { Session } from "./session";
 
@@ -10,12 +10,9 @@ export function calibrationMimo(stores: Session["stores"]): boolean {
   return !!settings && mimoIncluded(settings, stores.project.getSnapshot()?.positions.length ?? 0);
 }
 
-/** Whether an explicit GPU preference is blocked because FIR MIMO cannot use an unavailable or failed GPU in this session. */
+/** `gpuBlocked` for what the session holds: a run it starts by itself is not sent. */
 export function sessionGpuBlocked(stores: Session["stores"]): boolean {
-  if (!stores.settings.getSnapshot()?.mimo_fir) return false;
-  if (stores.appSettings.getSnapshot()?.compute !== "gpu") return false;
-  const status = stores.computeStatus.getSnapshot();
-  return status?.gpu_available === false || status?.reason === "device_failure";
+  return gpuBlocked(stores.settings.getSnapshot()?.mimo_fir ?? false, stores.appSettings.getSnapshot()?.compute, stores.computeStatus.getSnapshot());
 }
 
 /** Whether a full calibration would run MIMO on a blocked explicit GPU preference. */

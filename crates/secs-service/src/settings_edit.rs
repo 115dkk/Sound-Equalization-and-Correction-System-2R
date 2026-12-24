@@ -1,7 +1,9 @@
 //! Calibration screen edit rules from calibration.py and step_calibration.py
 //! (upstream SECS 2, GPL-3.0-only). The project adapter owns normalization.
 use secs_project::{Project, calibration_from_project, store_calibration};
-use secs_types::calibration::{BundleLayoutEntry, CalibrationSettings, SubEntry, rc_band_is_valid};
+use secs_types::calibration::{
+    BundleLayoutEntry, CalibrationSettings, SubEntry, rc_band_is_valid, valid_rc_bands,
+};
 use secs_types::ipc::{CalibrationSettingsEditParams, ErrorCode, IpcError};
 use secs_types::rules::CALIBRATION_LIMITS as LIMITS;
 use secs_types::settings_edit::*;
@@ -47,7 +49,7 @@ fn validate_edit(edit: SettingEdit) -> Result<SettingEdit, IpcError> {
                 ],
             ))
         }
-        SettingEdit::RcBands { mut bands } => {
+        SettingEdit::RcBands { bands } => {
             if let Some((index, band)) = bands
                 .iter()
                 .enumerate()
@@ -64,8 +66,9 @@ fn validate_edit(edit: SettingEdit) -> Result<SettingEdit, IpcError> {
                     ],
                 ));
             }
-            bands.sort_by(|left, right| left.lo_hz.total_cmp(&right.lo_hz));
-            Ok(SettingEdit::RcBands { bands })
+            Ok(SettingEdit::RcBands {
+                bands: valid_rc_bands(&bands),
+            })
         }
         edit => Ok(edit),
     }

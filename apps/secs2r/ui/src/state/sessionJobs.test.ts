@@ -7,7 +7,7 @@ import { createMockService, ipcError } from "../ipc/mock";
 import { resultsSummary, xoRecommendation } from "../ipc/fixtures";
 import { createSession } from "./session";
 
-const newProject: Request = { method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } };
+const newProject: Request = { method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } };
 
 describe("session completion ownership", () => {
   it.each([false, true])("reloads once and clears the previous failure for a new local run (early=%s)", async (early) => {

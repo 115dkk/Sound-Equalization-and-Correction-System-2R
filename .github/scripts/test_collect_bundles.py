@@ -1,5 +1,6 @@
 """Unit tests for collect_bundles.py (python -m unittest, no dependencies)."""
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -78,6 +79,7 @@ class PortableArchiveTest(unittest.TestCase):
                 "secs2r-host.json",
                 "secs2r-host.json.sig",
                 "LICENSE",
+                "NOTICES",
             ]:
                 files[filename] = root / filename
                 files[filename].write_bytes(filename.encode())
@@ -89,6 +91,7 @@ class PortableArchiveTest(unittest.TestCase):
                 files["secs2r-host.exe"],
                 files["secs2r-host-shell.exe"],
                 files["LICENSE"],
+                files["NOTICES"],
                 files["secs2r-host.json"],
                 files["secs2r-host.json.sig"],
             )
@@ -97,6 +100,7 @@ class PortableArchiveTest(unittest.TestCase):
                     "SECS 2R/LICENSE.txt",
                     "SECS 2R/README.txt",
                     "SECS 2R/SECS 2R.exe",
+                    "SECS 2R/THIRD-PARTY-NOTICES.txt",
                     "SECS 2R/portable",
                     "SECS 2R/secs2r-cli.exe",
                     "SECS 2R/secs2r-host-shell.exe",
@@ -119,26 +123,31 @@ class CliArchiveTest(unittest.TestCase):
         self.binary.write_bytes(b"binary")
         self.license = self.root / "LICENSE"
         self.license.write_bytes(b"GPL")
+        self.notices = self.root / "NOTICES"
+        self.notices.write_bytes(b"MIT")
 
     def tearDown(self):
         self.dir.cleanup()
 
     def test_zip_holds_exe_licence_and_readme(self):
         path = self.root / "cli.zip"
-        c.write_cli_zip(path, self.binary, self.license)
+        c.write_cli_zip(path, self.binary, self.license, self.notices)
         with zipfile.ZipFile(path) as zf:
             self.assertEqual(sorted(zf.namelist()), [
-                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt", "secs2r-cli/secs2r-cli.exe"])
+                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt",
+                "secs2r-cli/THIRD-PARTY-NOTICES.txt", "secs2r-cli/secs2r-cli.exe"])
             self.assertEqual(zf.read("secs2r-cli/secs2r-cli.exe"), b"binary")
             self.assertIn("secs2r-cli --help", zf.read("secs2r-cli/README.txt").decode("utf-8"))
 
     def test_tar_keeps_the_executable_bit(self):
         path = self.root / "cli.tar.gz"
-        c.write_cli_tar(path, self.binary, self.license)
+        c.write_cli_tar(path, self.binary, self.license, self.notices)
         with tarfile.open(path) as tf:
             members = {member.name: member for member in tf.getmembers()}
             self.assertEqual(sorted(members), [
-                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt", "secs2r-cli/secs2r-cli"])
+                "secs2r-cli/LICENSE.txt", "secs2r-cli/README.txt",
+                "secs2r-cli/THIRD-PARTY-NOTICES.txt", "secs2r-cli/secs2r-cli"])
+            self.assertEqual(tf.extractfile("secs2r-cli/THIRD-PARTY-NOTICES.txt").read(), b"MIT")
             self.assertEqual(members["secs2r-cli/secs2r-cli"].mode, 0o755)
             self.assertEqual(members["secs2r-cli/LICENSE.txt"].mode, 0o644)
             self.assertEqual(tf.extractfile("secs2r-cli/secs2r-cli").read(), b"binary")
@@ -153,6 +162,9 @@ class CollectTest(unittest.TestCase):
         self.out = self.repo / "dist"
         self.release.mkdir(parents=True)
         (self.repo / "LICENSE").write_bytes(b"GPL")
+        notices = self.repo / "apps/secs2r/THIRD-PARTY-NOTICES.txt"
+        notices.parent.mkdir(parents=True)
+        notices.write_bytes(b"MIT")
 
     def tearDown(self):
         self.dir.cleanup()
@@ -207,8 +219,9 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(made[1].read_bytes(), b"updater")
         self.assertEqual(made[2].read_bytes(), b"updater-signature")
 
+    @mock.patch.object(c, "check_deb_licences")
     @mock.patch.object(c, "check_cli")
-    def test_linux_collects_both_updater_signatures(self, _check_cli):
+    def test_linux_collects_both_updater_signatures(self, _check_cli, check_deb):
         self.put("secs2r-cli", b"cli")
         self.put("bundle/appimage/SECS.AppImage", b"appimage")
         self.put("bundle/appimage/SECS.AppImage.sig", b"appimage-signature")
@@ -226,6 +239,7 @@ class CollectTest(unittest.TestCase):
         ])
         self.assertEqual(made[1].read_bytes(), b"appimage-signature")
         self.assertEqual(made[3].read_bytes(), b"deb-signature")
+        check_deb.assert_called_once_with(made[2])
 
     @mock.patch.object(c, "check_cli")
     def test_missing_signature_is_an_error(self, _check_cli):
@@ -249,6 +263,21 @@ class CollectTest(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             c.collect("windows", "", "0.1.0", self.out, self.repo)
+
+
+class DebLicencesTest(unittest.TestCase):
+    def check(self, *files):
+        listing = "".join(f"-rw-r--r-- 0/0 16 2026-12-22 11:04 {file}\n" for file in files)
+        done = subprocess.CompletedProcess([], 0, stdout=listing)
+        with mock.patch.object(c.subprocess, "run", return_value=done):
+            c.check_deb_licences(Path("SECS.deb"))
+
+    def test_the_deb_must_install_both_texts(self):
+        self.check("usr/lib/SECS 2R/LICENSE.txt", "usr/lib/SECS 2R/THIRD-PARTY-NOTICES.txt")
+        with self.assertRaisesRegex(SystemExit, "THIRD-PARTY-NOTICES.txt"):
+            self.check("usr/lib/SECS 2R/LICENSE.txt", "usr/bin/secs2r")
+        with self.assertRaisesRegex(SystemExit, "LICENSE.txt"):
+            self.check("usr/lib/SECS 2R/THIRD-PARTY-NOTICES.txt", "usr/lib/SECS 2R/OTHER-LICENSE.txt")
 
 
 class CheckCliTest(unittest.TestCase):

@@ -5,13 +5,74 @@ use std::sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::{DroppedEventCount, Event, JobEvent, Subscription, SubscriptionCloser};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::{DroppedEventCount, Event, JobEvent, JobId, Subscription, SubscriptionCloser};
 
 pub(crate) const CAPACITY: usize = 1024;
+/// How long a wait for a job goes on before it asks its caller again.
+pub(crate) const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// One queued event: one this process made, or the JSON a running app sent, in
+/// the shape an [`Event`] serializes to. The JSON is kept until it is read, so
+/// that a reader of JSON gets the fields and kinds this crate does not know.
+#[derive(Debug)]
+pub(crate) enum Queued {
+    Event(Event),
+    Json(Value),
+}
+
+impl From<Event> for Queued {
+    fn from(event: Event) -> Self {
+        Self::Event(event)
+    }
+}
+
+impl From<Value> for Queued {
+    fn from(event: Value) -> Self {
+        Self::Json(event)
+    }
+}
+
+impl Queued {
+    fn terminal(&self) -> bool {
+        match self {
+            Self::Event(event) => matches!(
+                event,
+                Event::Job(JobEvent::Finished { .. }) | Event::Lagged { .. } | Event::Closed { .. }
+            ),
+            Self::Json(event) => event["kind"] == "lagged" || event["event"]["event"] == "finished",
+        }
+    }
+
+    fn into_event(self) -> Event {
+        match self {
+            Self::Event(event) => event,
+            Self::Json(raw) => {
+                Event::deserialize(&raw).unwrap_or_else(|_| Event::Unrecognized { raw })
+            }
+        }
+    }
+
+    fn into_json(self) -> Value {
+        match self {
+            Self::Event(event) => {
+                serde_json::to_value(event).expect("events have string keys and serialize")
+            }
+            Self::Json(event) => event,
+        }
+    }
+}
+
+/// Whether an event, in the shape an [`Event`] serializes to, is the end of `job`.
+pub(crate) fn ends(event: &Value, job: JobId) -> bool {
+    event["event"]["event"] == "finished" && event["event"]["job"] == job.0
+}
 
 #[derive(Debug, Default)]
 struct State {
-    events: VecDeque<Event>,
+    events: VecDeque<Queued>,
     closed: bool,
     receiver_gone: bool,
 }
@@ -28,13 +89,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn enqueue(&self, state: &mut State, event: Event) {
+    fn enqueue(&self, state: &mut State, event: Queued) {
         if state.events.len() >= CAPACITY {
-            if !terminal(&event) {
+            if !event.terminal() {
                 self.dropped.increment();
                 return;
             }
-            if let Some(index) = state.events.iter().position(|event| !terminal(event)) {
+            if let Some(index) = state.events.iter().position(|event| !event.terminal()) {
                 state.events.remove(index);
                 self.dropped.increment();
             }
@@ -50,19 +111,13 @@ impl Shared {
                 &mut state,
                 Event::Closed {
                     reason: reason.into(),
-                },
+                }
+                .into(),
             );
         }
         state.closed = true;
         self.changed.notify_all();
     }
-}
-
-fn terminal(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::Job(JobEvent::Finished { .. }) | Event::Lagged { .. } | Event::Closed { .. }
-    )
 }
 
 /// Receiving end of one subscription.
@@ -83,7 +138,7 @@ impl EventReceiver {
         let mut state = self.shared.lock();
         loop {
             if let Some(event) = state.events.pop_front() {
-                return Ok(event);
+                return Ok(event.into_event());
             }
             if state.closed {
                 return Err(RecvError);
@@ -98,6 +153,19 @@ impl EventReceiver {
 
     /// Waits at most `timeout` for the next event.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Event, RecvTimeoutError> {
+        self.next(timeout).map(Queued::into_event)
+    }
+
+    /// Waits at most `timeout` for the next event, as JSON in the shape an
+    /// [`Event`] serializes to: `{"kind": ..., "event": ...}`.
+    ///
+    /// An app of another version may send fields, kinds and codes this crate
+    /// does not know. They all arrive here as the app sent them.
+    pub fn recv_json_timeout(&self, timeout: Duration) -> Result<Value, RecvTimeoutError> {
+        self.next(timeout).map(Queued::into_json)
+    }
+
+    fn next(&self, timeout: Duration) -> Result<Queued, RecvTimeoutError> {
         let started = Instant::now();
         let mut state = self.shared.lock();
         loop {
@@ -123,7 +191,8 @@ impl EventReceiver {
     /// Returns the next event without waiting.
     pub fn try_recv(&self) -> Result<Event, TryRecvError> {
         let mut state = self.shared.lock();
-        state.events.pop_front().ok_or(if state.closed {
+        let next = state.events.pop_front().map(Queued::into_event);
+        next.ok_or(if state.closed {
             TryRecvError::Disconnected
         } else {
             TryRecvError::Empty
@@ -181,12 +250,13 @@ pub(crate) struct EventSender(Arc<Shared>);
 
 impl EventSender {
     /// False means this subscription is closed or its receiver was dropped.
-    pub(crate) fn push(&self, event: Event) -> bool {
+    pub(crate) fn push(&self, event: impl Into<Queued>) -> bool {
+        let event = event.into();
         let mut state = self.0.lock();
         if state.closed || state.receiver_gone {
             return false;
         }
-        let closed = matches!(event, Event::Closed { .. });
+        let closed = matches!(event, Queued::Event(Event::Closed { .. }));
         self.0.enqueue(&mut state, event);
         state.closed = closed;
         true

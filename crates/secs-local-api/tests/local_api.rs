@@ -341,6 +341,9 @@ fn stop_frees_the_port_and_busy_port_is_typed() {
     })
     .unwrap_err();
     assert!(matches!(busy, LocalApiError::PortBusy { port: value } if value == port));
+    // The screen tells a busy port from other failures by this sentence
+    // (apps/secs2r/ui/src/app/localApi.ts, `PORT_BUSY`): change both together.
+    assert_eq!(busy.to_string(), format!("local API port {port} is busy"));
     first.stop();
     let second = secs_local_api::start(ServerConfig {
         port,

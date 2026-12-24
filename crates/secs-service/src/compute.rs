@@ -2,17 +2,42 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use secs_engine::AccelerationSelection;
+use secs_compute::CancelToken;
+use secs_engine::{AccelerationError, AccelerationSelection, RidgeBackend, ShiftedSystem};
 use secs_types::compute::{
     ComputeBackend, ComputePreference, ComputeReason, ComputeReport, ComputeStatus,
 };
-use secs_types::ipc::{ErrorCode, IpcError};
+use secs_types::ipc::{ErrorCode, IpcError, Notice};
 use serde::{Deserialize, Serialize};
 
 use crate::Service;
 
 fn device_failed(report: &ComputeReport) -> bool {
     report.fallbacks > 0 && report.reason == Some(ComputeReason::DeviceFailure)
+}
+
+fn reason_param(reason: ComputeReason) -> String {
+    serde_json::to_value(reason)
+        .expect("compute reason serializes")
+        .as_str()
+        .expect("compute reason is a string")
+        .to_owned()
+}
+
+/// What a run says when it recomputed inputs on the CPU: how many, and why.
+/// `None` when the run used the device it was given throughout.
+pub(crate) fn fallback_notice(report: &ComputeReport) -> Option<Notice> {
+    (report.fallbacks > 0).then(|| Notice {
+        code: "compute_fallback".into(),
+        params: [("count".into(), report.fallbacks.to_string())]
+            .into_iter()
+            .chain(
+                report
+                    .reason
+                    .map(|reason| ("reason".into(), reason_param(reason))),
+            )
+            .collect(),
+    })
 }
 
 /// Shared with running jobs, never restored from the project's results.
@@ -24,6 +49,17 @@ impl GpuFailure {
         if device_failed(report) {
             self.0.store(true, Ordering::Relaxed);
         }
+    }
+
+    fn observe<T>(&self, result: Result<T, AccelerationError>) -> Result<T, AccelerationError> {
+        if let Err(AccelerationError::Failed {
+            reason: ComputeReason::DeviceFailure,
+            ..
+        }) = &result
+        {
+            self.0.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn apply(&self, selection: &mut AccelerationSelection) {
@@ -38,6 +74,45 @@ impl GpuFailure {
             selection.status.reason = ComputeReason::DeviceFailure;
             selection.backend = None;
         }
+    }
+}
+
+/// Records a device failure where the device reports it. A run's report exists
+/// only once the CPU has redone the work, and a job cancelled before that would
+/// hand the lost device to the next run (ADR 0008, audit #266 TD-344).
+#[derive(Debug)]
+struct WatchedBackend {
+    device: Arc<dyn RidgeBackend>,
+    failure: GpuFailure,
+}
+
+impl RidgeBackend for WatchedBackend {
+    fn factor<'a>(
+        &'a self,
+        ata: &'a [f64],
+        atb: &'a [f64],
+        cancel: &CancelToken,
+    ) -> Result<Box<dyn ShiftedSystem + 'a>, AccelerationError> {
+        let system = self.failure.observe(self.device.factor(ata, atb, cancel))?;
+        Ok(Box::new(WatchedSystem {
+            system,
+            failure: &self.failure,
+        }))
+    }
+
+    fn minimum_dimension(&self) -> usize {
+        self.device.minimum_dimension()
+    }
+}
+
+struct WatchedSystem<'a> {
+    system: Box<dyn ShiftedSystem + 'a>,
+    failure: &'a GpuFailure,
+}
+
+impl ShiftedSystem for WatchedSystem<'_> {
+    fn solve(&mut self, lambda: f64, cancel: &CancelToken) -> Result<Vec<f64>, AccelerationError> {
+        self.failure.observe(self.system.solve(lambda, cancel))
     }
 }
 
@@ -127,7 +202,7 @@ impl Service {
         &self,
         fir: bool,
     ) -> Result<AccelerationSelection, IpcError> {
-        let selection = self.acceleration();
+        let mut selection = self.acceleration();
         if fir
             && selection.status.preference == ComputePreference::Gpu
             && (!selection.status.gpu_available || selection.backend.is_none())
@@ -136,14 +211,14 @@ impl Service {
                 ErrorCode::ComputeUnavailable,
                 "no supported GPU is available",
             )
-            .with_param(
-                "reason",
-                serde_json::to_value(selection.status.reason)
-                    .expect("compute reason serializes")
-                    .as_str()
-                    .expect("compute reason is a string"),
-            ));
+            .with_param("reason", reason_param(selection.status.reason)));
         }
+        selection.backend = selection.backend.map(|device| {
+            Arc::new(WatchedBackend {
+                device,
+                failure: self.gpu_failure.clone(),
+            }) as Arc<dyn RidgeBackend>
+        });
         Ok(selection)
     }
 }
@@ -209,6 +284,88 @@ mod tests {
                 .backend
                 .is_none()
         );
+    }
+
+    /// The status each preference gets once the GPU has failed, for the
+    /// screen's mock (ADR 0052, audit #266 TD-282). The status before that is
+    /// the device policy's answer (secs-gpu), not the service's.
+    #[test]
+    fn statuses_after_a_gpu_failure_are_recorded_for_every_preference() {
+        let records: Vec<_> = [
+            ComputePreference::Auto,
+            ComputePreference::Cpu,
+            ComputePreference::Gpu,
+        ]
+        .into_iter()
+        .map(|preference| {
+            let service = Service::new(crate::Deps {
+                acceleration: Arc::new(|preference| {
+                    let cpu = preference == ComputePreference::Cpu;
+                    AccelerationSelection {
+                        status: ComputeStatus {
+                            preference,
+                            selected: if cpu {
+                                ComputeBackend::Cpu
+                            } else {
+                                ComputeBackend::Cuda
+                            },
+                            reason: match preference {
+                                ComputePreference::Auto => ComputeReason::Recommended,
+                                ComputePreference::Cpu => ComputeReason::UserCpu,
+                                ComputePreference::Gpu => ComputeReason::UserGpu,
+                            },
+                            gpu_available: true,
+                            ..Default::default()
+                        },
+                        backend: (!cpu).then(|| {
+                            Arc::new(secs_engine::CpuRidgeBackend) as Arc<dyn secs_engine::RidgeBackend>
+                        }),
+                    }
+                }),
+                compute_override: Some(preference),
+                ..Default::default()
+            });
+            service.gpu_failure.record_run(&ComputeReport {
+                fallbacks: 1,
+                reason: Some(ComputeReason::DeviceFailure),
+                ..Default::default()
+            });
+            let status = service.acceleration().status;
+            serde_json::json!({
+                "params": { "preference": preference, "gpu_failed": true },
+                "data": { "selected": status.selected, "reason": status.reason, "gpu_available": status.gpu_available },
+            })
+        })
+        .collect();
+        crate::recorded_answers::check("compute_status", &serde_json::json!(records));
+    }
+
+    #[test]
+    fn a_watched_backend_keeps_the_size_below_which_auto_uses_the_cpu() {
+        #[derive(Debug)]
+        struct Large;
+        impl RidgeBackend for Large {
+            fn factor<'a>(
+                &'a self,
+                _: &'a [f64],
+                _: &'a [f64],
+                _: &CancelToken,
+            ) -> Result<Box<dyn ShiftedSystem + 'a>, AccelerationError> {
+                unreachable!()
+            }
+            fn minimum_dimension(&self) -> usize {
+                1024
+            }
+        }
+        let service = Service::new(crate::Deps {
+            acceleration: Arc::new(|preference| AccelerationSelection {
+                backend: Some(Arc::new(Large)),
+                ..cpu_selection(preference)
+            }),
+            ..Default::default()
+        });
+        let backend = service.require_acceleration(true).unwrap().backend.unwrap();
+        assert_eq!(backend.minimum_dimension(), 1024);
     }
 
     #[test]

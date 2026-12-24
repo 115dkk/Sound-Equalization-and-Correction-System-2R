@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { oklchToSrgb, parseColor, rgbaString } from "./color";
-import { DEFAULT_RULES, afterglowIds, colorTokens, glows, lineStyle, traceSegments, visibleCurves, type Curve } from "./series";
+import { DEFAULT_RULES, afterglowIds, colorTokens, glows, lineStyle, traceSegments, isVisible, type Curve } from "./series";
 import { FREQ_TICKS, formatHz, freqTicksIn } from "./ticks";
 
 const curve = (role: string, kind: Curve["kind"], position = 1): Curve => ({ id: `${role}@${position}`, role, kind, position, values: [] });
@@ -23,7 +23,7 @@ describe("graph styling", () => {
     const tokens = colorTokens(["L", "R", "SW1", "C", "SW2"], (role) => role.startsWith("SW"));
     expect(Object.fromEntries(tokens)).toEqual({ L: "--ch-1", R: "--ch-2", SW1: "--sub-1", C: "--ch-3", SW2: "--sub-2" });
     const curves = [curve("L", "main"), curve("R", "main"), curve("target", "target")];
-    expect(visibleCurves(curves, new Set(["R"]), new Set()).map((c) => c.role)).toEqual(["L", "target"]);
+    expect(curves.filter((c) => isVisible(c, new Set(["R"]), new Set())).map((c) => c.role)).toEqual(["L", "target"]);
   });
 
   it("lights the scope's phosphor only on solid traces at full strength", () => {

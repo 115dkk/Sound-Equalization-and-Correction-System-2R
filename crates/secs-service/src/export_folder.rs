@@ -19,14 +19,10 @@ pub(crate) struct ExportKindFacts {
     pub(crate) kind_name: &'static str,
     /// The CLI spelling and deterministic-run folder name.
     pub(crate) cli_name: &'static str,
-    /// Whether this kind exports a DSP filter design.
-    pub(crate) is_filter: bool,
     /// Whether this kind has a design name, supplied or derived from the mode.
     pub(crate) needs_design_name: bool,
     /// Whether this kind writes `secs-design.json`.
     pub(crate) writes_manifest: bool,
-    /// Whether this kind uses the shared filter-text/EqAPO/convolution run.
-    pub(crate) uses_filter_run: bool,
     /// Whether this kind writes REW mdat at the design rate.
     pub(crate) is_mdat: bool,
     /// Whether `mdat_scope` is a valid request parameter.
@@ -35,8 +31,6 @@ pub(crate) struct ExportKindFacts {
     pub(crate) accepts_camilla_devices: bool,
     /// Whether extra output rates are valid.
     pub(crate) accepts_extra_rates: bool,
-    /// Whether system-stage Equalizer APO outputs are collected.
-    pub(crate) collects_eqapo_outputs: bool,
     /// Whether the timestamped folder contains a `camilladsp` child.
     pub(crate) nests_camilladsp: bool,
 }
@@ -44,85 +38,67 @@ pub(crate) struct ExportKindFacts {
 const CAMILLA_DSP: ExportKindFacts = ExportKindFacts {
     kind_name: "camilla_dsp",
     cli_name: "camilla-dsp",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: false,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: true,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: true,
 };
 const STAGED_MDAT: ExportKindFacts = ExportKindFacts {
     kind_name: "staged_mdat",
     cli_name: "staged-mdat",
-    is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const BEFORE_AFTER_MDAT: ExportKindFacts = ExportKindFacts {
     kind_name: "before_after_mdat",
     cli_name: "before-after-mdat",
-    is_filter: false,
     needs_design_name: false,
     writes_manifest: false,
-    uses_filter_run: false,
     is_mdat: true,
     accepts_mdat_scope: true,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const FILTER_TEXT: ExportKindFacts = ExportKindFacts {
     kind_name: "filter_text",
     cli_name: "filter-text",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 const EQUALIZER_APO: ExportKindFacts = ExportKindFacts {
     kind_name: "equalizer_apo",
     cli_name: "equalizer-apo",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: false,
-    collects_eqapo_outputs: true,
     nests_camilladsp: false,
 };
 const CONVOLUTION: ExportKindFacts = ExportKindFacts {
     kind_name: "convolution",
     cli_name: "convolution",
-    is_filter: true,
     needs_design_name: true,
     writes_manifest: true,
-    uses_filter_run: true,
     is_mdat: false,
     accepts_mdat_scope: false,
     accepts_camilla_devices: false,
     accepts_extra_rates: true,
-    collects_eqapo_outputs: false,
     nests_camilladsp: false,
 };
 
@@ -159,24 +135,24 @@ use crate::{LocalTime, Service, lock};
 impl Service {
     pub(crate) fn export_folder_get(&self) -> Result<ExportFolderResult, IpcError> {
         let session = lock(&self.session);
-        let project_path = match session.require() {
-            Ok(open) => {
-                if let Some(folder) = stored_folder(open.project()) {
-                    return Ok(ExportFolderResult {
-                        folder: folder.to_owned(),
-                        stored: true,
-                    });
-                }
-                Some(open.path.as_path())
-            }
-            Err(crate::ServiceError::ProjectNotOpen) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let folder = default_export_folder(
-            project_path,
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        );
+        match session.require() {
+            Ok(open) => self.shown_export_folder(Some(open)),
+            Err(crate::ServiceError::ProjectNotOpen) => self.shown_export_folder(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn shown_export_folder(
+        &self,
+        open: Option<&crate::session::OpenProject>,
+    ) -> Result<ExportFolderResult, IpcError> {
+        if let Some(folder) = open.and_then(|open| stored_folder(open.project())) {
+            return Ok(ExportFolderResult {
+                folder: folder.to_owned(),
+                stored: true,
+            });
+        }
+        let folder = self.default_export_folder(open.map(|open| open.path.as_path()))?;
         Ok(ExportFolderResult {
             folder: folder.to_string_lossy().into_owned(),
             stored: false,
@@ -187,13 +163,11 @@ impl Service {
         &self,
         params: ExportFolderSetParams,
     ) -> Result<ExportFolderResult, IpcError> {
+        refuse_relative(&params.folder)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| set_stored_folder(project, &params.folder));
-        Ok(ExportFolderResult {
-            folder: params.folder,
-            stored: true,
-        })
+        self.shown_export_folder(Some(open))
     }
 
     pub(crate) fn resolved_export_base_for(
@@ -203,33 +177,32 @@ impl Service {
         if let Some(folder) = stored_folder(open.project()) {
             return Ok(PathBuf::from(folder));
         }
-        Ok(default_export_folder(
-            Some(&open.path),
-            &self.deps.host.home_dir()?,
-            (self.deps.clock)(),
-        ))
+        self.default_export_folder(Some(&open.path))
     }
-}
 
-pub(crate) fn default_export_folder(
-    project_path: Option<&Path>,
-    home: &Path,
-    now: LocalTime,
-) -> PathBuf {
-    let date = now.date();
-    match project_path {
-        Some(project) => project
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("SECS_export")
-            .join(format!(
-                "{date} {}",
-                project
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("project")
-            )),
-        None => home.join("Documents").join("SECS_export").join(date),
+    /// Beside the project, or below the user's documents without one.
+    fn default_export_folder(&self, project_path: Option<&Path>) -> Result<PathBuf, IpcError> {
+        let date = (self.deps.clock)().date();
+        Ok(match project_path {
+            Some(project) => project
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("SECS_export")
+                .join(format!(
+                    "{date} {}",
+                    project
+                        .file_stem()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or("project")
+                )),
+            None => self
+                .deps
+                .host
+                .home_dir()?
+                .join("Documents")
+                .join("SECS_export")
+                .join(date),
+        })
     }
 }
 
@@ -285,6 +258,20 @@ fn timestamped_folder(base: &Path, kind: &str, mimo: bool, mode: &str, now: Loca
     base.join(format!("SECS_{kind}_{what}_{mode}_{}", now.stamp()))
 }
 
+/// Refuses an export folder that would be read against the process's working
+/// directory. An empty one stands for the default folder.
+pub(crate) fn refuse_relative(folder: &str) -> Result<(), IpcError> {
+    if folder.is_empty() || Path::new(folder).is_absolute() {
+        return Ok(());
+    }
+    Err(
+        IpcError::invalid("folder", "export folder must be an absolute path")
+            .with_param("reason", "relative_folder"),
+    )
+}
+
+/// The project's own export folder. One that is not absolute here, such as
+/// `D:\exports` in a project opened on Linux, counts as none stored.
 fn stored_folder(project: &secs_project::Project) -> Option<&str> {
     project
         .extra
@@ -292,7 +279,7 @@ fn stored_folder(project: &secs_project::Project) -> Option<&str> {
         .find(|(key, _)| key == "export")
         .and_then(|(_, value)| value.get("folder"))
         .and_then(|value| match value {
-            PyJson::Str(value) if !value.is_empty() => Some(value.as_str()),
+            PyJson::Str(value) if Path::new(value).is_absolute() => Some(value.as_str()),
             _ => None,
         })
 }
@@ -370,13 +357,23 @@ mod tests {
                 true,
             ),
         ];
-        assert_eq!(EXPORT_KINDS.len(), expected.len());
-        for (kind, kind_name, cli_name, is_filter, writes_manifest) in expected {
+        // A variant left out of `EXPORT_KINDS` would be missing from the results
+        // summary and the CLI without an error. serde names every variant when
+        // it meets one it does not know.
+        let unknown = serde_json::from_str::<ExportKind>("\"\"")
+            .unwrap_err()
+            .to_string();
+        let variants = unknown.split('`').skip(3).step_by(2).collect::<Vec<_>>();
+        assert_eq!(
+            EXPORT_KINDS.map(|kind| kind_facts(kind).kind_name)[..],
+            variants
+        );
+        assert_eq!(EXPORT_KINDS, expected.map(|(kind, ..)| kind));
+        for (kind, kind_name, cli_name, needs_design_name, writes_manifest) in expected {
             let facts = kind_facts(kind);
             assert_eq!(facts.kind_name, kind_name);
             assert_eq!(facts.cli_name, cli_name);
-            assert_eq!(facts.is_filter, is_filter);
-            assert_eq!(facts.needs_design_name, is_filter);
+            assert_eq!(facts.needs_design_name, needs_design_name);
             assert_eq!(facts.writes_manifest, writes_manifest);
             assert!(
                 secs_types::rules::EXPORT_FOLDER_TAGS.contains(&(kind_name, facts.folder_tag()))

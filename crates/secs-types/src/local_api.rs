@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 use crate::ipc::{ExportKind, JobEvent, JobSnapshot, ProjectInfo, Request, ResultsSummary};
 
 /// Local API protocol version.
+///
+/// It rises when a field that is on the wire goes away or changes its type or
+/// meaning. New fields, methods, event kinds and codes do not raise it, so a
+/// client passes over the ones it does not know. The app updates itself and an
+/// installed client does not: clients meet both older and newer apps.
 pub const API_VERSION: u32 = 1;
 /// Default loopback TCP port.
 pub const DEFAULT_PORT: u16 = 4712;
@@ -53,7 +58,8 @@ pub struct LastExport {
     pub folder: String,
     /// Whether the export included MIMO support paths.
     pub mimo: bool,
-    /// Stable correction-mode name.
+    /// Stable name of the exported result's correction mode, or of the
+    /// project's setting when only original measurements were exported.
     pub mode: String,
     /// The design name a filter export carried (`ExportParams::design_name`),
     /// `None` for an unnamed or REW mdat export.

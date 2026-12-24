@@ -43,8 +43,6 @@ fn bundle(temp: &TempDir, name: &str) -> (PathBuf, Value) {
     chain.mains.truncate(2);
     chain.subs.truncate(1);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "",
         label: "Lua checks",

@@ -300,7 +300,7 @@ edition.workspace = true
             "should_release": "true" if should_release else "false",
             "version": version,
             "tag": f"v{version}",
-            "prerelease": "true",
+            "prerelease": "true" if version.startswith("0.") else "false",
             "previous_tag": previous_tag,
             "release_sha": release_sha,
             "api_publish": "true" if api_publish else "false",
@@ -403,6 +403,43 @@ edition.workspace = true
         self.assertEqual(self.message(), "chore: initial fixture")
         self.assert_versions(APP_VERSION, API_VERSION)
 
+    def test_hand_set_first_official_version_is_released_and_not_a_prerelease(self):
+        self.tag_current_versions()
+        self.commit_change("crates/secs-core/src/lib.rs", "fix: change a published crate")
+        self.commit_change(
+            "Cargo.toml",
+            "feat: first official release",
+            replacement=g.set_workspace_version(self.manifest("Cargo.toml"), "1.0.0"),
+        )
+        hand_set = self.commit_change(
+            "Cargo.lock",
+            "chore: match the lock file",
+            replacement=g.set_member_versions(
+                self.manifest("Cargo.lock"), {"secs-private", "secs2r-app"}, "1.0.0"
+            ),
+        )
+        before_count = self.commit_count()
+
+        outputs = self.invoke()
+
+        # The app keeps the version set by hand; the changed crate still moves
+        # the library version, in a commit of its own.
+        self.assertNotEqual(self.head(), hand_set)
+        self.assertEqual(self.commit_count(), before_count + 1)
+        self.assertEqual(
+            outputs,
+            self.expected_outputs(
+                should_release=True,
+                version="1.0.0",
+                previous_tag=f"v{APP_VERSION}",
+                release_sha=self.head(),
+                api_publish=True,
+                api_version="0.2.1",
+            ),
+        )
+        self.assertEqual(self.origin_main(), self.head())
+        self.assert_versions("1.0.0", "0.2.1")
+
     def test_docs_only_change_after_tag_releases_nothing(self):
         self.tag_current_versions()
         changed = self.commit_change("docs/x.md", "docs: update fixture notes")
@@ -447,6 +484,22 @@ edition.workspace = true
             ),
         )
         self.assert_versions("0.10.1", API_VERSION)
+
+    def test_a_shipped_file_with_a_non_ascii_name_releases(self):
+        self.tag_current_versions()
+        self.commit_change("apps/secs2r/src/音.txt", "feat: add an app file")
+
+        outputs = self.invoke()
+
+        self.assertEqual(
+            outputs,
+            self.expected_outputs(
+                should_release=True,
+                version="0.11.0",
+                previous_tag=f"v{APP_VERSION}",
+                release_sha=self.head(),
+            ),
+        )
 
     def test_feat_to_shipped_app_file_pushes_minor_bump(self):
         self.tag_current_versions()
@@ -542,29 +595,6 @@ edition.workspace = true
         self.assertEqual(self.commit_count(), before_count)
         self.assertEqual(self.message(), "chore: initial fixture")
         self.assert_versions(APP_VERSION, API_VERSION)
-
-    def test_force_with_nothing_shipped_pushes_patch_bump(self):
-        self.tag_current_versions()
-        before_head = self.head()
-        before_count = self.commit_count()
-
-        outputs = self.invoke(["--force"])
-        bump = self.head()
-
-        self.assertNotEqual(bump, before_head)
-        self.assertEqual(self.origin_main(), bump)
-        self.assertEqual(self.commit_count(), before_count + 1)
-        self.assert_bump_message("0.10.1")
-        self.assertEqual(
-            outputs,
-            self.expected_outputs(
-                should_release=True,
-                version="0.10.1",
-                previous_tag=f"v{APP_VERSION}",
-                release_sha=bump,
-            ),
-        )
-        self.assert_versions("0.10.1", API_VERSION)
 
     def test_rejected_push_releases_nothing_when_hook_moves_main(self):
         self.tag_current_versions()

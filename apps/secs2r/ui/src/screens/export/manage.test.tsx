@@ -7,6 +7,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AppFrame } from "../../app/AppFrame";
 import { HOST_NOW } from "../../host/fixtures";
+import { hostIdle } from "../../ipc/fixtures";
 import { clockText } from "../../host/model";
 import { translate } from "../../i18n";
 import { useT, type Translate } from "../../i18n/react";
@@ -26,6 +27,7 @@ import {
   manageCamillaRestarting,
   manageCamillaRunning,
   manageCamillaStopped,
+  manageEqapoFailed,
   manageEqapoRepaired,
   manageNotWindows,
 } from "./fixtures";
@@ -43,6 +45,7 @@ const STATES: Record<string, ExportView> = {
   manageCamillaRestarting,
   manageCamillaRunning,
   manageCamillaStopped,
+  manageEqapoFailed,
   manageEqapoRepaired,
   manageNotWindows,
 };
@@ -240,6 +243,79 @@ describe("관리", () => {
     expect(screen.getByRole("dialog").querySelector(".ui-dialog__body")?.textContent).toBe(t("host.stop.body.eqapo"));
     fireEvent.click(ui("export.manage.eqapo.stop.confirm.confirm")!);
     expect(eqapo.stopManaging.mock.calls).toEqual([["eqapo"]]);
+  });
+
+  it("asks before the level leaves 관리 while the service manages the target, and says what stops for that target only (TD-291)", () => {
+    for (const [view, tab, target, body] of [
+      [manageCamillaRunning, "camilla_dsp", "camilla", "host.stop.body.camilla"],
+      [manageEqapoRepaired, "equalizer_apo", "eqapo", "host.stop.body.eqapo"],
+    ] as const) {
+      document.body.innerHTML = "";
+      const act = actions();
+      const { unmount } = renderWith(<Mounted view={{ ...view, tab }} act={act} />);
+      const level = (name: string) => fireEvent.click(within(ui(`export.apply.${target}.level`)!).getByRole("radio", { name }));
+      level("적용");
+      expect(act.setApplyLevel).not.toHaveBeenCalled();
+      expect(ui(`export.apply.${target}.level.confirm`)?.querySelector(".ui-dialog__body")?.textContent).toBe(t(body));
+      fireEvent.click(ui(`export.apply.${target}.level.confirm.cancel`)!);
+      expect(act.setApplyLevel).not.toHaveBeenCalled();
+      level("파일만");
+      fireEvent.click(ui(`export.apply.${target}.level.confirm.confirm`)!);
+      expect(act.setApplyLevel.mock.calls).toEqual([[target, "files"]]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      unmount();
+    }
+    // Nothing is managed yet: nothing stops, so nothing is asked.
+    const act = actions();
+    renderWith(<Mounted view={{ ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, host: { ...manageCamillaRunning.apply.host, status: hostIdle } } }} act={act} />);
+    fireEvent.click(within(ui("export.apply.camilla.level")!).getByRole("radio", { name: "적용" }));
+    expect(act.setApplyLevel.mock.calls).toEqual([["camilla", "apply"]]);
+  });
+
+  it.each(["apply", "files"] as const)("keeps 관리 끄기 in sight for a target the service still manages at %s (TD-291)", (level) => {
+    const stays: ExportView = { ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, settings: { ...manageCamillaRunning.apply.settings, camilla: { ...manageCamillaRunning.apply.settings.camilla, level }, eqapo: { level: "files" } } } };
+    const act = actions();
+    renderWith(<Mounted view={stays} act={act} />);
+    expect(ui("export.manage.camilla.state")?.textContent).toContain(t("host.camilla.running"));
+    fireEvent.click(button("export.manage.camilla.stop"));
+    fireEvent.click(ui("export.manage.camilla.stop.confirm.confirm")!);
+    expect(act.stopManaging.mock.calls).toEqual([["camilla"]]);
+  });
+
+  it("holds a target's level while its own apply runs (TD-291)", () => {
+    for (const [view, tab, target, other] of [
+      [manageCamillaRunning, "camilla_dsp", "camilla", "eqapo"],
+      [manageEqapoRepaired, "equalizer_apo", "eqapo", "camilla"],
+    ] as const) {
+      for (const [applying, held] of [[target, true], [other, false], [null, false]] as const) {
+        document.body.innerHTML = "";
+        const { unmount } = renderWith(<Mounted view={{ ...view, tab, apply: { ...view.apply, applying } }} act={actions()} />);
+        const levels = within(ui(`export.apply.${target}.level`)!).getAllByRole<HTMLButtonElement>("radio");
+        expect(levels.map((level) => level.disabled), `${target} while ${applying}`).toEqual([held, held, held]);
+        unmount();
+      }
+    }
+  });
+
+  it("says before 빼기 that the service's line repair ends too, only while the service manages it (TD-290)", () => {
+    for (const [view, body] of [
+      [manageEqapoRepaired, "export.apply.eqapo.revert.body.managed"],
+      [{ ...manageEqapoRepaired, apply: { ...manageEqapoRepaired.apply, host: { ...manageEqapoRepaired.apply.host, status: hostIdle } } }, "export.apply.eqapo.revert.body"],
+    ] as const) {
+      document.body.innerHTML = "";
+      renderWith(<Mounted view={view} act={actions()} />);
+      fireEvent.click(button("export.apply.eqapo.revert"));
+      expect(screen.getByRole("dialog").querySelector(".ui-dialog__body")?.textContent).toBe(t(body));
+    }
+  });
+
+  it("says that the service cannot keep Equalizer APO's line, with its reason behind a disclosure (TD-380)", () => {
+    renderWith(<Mounted view={manageEqapoFailed} act={actions()} />);
+    expect(ui("export.manage.eqapo.reason")?.textContent).toBe(t("host.eqapo.error"));
+    expect(screen.getByText(manageEqapoFailed.apply.host.status!.eqapo_error!).closest("details")?.open).toBe(false);
+    document.body.innerHTML = "";
+    renderWith(<Mounted view={manageEqapoRepaired} act={actions()} />);
+    expect(ui("export.manage.eqapo.reason")).toBeNull();
   });
 
   it("starts Equalizer APO's 관리 from its panel and reads its line repair and the last repair time", () => {

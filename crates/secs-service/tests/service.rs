@@ -526,6 +526,223 @@ fn tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210() {
 }
 
 #[test]
+fn a_new_tutorial_removes_folders_no_running_instance_holds_td402() {
+    let root = temp_root("tutorial-leftovers");
+    let app_data = root.join("app-data");
+    let base = app_data.join("tutorial");
+    let leftover = base.join("secs2r-tutorial-1-0");
+    let unlocked = base.join("secs2r-tutorial-1-1");
+    let held = base.join("secs2r-tutorial-1-2");
+    for folder in [&leftover, &unlocked, &held] {
+        fs::create_dir_all(folder.join("tutorial.irs")).unwrap();
+        fs::write(folder.join("tutorial.irs/L_P1.wav"), b"wav").unwrap();
+    }
+    let lock_file = |folder: &Path| {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        fs::File::create(base.join(format!(".{name}.lock"))).unwrap()
+    };
+    drop(lock_file(&unlocked));
+    let holder = lock_file(&held);
+    holder.lock().unwrap();
+    let service = Service::new(Deps {
+        app_data_path: app_data,
+        ..Deps::default()
+    });
+
+    let start = || {
+        call_ok(
+            &service,
+            Request::ProjectNew(ProjectNewParams {
+                path: String::new(),
+                preset: "2.0".into(),
+                sub_count: 0,
+                sample: false,
+                tutorial: true,
+            }),
+            Arc::new(NoEvents),
+        );
+        let mut names = fs::read_dir(&base)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let names = start();
+    assert!(!leftover.exists() && !unlocked.exists(), "{names:?}");
+    assert!(
+        held.join("tutorial.irs/L_P1.wav").is_file(),
+        "another instance's tutorial was removed"
+    );
+    // The held folder and this session's, each with its lock.
+    assert_eq!(names.len(), 4, "{names:?}");
+
+    // An update that could not be installed leaves the app running after
+    // `shutdown`, with the tutorial on the screen.
+    assert!(service.shutdown(Duration::from_secs(5)));
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert!(info.tutorial);
+
+    // The app ends without dropping the service.
+    service.close_tutorial();
+    let names = fs::read_dir(&base).unwrap().count();
+    assert_eq!(names, 2, "the open tutorial outlived the app");
+    drop(holder);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_project_without_a_path_is_refused_and_the_open_one_stays_td313() {
+    let root = temp_root("new-without-path");
+    let service = Service::new(Deps {
+        app_data_path: root.join("app-data"),
+        ..Deps::default()
+    });
+    let create = |tutorial| {
+        service.call(
+            Request::ProjectNew(ProjectNewParams {
+                path: String::new(),
+                preset: "2.0".into(),
+                sub_count: 0,
+                sample: false,
+                tutorial,
+            }),
+            Arc::new(NoEvents),
+        )
+    };
+    assert!(matches!(create(true), Envelope::Ok(_)));
+    let Envelope::Err(error) = create(false) else {
+        panic!("a project that cannot be saved must not be created")
+    };
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(error.params["field"], "path");
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert!(info.tutorial);
+
+    let path = root.join("room.secs");
+    new_project(&service, &path);
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(String::new()),
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("a project cannot be saved as nothing")
+    };
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    assert_eq!(error.params["field"], "path");
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn new_project(service: &Service, path: &Path) {
+    call_ok(
+        service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+}
+
+#[test]
+fn a_project_that_cannot_be_written_names_its_path_td208() {
+    let root = temp_root("write-failure");
+    fs::create_dir_all(root.join("rooms")).unwrap();
+    fs::write(root.join("file"), b"not a folder").unwrap();
+    let path = root.join("rooms/room.secs");
+    let service = service();
+    let refused = |request, path: &Path| {
+        let Envelope::Err(error) = service.call(request, Arc::new(NoEvents)) else {
+            panic!("{} must not be writable", path.display())
+        };
+        assert_eq!(error.code, ErrorCode::ProjectIo);
+        assert_eq!(error.params["path"], path.to_string_lossy());
+    };
+    let new = |path: &Path| {
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        })
+    };
+    let below_file = root.join("file/room.secs");
+    refused(new(&below_file), &below_file);
+
+    call_ok(&service, new(&path), Arc::new(NoEvents));
+    refused(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(below_file.to_string_lossy().into_owned()),
+        }),
+        &below_file,
+    );
+    fs::remove_dir_all(root.join("rooms")).unwrap();
+    fs::write(root.join("rooms"), b"not a folder").unwrap();
+    refused(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        &path,
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A pipe in the measurement folder holds the copy for as long as nobody
+/// writes to it, as a slow disk would.
+#[cfg(unix)]
+#[test]
+fn other_requests_are_answered_while_save_as_copies_the_measurements_td409() {
+    let root = temp_root("save-as-lock");
+    fs::create_dir_all(root.join("copy")).unwrap();
+    let path = root.join("room.secs");
+    let service = Arc::new(service());
+    new_project(&service, &path);
+    fs::create_dir_all(path.with_extension("irs")).unwrap();
+    let pipe = Fifo::create(&path.with_extension("irs").join("slow.wav"), Vec::new());
+
+    let saving = {
+        let service = service.clone();
+        let path = root.join("copy/room.secs");
+        std::thread::spawn(move || {
+            service.call(
+                Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+                    path: Some(path.to_string_lossy().into_owned()),
+                }),
+                Arc::new(NoEvents),
+            )
+        })
+    };
+    // The copy has started once its staging folder is there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir(root.join("copy")).unwrap().next().is_none() {
+        assert!(Instant::now() < deadline, "save as did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let answered = call_within(&service, Request::ProjectInfo, Duration::from_secs(5));
+    // Opening it for writing returns once the copy has it open. It is gone
+    // before the copy ends, so the save does not look for it a second time.
+    let writer = fs::OpenOptions::new().write(true).open(&pipe.path).unwrap();
+    fs::remove_file(&pipe.path).unwrap();
+    drop(writer);
+    let saved = saving.join().unwrap();
+    assert!(
+        matches!(answered, Some(Envelope::Ok(_))),
+        "project_info waited for the copy"
+    );
+    assert!(matches!(saved, Envelope::Ok(_)), "{saved:?}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn tutorial_projects_block_save_without_writing() {
     let root = temp_root("tutorial");
     fs::create_dir_all(&root).unwrap();
@@ -976,7 +1193,7 @@ fn extension_only_save_as_without_a_source_measurement_folder_succeeds_td04() {
     ) else {
         panic!();
     };
-    assert_eq!(info.path, destination.to_string_lossy());
+    assert_eq!(info.project.path, destination.to_string_lossy());
     assert!(source.is_file());
     assert!(destination.is_file());
 

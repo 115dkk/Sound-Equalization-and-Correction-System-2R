@@ -1,0 +1,202 @@
+[
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": false,
+      "has_result": false,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": false,
+      "has_supports": true
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": true,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": true,
+      "has_supports": true
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": true,
+      "has_result": false,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": false,
+      "has_supports": true
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": true,
+      "has_supports": false
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": false,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": true,
+      "has_supports": true
+    },
+    "data": "off"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": false,
+      "has_result": false,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "too_few_positions"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "too_few_positions"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": false,
+      "has_supports": true
+    },
+    "data": "too_few_positions"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": true,
+      "has_supports": false
+    },
+    "data": "too_few_positions"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": false,
+      "has_result": true,
+      "stale": true,
+      "has_supports": true
+    },
+    "data": "too_few_positions"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": true,
+      "has_result": false,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "none"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": false,
+      "has_supports": false
+    },
+    "data": "no_supports"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": false,
+      "has_supports": true
+    },
+    "data": "included"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": true,
+      "has_supports": false
+    },
+    "data": "stale"
+  },
+  {
+    "params": {
+      "mimo_on": true,
+      "enough_positions": true,
+      "has_result": true,
+      "stale": true,
+      "has_supports": true
+    },
+    "data": "stale"
+  }
+]

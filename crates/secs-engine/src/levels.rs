@@ -104,14 +104,6 @@ impl Schroeder {
         config: &EngineConfig,
         ctx: &secs_compute::Context,
     ) -> Result<Self, crate::EngineError> {
-        Self::analyze_until(set, config, ctx)
-    }
-
-    pub(crate) fn analyze_until(
-        set: &MeasurementSet,
-        config: &EngineConfig,
-        ctx: &secs_compute::Context,
-    ) -> Result<Self, crate::EngineError> {
         ctx.cancel().check()?;
         if config.rc_range.1.is_some() || room_volume(config).is_none() {
             return Ok(Self::default());
@@ -313,5 +305,7 @@ pub(crate) fn schroeder_limit(strict: Option<f64>, band: Option<f64>, factor: u8
         (s, l) => s.or(l),
     };
     let factor = f64::from(factor);
-    value.map_or(500.0, |v| (v * factor).clamp(100.0, 500.0 * factor))
+    value.map_or(secs_types::rules::RC_HI_FALLBACK_HZ, |v| {
+        (v * factor).clamp(100.0, 500.0 * factor)
+    })
 }

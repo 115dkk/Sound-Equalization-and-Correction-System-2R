@@ -86,6 +86,15 @@ pub const CALIBRATION_LIMITS: CalibrationLimits = CalibrationLimits {
     peq_bands: (0.0, 64.0),
 };
 
+/// The RC upper limit (Hz) when it is automatic and neither the room volume
+/// nor a band's decay time gives one. The ceiling a found limit is clamped to
+/// (500 Hz times the transition factor, secs-engine) is another value.
+pub const RC_HI_FALLBACK_HZ: f64 = 500.0;
+
+/// Defaults of settings under 고급 whose folded summary names a changed value.
+pub const BOOST_DEFAULT_DB: f64 = 10.0;
+pub const MIMO_EARLY_DEFAULT_MS: f64 = 60.0;
+
 /// Safe calibration defaults stored in newly created projects (ADR 0062).
 pub const NEW_PROJECT_DIP_LIMIT: bool = true;
 pub const NEW_PROJECT_MIMO_MAX_SUPPORTS: i64 = 4;
@@ -114,8 +123,53 @@ pub const CONFIG_GROUPS: [(&str, &str); 9] = [
     ("기타", "other"),
 ];
 
+/// The level (dBFS) that an input of exact zeros reads. Its own level is minus
+/// infinity, and JSON has no number for that.
+pub const METER_FLOOR_DBFS: f64 = -120.0;
+
 /// Measurement arrangements by position count.
 pub const ARRANGEMENT_COUNTS: [usize; 4] = [1, 9, 13, 17];
+
+/// The microphone positions in measuring order, in cm around the listening
+/// head (x right, y toward the screen) and a height step of ±20 cm: an
+/// arrangement of N uses the first N (upstream `layout_map.py` `arr_points`).
+pub const ARRANGEMENT_POINTS: [(f64, f64, i8); 17] = [
+    (0.0, 0.0, 0),
+    (35.0, 0.0, 0),
+    (-35.0, 0.0, 0),
+    (0.0, 35.0, 0),
+    (0.0, -30.0, 0),
+    (25.0, 25.0, 1),
+    (-25.0, 25.0, 1),
+    (25.0, -20.0, -1),
+    (-25.0, -20.0, -1),
+    (70.0, 0.0, 0),
+    (-70.0, 0.0, 0),
+    (0.0, 70.0, 1),
+    (0.0, -55.0, 0),
+    (55.0, 50.0, 0),
+    (-55.0, 50.0, 0),
+    (55.0, -50.0, -1),
+    (-55.0, -50.0, -1),
+];
+
+/// Highest measurement output number a project stores (1-based).
+pub const MAX_OUTPUT_NUMBER: i64 = 256;
+
+/// What `target_set_points` stores: each point clamped to these ranges, and
+/// at least `min_points` of them.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TargetPointLimits {
+    pub hz: (f64, f64),
+    pub db: (f64, f64),
+    pub min_points: usize,
+}
+
+pub const TARGET_POINT_LIMITS: TargetPointLimits = TargetPointLimits {
+    hz: (10.0, 24_000.0),
+    db: (-30.0, 30.0),
+    min_points: 2,
+};
 
 /// Finished jobs the service keeps in its job list beside every active one
 /// (ADR 0009).
@@ -216,6 +270,79 @@ job_stages! {
     PROCESS => ("process", Percent, true),
     DONE => ("done", Percent, true),
     CANCELLED => ("cancelled", Percent, true),
+}
+
+macro_rules! host_log_events {
+    ($($(#[$doc:meta])* $variant:ident => ($name:literal, [$($field:literal),*])),+ $(,)?) => {
+        /// Every line the managed host and its shell write to the host log.
+        ///
+        /// They can only write lines from this list, and the screen must have a
+        /// sentence for each of them (audit #266 TD-374).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum HostLogEvent {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl HostLogEvent {
+            pub const ALL: &[Self] = &[$(Self::$variant,)+];
+
+            /// The stable name in the log file.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// The fields every line of this event carries.
+            #[must_use]
+            pub const fn fields(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($field),*],)+
+                }
+            }
+        }
+    };
+}
+
+host_log_events! {
+    Launch => ("launch", ["pid", "design_id"]),
+    /// `code` is `unknown` when Windows did not give it.
+    Exit => ("exit", ["pid", "code"]),
+    Restart => ("restart", ["after_ms"]),
+    GivenUp => ("given_up", ["reason"]),
+    LaunchFailed => ("launch_failed", ["detail"]),
+    PortBusy => ("port_busy", ["port", "reason", "detail"]),
+    Takeover => ("takeover", ["port"]),
+    TakeoverTerminated => ("takeover_terminated", ["port", "pid"]),
+    StopFailed => ("stop_failed", ["detail"]),
+    WaitFailed => ("wait_failed", ["detail"]),
+    Repair => ("repair", ["path", "design_id", "timestamp", "helper_pid"]),
+    RepairFailed => ("repair_failed", ["attempt", "detail"]),
+    WatcherFailed => ("watcher_failed", ["detail"]),
+    SessionLogon => ("session_logon", ["session"]),
+    SessionLogoff => ("session_logoff", ["session"]),
+    ConsoleConnect => ("console_connect", ["session"]),
+    ConsoleDisconnect => ("console_disconnect", ["session"]),
+    OtherUser => ("other_user", ["session"]),
+    SessionLookupFailed => ("session_lookup_failed", ["detail"]),
+    StateCorrupt => ("state_corrupt", ["detail"]),
+    StateSaveFailed => ("state_save_failed", ["detail"]),
+    PipeCreateFailed => ("pipe_create_failed", ["detail"]),
+    PipeError => ("pipe_error", ["detail"]),
+    ServiceError => ("service_error", ["detail"]),
+    RecoveryFailed => ("recovery_failed", ["detail"]),
+    UpdateStaged => ("update_staged", ["version"]),
+    UpdateDone => ("update_done", ["version"]),
+    UpdateFailed => ("update_failed", ["version", "reason"]),
+    UpdateRejected => ("update_rejected", ["reason", "detail"]),
+    UpdateTimeout => ("update_timeout", ["version"]),
+    OldCleanupFailed => ("old_cleanup_failed", ["path", "reason"]),
+    /// The shell's own line; `result` is `ok` or `error`.
+    UpdateSelfAnswer => ("update_self_answer", ["version", "result"]),
+    /// The shell's own line: it could not check for, download or install a
+    /// new version of SECS 2R while the app was closed.
+    AppUpdateFailed => ("app_update_failed", ["detail"]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -371,6 +498,9 @@ mod typescript {
             constant("ROLES", None, &crate::role::ROLES),
             constant("PRESETS", None, &PRESETS),
             constant("ARRANGEMENT_COUNTS", None, &ARRANGEMENT_COUNTS),
+            constant("ARRANGEMENT_POINTS", None, &ARRANGEMENT_POINTS),
+            constant("MAX_OUTPUT_NUMBER", None, &MAX_OUTPUT_NUMBER),
+            constant("TARGET_POINT_LIMITS", None, &TARGET_POINT_LIMITS),
             constant("JOB_HISTORY_MAX", None, &JOB_HISTORY_MAX),
             constant("ENGINE_KEY_FIELDS", None, &ENGINE_KEY_FIELDS),
             constant("MANUAL_KEY_FIELDS", None, &MANUAL_KEY_FIELDS),
@@ -384,6 +514,14 @@ mod typescript {
                     .iter()
                     .map(|(name, id)| ((*name).to_owned(), Value::String((*id).to_owned())))
                     .collect::<serde_json::Map<_, _>>(),
+            ),
+            constant(
+                "HOST_LOG_EVENTS",
+                None,
+                &HostLogEvent::ALL
+                    .iter()
+                    .map(|event| serde_json::json!({ "name": event.name(), "fields": event.fields() }))
+                    .collect::<Vec<_>>(),
             ),
             constant("SCALAR_EDITS", None, &SCALAR_EDITS),
             constant("KNOWN_KEYS", None, &KNOWN_KEYS),
@@ -404,6 +542,9 @@ mod typescript {
                 None,
                 &LOW_LIMIT_MANUAL_START_HZ,
             ),
+            constant("RC_HI_FALLBACK_HZ", None, &RC_HI_FALLBACK_HZ),
+            constant("BOOST_DEFAULT_DB", None, &BOOST_DEFAULT_DB),
+            constant("MIMO_EARLY_DEFAULT_MS", None, &MIMO_EARLY_DEFAULT_MS),
             constant("REPETITIONS", None, &REPETITIONS),
             constant("NEW_PROJECT_PRESETS", None, &NEW_PROJECT_PRESETS),
             constant("NEW_PROJECT_DIP_LIMIT", None, &NEW_PROJECT_DIP_LIMIT),
@@ -476,6 +617,7 @@ mod tests {
             "JOB_GROUPS",
             "JOB_STAGES",
             "STAGE",
+            "HOST_LOG_EVENTS",
             "SCALAR_EDITS",
             "KNOWN_KEYS",
             "EXPORT_FOLDER_TAGS",
@@ -488,6 +630,12 @@ mod tests {
             "TRANSITION_FACTORS",
             "AGREEMENT_MIN_POSITIONS",
             "LOW_LIMIT_MANUAL_START_HZ",
+            "ARRANGEMENT_POINTS",
+            "MAX_OUTPUT_NUMBER",
+            "TARGET_POINT_LIMITS",
+            "RC_HI_FALLBACK_HZ",
+            "BOOST_DEFAULT_DB",
+            "MIMO_EARLY_DEFAULT_MS",
             "REPETITIONS",
             "NEW_PROJECT_PRESETS",
             "NEW_PROJECT_DIP_LIMIT",

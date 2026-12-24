@@ -17,6 +17,7 @@ import { settingEdit } from "../../state/settingsEdits";
 import type { PlotScale, ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader } from "./CalibrateScreen";
 import { LOADING_DELAY_MS } from "./ResultGraph";
+import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import * as fx from "./fixtures";
 import { SETTING_ROWS } from "./settingRows";
 import { LOW_LIMIT_MANUAL_START_HZ, rangeRejection, type RangeRejection } from "./settingsView";
@@ -1382,40 +1383,36 @@ describe("RC upper limit basis and display", () => {
     expect(must("calibrate.range.agreement").textContent).toContain(t("calibrate.range.agreement.note"));
   });
 
-  it("renders only the selected basis panel without inert panels or empty warning reserve lines", () => {
+  it("renders only the selected basis panel without inert panels", () => {
     const panels = () => [...document.querySelectorAll(".calibrate-upper > .calibrate-upper__panel")].map((panel) => panel.getAttribute("data-ui"));
-    const assertNoReserves = () => {
-      expect(document.querySelector(".calibrate-upper [inert]")).toBeNull();
-      expect(document.querySelector(".calibrate-rc-upper__warn-reserve")).toBeNull();
-      expect(document.querySelector(".calibrate-rc-upper__strip-reserve")).toBeNull();
-    };
+    const assertNoInertPanel = () => expect(document.querySelector(".calibrate-upper [inert]")).toBeNull();
     setup(fx.rangeViews.strict);
     expect(panels()).toEqual(["calibrate.range.schroeder"]);
     expect(ui("calibrate.range.agreement")).toBeNull();
     expect(ui("calibrate.range.manual")).toBeNull();
     expect(ui("calibrate.range.volume_warning")).not.toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.strictWithVolume);
     expect(panels()).toEqual(["calibrate.range.schroeder"]);
     expect(ui("calibrate.range.volume_warning")).toBeNull();
     expect(document.querySelector(".calibrate-rc-upper__strip-warn")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.agreement);
     expect(panels()).toEqual(["calibrate.range.agreement"]);
     expect(ui("calibrate.range.schroeder")).toBeNull();
     expect(ui("calibrate.range.manual")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
     cleanupAll();
 
     setup(fx.rangeViews.manual);
     expect(panels()).toEqual(["calibrate.range.manual"]);
     expect(ui("calibrate.range.schroeder")).toBeNull();
     expect(ui("calibrate.range.agreement")).toBeNull();
-    assertNoReserves();
+    assertNoInertPanel();
   });
 
   it("turns agreement off below three measured positions with the reason, and warns in the body when short agreement is selected", () => {
@@ -1677,9 +1674,9 @@ describe("RC upper limit basis and display", () => {
       expect(must("calibrate.range.upper_display.stale").textContent).toBe(translate(locale, "calibrate.range.upper_display.stale"));
       fireEvent.click(must("calibrate.range.upper_display.help"));
       const help = document.getElementById("calibrate.range.upper_display.help-content")?.textContent ?? "";
-      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.no_volume_prev"));
+      expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.no_volume_prev", { hz: "500" }));
       expect(help).toContain(translate(locale, "calibrate.range.upper_display.help.stale"));
-      expect(help).not.toContain(translate(locale, "calibrate.range.upper_display.help.fallback_default"));
+      expect(help).not.toContain(translate(locale, "calibrate.range.upper_display.help.fallback_default", { hz: "500" }));
       cleanupAll();
     }
 
@@ -2067,12 +2064,12 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     setup(fx.lowProtectViews.unheld);
     const warning = must("calibrate.verdict.low_protect");
     expect(warning.className).toContain("ui-error--warning");
-    expect(warning.textContent).toContain("극저역 보호: SW1 + SW2 + SW3 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
-    expect(warning.textContent).toContain("부스트 상한을 낮추거나 RC 하한을 올린 뒤 '다시 보정하기'를 누르십시오.");
+    expect(warning.textContent).toContain("저역 하한: SW1 + SW2 + SW3 채널의 22 Hz 아래 일부 주파수가 부스트 한도를 넘습니다.");
+    expect(warning.textContent).toContain("부스트 상한을 낮춘 뒤 '다시 보정하기'를 누르십시오.");
     const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
-    expect(lines).toContain("극저역 보호(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스");
-    expect(lines).toContain("극저역 보호(L): 28 Hz 아래 부스트 안 함");
-    expect(lines.filter((line) => line.startsWith("극저역 보호"))).toHaveLength(14);
+    expect(lines).toContain("저역 하한(SW1): 22 Hz 아래 부스트 안 함, 16 Hz 하이패스");
+    expect(lines).toContain("저역 하한(L): 28 Hz 아래 부스트 안 함");
+    expect(lines.filter((line) => line.startsWith("저역 하한"))).toHaveLength(14);
     // The warning is not repeated as a note.
     expect(lines.some((line) => line.includes("SW1 + SW2"))).toBe(false);
     cleanupAll();
@@ -2082,7 +2079,19 @@ describe("통합 저역 하한 컨트롤 (ADR 0064)", () => {
     expect(must("calibrate.verdict.notes").querySelector("summary")?.textContent).toBe("계산 메모 26개");
     cleanupAll();
     setup(fx.lowProtectViews.unheld, { locale: "en" });
-    expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit or raise the RC lower limit, then press 'Correct again'.");
+    expect(must("calibrate.verdict.low_protect").textContent).toContain("Lower the boost limit, then press 'Correct again'.");
+  });
+
+  it("warns when the automatic upper limit is far below the low limit, with what to change", () => {
+    const { off } = fx.lowProtectViews;
+    const calibration = off.results.calibration!;
+    setup({ ...off, results: { ...off.results, calibration: { ...calibration, notes: [...calibration.notes, { code: "rc_range_crossed", lo_hz: 200, hi_hz: 149.4 }] } } });
+    const warning = must("calibrate.verdict.rc_range_crossed");
+    expect(warning.className).toContain("ui-error--warning");
+    expect(warning.textContent).toContain("자동 RC 상한(149 Hz)이 저역 하한(200 Hz)보다 낮아, 하한과 상한으로 정한 범위에서는 메인의 크기 보정이 절반도 들어가지 않았습니다.");
+    expect(warning.textContent).toContain("저역 하한을 낮추거나 상한 기준을 바꾼 뒤 '다시 보정하기'를 누르십시오.");
+    const lines = [...must("calibrate.verdict.notes").querySelectorAll("li")].map((li) => li.textContent ?? "");
+    expect(lines.some((line) => line.includes("자동 RC 상한"))).toBe(false);
   });
 
   it("opens the notes and the range card's 고급 from the start when asked (gallery)", () => {
@@ -2539,6 +2548,31 @@ describe("single-sub BA editor (ADR 0062)", () => {
 });
 
 describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
+  it.each([["mode", "modeAdvanced"], ["range", "rangeAdvanced"], ["mimo", "mimoAdvanced"]] as const)("names every changed row of the %s card's 고급 in its folded summary", (card, advanced) => {
+    // Every row has a meaning here: a phase budget, a room volume, MIMO on with enough positions.
+    const view: CalibrateView = { ...fx.mimoView, settings: { ...fx.mimoView.settings, mode: "linear", room_volume_m3: 60, mimo_on: true } };
+    const rowsDrawn = (open: boolean, settings = view.settings) => {
+      cleanupAll();
+      setup({ ...view, settings }, { initial: { [advanced]: open } });
+      return SETTING_ROWS.filter((row) => ui(row.id) !== null);
+    };
+    const folded = rowsDrawn(false);
+    expect(ui(`calibrate.${card}.advanced.summary`)).toBeNull();
+    const rows = rowsDrawn(true).filter((row) => !folded.includes(row));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      const now = view.settings[row.field];
+      const changed = "nullable" in row ? row.nullable.start
+        : row.control === "toggle" ? !now
+          : row.control === "number" ? CALIBRATION_LIMITS[row.limits][0]
+            : row.choices.find((choice) => choice.value !== now)!.value;
+      expect(changed, row.id).not.toEqual(now);
+      rowsDrawn(false, { ...view.settings, [row.field]: changed });
+      expect(must(`calibrate.${card}.advanced.summary`).querySelector(".ui-advanced__changed")?.textContent, row.id).toBe("바뀐 설정 1개");
+    }
+    // The whole screen once per row: past the 5 s default on a loaded runner.
+  }, 30_000);
+
   it("shows an inline summary on Mode 고급 only when folded with main_delay_off active and toggles without resetting", async () => {
     const actions = setup(fx.mainDelayOffViews.on);
     const adv = must("calibrate.mode.advanced");

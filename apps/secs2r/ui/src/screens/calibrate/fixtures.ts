@@ -16,6 +16,7 @@ import type { ModeSpecResult } from "../../ipc/bindings/ModeSpecResult";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import type { RcBand } from "../../ipc/bindings/RcBand";
+import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import type { ResultCurve } from "../../ipc/bindings/ResultCurve";
 import type { ResultCurvesResult } from "../../ipc/bindings/ResultCurvesResult";
 import type { ResultLinesResult } from "../../ipc/bindings/ResultLinesResult";
@@ -247,6 +248,7 @@ const MIMO_SHARE = [4, -10, 6];
 // Synthetic MIMO: no service recording has MIMO results yet.
 const mimoSummary: MimoSummary = {
   ...fx.mimoSummary,
+  notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: null }),
   input_count: MAINS.length,
   scorecard: RECORDED_SUMMARY.scorecard.map((score, k) => ({
     role: score.role,
@@ -687,10 +689,10 @@ export const extraBandViews = {
 } satisfies Record<string, CalibrateView>;
 
 /** `rc_bands` note shapes for one extra band, two bands, and a band that merges with the RC band (text renderer cases). */
-export const rcBandsNotes: Note[][] = [
-  rcBandsNote([{ lo_hz: 15000, hi_hz: 20000 }]),
-  rcBandsNote(TWO_BANDS),
-  rcBandsNote([{ lo_hz: 250, hi_hz: 800 }]),
+export const rcBandsNotes: Note[] = [
+  ...rcBandsNote([{ lo_hz: 15000, hi_hz: 20000 }]),
+  ...rcBandsNote(TWO_BANDS),
+  ...rcBandsNote([{ lo_hz: 250, hi_hz: 800 }]),
 ];
 
 /* ── 극성 경고와 딥 보정 제한 (ADR 0033, 0034) ─────────────────────────── */
@@ -711,7 +713,7 @@ export const polarityDipView: CalibrateView = (() => {
   return { ...base, settings: { ...baseSettings, dip_limit: true }, results: resultFixture({ calibration: summary(false, notes), mimo: null, mimo_export: "off" }), lines: { ...lines(), notes } };
 })();
 
-/* ── 극저역 보호 (ADR 0022) ─────────────────────────────────────────────── */
+/* ── 저역 하한 (ADR 0022, 0064) ─────────────────────────────────────────────── */
 
 /** A current result calculated with these settings, its notes as the service's recorded calculation with them left them. */
 function recordedView(patch: Partial<CalibrationSettings>, shown: Partial<CalibrationSettings> = patch): CalibrateView {
@@ -720,10 +722,10 @@ function recordedView(patch: Partial<CalibrationSettings>, shown: Partial<Calibr
 }
 
 /**
- * 극저역 보호 notes for the sample room with the RC lower limit at 15 Hz:
+ * 저역 하한 notes for the sample room with the RC lower limit at 15 Hz:
  * each channel's roll-off, a high-pass for each sub, and the sub bus that
  * cannot hold its boost below the roll-off. Hand-made: the recorded
- * calculation with 극저역 보호 notes none of these, and none was recorded
+ * calculation with 저역 하한 notes none of these, and none was recorded
  * at 15 Hz.
  */
 const UNHELD_NOTES: Note[] = [
@@ -748,25 +750,25 @@ export const lowProtectViews = {
 } satisfies Record<string, CalibrateView>;
 
 /**
- * 극저역 보호 note shapes for each case the text renderer handles: a sub
+ * 저역 하한 note shapes for each case the text renderer handles: a sub
  * with its high-pass, a sub keeping the one the user set, a main, and a sub
  * bus that could not hold its boost (not service output).
  */
-export const lowProtectNotes: Notice[] = [
-  { code: "low_protect", params: { role: "SW1", rolloff_hz: "22", hp_hz: String(22 / Math.SQRT2), limited: "true" } },
-  { code: "low_protect", params: { role: "SW2", rolloff_hz: "28", hp_hz: "25", limited: "true" } },
-  { code: "low_protect", params: { role: "L", rolloff_hz: "30", limited: "true" } },
-  { code: "low_protect", params: { role: "SW1 + SW2", rolloff_hz: "22", limited: "false" } },
+export const lowProtectNotes: Note[] = [
+  { code: "low_protect", role: "SW1", rolloff_hz: 22, hp_hz: 22 / Math.SQRT2, limited: true, reduced: 0, cuts: 0 },
+  { code: "low_protect", role: "SW2", rolloff_hz: 28, hp_hz: 25, limited: true, reduced: 0, cuts: 0 },
+  { code: "low_protect", role: "L", rolloff_hz: 30, hp_hz: null, limited: true, reduced: 0, cuts: 0 },
+  { code: "low_protect", role: "SW1 + SW2", rolloff_hz: 22, hp_hz: null, limited: false, reduced: 0, cuts: 0 },
 ];
 
 /* ── 저음 도착 맞추기, 고역 위상 맞추기, 방 울림 줄이기 (ADR 0025, 0030) ─────── */
 
 /**
  * What a calculation with the three switches notes for each main, in the
- * engine's order (secs-service `scalar_notice` and the ModeDecay expansion):
+ * engine's order (secs-engine design.rs):
  * lf_align with its phase strength and the bass arrival left against the
- * treble (not in Zero mode, which does not change phase), then a mode_decay
- * record per cut mode, or mode_decay_none where no mode rings long enough
+ * treble (not in Zero mode, which does not change phase), then mode_decay
+ * with its cut modes, or none where no mode rings long enough
  * (the height speakers here), then hf_phase with the rotation unwound above
  * the band (not in Zero mode either). Mixed mode's short delay cuts the
  * alignment (`limited`). Hand-made: no record has these switches on yet.
@@ -825,37 +827,41 @@ export const lfViews = {
  * delay limit kept part of, and a channel with no room above the band to
  * unwind it.
  */
-export const lfNoteCases: Notice[] = [
-  { code: "lf_align", params: { role: "L", strength: "1", arrival_ms: "0.4", limited: "false" } },
-  { code: "lf_align", params: { role: "Tfl", strength: "0.75", arrival_ms: "-1.2", limited: "true" } },
-  { code: "lf_align", params: { role: "C", strength: "0", limited: "true" } },
-  { code: "mode_decay", params: { role: "L", hz: "42.4", t60_s: "0.82", target_s: "0.31", depth_db: "-8.4" } },
-  { code: "mode_decay", params: { role: "L", hz: "63", t60_s: "0.55", target_s: "0.31", depth_db: "-4.9" } },
-  { code: "mode_decay_none", params: { role: "Lb", target_s: "0.31" } },
-  { code: "hf_phase", params: { role: "L", rotation_deg: "37.4", limited: "false" } },
-  { code: "hf_phase", params: { role: "R", rotation_deg: "-114.5", limited: "true" } },
-  { code: "hf_phase_none", params: { role: "C" } },
+export const lfNoteCases: Note[] = [
+  { code: "lf_align", role: "L", strength: 1, arrival_ms: 0.4, limited: false },
+  { code: "lf_align", role: "Tfl", strength: 0.75, arrival_ms: -1.2, limited: true },
+  { code: "lf_align", role: "C", strength: 0, arrival_ms: null, limited: true },
+  { code: "mode_decay", role: "L", target_t60_s: 0.31, modes: [{ hz: 42.4, t60_s: 0.82, cut_db: -8.4 }, { hz: 63, t60_s: 0.55, cut_db: -4.9 }] },
+  { code: "mode_decay", role: "Lb", target_t60_s: 0.31, modes: [] },
+  { code: "hf_phase", role: "L", rotation_deg: 37.4, limited: false },
+  { code: "hf_phase", role: "R", rotation_deg: -114.5, limited: true },
+  { code: "hf_phase", role: "C", rotation_deg: null, limited: false },
 ];
 
+type RcLimit = Extract<Note, { code: "rc_limit" }>;
+/** An rc_limit note with the evidence this case has. */
+const rcLimit = (limit: Pick<RcLimit, "hz" | "basis" | "factor"> & Partial<RcLimit>): RcLimit =>
+  ({ code: "rc_limit", auto: true, schroeder_hz: null, band_hz: null, band_t60_s: null, positions: null, ...limit });
+
 /**
- * RC line shapes for every kind of evidence an rc_limit note can carry
- * (secs-service `scalar_notice`), and a note from before the bases: cases
- * for the text renderer, not service output (the recorded ones are in
- * `rangeViews`).
+ * RC line shapes for every kind of evidence an rc_limit note can carry, the
+ * service's line without a room volume, and a ceiling cached before the
+ * bases: cases for the text renderer, not service output (the recorded ones
+ * are in `rangeViews`).
  */
-export const rcLimitNotes: Notice[] = [
-  { code: "rc_limit", params: { hz: "154", auto: "true", schroeder_hz: "154", basis: "strict", factor: "1" } },
-  { code: "rc_limit", params: { hz: "308", auto: "true", schroeder_hz: "154", basis: "strict", factor: "2" } },
-  { code: "rc_limit", params: { hz: "1241.68", auto: "true", schroeder_hz: "310.42", basis: "strict", factor: "4" } },
-  { code: "rc_limit", params: { hz: "200", auto: "true", schroeder_hz: "154", basis: "lenient", factor: "1", band_hz: "200", band_t60_s: "0.5" } },
-  { code: "rc_limit", params: { hz: "400", auto: "true", schroeder_hz: "154", basis: "lenient", factor: "2", band_hz: "200", band_t60_s: "0.5" } },
-  { code: "rc_limit", params: { hz: "250", auto: "true", schroeder_hz: "250", basis: "lenient", factor: "1", band_hz: "160", band_t60_s: "0.31" } },
-  { code: "rc_limit", params: { hz: "500", auto: "true", schroeder_hz: "250", basis: "lenient", factor: "2" } },
-  { code: "rc_limit", params: { hz: "287", auto: "true", schroeder_hz: "154", basis: "agreement", factor: "1", positions: "9" } },
-  { code: "rc_limit", params: { hz: "300", auto: "false", basis: "strict", factor: "1" } },
-  { code: "rc_limit", params: { hz: "500", auto: "true", basis: "strict", factor: "2" } },
+export const rcLimitNotes: (Note | RcCeiling | Notice)[] = [
+  rcLimit({ hz: 154, basis: "strict", factor: 1, schroeder_hz: 154 }),
+  rcLimit({ hz: 308, basis: "strict", factor: 2, schroeder_hz: 154 }),
+  rcLimit({ hz: 1241.68, basis: "strict", factor: 4, schroeder_hz: 310.42 }),
+  rcLimit({ hz: 200, basis: "lenient", factor: 1, schroeder_hz: 154, band_hz: 200, band_t60_s: 0.5 }),
+  rcLimit({ hz: 400, basis: "lenient", factor: 2, schroeder_hz: 154, band_hz: 200, band_t60_s: 0.5 }),
+  rcLimit({ hz: 250, basis: "lenient", factor: 1, schroeder_hz: 250, band_hz: 160, band_t60_s: 0.31 }),
+  rcLimit({ hz: 500, basis: "lenient", factor: 2, schroeder_hz: 250 }),
+  rcLimit({ hz: 287, basis: "agreement", factor: 1, schroeder_hz: 154, positions: 9 }),
+  rcLimit({ hz: 300, basis: "strict", factor: 1, auto: false }),
+  rcLimit({ hz: 500, basis: "strict", factor: 2 }),
   { code: "rc_no_room_volume", params: {} },
-  { code: "rc_limit", params: { hz: "310.42", auto: "true", schroeder_hz: "310.42" } },
+  { kind: "legacy", hz: 310.42, auto: true, schroeder_hz: 310.42 },
 ];
 
 function defaultSub() {
@@ -865,6 +871,7 @@ function defaultSub() {
 // Synthetic FIR MIMO: no recording covers FIR supports or their tap budget.
 const firMimoSummary: MimoSummary = {
   ...mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 16000, fir_taps_by_rate: recordedFirTaps(8000, 2),
+  notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: { supports: 2, taps: 16000 } }),
   input_count: 1,
 };
 
@@ -878,7 +885,8 @@ const firMimoSummary: MimoSummary = {
 export const minidspView: CalibrateView = {
   ...mimoView,
   settings: { ...mimoView.settings, mimo_fir: true },
-  results: resultFixture({ ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, fir_taps_by_rate: recordedFirTaps(1536, 2), input_count: 1 } }),
+  results: resultFixture({ ...mimoView.results, mimo: { ...fx.mimoSummary, kind: "fir", support_count: 2, fir_taps_total: 3072, fir_taps_by_rate: recordedFirTaps(1536, 2), input_count: 1,
+    notes: fx.mimoNotes(SAMPLE_ROLES, { fsiso: 150, maxSupports: 4, fir: { supports: 2, taps: 3072 } }) } }),
   firBudget: 4096,
   firTaps: 2048,
   outputRate: 96000,
@@ -911,9 +919,10 @@ export const computeErrorView: CalibrateView = {
 export const gpuFallbackView: CalibrateView = {
   ...gpuView,
   compute: { ...gpuView.compute, status: { ...fx.gpuComputeStatus, selected: "cpu", reason: "device_failure", gpu_available: false } },
-  results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary, compute: {
-    ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1,
-  } } }),
+  results: resultFixture({ ...gpuView.results, mimo: { ...firMimoSummary,
+    compute: { ...fx.cpuComputeReport, reason: "device_failure", fallbacks: 1 },
+    notices: [{ code: "compute_fallback", params: { count: "1", reason: "device_failure" } }],
+  } }),
 };
 
 export const gpuSelectedView: CalibrateView = { ...gpuView, compute: { ...gpuView.compute, preference: "gpu", status: {

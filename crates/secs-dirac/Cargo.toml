@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "dirac", "measurement", "parser"]
 categories = ["multimedia::audio", "parser-implementations"]
-include = ["Cargo.toml", "README.md", "LICENSE", "src/**"]
+include = ["Cargo.toml", "README.md", "LICENSE", "src/**", "tests/data/minimal.liveproject"]
 
 [lints]
 workspace = true

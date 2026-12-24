@@ -371,6 +371,31 @@ fn published_versions_and_dependencies_are_closed() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
+/// Tests, examples and benches stay out of a package, except a file that its
+/// sources name (`named`): tests/gates.rs demands that one.
+fn forbidden_include(item: &str, named: &BTreeSet<String>) -> bool {
+    !named.contains(item)
+        && item
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|part| ["tests", "examples", "benches"].contains(&part))
+}
+
+#[test]
+fn only_a_named_file_of_tests_or_examples_may_be_packaged() {
+    let named = BTreeSet::from(["examples/support/case.rs".to_owned()]);
+    for (item, forbidden) in [
+        ("src/**", false),
+        ("examples/support/case.rs", false),
+        ("examples/other.rs", true),
+        ("tests/calibration.rs", true),
+        ("examples/**", true),
+        ("Tests/data/**", true),
+    ] {
+        assert_eq!(forbidden_include(item, &named), forbidden, "{item}");
+    }
+}
+
 #[test]
 fn published_packages_carry_required_metadata_and_files() {
     let root = root();
@@ -412,12 +437,20 @@ fn published_packages_carry_required_metadata_and_files() {
                 violations.push(format!("{name}: include is missing {required}"));
             }
         }
+        // The headers of ported files send the reader to this file, and its
+        // licences ask to travel with the source.
+        let notices = "THIRD_PARTY_LICENSES.txt";
+        if dir.join(notices).is_file()
+            && !includes.iter().any(|item| item.as_str() == Some(notices))
+        {
+            violations.push(format!("{name}: include is missing {notices}"));
+        }
+        let named: BTreeSet<_> = common::named_files(dir)
+            .into_iter()
+            .filter_map(|(_, file)| file.ok().flatten())
+            .collect();
         for item in includes.iter().filter_map(toml::Value::as_str) {
-            let lower = item.to_ascii_lowercase();
-            if ["tests", "examples", "benches"]
-                .iter()
-                .any(|forbidden| lower.split('/').any(|part| part == *forbidden))
-            {
+            if forbidden_include(item, &named) {
                 violations.push(format!("{name}: forbidden package include {item}"));
             }
         }
@@ -441,4 +474,90 @@ fn packaged_upstream_copies_are_exact() {
             "{copy} differs from {source}"
         );
     }
+}
+
+/// `#[deprecated]` items of `source` that outlived their notice: a published
+/// item is marked for one library minor and removed in the next, so one that
+/// is two or more minors old was forgotten (audit #266 TD-219).
+fn overdue_deprecations(source: &str, current: (u64, u64)) -> Vec<String> {
+    source
+        .split("#[deprecated")
+        .skip(1)
+        .filter_map(|rest| {
+            let attribute = rest
+                .split_once(")]")
+                .map_or(rest, |(attribute, _)| attribute);
+            let since = attribute
+                .split_once("since = \"")
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map_or("", |(since, _)| since);
+            let mut parts = since.split('.').map(|part| part.parse::<u64>().ok());
+            let (Some(Some(major)), Some(Some(minor))) = (parts.next(), parts.next()) else {
+                return Some(format!("no library version in since = {since:?}"));
+            };
+            let overdue = major != current.0 || current.1.saturating_sub(minor) >= 2;
+            overdue.then(|| format!("deprecated since {since}"))
+        })
+        .collect()
+}
+
+#[test]
+fn overdue_deprecation_cases() {
+    let marked = |since: &str| {
+        format!("#[deprecated(\n    since = \"{since}\",\n    note = \"x\"\n)]\npub fn old() {{}}")
+    };
+    for (since, current, overdue) in [
+        ("0.29.0", (0, 29), false),
+        ("0.29.0", (0, 30), false),
+        ("0.29.0", (0, 31), true),
+        ("0.29.0", (1, 0), true),
+        ("next", (0, 29), true),
+    ] {
+        assert_eq!(
+            !overdue_deprecations(&marked(since), current).is_empty(),
+            overdue,
+            "{since} at {current:?}"
+        );
+    }
+    assert!(overdue_deprecations("#[allow(deprecated)]\nfn new() {}", (9, 9)).is_empty());
+}
+
+#[test]
+fn deprecated_items_leave_with_the_minor_they_were_announced_for() {
+    fn sources(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    let packages = packages();
+    let version = packages[PUBLISHED[0]].1["package"]["version"]
+        .as_str()
+        .expect("the public crate has its own version");
+    let mut parts = version.split('.').map(|part| part.parse().unwrap());
+    let current = (parts.next().unwrap(), parts.next().unwrap());
+    let mut violations = Vec::new();
+    for name in PUBLISHED {
+        let mut files = Vec::new();
+        sources(&packages[name].0.join("src"), &mut files);
+        for file in files {
+            let source = fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+            for overdue in overdue_deprecations(&source, current) {
+                violations.push(format!("{}: {overdue}", file.display()));
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "remove these at library version {version}:\n{}",
+        violations.join("\n")
+    );
 }

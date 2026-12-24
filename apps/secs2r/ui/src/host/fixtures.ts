@@ -37,6 +37,13 @@ export const hostEqapoRepaired: HostState = {
   last_repair: at(-120),
 };
 
+/** Equalizer APO is managed, but the service can neither read nor repair its config.txt. */
+export const hostEqapoFailed: HostState = {
+  ...hostEqapoRepaired,
+  eqapo_include: "damaged",
+  eqapo_error: "read C:/Program Files/EqualizerAPO-XT-x64/config/config.txt: Access is denied. (os error 5)",
+};
+
 /** Both targets managed, the line repaired two minutes ago. */
 export const hostManagingRepaired: HostState = { ...fx.hostManaging, last_repair: at(-120) };
 
@@ -67,3 +74,6 @@ export const LOG_GIVEN_UP: HostLogLine[] = [
   line(-39, "exit", { pid: "5188", code: "1" }),
   line(-39, "given_up", { reason: "five exits within five minutes" }),
 ];
+
+/** The shell could not update SECS 2R while it was closed: its own line, there with or without the service. */
+export const LOG_UPDATE_FAILED: HostLogLine = line(-60, "app_update_failed", { detail: "error sending request for url (https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/latest/download/latest.json)" });

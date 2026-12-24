@@ -6,4 +6,9 @@ import type { ManagedProcess } from "./ManagedProcess";
 /**
  * Status returned by the managed host service.
  */
-export type HostStatus = { version: string, managed: HostManaged, camilla: ManagedProcess, eqapo_include: IncludeState, last_repair: string | null, };
+export type HostStatus = { version: string, managed: HostManaged, camilla: ManagedProcess, eqapo_include: IncludeState, last_repair: string | null, 
+/**
+ * Why the service cannot look after Equalizer APO's lines now: the last
+ * repair failed, or `config.txt` is not being watched.
+ */
+eqapo_error?: string, };

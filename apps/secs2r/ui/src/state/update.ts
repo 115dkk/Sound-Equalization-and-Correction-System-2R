@@ -18,7 +18,7 @@ export function useUpdate() {
     const ticket = ++generation.current;
     if (method !== "update_status") actions.current++;
     try {
-      const next = await session.call({ method });
+      const next = await session.call({ method }, { keepsErrors: method === "update_status" });
       if (active.current && ticket === generation.current) setStatus(next);
     } catch { /* session.call reports the typed error */ }
     finally { if (method !== "update_status") actions.current--; }
@@ -35,7 +35,8 @@ export function useUpdate() {
     void request("update_status");
     return () => { active.current = false; generation.current++; };
   }, [request]);
-  const busy = status?.phase.kind === "checking" || status?.phase.kind === "downloading";
+  // An install that fails leaves the app running, so it is watched like the rest.
+  const busy = ["checking", "downloading", "installing"].includes(status?.phase.kind ?? "");
   useEffect(() => {
     const timer = setInterval(() => { void refresh(); }, busy ? 1_000 : 60_000);
     return () => clearInterval(timer);

@@ -1,4 +1,4 @@
-use crate::pyjson::Shape;
+use crate::pyjson::{Shape, field};
 use crate::{ProjectError, PyJson, SpeakerConfig};
 use secs_types::ipc::OutputRateChoice;
 use std::collections::BTreeMap;
@@ -330,63 +330,65 @@ impl DspProfile {
         let object = value
             .object()
             .ok_or_else(|| ProjectError::Invalid("dsp must be an object".into()))?;
-        let get = |key: &str| {
-            object
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value)
-        };
-        let profile = crate::project::string(get("profile"), "tesira");
+        let profile = crate::project::string(field(object, "profile"), "tesira");
         let preset = Self::presets().remove(profile.as_str());
-        let fir_taps = crate::project::integer(get("fir_taps"), 2048, "dsp.fir_taps")?;
+        let fir_taps = crate::project::integer(field(object, "fir_taps"), 2048, "dsp.fir_taps")?;
         let fallback = preset.as_ref().cloned().unwrap_or_default();
         Ok(Self {
             profile,
-            output_rate: output_rate(get("output_rate"), fallback.output_rate)?,
+            output_rate: output_rate(field(object, "output_rate"), fallback.output_rate)?,
             fir_taps,
             fir_taps_max: crate::project::integer(
-                get("fir_taps_max"),
+                field(object, "fir_taps_max"),
                 preset.as_ref().map_or(fir_taps, |v| v.fir_taps_max),
                 "dsp.fir_taps_max",
             )?,
-            fir_budget: crate::project::integer(get("fir_budget"), 32768, "dsp.fir_budget")?,
-            iir_bands: crate::project::integer(get("iir_bands"), 16, "dsp.iir_bands")?,
-            support_mode: crate::project::string(get("support_mode"), "iir"),
-            support_taps: crate::project::integer(get("support_taps"), 1024, "dsp.support_taps")?,
+            fir_budget: crate::project::integer(
+                field(object, "fir_budget"),
+                32768,
+                "dsp.fir_budget",
+            )?,
+            iir_bands: crate::project::integer(field(object, "iir_bands"), 16, "dsp.iir_bands")?,
+            support_mode: crate::project::string(field(object, "support_mode"), "iir"),
+            support_taps: crate::project::integer(
+                field(object, "support_taps"),
+                1024,
+                "dsp.support_taps",
+            )?,
             allpass_bands: crate::project::integer(
-                get("allpass_bands"),
+                field(object, "allpass_bands"),
                 fallback.allpass_bands,
                 "dsp.allpass_bands",
             )?,
             bm_path_delays: crate::project::integer(
-                get("bm_path_delays"),
+                field(object, "bm_path_delays"),
                 fallback.bm_path_delays,
                 "dsp.bm_path_delays",
             )?,
-            fir_taps_auto: crate::project::optional_bool(get("fir_taps_auto")),
-            support_taps_auto: crate::project::optional_bool(get("support_taps_auto")),
-            bm_path_polarity: get("bm_path_polarity")
+            fir_taps_auto: crate::project::optional_bool(field(object, "fir_taps_auto")),
+            support_taps_auto: crate::project::optional_bool(field(object, "support_taps_auto")),
+            bm_path_polarity: field(object, "bm_path_polarity")
                 .and_then(PyJson::bool)
                 .unwrap_or(fallback.bm_path_polarity),
             bm_path_allpass: crate::project::integer(
-                get("bm_path_allpass"),
+                field(object, "bm_path_allpass"),
                 fallback.bm_path_allpass,
                 "dsp.bm_path_allpass",
             )?,
             path_peq_bands: crate::project::integer(
-                get("path_peq_bands"),
+                field(object, "path_peq_bands"),
                 fallback.path_peq_bands,
                 "dsp.path_peq_bands",
             )?,
             path_allpass_bands: crate::project::integer(
-                get("path_allpass_bands"),
+                field(object, "path_allpass_bands"),
                 fallback.path_allpass_bands,
                 "dsp.path_allpass_bands",
             )?,
-            per_output_lp: get("per_output_lp")
+            per_output_lp: field(object, "per_output_lp")
                 .and_then(PyJson::bool)
                 .unwrap_or(fallback.per_output_lp),
-            name: crate::project::string(get("name"), ""),
+            name: crate::project::string(field(object, "name"), ""),
         })
     }
 

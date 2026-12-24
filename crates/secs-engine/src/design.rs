@@ -18,7 +18,7 @@ use secs_types::{
 
 use crate::{
     C, EngineConfig, EngineError, MeasurementSet, Tuning,
-    ba::{self, BaInput, LayoutInfo, ManualPlan},
+    ba::{self, BaInput, LayoutInfo},
     chain::BaRow,
     fit::{self, Fitter, PeqDerivatives},
     grid::{N_FFT, SR, design_freqs},
@@ -221,27 +221,27 @@ pub struct MainDesign {
     #[cfg_attr(not(test), allow(dead_code))]
     pub phase_frac_used: Option<f64>,
     pub(crate) before: Arc<[C]>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) combined: Arc<[C]>,
     pub(crate) after: Arc<[C]>,
 }
 #[derive(Debug)]
 pub struct SubDesign {
     pub rows: Vec<(String, BaRow)>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_gain: f64,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_delay_ms: f64,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub bus_polarity: i8,
     pub bus_response: Option<Arc<[C]>>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub sum_at_reference: Arc<[C]>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub sub_level_db: Option<f64>,
     pub layout_info: Vec<(String, LayoutInfo)>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub plan: Option<ManualPlan>,
+    #[cfg(test)]
+    pub plan: Option<ba::ManualPlan>,
 }
 #[derive(Debug)]
 pub struct RoleScores {
@@ -479,7 +479,8 @@ impl DesignBytes {
     ///   `sub_sum_by_pos` and layout `by_pos` sums (2·P), `ba::sums`' gathered
     ///   cells, index and result at one position (S + 2), `top_responses` (M),
     ///   and per finished channel `MainDesign.response`, `after` and
-    ///   `combined` (3·M). Without subs only the last term remains.
+    ///   `combined` (3·M; only tests keep `combined`, a design drops it when
+    ///   its channel is done). Without subs only the last term remains.
     /// - replay: owned input/config/Setup metadata and preparation handles;
     ///   IR samples and prepared spectrum buffers are shared, not copied.
     /// - channel: `comb` (P), `rc::combine`'s `delay`, `hp`, `lp` and bus
@@ -786,6 +787,7 @@ struct BaStage {
     used: Spectra,
     top_peq: Vec<(String, Vec<Peq>)>,
     top_responses: Vec<(String, Arc<[C]>)>,
+    top_guards: Vec<(String, crate::low_protect::PeqGuard)>,
     bus_delay_ms: f64,
     bus_polarity: i8,
     rows: Vec<BaRow>,
@@ -826,14 +828,15 @@ fn polarity_stage(
     setup: &Setup,
     run_final_checks: bool,
     notes: &mut Vec<Note>,
-) {
+) -> Result<(), EngineError> {
     let config = pass.req.config;
     if run_final_checks {
         notes.extend(crate::polarity::check(
             pass.req.measurements,
             &config.mains,
             config.main_position,
-        ));
+            pass.ctx,
+        )?);
     }
     if let Some(from_ms) = setup.lift_capped_from_ms {
         notes.push(Note::LiftCapped {
@@ -864,6 +867,7 @@ fn polarity_stage(
                 .collect(),
         });
     }
+    Ok(())
 }
 
 fn levels_stage(
@@ -877,11 +881,6 @@ fn levels_stage(
     let schroeder_hz = pass.schroeder.strict;
     let lenient = pass.schroeder.lenient;
     if rc_auto {
-        if !matches!(config.rc_hi_transition, 1 | 2 | 4) {
-            return Err(EngineError::Input(
-                "RC transition factor must be 1, 2 or 4".into(),
-            ));
-        }
         setup.rc_hi = match pass.pass {
             RcPass::Probe => 2000.0,
             RcPass::Final(hz) => hz,
@@ -901,6 +900,15 @@ fn levels_stage(
         positions: (rc_auto && config.rc_hi_basis == RcHiBasis::Agreement)
             .then(|| agreement_positions(pass.req.measurements, config)),
     });
+    // An upper limit given by hand is refused here instead (`check_config`).
+    // An automatic one is the room's, so the design goes on and says why the
+    // mains lost their magnitude correction, unless enough of it is left.
+    if rc_auto && rc::crossed_range_peak(setup).is_some_and(|peak| peak < 0.5) {
+        notes.push(Note::RcRangeCrossed {
+            lo_hz: setup.rc_lo,
+            hi_hz: setup.rc_hi,
+        });
+    }
     let rc_bands = if setup.rc_bands.is_empty() {
         Vec::new()
     } else {
@@ -1110,6 +1118,7 @@ fn ba_stage(
     let top_started = std::time::Instant::now();
     let mut top_peq = Vec::new();
     let mut top_responses = Vec::new();
+    let mut top_guards = Vec::new();
     let total = pass.work.top.len() as u64;
     let owned = (pass.progress.is_none() && total > 0).then(|| {
         pass.ctx.stage(
@@ -1147,7 +1156,7 @@ fn ba_stage(
             .iter()
             .map(|(weight, response)| (*weight, response.as_slice()))
             .collect();
-        let peq = fit::xo_target_peq(
+        let mut peq = fit::xo_target_peq(
             &weighted,
             &config.target,
             level.ref_level,
@@ -1159,6 +1168,28 @@ fn ba_stage(
             &mut *(pass.fitters)(FitStage::Top(role)),
         );
         pass.ctx.cancel().check()?;
+        // The low limit bounds this boost too (ADR 0064). The fit saw the main
+        // without the subs, so the automatic limit is that main's roll-off.
+        // The fit keeps its own range: its cuts below the limit shape the
+        // crossover, and dropping them moved the phase strength of single
+        // channels, which turned L against R over the whole band.
+        let guard = config.low_guard.frequency(|| {
+            let measured: Vec<_> = level
+                .positions
+                .iter()
+                .filter_map(|&position| {
+                    used.get(position, role)
+                        .map(|response| (position, response.clone()))
+                })
+                .collect();
+            crate::low_protect::rolloff(&measured, config.main_position, None)
+        });
+        if let Some(hz) = guard {
+            top_guards.push((
+                role.clone(),
+                crate::low_protect::PeqGuard::apply(&mut peq, hz),
+            ));
+        }
         let response: Arc<[C]> = response::peq_response(design_freqs(), &peq).into();
         for &position in &level.positions {
             if let Some(measured) = used.get(position, role) {
@@ -1251,6 +1282,7 @@ fn ba_stage(
         used,
         top_peq,
         top_responses,
+        top_guards,
         bus_delay_ms,
         bus_polarity,
         rows,
@@ -1370,6 +1402,10 @@ fn rc_stage(
                 .zip(response.iter())
                 .map(|(measured, correction)| measured * correction)
                 .collect();
+            let mut channel_notes = result.out.notes;
+            if let Some(guard) = RoleMap::get_from(&ba.top_guards, role) {
+                guard.report(role, &mut channel_notes);
+            }
             let mut peq = result.out.peq;
             peq.extend(result.gd_cuts);
             let channel = MainChannel {
@@ -1394,6 +1430,7 @@ fn rc_stage(
                 phase_band: result.out.phase_band,
                 phase_frac_used: result.phase_frac_used,
                 before: before.clone(),
+                #[cfg(test)]
                 combined,
                 after,
             };
@@ -1402,7 +1439,7 @@ fn rc_stage(
             let elapsed = rc_started.elapsed();
             #[cfg(not(test))]
             let elapsed = ();
-            Ok(Some((channel, main, result.out.notes, elapsed, agreement)))
+            Ok(Some((channel, main, channel_notes, elapsed, agreement)))
         },
     )?;
     (pass.observed)("rc_all", rc_all_started.elapsed());
@@ -1437,11 +1474,11 @@ fn sub_stage(
     notes: &mut Vec<Note>,
 ) -> SubStage {
     let config = pass.req.config;
+    #[cfg(test)]
+    let (bus_delay_ms, bus_polarity) = (ba.bus_delay_ms, ba.bus_polarity);
     let BaStage {
         alignment,
         used,
-        bus_delay_ms,
-        bus_polarity,
         rows,
         shift,
         ..
@@ -1494,11 +1531,15 @@ fn sub_stage(
     } else {
         Some(SubDesign {
             rows: config.subs.iter().cloned().zip(rows).collect(),
+            #[cfg(test)]
             bus_gain: alignment.bus_gain,
+            #[cfg(test)]
             bus_delay_ms,
+            #[cfg(test)]
             bus_polarity,
             bus_response: (!alignment.bus_peq.is_empty())
                 .then(|| response::peq_response(design_freqs(), &alignment.bus_peq).into()),
+            #[cfg(test)]
             sum_at_reference: alignment
                 .sub_sum_by_pos
                 .iter()
@@ -1506,8 +1547,10 @@ fn sub_stage(
                 .unwrap()
                 .1
                 .clone(),
+            #[cfg(test)]
             sub_level_db: alignment.sub_level_db,
             layout_info: alignment.layout_info,
+            #[cfg(test)]
             plan: alignment.plan,
         })
     };
@@ -1669,7 +1712,7 @@ fn design_pass(stage: PassContext<'_, '_, '_>) -> Result<(Design, Vec<f64>), Eng
     let positions = prepared.h.positions().to_vec();
     let mut notes = Vec::new();
     let run_final_checks = !req.subs_only && !matches!(pass, RcPass::Probe);
-    polarity_stage(&stage, &setup, run_final_checks, &mut notes);
+    polarity_stage(&stage, &setup, run_final_checks, &mut notes)?;
     let level = levels_stage(&stage, &mut setup, positions, &mut notes)?;
     let ba = ba_stage(&stage, &setup, &level, &mut notes)?;
     #[cfg(test)]

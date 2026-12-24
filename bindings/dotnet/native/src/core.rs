@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secs::types::ipc::JobId;
 use secs::{Client, Engine, EngineBuilder, Error, Secs};
@@ -109,11 +109,7 @@ pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 
 }
 
 fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
-    let timeout = match timeout(timeout_ms) {
-        Ok(timeout) => timeout,
-        Err(detail) => return invalid_argument(detail),
-    };
-    match secs.wait_job(JobId(job_id), timeout) {
+    match secs.wait_job_json(JobId(job_id), Duration::from_millis(timeout_ms), &|| true) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }
@@ -207,7 +203,7 @@ pub(crate) fn client_status(handle: u64) -> u64 {
         Some(client) => client,
         None => return invalid_handle("client", handle),
     };
-    match client.status() {
+    match client.status_json() {
         Ok(status) => success!(status),
         Err(error) => api_error(error),
     }
@@ -235,21 +231,14 @@ pub(crate) fn events_next(handle: u64, timeout_ms: u64) -> u64 {
         Some(subscription) => subscription,
         None => return invalid_handle("subscription", handle),
     };
-    let timeout = match timeout(timeout_ms) {
-        Ok(timeout) => timeout,
-        Err(detail) => return invalid_argument(detail),
-    };
     let mut subscription = lock(&subscription);
     let dropped = subscription.inner.dropped.get();
     if subscription.closed {
         return success!(event_data(None, true, dropped));
     }
-    match subscription.inner.receiver.recv_timeout(timeout) {
-        Ok(event) => success!(event_data(
-            Some(serde_json::to_value(event).expect("event serialization")),
-            false,
-            dropped,
-        )),
+    let timeout = Duration::from_millis(timeout_ms);
+    match subscription.inner.receiver.recv_json_timeout(timeout) {
+        Ok(event) => success!(event_data(Some(event), false, dropped)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             success!(event_data(None, false, dropped))
         }
@@ -291,15 +280,6 @@ fn take_result(table: &Mutex<HashMap<u64, Arc<Vec<u8>>>>, handle: u64, buffer: &
 
 pub(crate) fn result_free(handle: u64) {
     remove(results(), handle);
-}
-
-fn timeout(milliseconds: u64) -> Result<Duration, String> {
-    let duration = Duration::from_millis(milliseconds);
-    if Instant::now().checked_add(duration).is_none() {
-        Err(format!("timeout {milliseconds} ms is out of range"))
-    } else {
-        Ok(duration)
-    }
 }
 
 fn invalid_handle(kind: &str, handle: u64) -> u64 {
@@ -363,7 +343,9 @@ fn get<T>(table: &Mutex<HashMap<u64, Arc<T>>>, handle: u64) -> Option<Arc<T>> {
 }
 
 fn remove<T>(table: &Mutex<HashMap<u64, Arc<T>>>, handle: u64) {
-    lock(table).remove(&handle);
+    // Two statements: in one, the value would end before the lock does.
+    let removed = lock(table).remove(&handle);
+    drop(removed);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -455,6 +437,33 @@ mod tests {
         assert!(buffer.starts_with(br#"{"ok":true,"data":1024}"#));
     }
 
+    /// Dropping an engine waits up to three seconds for its device and save
+    /// jobs, and every other call of the table's handles needs the table.
+    #[test]
+    fn freeing_a_handle_leaves_the_table_open_while_its_value_ends_td322() {
+        use std::sync::mpsc;
+
+        struct SlowToEnd(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Drop for SlowToEnd {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+                lock(&self.1).recv().unwrap();
+            }
+        }
+        let (ending, ended) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let table = Mutex::new(HashMap::new());
+        let handle = insert(&table, Arc::new(SlowToEnd(ending, Mutex::new(released))));
+        let open = std::thread::scope(|scope| {
+            scope.spawn(|| remove(&table, handle));
+            ended.recv().unwrap();
+            let open = table.try_lock().is_ok();
+            release.send(()).unwrap();
+            open
+        });
+        assert!(open, "the table was locked while the value ended");
+    }
+
     #[test]
     fn unknown_engine_handle_is_an_error_and_free_is_a_no_op() {
         engine_free(u64::MAX);
@@ -542,6 +551,61 @@ mod tests {
         assert_eq!(result["error"]["code"], "transport_error");
         assert!(started.elapsed() < Duration::from_secs(5));
         client_free(client);
+    }
+
+    /// The app updates itself and an installed package does not, so a caller
+    /// gets everything the app says as it was sent (audit #266 TD-271).
+    #[test]
+    fn client_answers_of_another_app_version_pass_unchanged_td271() {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let status = json!({"library_version": "9.8.7", "jobs": [{"kind": "telepathy"}], "new": 1});
+        let error = json!({"code": "quota_exceeded", "detail": "", "params": {"jobs": [7]},
+                           "retryable": true, "retry_after_ms": 500});
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answers = [
+            status.clone(),
+            json!({ "ok": false, "error": error.clone() }),
+        ];
+        let app = std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                // The whole request, which comes in more than one piece: Windows
+                // resets a connection that is closed with data left to read, and
+                // the client then loses the answer.
+                let mut request = BufReader::new(&stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    request.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
+                let body = answer.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = take_json(client_new(port, b"test", b""));
+        let client = client["data"]["handle"].as_u64().unwrap();
+        assert_eq!(take_json(client_status(client))["data"], status);
+        let refused = take_json(client_call(client, br#"{"method":"bootstrap"}"#));
+        assert_eq!(refused["error"]["code"], "quota_exceeded");
+        assert_eq!(refused["error"]["retryable"], true);
+        assert_eq!(refused["error"]["params"], json!({"jobs": "[7]"}));
+        assert_eq!(refused["error"]["raw"], error);
+        client_free(client);
+        app.join().unwrap();
     }
 
     #[test]

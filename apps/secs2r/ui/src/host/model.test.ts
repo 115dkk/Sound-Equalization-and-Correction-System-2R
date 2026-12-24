@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { translate, type MessageKey } from "../i18n";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import type { HostStatus } from "../ipc/bindings/HostStatus";
+import { HOST_LOG_EVENTS } from "../ipc/bindings/rules";
+import en from "../i18n/en.json";
+import ko from "../i18n/ko.json";
 import { hostOtherUser } from "./fixtures";
 import { camillaManaged, logSentence } from "./model";
 
@@ -37,6 +40,20 @@ describe("host log sentences", () => {
 
   it.each(["takeover", "port_busy", "launch", "exit", "restart"])("keeps %s without required fields unknown", (event) => {
     expect(logSentence(line(event), number)).toEqual({ key: "host.log.unknown", params: {}, known: false });
+  });
+
+  it.each(HOST_LOG_EVENTS)("has a sentence in both catalogs for every line the service and the shell write: $name (TD-374)", ({ name, fields }) => {
+    const samples: Record<string, string> = { after_ms: "2000", result: "ok" };
+    const sentence = logSentence(line(name, Object.fromEntries(fields.map((field) => [field, samples[field] ?? "7"]))), number);
+    expect(sentence.known).toBe(true);
+    expect(sentence.key).not.toBe("host.log.unknown");
+    for (const catalog of [ko, en] as Record<string, string>[]) expect(catalog[sentence.key]).toBeTruthy();
+    for (const locale of ["ko", "en"] as const) expect(translate(locale, sentence.key, sentence.params)).not.toMatch(/\{\w+\}/);
+  });
+
+  it("says when a code is missing or a request failed instead of printing the raw word (TD-374)", () => {
+    expect(logSentence(line("exit", { pid: "4812", code: "unknown" }), number)).toEqual({ key: "host.log.exit.unknown", params: {}, known: true });
+    expect(logSentence(line("update_self_answer", { version: "1.0.0", result: "error", detail: "raw-error" }), number)).toEqual({ key: "host.log.update_self_answer.failed", params: { version: "1.0.0" }, known: true });
   });
 
   it("keeps missing raw details optional and never uses them as sentence parameters", () => {

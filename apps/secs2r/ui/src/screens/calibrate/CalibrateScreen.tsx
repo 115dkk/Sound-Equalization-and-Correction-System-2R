@@ -1,8 +1,8 @@
 // The 보정 step (upstream wizard/step_calibration.py). Results first: the
 // verdict with the run beside it, the per-channel scorecard and one graph;
 // then the settings that change them, in six sections grouped by what they
-// change. The screen draws the view and reports what the user did; P33
-// wires the actions.
+// change. The screen draws the view and reports what the user did;
+// useCalibrateScreen.ts builds the one and wires the other.
 import { useRef, useState, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
 import type { Translate } from "../../i18n/react";

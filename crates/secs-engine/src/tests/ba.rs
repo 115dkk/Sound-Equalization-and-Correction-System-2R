@@ -686,6 +686,9 @@ fn ba_single_sub_and_inflight_cancellation() {
     )
     .unwrap();
     assert!(start.elapsed().as_secs_f64() < 1.0);
-    assert!(matches!(check(&input), Err(EngineError::Cancelled)));
+    assert!(matches!(
+        align(&input, &mut |_| panic!("cancelled fit")),
+        Err(EngineError::Cancelled)
+    ));
     assert_eq!(s.cost(&input, &result.rows, None, None), 1e30);
 }

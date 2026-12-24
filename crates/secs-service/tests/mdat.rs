@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 use secs_mdat::{Boxed, SourceDate};
 use secs_project::{
@@ -6,6 +5,7 @@ use secs_project::{
 };
 use secs_service::EventSink;
 use secs_service::mdat_import::*;
+use secs_service::measurement_file;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -77,6 +77,32 @@ fn optional(v: &Value) -> Vec<Option<String>> {
         .iter()
         .map(|v| v.as_str().map(str::to_owned))
         .collect()
+}
+/// The sentence upstream's dialog shows for what `problem_notices` reports.
+fn problem_sentence(assignment: &[Option<String>], positions: &[i64]) -> String {
+    let notices = problem_notices(assignment, positions);
+    let Some(notice) = notices.first() else {
+        return String::new();
+    };
+    if notice.code == "mdat_nothing_selected" {
+        return "불러올 측정이 없습니다. 하나 이상 역할을 고르세요.".into();
+    }
+    assert_eq!(notice.code, "mdat_duplicate_roles");
+    let doubles: Vec<(i64, String)> = serde_json::from_str(&notice.params["roles"]).unwrap();
+    // Upstream adds the position only when the file fills several.
+    let used = assignment.iter().zip(positions);
+    let used = used.filter(|(role, _)| role.is_some());
+    let several = used.map(|(_, pos)| pos).collect::<BTreeSet<_>>().len() > 1;
+    let names = doubles.iter().map(|(pos, role)| {
+        let role = secs_types::role::role_code(role);
+        if several {
+            format!("{role} P{pos}")
+        } else {
+            role.into()
+        }
+    });
+    let names = names.collect::<Vec<String>>().join(", ");
+    format!("같은 역할이 두 번 배정됐습니다: {names}")
 }
 #[test]
 fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
@@ -152,7 +178,10 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                 .map(|v| v.as_i64().unwrap())
                 .collect::<Vec<_>>();
             assert_eq!(
-                json!(problems(&optional(&input["assignment"]), &positions)),
+                json!(problem_sentence(
+                    &optional(&input["assignment"]),
+                    &positions
+                )),
                 *out
             );
         } else if name == "source_generated" {
@@ -280,7 +309,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                 .push(("array".into(), PyJson::Int("9".into())));
             let mut store = MeasurementStore::new(&target, project);
             assert_eq!(
-                import(&mut store, &source, None, None).unwrap() as u64,
+                load_mdat(&mut store, &source, None).unwrap() as u64,
                 out["import_count"].as_u64().unwrap()
             );
             if let Some(text) = out["secs"].as_str() {
@@ -319,7 +348,7 @@ fn side_mdat_bytes_match_upstream_for_every_import_case() {
             .push(("array".into(), PyJson::Int("9".into())));
         let mut store = MeasurementStore::new(&target, project);
         assert_eq!(
-            import(&mut store, &source, None, None).unwrap() as u64,
+            load_mdat(&mut store, &source, None).unwrap() as u64,
             fixture.outputs()["import_count"].as_u64().unwrap()
         );
         let mut next = 1_u128;
@@ -415,6 +444,42 @@ fn side_mdat_orders_multiple_positions_and_unplanned_roles_like_upstream() {
         fixture.blob(&fixture.outputs()["side_mdat"])
     );
 }
+/// Upstream `load_mdat` with its dialog accepted: `picks` in file order (a
+/// row they do not reach is skipped), or each row's suggested role and
+/// position.
+fn load_mdat(
+    store: &mut MeasurementStore,
+    path: &std::path::Path,
+    picks: Option<&[Assignment]>,
+) -> Result<usize, secs_service::MeasureError> {
+    let plan = secs_service::plan_for(store.project(), &Default::default());
+    let current = store
+        .pending_positions(&plan.positions, &plan.roles)
+        .first()
+        .copied()
+        .unwrap_or(1);
+    let reader = measurement_file::open(path, &plan.roles, None, current)?;
+    let mut assignments: Vec<Assignment> = match picks {
+        Some(picks) => picks.to_vec(),
+        None => reader
+            .rows()
+            .iter()
+            .map(|row| Assignment {
+                role: row.role.clone(),
+                position: Some(row.position),
+            })
+            .collect(),
+    };
+    assignments.resize(
+        reader.rows().len(),
+        Assignment {
+            role: None,
+            position: None,
+        },
+    );
+    let name = path.file_name().unwrap().to_string_lossy();
+    measurement_file::import(store, reader.as_ref(), &name, &assignments)
+}
 #[test]
 fn test_load_mdat_assigns_roles_by_title_and_preserves_other_positions() {
     let dir = TempDir::new("mdat-merge");
@@ -435,20 +500,21 @@ fn test_load_mdat_assigns_roles_by_title_and_preserves_other_positions() {
             position: Some(1),
         },
     ];
-    assert_eq!(import(&mut store, &source, Some(&picks), None).unwrap(), 3);
+    assert_eq!(load_mdat(&mut store, &source, Some(&picks)).unwrap(), 3);
     let previous = store.entry_for(2).unwrap();
     let picks = [Assignment {
         role: Some("L".into()),
         position: Some(1),
     }];
-    assert_eq!(import(&mut store, &source, Some(&picks), None).unwrap(), 1);
+    assert_eq!(load_mdat(&mut store, &source, Some(&picks)).unwrap(), 1);
     assert_eq!(store.entry_for(2).unwrap(), previous);
     assert!(store.entry_for(1).unwrap().ir.contains_key("SW1"));
-    assert_eq!(mdat_sources(&store).len(), 2);
-    assert_eq!(
-        store.entry_for(1).unwrap().source["L"],
-        "build_3_96000_bytes.bin"
-    );
+    for (position, role) in [(1, "L"), (2, "R")] {
+        assert_eq!(
+            store.entry_for(position).unwrap().source[role],
+            "build_3_96000_bytes.bin"
+        );
+    }
     assert!(store.clear_position(1));
     store.save().unwrap();
     assert_eq!(store.records().len(), 1);
@@ -477,15 +543,15 @@ fn test_mdat_cancel_and_missing_file_leave_measurements_unchanged() {
         Project::from_preset("2.1").unwrap(),
     );
     let before = store.project().save_text();
-    assert!(import(&mut store, &root().join("missing.mdat"), None, None).is_err());
+    assert!(load_mdat(&mut store, &root().join("missing.mdat"), None).is_err());
     assert_eq!(store.project().save_text(), before);
 }
 #[test]
 fn test_mdat_dialog_repeated_duplicate_skip_and_cancel() {
     for _ in 0..3 {
-        assert!(!problems(&[None, None], &[1, 1]).is_empty());
-        assert!(!problems(&[Some("L".into()), Some("L".into())], &[1, 1]).is_empty());
-        assert!(problems(&[Some("L".into()), Some("L".into())], &[1, 2]).is_empty());
+        assert!(!problem_notices(&[None, None], &[1, 1]).is_empty());
+        assert!(!problem_notices(&[Some("L".into()), Some("L".into())], &[1, 1]).is_empty());
+        assert!(problem_notices(&[Some("L".into()), Some("L".into())], &[1, 2]).is_empty());
     }
 }
 

@@ -93,8 +93,21 @@ impl Service {
             )
             .map_err(engine_error)?;
             let design = Arc::new(calibration.design);
-            // The 2 s export view is built outside the session lock.
+            // The 2 s export view and the summary's sub sums are built outside
+            // the session lock.
             let late_energy = design.late_energy_until(&ctx).map_err(engine_error)?;
+            let mut summary = summarize(&design, &prepared.settings, &late_energy);
+            summary.notices = prepared.measurement_notices;
+            if calibration.resampled > 0 {
+                summary.notices.push(Notice {
+                    code: "measurement_resampled".into(),
+                    params: [
+                        ("count".into(), calibration.resampled.to_string()),
+                        ("target_hz".into(), "48000".into()),
+                    ]
+                    .into(),
+                });
+            }
             let ticket = prepared.ticket;
             let calibration_key = ProjectKeys {
                 config: prepared.config_key.clone(),
@@ -103,19 +116,6 @@ impl Service {
             }
             .run(&prepared.settings);
             let commit_calibration = |open: &mut session::OpenProject| {
-                let mut summary = summarize(&design, &prepared.settings, &late_energy);
-                let mut service_notices = prepared.measurement_notices.clone();
-                if calibration.resampled > 0 {
-                    service_notices.push(Notice {
-                        code: "measurement_resampled".into(),
-                        params: [
-                            ("count".into(), calibration.resampled.to_string()),
-                            ("target_hz".into(), "48000".into()),
-                        ]
-                        .into(),
-                    });
-                }
-                summary.notices.extend(service_notices);
                 let run = CalibrationRun::new(
                     summary,
                     prepared.settings.clone(),
@@ -375,6 +375,7 @@ fn compute_and_commit_mimo(
     )
     .map_err(|error| engine_error(error).with_param("stage", "mimo"))?;
     gpu_failure.record_run(&run.compute);
+    let fallback = crate::compute::fallback_notice(&run.compute);
     session::commit_results(
         session,
         ticket,
@@ -383,14 +384,7 @@ fn compute_and_commit_mimo(
         CacheOwner::Mimo,
         |open| {
             let mut summary = summarize_mimo(&run);
-            let service_notices = (run.compute.fallbacks > 0)
-                .then(|| Notice {
-                    code: "compute_fallback".into(),
-                    params: [("count".into(), run.compute.fallbacks.to_string())].into(),
-                })
-                .into_iter()
-                .collect();
-            summary.notices = service_notices;
+            summary.notices = fallback.iter().cloned().collect();
             open.results.commit_mimo(MimoResult {
                 summary,
                 settings_key: settings.mimo_key(),
@@ -401,6 +395,11 @@ fn compute_and_commit_mimo(
             Ok(((), false))
         },
     )?;
+    // Only a committed run reports its fallback: a job that is cancelled or
+    // refused at the commit leaves no result the message could be about.
+    if let Some(notice) = fallback {
+        job.log(notice);
+    }
     Ok(())
 }
 

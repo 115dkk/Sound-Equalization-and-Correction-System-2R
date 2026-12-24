@@ -1,6 +1,6 @@
 # 0048. 커밋 셋과 스냅샷 셋을 하나로
 
-상태: 제안, 2026-11-06
+상태: 채택, 2026-11-07
 
 감사 이슈 #186, 아키텍처 리뷰 A7. 함께 해결하는 기술 부채: TD-213의 `MimoRun` struct 부분(인자 아홉의 `compute_and_commit_mimo`), TD-149(A-2)가 지우는 `original_measurements`의 자리.
 

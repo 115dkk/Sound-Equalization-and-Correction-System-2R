@@ -39,6 +39,21 @@ describe("persisted preferences", () => {
   });
 });
 
+describe("stored preferences that change", () => {
+  it("shows a stored field that changed and keeps the window's accent and the fields that did not", () => {
+    let prefs!: ReturnType<typeof usePrefs>;
+    const Read = () => { prefs = usePrefs(); return null; };
+    const { rerender } = render(<PrefsScope initial={base}><Read /></PrefsScope>);
+    act(() => prefs.set({ accent: "tutorial" }));
+    rerender(<PrefsScope initial={{ ...base, theme: "dark" }}><Read /></PrefsScope>);
+    expect(prefs).toMatchObject({ locale: "ko", theme: "dark", accent: "tutorial" });
+    // The same stored values in a new object change nothing: a choice made in this scope stays.
+    act(() => prefs.set({ skin: "matrix" }));
+    rerender(<PrefsScope initial={{ ...base, theme: "dark" }}><Read /></PrefsScope>);
+    expect(prefs).toMatchObject({ theme: "dark", skin: "matrix", accent: "tutorial" });
+  });
+});
+
 describe("skin scope", () => {
   it("sets data-skin for rack and matrix", () => {
     expect(scopeOf({ ...base, skin: "rack" }).getAttribute("data-skin")).toBe("rack");

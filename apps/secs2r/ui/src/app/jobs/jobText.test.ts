@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { isMessageKey, translate, type Locale } from "../../i18n";
 import ko from "../../i18n/ko.json";
 import en from "../../i18n/en.json";
+import type { ErrorCode } from "../../ipc/bindings/ErrorCode";
 import { JOB_STAGES, STAGE } from "../../ipc/bindings/rules";
 import { ipcError } from "../../ipc/mock";
 import { failureText } from "../../screens/export/apply";
@@ -23,7 +24,7 @@ const cases = [
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
 
-const words = (locale: Locale, params: Record<string, string>) => errorText((key, values) => translate(locale, key, values), ipcError("engine_input", "private diagnostic: SW3 44100", params));
+const words = (locale: Locale, params: Record<string, string>, code: ErrorCode = "engine_input") => errorText((key, values) => translate(locale, key, values), ipcError(code, "private diagnostic: SW3 44100", params));
 
 describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (locale) => {
   it.each(cases)("uses $reason only with its complete fields and displays user-facing role names", ({ reason, params, shown }) => {
@@ -56,6 +57,26 @@ describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (loca
       expect(words(locale, params).generic).toBe(true);
       expect(words(locale, params).cause).toBe(translate(locale, "error.engine_input"));
     }
+  });
+});
+
+describe.each(["ko", "en"] as const)("a calculation refused for memory (%s)", (locale) => {
+  const memory = locale === "ko" ? "메모리" : "memory";
+
+  it("names memory instead of sending the user to the measurements (TD-375)", () => {
+    // The service sends the amounts, but an answer without them is still about memory.
+    const text = words(locale, { reason: "memory_budget" });
+    expect(text.generic).toBe(false);
+    expect(text.cause.toLowerCase()).toContain(memory);
+    expect(text.cause).not.toMatch(/MB|undefined|NaN|[{}]/);
+    expect(text.next).not.toBe(translate(locale, "error.engine_input.next"));
+  });
+
+  it("adds what was needed and what there was in MB", () => {
+    const text = words(locale, { reason: "memory_budget", requested: String(6 * 1024 ** 3), total: String(1536 * 1024 ** 2 + 700_000) });
+    expect(text.cause).toContain("6,144 MB");
+    expect(text.cause).toContain("1,536 MB");
+    expect(words(locale, { reason: "memory_budget", requested: "many", total: "1024" })).toEqual(words(locale, { reason: "memory_budget" }));
   });
 });
 
@@ -130,6 +151,13 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
   });
 
+  it("says where the previous project is when a failed save could not put it back (TD-410)", () => {
+    const text = errorText(t, ipcError("project_io", "private diagnostic", { reason: "save_rollback", path: "C:/rooms/a.secs", backup: "C:/rooms/.a.secs.old-7-0" }));
+    expect(text.cause).toContain("C:/rooms/a.secs");
+    expect(text.next).toContain("C:/rooms/.a.secs.old-7-0");
+    expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
+  });
+
   it("adds the lost REW subscription after a REW failure's cause", () => {
     const text = errorText(t, ipcError("rew_failed", "", { subscribe_error: "websocket closed" }));
     expect(text.cause).toBe(`${t("error.rew_failed")} ${t("error.rew.subscribe_error")}`);
@@ -148,6 +176,23 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
       expect(logText(t, code, { role: "L", position: "2", path: "C:/mic.txt", entry: "pos1/L.mdat.json", detail: "x" }).known, code).toBe(true);
       expect(WARNING_LOGS.has(code), code).toBe(true);
     }
+  });
+
+  it("warns with the number of inputs a GPU failure sent back to the CPU", () => {
+    const { text, known } = logText(t, "compute_fallback", { count: "3", reason: "device_failure" });
+    expect(known).toBe(true);
+    expect(text).toContain("3");
+    expect(WARNING_LOGS.has("compute_fallback")).toBe(true);
+  });
+
+  it("says a save kept the user's mdat, where the measurements are and how to get an mdat (TD-274)", () => {
+    const { text, known } = logText(t, "side_mdat_kept", { path: "C:/rooms/living.mdat" });
+    expect(known).toBe(true);
+    expect(text).toContain("C:/rooms/living.mdat");
+    // The way to an mdat is named as the export screen names it.
+    expect(text).toContain(t("export.mdat.scope.measurements"));
+    expect(text).toContain(t("export.kind.before_after_mdat.run"));
+    expect(WARNING_LOGS.has("side_mdat_kept")).toBe(true);
   });
 
   it.each(JOB_STAGES)("has translated text for $id in both catalogs, never a measurement role fallback", ({ id, measure_phase }) => {
@@ -202,5 +247,15 @@ describe.each(["ko", "en"] as const)("progress units (%s)", (locale) => {
     for (const stage of ["future.stage", `${STAGE.EXPORT_WRITE}.extra`, "L", null]) {
       expect(progressText(t, stage, 1024, 2048)).toBe("1024/2048");
     }
+  });
+});
+
+describe.each(["ko", "en"] as const)("managed service refusals (%s)", (locale) => {
+  it.each(["host_release", "host_outdated", "host_unreachable"] as const)("says why the managed service kept its target: %s (TD-290)", (reason) => {
+    expect(words(locale, { reason }, "apply_failed")).toEqual({
+      cause: translate(locale, `error.apply_failed.${reason}`),
+      next: translate(locale, `error.apply_failed.${reason}.next`),
+      generic: false,
+    });
   });
 });

@@ -3,9 +3,8 @@
 use std::collections::BTreeSet;
 
 use secs_types::{
-    calibration::{CalibrationSettings, LowLimit, RcBand, SubEntry, mode_params, rc_band_is_valid},
+    calibration::{CalibrationSettings, LowLimit, SubEntry, mode_params, valid_rc_bands},
     chain::BandType,
-    rules::CALIBRATION_LIMITS,
     target::TargetCurve,
 };
 
@@ -73,7 +72,7 @@ pub fn calibrate_with(
     ctx: &secs_compute::Context,
     fitters: &crate::design::FitterFactory<'_>,
 ) -> Result<Calibration, EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)?;
+    ctx.cancel().check()?;
     let inputs = engine_inputs(req.view, req.irs, req.settings)?;
     let (inputs, resampled) = prepare_inputs(inputs, req.settings.sample_rate_policy, ctx)?;
     let design = crate::design::design(
@@ -100,7 +99,7 @@ pub(crate) fn prepare_inputs(
     policy: secs_types::calibration::SampleRatePolicy,
     ctx: &secs_compute::Context,
 ) -> Result<(EngineInputs, usize), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)?;
+    ctx.cancel().check()?;
     let resampled = inputs
         .measurements
         .positions
@@ -115,11 +114,8 @@ pub(crate) fn prepare_inputs(
 
 fn low_limit_inputs(limit: LowLimit) -> (f64, LowGuard) {
     let guard = match limit {
-        LowLimit::Off => LowGuard::Off,
         LowLimit::Auto => LowGuard::Measured,
-        // D48: the old RC band may start below the bus and bundle fit floor.
-        LowLimit::Manual { hz } if hz < CALIBRATION_LIMITS.low_limit.0 => LowGuard::Off,
-        LowLimit::Manual { hz } => LowGuard::Fixed(hz),
+        limit => limit.guard_hz().map_or(LowGuard::Off, LowGuard::Fixed),
     };
     (limit.rc_start_hz(), guard)
 }
@@ -265,7 +261,11 @@ pub fn engine_inputs(
             peq_bands: mode.peq_bands,
             max_latency_ms: Some(mode.max_latency_ms),
             rc_range: (rc_lo, settings.rc_hi),
-            rc_bands: rc_bands(&settings.rc_bands),
+            // Settings a request carries reach here unchecked.
+            rc_bands: valid_rc_bands(&settings.rc_bands)
+                .iter()
+                .map(|band| (band.lo_hz, band.hi_hz))
+                .collect(),
             low_guard,
             lf_align: settings.lf_align,
             mode_decay: settings.mode_decay,
@@ -286,21 +286,6 @@ pub fn engine_inputs(
         },
         notes,
     })
-}
-
-/// The extra bands a calculation uses (ADR 0024). Settings a request carries
-/// reach here unchecked, so this applies the project reader's rule: a band
-/// must be finite with `20 <= lo < hi <= 20000`, the rest are dropped, and the
-/// first four by lower edge are kept.
-fn rc_bands(bands: &[RcBand]) -> Vec<(f64, f64)> {
-    let mut bands: Vec<_> = bands
-        .iter()
-        .filter(|band| rc_band_is_valid(band))
-        .map(|band| (band.lo_hz, band.hi_hz))
-        .collect();
-    bands.sort_by(|left, right| left.0.total_cmp(&right.0));
-    bands.truncate(CALIBRATION_LIMITS.rc_bands_max.1 as usize);
-    bands
 }
 
 pub(crate) fn resolve_xo(
@@ -395,22 +380,16 @@ mod direct_tests {
             ("sub".into(), vec!["SW1".into()]),
         ];
         let target = TargetCurve::default();
-        for (fixture, positions) in [
+        for (case, positions) in [
             (
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../oracle/goldens/calibration/adapter_biamp.json"
-                )),
+                "adapter_biamp",
                 vec![(
                     1,
                     vec![("L".into(), measurement()), ("L:LF".into(), measurement())],
                 )],
             ),
             (
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../oracle/goldens/calibration/adapter_non_reference_only.json"
-                )),
+                "adapter_non_reference_only",
                 vec![
                     (1, vec![("L".into(), measurement())]),
                     (
@@ -424,8 +403,8 @@ mod direct_tests {
                 ],
             ),
         ] {
-            let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
-            let expected = &expected["outputs"];
+            let fixture = secs_oracle::Fixture::load("calibration", case);
+            let expected = fixture.outputs();
             let out = engine_inputs(
                 &ProjectView {
                     groups: &groups,

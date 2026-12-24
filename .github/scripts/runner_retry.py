@@ -233,6 +233,10 @@ class GitHub:
             else f"{self.api}/repos/{self.repo}/{path.lstrip('/')}"
         )
         data = json.dumps(body).encode() if body is not None else None
+        # Its own loop and not _http.retry: this script was written to be
+        # copied (205c04c9 put it in Impulcifer-pip313, vst-audio and
+        # Velvet-Noise-Decorrelator-VST3 too), so it imports nothing of this
+        # repository (audit #266 TD-241).
         delay = 10
         tries = 6 if retry else 1
         for attempt in range(1, tries + 1):

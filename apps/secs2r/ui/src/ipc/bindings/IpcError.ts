@@ -14,7 +14,8 @@ code: ErrorCode,
  */
 params: { [key in string]: string }, 
 /**
- * Whether trying the same call again can succeed.
+ * Whether trying the same call again can succeed. For API callers: the
+ * screen offers the action each code calls for and does not read this.
  */
 retryable: boolean, 
 /**

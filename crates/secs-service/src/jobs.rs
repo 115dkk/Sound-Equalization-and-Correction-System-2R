@@ -1,5 +1,6 @@
 // Adapted from Impulcifer-pip313 crates/impulcifer-jobs/src/registry.rs,
-// commit cac2217 (MIT). This port uses pushed events and one active job per group.
+// commit cac2217 (MIT, ../THIRD_PARTY_LICENSES.txt). This port uses pushed events and one
+// active job per group.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -178,6 +179,18 @@ impl JobContext {
         job.snapshot.cancellable = false;
         Ok(())
     }
+
+    /// Lets the job be cancelled again after [`begin_commit`](Self::begin_commit),
+    /// for a job that goes on to a piece of work of its own.
+    pub(crate) fn end_commit(&self) {
+        if let Some(job) = lock(&self.registry.inner)
+            .jobs
+            .iter_mut()
+            .find(|job| job.snapshot.job == self.id)
+        {
+            job.snapshot.cancellable = true;
+        }
+    }
 }
 impl Service {
     pub(crate) fn start_job(
@@ -190,13 +203,16 @@ impl Service {
             .start(kind, events, self.deps.memory.clone(), body)
     }
 
-    pub(crate) fn start_side_mdat_job(
+    /// Starts the work of a side mdat job that [`JobRegistry::admit_side_mdat`]
+    /// put on the job list.
+    pub(crate) fn launch_side_mdat_job(
         &self,
+        admitted: Admitted,
         events: Arc<dyn EventSink>,
         body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
     ) -> Result<JobStarted, IpcError> {
-        self.jobs
-            .start_side_mdat(events, self.deps.memory.clone(), body)
+        let available_memory = self.deps.memory.available_bytes();
+        self.jobs.launch(admitted, events, available_memory, body)
     }
 }
 
@@ -232,6 +248,20 @@ impl ProgressSink for JobProgressSink {
     }
 }
 
+/// A job that is on the list and has not started its work.
+#[derive(Debug)]
+pub(crate) struct Admitted {
+    started: JobStarted,
+    cancel: CancelToken,
+    measurement_cancel: crate::measure::CancelToken,
+}
+
+impl Admitted {
+    pub(crate) fn id(&self) -> JobId {
+        self.started.job
+    }
+}
+
 impl JobRegistry {
     pub fn start(
         &self,
@@ -240,42 +270,13 @@ impl JobRegistry {
         memory: Arc<dyn secs_compute::MemoryProbe>,
         body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
     ) -> Result<JobStarted, IpcError> {
-        self.start_in_group(kind, group(kind), events, memory.available_bytes(), body)
-    }
-
-    pub fn start_side_mdat(
-        &self,
-        events: Arc<dyn EventSink>,
-        memory: Arc<dyn secs_compute::MemoryProbe>,
-        body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
-    ) -> Result<JobStarted, IpcError> {
-        self.start_in_group(
-            JobKind::Export,
-            JobGroup::SideMdat,
-            events,
-            memory.available_bytes(),
-            body,
-        )
-    }
-
-    fn start_in_group(
-        &self,
-        kind: JobKind,
-        job_group: JobGroup,
-        events: Arc<dyn EventSink>,
-        available_memory: u64,
-        body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
-    ) -> Result<JobStarted, IpcError> {
-        let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let cancel = CancelToken::new();
-        let measurement_cancel = crate::measure::CancelToken::default();
-        {
+        let admitted = {
             let mut inner = lock(&self.inner);
-            if job_group != JobGroup::SideMdat
-                && inner
-                    .jobs
-                    .iter()
-                    .any(|job| job.group == job_group && !job.snapshot.status.is_terminal())
+            let group = group(kind);
+            if inner
+                .jobs
+                .iter()
+                .any(|job| job.group == group && !job.snapshot.status.is_terminal())
             {
                 return Err(IpcError::new(
                     ErrorCode::JobBusy,
@@ -283,21 +284,55 @@ impl JobRegistry {
                 )
                 .with_param("kind", format!("{kind:?}")));
             }
-            inner.jobs.push(JobRecord {
-                snapshot: JobSnapshot {
-                    job: id,
-                    kind,
-                    status: JobStatus::Running,
-                    cancellable: true,
-                    progress: None,
-                    error: None,
-                },
-                group: job_group,
-                cancel: cancel.clone(),
-                measurement_cancel: measurement_cancel.clone(),
-                attached: None,
-            });
+            self.admit(&mut inner, kind, group)
+        };
+        self.launch(admitted, events, memory.available_bytes(), body)
+    }
+
+    /// Puts a side mdat job on the list. The side mdat queue starts one job at a
+    /// time, so there is no other to refuse it for.
+    pub(crate) fn admit_side_mdat(&self) -> Admitted {
+        self.admit(&mut lock(&self.inner), JobKind::Export, JobGroup::SideMdat)
+    }
+
+    fn admit(&self, inner: &mut Inner, kind: JobKind, group: JobGroup) -> Admitted {
+        let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        let cancel = CancelToken::new();
+        let measurement_cancel = crate::measure::CancelToken::default();
+        inner.jobs.push(JobRecord {
+            snapshot: JobSnapshot {
+                job: id,
+                kind,
+                status: JobStatus::Running,
+                cancellable: true,
+                progress: None,
+                error: None,
+            },
+            group,
+            cancel: cancel.clone(),
+            measurement_cancel: measurement_cancel.clone(),
+            attached: None,
+        });
+        Admitted {
+            started: JobStarted { job: id, kind },
+            cancel,
+            measurement_cancel,
         }
+    }
+
+    fn launch(
+        &self,
+        admitted: Admitted,
+        events: Arc<dyn EventSink>,
+        available_memory: u64,
+        body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
+    ) -> Result<JobStarted, IpcError> {
+        let Admitted {
+            started,
+            cancel,
+            measurement_cancel,
+        } = admitted;
+        let JobStarted { job: id, kind } = started;
         events.send(JobEvent::Started { job: id, kind });
         let sink = Arc::new(JobProgressSink {
             id,
@@ -658,6 +693,42 @@ mod tests {
         gate.1.notify_all();
         events.wait_finished(Duration::from_secs(2));
         assert_eq!(registry.running(JobKind::Export), None);
+    }
+
+    #[test]
+    fn a_job_that_goes_on_after_a_commit_can_be_cancelled_again_td408() {
+        let registry = JobRegistry::default();
+        let events = Arc::new(Events::default());
+        let (step, steps) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel::<()>();
+        let started = registry
+            .start(JobKind::Export, events.clone(), memory(), move |job| {
+                job.begin_commit()?;
+                step.send(()).unwrap();
+                resumed.recv().unwrap();
+                job.end_commit();
+                step.send(()).unwrap();
+                resumed.recv().unwrap();
+                job.begin_commit()?;
+                Ok(JobResult::Stopped)
+            })
+            .unwrap();
+        let cancelled = || {
+            steps.recv_timeout(Duration::from_secs(2)).unwrap();
+            let status = registry.cancel(started.job).unwrap().status;
+            resume.send(()).unwrap();
+            status == JobStatus::CancelRequested
+        };
+        assert!(!cancelled(), "a commit must not be cancelled");
+        assert!(cancelled(), "the work after it must be");
+        let values = events.wait_finished(Duration::from_secs(2));
+        assert!(matches!(
+            values.last(),
+            Some(JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            })
+        ));
     }
 
     #[test]

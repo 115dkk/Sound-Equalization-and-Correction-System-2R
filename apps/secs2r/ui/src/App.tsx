@@ -1,9 +1,8 @@
 // Composition only: screens own their drawing, hooks own their service calls.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppFrame } from "./app/AppFrame";
-import { JobTray } from "./app/jobs/JobTray";
+import { ConnectedJobTray } from "./app/jobs/JobTray";
 import { errorText } from "./app/jobs/jobText";
-import { useJobs } from "./app/jobs/useJobs";
 import { PrefsScope, usePrefs, type Prefs } from "./app/prefs";
 import { SettingsFailed } from "./app/SettingsFailed";
 import { canLeave, type StepId } from "./app/model";
@@ -67,10 +66,17 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
     if (fallbackToastId.current !== null) toast.dismiss(fallbackToastId.current);
     fallbackToastId.current = toast.show({ id: "calibrate.compute.fallback_toast", tone: "warning", message: t("compute.fallback.toast") });
   }, [host.gpuFallbackEventId, session, toast, t]);
+  // The job tray keeps this notice too, but a save shows nothing of its job,
+  // so the first save that leaves a file alone says so until it is closed.
+  const shownKeptMdat = useRef<string | null>(null);
+  useEffect(() => {
+    if (shownKeptMdat.current === host.sideMdatKept) return;
+    shownKeptMdat.current = host.sideMdatKept;
+    if (host.sideMdatKept !== null) toast.show({ id: "project.side_mdat_kept", tone: "warning", duration: 0, message: t("jobs.log.side_mdat_kept", { path: host.sideMdatKept }) });
+  }, [host.sideMdatKept, toast, t]);
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);
-  const jobs = useJobs();
   const [helpOpen, setHelpOpen] = useState(false);
   const [meterOpen, setMeterOpen] = useState(false);
   const [settingFocus, setSettingFocus] = useState<{ step: StepId; selector: string; fallback?: string | undefined } | null>(null);
@@ -203,7 +209,7 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   const body = <>
     <AppFrame model={model} onNavigate={navigate} primary={header.primary} headerStatus={header.status} recovery={recovery}
       projectActions={dialogs.menu} onHelp={() => setHelpOpen((open) => !open)}
-      version={info ? { version: info.version, prerelease: info.prerelease } : null} tray={<JobTray api={jobs} />} onRemeasure={remeasure} onOpenPatch={openPatch}
+      version={info ? { version: info.version, prerelease: info.prerelease } : null} tray={<ConnectedJobTray />} onRemeasure={remeasure} onOpenPatch={openPatch}
       aside={helpOpen || meterOpen ? <>
         {helpOpen && <HelpPanel view={{ step: host.current, tutorial: project?.tutorial ?? false }} actions={{ close: () => setHelpOpen(false), startTutorial: dialogs.offerTutorial }} />}
         {meterOpen && <FloatingMicMeter connect={connect.view} onClose={() => setMeterOpen(false)} />}

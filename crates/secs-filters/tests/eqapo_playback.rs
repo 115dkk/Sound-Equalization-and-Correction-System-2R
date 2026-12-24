@@ -79,8 +79,12 @@ impl Drop for TempDir {
     }
 }
 
-fn export_eqapo(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-    let graph = ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?;
+fn export_eqapo(
+    (chain, mimo): (&SignalChain, Option<&MimoPaths>),
+    run: &FilterRun<'_>,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    let graph = ExportGraph::build(chain, mimo, LfeChoice::DOLBY)?;
     let prepared = prepare_eqapo(&graph, run, &Options::default(), None, &Context::serial())?;
     Ok(
         secs_graph::files::install_bundle(folder, prepared, &Context::serial(), &|_, _| Ok(()))?
@@ -991,8 +995,6 @@ fn exported_configs_play_as_designed() {
             .unwrap_or_else(|| case_root.join("config"));
         clear_folder(&config);
         let run = FilterRun {
-            chain: &case.chain,
-            mimo: case.mimo.as_ref(),
             mode: "mixed",
             note: &playback_note(case.chain.latency_ms, case.mimo.as_ref()),
             label: "playback",
@@ -1000,7 +1002,7 @@ fn exported_configs_play_as_designed() {
             rc_pieces: &[],
             stamp: "2026-10-23 00:00",
         };
-        export_eqapo(&run, &config).unwrap();
+        export_eqapo((&case.chain, case.mimo.as_ref()), &run, &config).unwrap();
         if let Some(artifacts) = &artifacts {
             copy_folder(&config, &artifacts.join(case.name).join("export"));
         }
@@ -1176,8 +1178,6 @@ fn generation_entry_plays_from_unrelated_working_directory_across_two_applies() 
     let fixture = Fixture::load("filters", "computed_dolby");
     let first_chain = chain(&fixture);
     let first_run = FilterRun {
-        chain: &first_chain,
-        mimo: None,
         mode: "mixed",
         note: "generation one",
         label: "generation one",
@@ -1186,9 +1186,9 @@ fn generation_entry_plays_from_unrelated_working_directory_across_two_applies() 
         stamp: "2026-11-02 00:00",
     };
     // Reproduce the pre-generation flat layout before the first apply.
-    export_eqapo(&first_run, &bundle).unwrap();
+    export_eqapo((&first_chain, None), &first_run, &bundle).unwrap();
     let first_generation = bundle.join("design-1");
-    export_eqapo(&first_run, &first_generation).unwrap();
+    export_eqapo((&first_chain, None), &first_run, &first_generation).unwrap();
     fs::write(
         bundle.join("SECS.txt"),
         secs_filters::generation_entry("design-1"),
@@ -1208,8 +1208,6 @@ fn generation_entry_plays_from_unrelated_working_directory_across_two_applies() 
     let fir = &mut second_chain.mains[0].fir;
     fir.iter_mut().for_each(|tap| *tap *= 0.5);
     let second_run = FilterRun {
-        chain: &second_chain,
-        mimo: None,
         mode: "mixed",
         note: "generation two",
         label: "generation two",
@@ -1218,7 +1216,7 @@ fn generation_entry_plays_from_unrelated_working_directory_across_two_applies() 
         stamp: "2026-11-02 00:01",
     };
     let second_generation = bundle.join("design-2");
-    export_eqapo(&second_run, &second_generation).unwrap();
+    export_eqapo((&second_chain, None), &second_run, &second_generation).unwrap();
     fs::write(
         bundle.join("SECS.txt"),
         secs_filters::generation_entry("design-2"),
@@ -1328,8 +1326,6 @@ fn lowrate_playback_case_writes_the_as_written_fir_samples() {
     let written = as_written(&plan);
     let root = TempDir::new("lowrate_fir");
     let run = FilterRun {
-        chain: &case.chain,
-        mimo: Some(mimo),
         mode: "mixed",
         note: &playback_note(case.chain.latency_ms, case.mimo.as_ref()),
         label: "playback",
@@ -1337,7 +1333,7 @@ fn lowrate_playback_case_writes_the_as_written_fir_samples() {
         rc_pieces: &[],
         stamp: "2026-10-23 00:00",
     };
-    export_eqapo(&run, &root.0).unwrap();
+    export_eqapo((&case.chain, Some(mimo)), &run, &root.0).unwrap();
     let mut checked = 0;
     for feed in &written.mimo {
         for op in &feed.ops {
@@ -1504,5 +1500,5 @@ fn excitation_favours_the_low_band_and_its_level_follows_the_paths() {
 
 fn playback_note(latency: f64, mimo: Option<&MimoPaths>) -> String {
     let mimo = mimo.and_then(|paths| secs_graph::emit::note::MimoNote::for_paths(paths, 0));
-    secs_graph::emit::note::eqapo_note("mixed", latency, 100.0, mimo.as_ref())
+    secs_graph::emit::note::eqapo_note("mixed", latency, 100.0, &[], mimo.as_ref())
 }

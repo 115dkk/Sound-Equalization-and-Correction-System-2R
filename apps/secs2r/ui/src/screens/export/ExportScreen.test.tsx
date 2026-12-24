@@ -51,6 +51,7 @@ import {
 } from "./fixtures";
 import { EXPORT_KINDS, EXPORT_TABS, FILTER_KINDS, TAB_KINDS, canExport, defaultExportTab, exportStepState, mimoInclusion, tabOf, tabState, type ApplyRun, type DesignNameProblem, type ExportActions, type ExportTab, type ExportView, type TabState } from "./types";
 import type { ExportKind } from "../../ipc/bindings/ExportKind";
+import type { Note } from "../../ipc/bindings/Note";
 import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import { translate } from "../../i18n";
 
@@ -735,8 +736,8 @@ describe("내보내기", () => {
   it("writes the RC notices as phrases with whole numbers", () => {
     const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("ko", key, params);
     const n = (value: number) => String(Math.round(value));
-    expect(rcText(t, { code: "rc_limit", params: { hz: "310.4", auto: "true", schroeder_hz: "310.4" } }, n)).toBe("RC 상한 310 Hz(자동, 슈뢰더 310 Hz)");
-    expect(rcText(t, { code: "rc_limit", params: { hz: "250", auto: "false" } }, n)).toBe("RC 상한 250 Hz(직접 입력)");
+    expect(rcText(t, { kind: "legacy", hz: 310.4, auto: true, schroeder_hz: 310.4 }, n)).toBe("RC 상한 310 Hz(자동, 슈뢰더 310 Hz)");
+    expect(rcText(t, { kind: "legacy", hz: 250, auto: false, schroeder_hz: null }, n)).toBe("RC 상한 250 Hz(직접 입력)");
     expect(rcText(t, { code: "rc_room_volume", params: { volume_m3: "62.5" } }, n)).toBe("방 부피 63 m³로 정함");
     expect(rcText(t, { code: "rc_auto_cap", params: { hz: "500" } }, n)).toBe("자동 상한은 최대 500 Hz");
   });
@@ -744,11 +745,13 @@ describe("내보내기", () => {
   it("states the RC upper limit's basis and evidence as the 보정 screen's RC line does (ADR 0021)", () => {
     const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("ko", key, params);
     const n = (value: number, digits = 0) => value.toFixed(digits);
-    const line = (params: Record<string, string>) => rcText(t, { code: "rc_limit", params: { auto: "true", ...params } }, n);
-    expect(line({ hz: "308", schroeder_hz: "154", basis: "strict", factor: "2" })).toBe("RC 상한 308 Hz(엄격한 슈뢰더 154 Hz × 2)");
-    expect(line({ hz: "200", schroeder_hz: "154", basis: "lenient", factor: "1", band_hz: "200", band_t60_s: "0.5" })).toBe("RC 상한 200 Hz(너그러운 슈뢰더, 200 Hz 대역 T60 0.50초)");
-    expect(line({ hz: "287", schroeder_hz: "154", basis: "agreement", factor: "1", positions: "9" })).toBe("RC 상한 287 Hz(위치 9곳 일치도)");
-    expect(line({ hz: "500", basis: "strict", factor: "1" })).toBe("RC 상한 500 Hz(자동)");
+    type RcLimit = Extract<Note, { code: "rc_limit" }>;
+    const line = (limit: Pick<RcLimit, "hz" | "basis" | "factor"> & Partial<RcLimit>) =>
+      rcText(t, { kind: "note", note: { code: "rc_limit", auto: true, schroeder_hz: null, band_hz: null, band_t60_s: null, positions: null, ...limit } }, n);
+    expect(line({ hz: 308, schroeder_hz: 154, basis: "strict", factor: 2 })).toBe("RC 상한 308 Hz(엄격한 슈뢰더 154 Hz × 2)");
+    expect(line({ hz: 200, schroeder_hz: 154, basis: "lenient", factor: 1, band_hz: 200, band_t60_s: 0.5 })).toBe("RC 상한 200 Hz(너그러운 슈뢰더, 200 Hz 대역 T60 0.50초)");
+    expect(line({ hz: 287, schroeder_hz: 154, basis: "agreement", factor: 1, positions: 9 })).toBe("RC 상한 287 Hz(위치 9곳 일치도)");
+    expect(line({ hz: 500, basis: "strict", factor: 1 })).toBe("RC 상한 500 Hz(자동)");
   });
 
   it("says beside the empty design name where the files go, and beside a name that the next export replaces its folder", () => {
@@ -1074,6 +1077,20 @@ describe("내보내기", () => {
     show("convolution");
     expect(ui("export.extra_rates.48000")).toBeNull();
     expect(ui("export.extra_rates.96000")).not.toBeNull();
+  });
+
+  it("says the files are saved when only the design index could not be written (TD-404)", () => {
+    const run = exportDone.runs.camilla_dsp!;
+    if (run.status !== "done") throw new Error("the fixture's run is done");
+    const { unmount } = renderWith(<Mounted view={exportDone} act={actions()} />);
+    expect(ui("export.outcome.camilla_dsp.index_failed")).toBeNull();
+    unmount();
+    const notes = [{ code: "design_index_failed", params: { path: "C:/designs.json", error: "Access is denied. (os error 5)" } }];
+    renderWith(<Mounted view={{ ...exportDone, runs: { camilla_dsp: { ...run, notes } } }} act={actions()} />);
+    const warning = ui("export.outcome.camilla_dsp.index_failed")!;
+    expect(ui("export.outcome.camilla_dsp")!.textContent).toContain(run.folder);
+    expect(warning.textContent).toContain(translate("ko", "export.index_failed", { path: "C:/designs.json" }));
+    expect(warning.textContent).toContain(translate("ko", "export.index_failed.next"));
   });
 
   it("warns on the outcome when 자동 fell back to 48 kHz, with the cause, what to do and the way to 시스템", () => {

@@ -245,11 +245,26 @@ fn client_status_call_authentication_and_changed_event() {
     assert_eq!(response, direct);
     assert!(matches!(response, Response::Bootstrap(_)));
 
+    // The server says why it refuses, on every path (audit #266 TD-279).
+    let refused = |error: Error, status: &str, detail: &str| {
+        let Error::Api(error) = error else {
+            panic!("a refusal of the app is an API error: {error}")
+        };
+        assert_eq!(error.params["http_status"], status);
+        assert_eq!(error.detail, detail);
+        // The status is the client's addition; the app did not write it.
+        assert_eq!(error.raw["params"], serde_json::json!({}));
+    };
     let wrong = Client::new(server.port(), "wrong");
-    assert!(matches!(
-        wrong.status(),
-        Err(Error::Transport(message)) if message.contains("401")
-    ));
+    let missing = "bearer token is missing or invalid";
+    refused(wrong.status().unwrap_err(), "401", missing);
+    refused(wrong.subscribe().unwrap_err(), "401", missing);
+    let oversized = serde_json::json!({"method": "x".repeat(1024 * 1024)});
+    refused(
+        client.call_json(oversized).unwrap_err(),
+        "413",
+        "request body exceeds 1 MiB",
+    );
 
     let events = client.subscribe().unwrap();
     let project = root.join("client.secs");
@@ -312,9 +327,10 @@ open",
     api.retryable = true;
     for (error, expected) in [
         (
-            Error::Api(api),
+            Error::from(api),
             serde_json::json!({"code":"project_not_open","message":"project_not_open: no project open","detail":"no project
-open","params":{"field":"x"},"retryable":true}),
+open","params":{"field":"x"},"retryable":true,"raw":{"code":"project_not_open","params":{"field":"x"},"retryable":true,"detail":"no project
+open"}}),
         ),
         (
             Error::Transport("offline".into()),
@@ -419,7 +435,7 @@ fn dropping_the_engine_stops_its_jobs_within_three_seconds_td206() {
 fn error_display_prints_snake_case_codes() {
     use sound_equalization_and_correction_system_rust_api::{Error, ErrorCode, IpcError, JobId};
 
-    let api = Error::Api(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
+    let api = Error::from(IpcError::new(ErrorCode::ProjectNotOpen, "no project"));
     assert_eq!(api.to_string(), "project_not_open: no project");
     assert_eq!(
         Error::Timeout { job: JobId(7) }.to_string(),
@@ -664,10 +680,13 @@ fn assert_wait_errors(
         api.wait_job(finished, Duration::from_secs(120)).unwrap(),
         JobEvent::Finished { job, .. } if job == finished
     ));
-    assert!(matches!(
-        api.wait_job(JobId(u64::MAX), Duration::from_millis(100)),
-        Err(Error::JobNotFound { job }) if job == JobId(u64::MAX)
-    ));
+    // Duration::MAX waits without a limit (audit #266 TD-323).
+    for timeout in [Duration::from_millis(100), Duration::MAX] {
+        assert!(matches!(
+            api.wait_job(JobId(u64::MAX), timeout),
+            Err(Error::JobNotFound { job }) if job == JobId(u64::MAX)
+        ));
+    }
     let Response::Calibrate(started) = api
         .call(Request::Calibrate(CalibrateParams::default()))
         .unwrap()
@@ -903,5 +922,260 @@ fn untyped_calls_share_the_secs_trait_and_wire_error() {
         );
     }
     server.stop();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The job list keeps no results, so the result of a job that ends before its
+/// number is known is only in an event sent by then (audit #266 TD-277).
+#[cfg(all(feature = "engine", feature = "client"))]
+#[test]
+fn call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277() {
+    use secs_local_api::{EventHub, ServerConfig};
+    use secs_service::{Deps, Service};
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        ExportKind, ExportParams, JobResult, MdatScope,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        Client, JobEvent, Request, call_and_wait,
+    };
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let root = temp_root("fast-job");
+    std::fs::create_dir_all(&root).unwrap();
+    let hub = EventHub::default();
+    let service = Arc::new(Service::new(Deps {
+        observer: Arc::new(hub.clone()),
+        app_data_path: root.clone(),
+        ..Deps::default()
+    }));
+    let jobs = service.clone();
+    let server = secs_local_api::start(ServerConfig {
+        port: 0,
+        token: "token".into(),
+        service,
+        hub,
+        // The server calls this before it answers.
+        on_change: Arc::new(move |_| {
+            while jobs
+                .status()
+                .jobs
+                .iter()
+                .any(|job| !job.status.is_terminal())
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }),
+    })
+    .unwrap();
+    let client = Client::new(server.port(), "token");
+    start_sample_job(&client, &root);
+    let completed = call_and_wait(
+        &client,
+        Request::Export(ExportParams {
+            kind: ExportKind::BeforeAfterMdat,
+            folder: root.to_string_lossy().into_owned(),
+            mdat_scope: Some(MdatScope::Measurements),
+            design_name: None,
+            camilla_devices: None,
+            extra_rates: Vec::new(),
+        }),
+        Duration::from_secs(120),
+    )
+    .unwrap();
+    let Some(JobEvent::Finished {
+        job, result, error, ..
+    }) = completed.finished
+    else {
+        panic!("an export is a finite job")
+    };
+    assert_eq!(completed.response.finite_job(), Some(job));
+    let Some(JobResult::Export(export)) = result.as_deref() else {
+        panic!("the export's files are missing: {result:?} {error:?}")
+    };
+    assert_eq!(export.files.len(), 1);
+    server.stop();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A save joins the side mdat write that is already running, and another job
+/// ends before that write does (audit #266 TD-324).
+#[cfg(feature = "engine")]
+#[test]
+fn call_and_wait_takes_only_the_saves_own_job_for_its_end_td324() {
+    use sound_equalization_and_correction_system_rust_api::types::ipc::{
+        JobKind, ProjectNewParams, ProjectSaveParams, SampleLoadParams,
+    };
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, EngineBuilder, JobEvent, JobId, Request, Response, Result, Secs, Subscription,
+        call_and_wait,
+    };
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    /// Holds the first export job at its first progress.
+    #[derive(Debug, Default)]
+    struct Hold {
+        side: Mutex<(Option<JobId>, bool)>,
+        changed: Condvar,
+    }
+    impl secs_service::EventSink for Hold {
+        fn send(&self, event: JobEvent) {
+            let mut side = self.side.lock().unwrap();
+            match event {
+                JobEvent::Started {
+                    job,
+                    kind: JobKind::Export,
+                } if side.0.is_none() => {
+                    side.0 = Some(job);
+                }
+                JobEvent::Progress { job, .. } if side.0 == Some(job) => {
+                    drop(self.changed.wait_while(side, |side| !side.1).unwrap());
+                }
+                _ => {}
+            }
+        }
+    }
+    impl Hold {
+        fn release(&self) {
+            self.side.lock().unwrap().1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The engine, with a sample load that runs to its end after each call.
+    struct Busy<'a>(&'a Engine, &'a Hold);
+    impl Secs for Busy<'_> {
+        fn call(&self, request: Request) -> Result<Response> {
+            let response = self.0.call(request)?;
+            let load = Request::SampleLoad(SampleLoadParams { positions: Some(2) });
+            let job = self.0.call(load)?.finite_job().unwrap();
+            self.0.wait_job(job, Duration::from_secs(120))?;
+            self.1.release();
+            Ok(response)
+        }
+        fn call_json(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+            self.0.call_json(request)
+        }
+        fn wait_job(&self, job: JobId, timeout: Duration) -> Result<JobEvent> {
+            self.0.wait_job(job, timeout)
+        }
+        fn wait_job_json(
+            &self,
+            job: JobId,
+            timeout: Duration,
+            keep_waiting: &dyn Fn() -> bool,
+        ) -> Result<Option<serde_json::Value>> {
+            self.0.wait_job_json(job, timeout, keep_waiting)
+        }
+        fn subscribe(&self) -> Result<Subscription> {
+            self.0.subscribe()
+        }
+        fn library_version(&self) -> Result<String> {
+            self.0.library_version()
+        }
+    }
+
+    let root = temp_root("joined-save");
+    std::fs::create_dir_all(&root).unwrap();
+    let hold = Arc::new(Hold::default());
+    let engine = EngineBuilder::default().observer(hold.clone()).build();
+    engine
+        .call(Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: true,
+            tutorial: false,
+        }))
+        .unwrap();
+    let load = Request::SampleLoad(SampleLoadParams { positions: Some(2) });
+    call_and_wait(&engine, load, Duration::from_secs(120)).unwrap();
+    let save = || Request::ProjectSave(ProjectSaveParams::default());
+    engine.call(save()).unwrap();
+    let side = hold
+        .side
+        .lock()
+        .unwrap()
+        .0
+        .expect("a save writes a side mdat");
+
+    let saved = call_and_wait(&Busy(&engine, &hold), save(), Duration::from_secs(120)).unwrap();
+    assert!(
+        matches!(saved.finished, Some(JobEvent::Finished { job, .. }) if job == side),
+        "side job {side:?}: {:?}",
+        saved.finished
+    );
+    drop(engine);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// ADR 0064 put three settings into `low_limit`. A caller that still sends one
+/// of them would be told `ok` and lose its low-end protection.
+#[cfg(feature = "engine")]
+#[test]
+fn a_retired_calibration_setting_is_refused_with_its_replacement_td276() {
+    use sound_equalization_and_correction_system_rust_api::types::calibration::CalibrationSettings;
+    use sound_equalization_and_correction_system_rust_api::types::ipc::ProjectNewParams;
+    use sound_equalization_and_correction_system_rust_api::{
+        Engine, Error, ErrorCode, Request, Secs,
+    };
+
+    let root = temp_root("retired-setting");
+    std::fs::create_dir_all(&root).unwrap();
+    let engine = Engine::new();
+    engine
+        .call(Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: true,
+            tutorial: false,
+        }))
+        .unwrap();
+    let settings = serde_json::to_value(CalibrationSettings::default()).unwrap();
+    let send = |method: &str, settings: &serde_json::Value| {
+        engine.call_json(serde_json::json!({
+            "method": method, "params": {"settings": settings, "subs_only": false},
+        }))
+    };
+    for method in ["calibration_settings_set", "calibrate", "mimo"] {
+        for (key, value) in [
+            ("rc_lo", serde_json::json!(40.0)),
+            ("low_protect", serde_json::json!(true)),
+            ("input_hp_hz", serde_json::Value::Null),
+        ] {
+            let mut old = settings.clone();
+            old[key] = value;
+            let Err(Error::Api(error)) = send(method, &old) else {
+                panic!("{method} took the retired setting {key}")
+            };
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert_eq!(error.params["field"], key);
+            assert_eq!(error.params["replacement"], "low_limit");
+        }
+    }
+    send("calibration_settings_set", &settings).unwrap();
+
+    // Each had an edit of its own as well.
+    let edit = |edit: serde_json::Value| {
+        engine.call_json(serde_json::json!({
+            "method": "calibration_settings_edit", "params": {"edit": edit},
+        }))
+    };
+    for old in [
+        serde_json::json!({"kind": "rc_lo", "hz": 30.0}),
+        serde_json::json!({"kind": "low_protect", "on": true}),
+        serde_json::json!({"kind": "input_hp", "hz": 30.0}),
+    ] {
+        let Err(Error::Api(error)) = edit(old.clone()) else {
+            panic!("took the retired edit {old}")
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], old["kind"].as_str().unwrap());
+        assert_eq!(error.params["replacement"], "low_limit");
+    }
+    edit(serde_json::json!({"kind": "lf_align", "on": true})).unwrap();
+    drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }

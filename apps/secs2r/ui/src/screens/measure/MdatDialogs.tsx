@@ -212,35 +212,16 @@ export function MdatAssignDialog({
   );
 }
 
-/** A service notice code as a sentence (`notice.<code>`). */
+/** What `assignmentProblems` found, as a sentence. */
 function mdatNoticeText(t: Translate, notice: Notice): string {
   switch (notice.code) {
     case "mdat_duplicate_roles":
-      return t("notice.mdat_duplicate_roles", { roles: duplicateRoles(notice.params.roles ?? "") });
+      return t("notice.mdat_duplicate_roles", { roles: notice.params.roles ?? "" });
     case "mdat_nothing_selected":
       return t("notice.mdat_nothing_selected");
     default:
       return t("jobs.log.unknown");
   }
-}
-
-/**
- * The service sends the doubled pairs as JSON (`[[pos, "role"], …]`); the
- * dialog's own check sends them already written. Either way: "L P1, R P1".
- */
-function duplicateRoles(value: string): string {
-  try {
-    const pairs = JSON.parse(value) as unknown;
-    if (Array.isArray(pairs)) {
-      return pairs
-        .filter((pair): pair is [number, string] => Array.isArray(pair) && pair.length === 2)
-        .map(([position, role]) => `${roleCode(String(role))} P${position}`)
-        .join(", ");
-    }
-  } catch {
-    // Already written out.
-  }
-  return value;
 }
 
 export function MdatFilesDialog({

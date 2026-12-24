@@ -6,7 +6,7 @@ import { createMockService } from "../ipc/mock";
 import { createSession, type Session } from "../state/session";
 import { SessionProvider } from "../state/react";
 import { PrefsScope } from "./prefs";
-import { localApiState, useLocalApi } from "./localApi";
+import { localApiState, useLocalApi, type LocalApiActions } from "./localApi";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const wrapper = (session?: Session) => ({ children }: { children: ReactNode }) => createElement(PrefsScope, {
@@ -118,6 +118,71 @@ it("reports status and token failures, retries on reopening and shows the return
     });
     await act(async () => { hook.result.current.actions.regenerateToken(); await session.settled(); });
     await waitFor(() => expect(hook.result.current.view).toMatchObject({ status: { token: "replacement-token" }, pending: null, error: null }));
+  } finally { hook.unmount(); mock.dispose(); }
+});
+
+it("shows its own failures in the dialog and not as a global notice too", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  await session.stores.appSettings.load();
+  mock.failNext("local_api_status", "internal", "status failed");
+  const hook = renderHook(({ open }) => useLocalApi(open), { initialProps: { open: true }, wrapper: wrapper(session) });
+  const failed = (detail: string) => waitFor(() => expect(hook.result.current.view.error?.detail).toBe(detail));
+  try {
+    await failed("status failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+    hook.rerender({ open: false }); hook.rerender({ open: true });
+    await waitFor(() => expect(hook.result.current.view.status).not.toBeNull());
+    mock.failNext("local_api_token_regenerate", "project_io", "token failed");
+    await act(async () => { hook.result.current.actions.regenerateToken(); await session.settled(); });
+    await failed("token failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+    mock.failNext("app_settings_set", "project_io", "save failed");
+    await act(async () => { hook.result.current.actions.setPort(5000); await session.settled(); });
+    await failed("save failed");
+    expect(session.errors.getSnapshot()).toBeNull();
+  } finally { hook.unmount(); mock.dispose(); }
+});
+
+it.each([
+  ["local_api_token_regenerate", (actions: LocalApiActions) => actions.regenerateToken()],
+  ["app_settings_set", (actions: LocalApiActions) => actions.setPort(5000)],
+] as const)("raises the global notice when %s fails after the panel closed", async (method, ask) => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    if (request.method === method) await held;
+    return mock.request(request);
+  } });
+  await session.stores.appSettings.load();
+  const hook = renderHook(({ open }) => useLocalApi(open), { initialProps: { open: true }, wrapper: wrapper(session) });
+  try {
+    await waitFor(() => expect(hook.result.current.view.status).not.toBeNull());
+    mock.failNext(method, "project_io", "refused");
+    await act(async () => { ask(hook.result.current.actions); });
+    hook.rerender({ open: false });
+    expect(session.errors.getSnapshot()).toBeNull();
+    await act(async () => { release(); await session.settled(); });
+    expect(session.errors.getSnapshot()?.error.detail).toBe("refused");
+    // Opening it again reads the status, and the notice stays the one place that says it.
+    hook.rerender({ open: true });
+    await waitFor(() => expect(hook.result.current.view).toMatchObject({ status: { port: 4712 }, pending: null, error: null }));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("refused");
+  } finally { release(); hook.unmount(); mock.dispose(); }
+});
+
+it("leaves the notice of a read that failed after a save up when it reads the status itself", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  await session.stores.appSettings.load();
+  const hook = renderHook(() => useLocalApi(true), { wrapper: wrapper(session) });
+  try {
+    await waitFor(() => expect(hook.result.current.view.status).not.toBeNull());
+    mock.failNext("results", "project_io", "results failed");
+    await act(async () => { hook.result.current.actions.setPort(5000); await session.settled(); });
+    await waitFor(() => expect(hook.result.current.view).toMatchObject({ status: { port: 5000 }, pending: null, error: null }));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("results failed");
   } finally { hook.unmount(); mock.dispose(); }
 });
 

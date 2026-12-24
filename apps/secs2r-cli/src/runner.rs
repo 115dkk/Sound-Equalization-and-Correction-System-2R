@@ -62,7 +62,7 @@ impl Runner {
         self.ok = false;
         match error {
             Error::Api(error) => {
-                print_json(&serde_json::json!({"reply": Envelope::Err(error)}));
+                print_json(&serde_json::json!({"reply": {"ok": false, "error": error.raw}}));
             }
             error => {
                 print_json(&serde_json::json!({"reply": {

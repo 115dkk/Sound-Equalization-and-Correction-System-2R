@@ -105,7 +105,6 @@
 
   /* Layers. */
   --z-sticky: 10;
-  --z-tray: 20;
   --z-popover: 40;
   --z-dialog: 60;
   --z-toast: 70;

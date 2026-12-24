@@ -5,8 +5,9 @@ import type { MimoNote } from "../../ipc/bindings/MimoNote";
 import type { Note } from "../../ipc/bindings/Note";
 import { noteLines } from "./text";
 
-// Captured against the scalar-record renderer before P228 replaces it. Each
-// variant has a typed input; adding a wire variant requires a case here too.
+// Each variant has a typed input; adding a wire variant requires a case here
+// too. The sentences were first captured from the string renderer that ADR
+// 0042 retired.
 const peq = { hz: 38.4, q: 5, gain_db: -4.25 };
 const cause = { rejected_db: -3.25, band_position: 2, tail_position: 5, band: { lo_hz: 40, hi_hz: 50.5, db: 1.5 }, tail: { hz: 48, db: 1.25 } };
 const mimo = {
@@ -28,6 +29,7 @@ const notes = {
   low_protect: { code: "low_protect", role: "Tfl + Tfr", rolloff_hz: 31.498, hp_hz: 25, limited: true, reduced: 2, cuts: 1 },
   rc_limit: { code: "rc_limit", hz: 400, auto: true, schroeder_hz: 154, basis: "lenient", factor: 2, band_hz: 200, band_t60_s: 0.5, positions: null },
   rc_bands: { code: "rc_bands", bands: [{ lo_hz: 20, hi_hz: 310.42 }, { lo_hz: 15000, hi_hz: 20000 }] },
+  rc_range_crossed: { code: "rc_range_crossed", lo_hz: 200, hi_hz: 149.4 },
   lf_align: { code: "lf_align", role: "Tfl", strength: 0.6666666666666666, arrival_ms: -1.25, limited: true },
   mode_decay: { code: "mode_decay", role: "Rb", target_t60_s: 0.31, modes: [{ hz: 42.1, t60_s: 0.82, cut_db: -8.4 }, { hz: 63, t60_s: 0.55, cut_db: 4.9 }] },
   hf_phase: { code: "hf_phase", role: "Rb", rotation_deg: -114.6, limited: true },
@@ -61,6 +63,17 @@ describe.each(["ko", "en"] as const)("typed note text parity (%s)", (locale) => 
   it.each(Object.entries(mimo))("keeps MIMO %s text", (_code, note) => {
     expect(render(locale, [{ code: "mimo", note }])).toMatchSnapshot();
   });
+  // Every variant is a required key of the two maps above, so a note added on the wire without a sentence fails here.
+  it.each([...Object.entries(notes), ...Object.entries(mimo).map(([code, note]) => [`mimo.${code}`, { code: "mimo", note }] as const)])("has a sentence for %s", (_code, note) => {
+    const lines = render(locale, [note as Note]);
+    expect(lines).not.toHaveLength(0);
+    expect(lines).not.toContain(translate(locale, "jobs.log.unknown"));
+  });
+  it("names the band of each MIMO support, and the speakers that have none, in one line each", () => {
+    expect(render(locale, [{ code: "mimo", note: mimo.support_ranges }])).toEqual(locale === "ko"
+      ? ["MIMO 서포트 대역: Rrs 25~150 Hz", "서포트로 쓸 저역이 없는 스피커: Ltf"]
+      : ["MIMO support bands: Rrs 25–150 Hz", "Speakers without a usable support band: Ltf"]);
+  });
   it("keeps empty collections and optional evidence", () => {
     const values: Note[] = [
       { ...notes.pair_phase, bands: [] }, { ...notes.sub_filters, filters: [] },
@@ -76,6 +89,13 @@ describe.each(["ko", "en"] as const)("typed note text parity (%s)", (locale) => 
       { code: "mimo", note: { ...mimo.support_ranges, ranges: [] } },
     ];
     expect(render(locale, values)).toMatchSnapshot();
+  });
+  it("names the crossover PEQ when only that filter has the bound", () => {
+    expect(render(locale, [{ ...notes.low_protect, role: "Tfl", rolloff_hz: 76, hp_hz: null, xo_peq: true, reduced: 1, cuts: 0 }])).toEqual([
+      locale === "ko"
+        ? "저역 하한(Ltf 크로스오버 PEQ): 76 Hz 아래 부스트 안 함 · 이득을 낮춘 부스트 밴드 1개"
+        : "Low limit (Ltf Crossover PEQ): no boost below 76 Hz · Boost bands reduced: 1",
+    ]);
   });
   it("joins phase-band evidence to the strength line in producer order", () => {
     expect(render(locale, [notes.phase_strength, notes.phase_band])).toMatchSnapshot();

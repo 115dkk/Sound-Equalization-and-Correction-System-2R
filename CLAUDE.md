@@ -6,23 +6,24 @@
 
 - 업스트림 파이썬 트리(`src/`, `tests/`, `tools/`, `docs/STRUCTURE.md`, `배포/`, `run_secs.py`, `SECS.spec`, `build_exe.ps1`, `requirements*.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.md`)는 고치지 않습니다. CI가 `UPSTREAM.toml`의 커밋과 비교합니다(ADR 0001). 업스트림 판의 README와 변경 기록은 `docs/upstream/`에 있습니다.
 - 업스트림 기능은 모두 옮깁니다. 먼저 골든을 맞추고, 결함 수정은 그다음 PR에서 편차로 넣고 `docs/DEVIATIONS.md`를 고칩니다(ADR 0004). 핵심 아이디어를 바꾸는 변경은 ADR이 먼저입니다.
+- ADR을 구현하는 PR은 그 ADR의 상태 줄을 `채택, (구현이 끝난 날짜)`로 함께 고치고, 남은 단계가 있으면 상태 줄에 적습니다.
 - unsafe는 격리 크레이트(`secs-sys` 예산 3, ADR 0011의 작업 표시줄 아이콘만; `secs-cuda-sys` 예산 80; `secs-dotnet-sys` 예산 32, ADR 0032의 C ABI만)에만 둘 수 있습니다. GPU와 C ABI의 좁은 네이티브 경계는 ADR 0008, 0032와 `docs/UNSAFE_BOUNDARIES.md`를 따릅니다. 그 밖의 새 크레이트 루트에는 `#![forbid(unsafe_code)]`를 걸고 Cargo.toml에 `[lints] workspace = true`를 둡니다. 숫자를 올리거나 격리 크레이트를 더하려면 ADR이 먼저입니다(ADR 0002).
 - 운영체제 의존성(`wasapi`, `cpal`, `windows*`, `libc` 등)은 `secs-sys`만 가지고, `secs-sys`는 `apps/` 아래 앱만 의존합니다.
 - GPU 로더 의존성은 `secs-cuda-sys`만 가지고, 이 격리 크레이트는 `secs-gpu`만 의존합니다(ADR 0008).
 - 기능을 더하면 `features.toml`에 등록하고, `implemented`로 표시할 때는 실제로 있는 테스트를 가리킵니다. 화면이 부르는 IPC 메서드는 `ipc.<메서드>`로 등록합니다.
 - IPC 타입은 `secs-types`에서만 정의합니다. 바꾼 뒤 `cargo test -p secs-types`로 `apps/secs2r/ui/src/ipc/bindings/`를 다시 생성해 함께 커밋합니다.
 - 병렬은 map만 쓰고 부동소수점 누적은 원래 순서로 합니다. faer는 `std` 기능 없이, `Par::Seq`로 씁니다(ADR 0007).
-- 화면은 make-interfaces-feel-better 규칙을 따릅니다. 문장은 하십시오체(서술은 -ㅂ니다, 지시는 -십시오), 상태와 라벨은 명사구, 효과를 말하는 라벨, 화면마다 채운 기본 동작 하나, UI 글자 14px 하한. 화면의 새 문구는 키를 정하고 `ko`와 `en` 카탈로그를 함께 고칩니다.
+- 화면은 make-interfaces-feel-better 규칙을 따릅니다. 문장은 하십시오체(서술은 -ㅂ니다, 지시는 -십시오), 상태와 라벨은 명사구, 효과를 말하는 라벨, 화면마다 채운 기본 동작 하나, UI 글자 14px 하한(캡션은 13px, ADR 0003). 화면의 새 문구는 키를 정하고 `ko`와 `en` 카탈로그를 함께 고칩니다.
 - 다른 저장소에서 코드를 가져오면 파일 머리에 출처와 라이선스를 적고 `docs/THIRD_PARTY.md`에 더합니다.
 - crates.io 크레이트 16개(ADR 0016)는 자기 디렉터리 밖의 파일을 읽지 않습니다. `crates/secs-service/UPSTREAM.toml`, `crates/secs-mdat/data/template_1.mdat`, 크레이트마다의 `LICENSE`(루트 `LICENSE-AGPL`, ADR 0023)는 원본의 사본이므로, 업스트림을 병합해 원본이 바뀌면 사본도 함께 고쳐야 합니다(`secs-policy` publishing 게이트가 확인합니다). 라이브러리 판은 릴리스 게이트가 올리므로 손으로 고치지 않습니다.
 
 ## 작업 분배
 
-설계, ADR, 작업서, 시그니처, 게이트, CI 설계, 디프 검토, 커밋과 PR은 Claude가 맡습니다. 구현은 작업서(`docs/packets/`) 단위로 워커에게 맡깁니다. 수치와 외부 규격이 드는 구현과 화면 연결, 번역은 ASTRA, 저장소·서비스·CLI·격리 크레이트·스크립트는 Daybreak Blue, 화면은 Opus 5.5입니다(`docs/ARCHITECTURE.md` 9절). 워커의 자기 보고는 게이트가 아닙니다. 아래 검사를 다시 돌린 뒤에 커밋합니다.
+설계, ADR, 작업서, 시그니처, 게이트, CI 설계, 디프 검토, 커밋과 PR은 Claude가 맡습니다. 구현은 작업서(`docs/packets/`) 단위로 워커에게 맡깁니다. 백엔드 구현과 화면 연결, 번역은 ASTRA, 화면은 Opus 5.5가 맡고, ASTRA가 해내지 못한 작업서는 Daybreak Blue가 이어받습니다(2026-12-12부터, `docs/ARCHITECTURE.md` 9절). 워커의 자기 보고는 게이트가 아닙니다. 아래 검사를 다시 돌린 뒤에 커밋합니다.
 
 ## 검사
 
-커밋 전에 아래를 통과시킵니다. CI(`ci.yml`)가 같은 것을 Linux, Windows, macOS에서 돌립니다. Linux에서는 Tauri용 패키지(`libwebkit2gtk-4.1-dev` 등, `ci.yml`의 `LINUX_DEPS`)가 필요합니다.
+커밋 전에 아래를 통과시켜야 합니다. CI(`ci.yml`)는 `cargo test`를 Linux, Windows, macOS에서, 나머지는 Linux에서 돌립니다(clippy는 Windows 대상도 검사하고, macOS 전용 코드는 검사하지 않습니다). `check_feature_tests.py`는 다른 운영체제에서만 컴파일되는 시험의 이름을 알리고 넘어가며, 최종 판정은 CI의 `feature registry` 잡이 합니다. Linux에서는 Tauri용 패키지(`libwebkit2gtk-4.1-dev` 등, `ci.yml`의 `LINUX_DEPS`)가 필요합니다.
 
 ```sh
 cargo fmt --all -- --check
@@ -38,6 +39,8 @@ python3 .github/scripts/check_feature_tests.py
 ```
 
 화면 의존성은 Node 24(npm 11)로 설치합니다. npm 10은 이 의존성 묶음에서 피어 해석이 실패합니다.
+
+의존성(`Cargo.lock`, `package-lock.json`)을 바꾸면 `python3 .github/scripts/third_party_notices.py`로 서드파티 고지 파일을 다시 만들어 함께 커밋해야 합니다. CI가 `--check`로 확인합니다(`docs/THIRD_PARTY.md`).
 
 crates.io 크레이트의 매니페스트나 의존을 고치면 `cargo publish --workspace --dry-run --locked --allow-dirty`도 돌려야 합니다. 그 전에 `python3 .github/scripts/api_dry_run.py`로 공개 크레이트의 판을 `<판>-dryrun`으로 바꿔야 합니다. 이미 crates.io에 있는 판과 이름이 같고 내용이 다르면 Cargo가 검증을 거부하기 때문입니다. 이 스크립트는 작업 트리를 고치므로 버릴 사본(`git worktree add --detach`)에서 돌려야 합니다. 이때 `CARGO_HOME`은 매번 새 빈 폴더로 주어야 합니다. Cargo는 같은 이름과 판의 패키지를 `CARGO_HOME\registry\src`에 풀어 둔 것이 있으면 그것을 다시 쓰므로, 두 번째 게시 연습부터는 옛 소스로 검증합니다. CI는 매번 빈 러너라 이 문제가 없습니다.
 

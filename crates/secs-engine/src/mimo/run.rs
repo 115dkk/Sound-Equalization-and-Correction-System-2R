@@ -210,10 +210,6 @@ pub fn estimate_seconds(inputs: usize, positions: usize, workers: usize, fir: bo
     (10.0_f64).max((40.0 + rounds as f64 * 355.0) * (positions.max(3) as f64 / 9.0))
 }
 
-fn check(ctx: &Context) -> Result<(), EngineError> {
-    ctx.cancel().check().map_err(|_| EngineError::Cancelled)
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn compute(
     design: &Design,
@@ -297,7 +293,7 @@ fn compute_observed_accelerated(
     observe: &(dyn Fn(&str, std::time::Duration) + Sync),
     acceleration: Option<&super::AccelerationSelection>,
 ) -> Result<MimoRun, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     if !settings.mimo_on {
         return Err(EngineError::Input("MIMO is disabled".into()));
     }
@@ -345,7 +341,7 @@ fn compute_observed_accelerated(
     )?
     .0;
     observe("design_wall", started.elapsed());
-    check(ctx)?;
+    ctx.cancel().check()?;
     let started = std::time::Instant::now();
     let mut realization_notes = Vec::new();
     let supports = if key.fir {
@@ -390,7 +386,7 @@ pub(crate) fn assemble(
     key: MimoKey,
     ctx: &Context,
 ) -> Result<MimoRun, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let prepared = super::prepared::Prepared::before(design, measurements, config)?;
     assemble_prepared(design, &prepared, ideal, supports, key, ctx)
 }
@@ -409,7 +405,7 @@ fn applied_response(
     at: ResponseAt<'_>,
     ctx: &Context,
 ) -> Result<(Vec<C>, Vec<C>), EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let f = design_freqs();
     let base = crate::stage_responses(design, at.role, &prepared.spectra, at.position)
         .ok_or_else(|| {
@@ -422,7 +418,7 @@ fn applied_response(
     let mut extra = vec![C::new(0.0, 0.0); f.len()];
     if let Some(responses) = RoleMap::get_from(filter_responses, at.role) {
         for (support, response) in responses {
-            check(ctx)?;
+            ctx.cancel().check()?;
             let path = RoleMap::get_from(path_spectra, support)
                 .expect("support path precomputed for every position");
             for index in 0..f.len() {
@@ -446,12 +442,12 @@ pub(crate) fn assemble_prepared(
     key: MimoKey,
     ctx: &Context,
 ) -> Result<MimoRun, EngineError> {
-    check(ctx)?;
+    ctx.cancel().check()?;
     let f = design_freqs();
     let mut paths = Vec::new();
     for (input, sups) in &supports {
         for (support, sp) in sups {
-            check(ctx)?;
+            ctx.cancel().check()?;
             let low_hz = RoleMap::get_from(&ideal.ranges, support)
                 .copied()
                 .flatten()
@@ -540,7 +536,7 @@ pub(crate) fn assemble_prepared(
     for &position in &design.spectra.positions {
         let mut paths = Vec::with_capacity(support_roles.len());
         for support in &support_roles {
-            check(ctx)?;
+            ctx.cancel().check()?;
             paths.push((
                 support.clone(),
                 support_path(
@@ -563,7 +559,7 @@ pub(crate) fn assemble_prepared(
             let responses = input_supports
                 .iter()
                 .map(|(support, realization)| {
-                    check(ctx)?;
+                    ctx.cancel().check()?;
                     let response = match realization {
                         Support::Iir(support) => support.response(f),
                         Support::Fir { taps, fs_low } => fir_response(taps, *fs_low, f),
@@ -614,7 +610,7 @@ pub(crate) fn assemble_prepared(
             }
         }
     }
-    check(ctx)?;
+    ctx.cancel().check()?;
     Ok(MimoRun {
         compute: secs_types::compute::ComputeReport::default(),
         notes: ideal.notes.clone(),

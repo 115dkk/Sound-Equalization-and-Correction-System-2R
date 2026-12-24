@@ -12,6 +12,9 @@ mod files;
 mod rules;
 #[cfg(any(target_os = "windows", test))]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod setup;
+#[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod transitions;
 
 #[cfg(windows)]
@@ -27,12 +30,15 @@ use clap::{Parser, Subcommand};
 use rules::Core;
 #[cfg(windows)]
 use secs_types::ipc::{
-    ErrorCode, HostManaged, HostRequest, HostResponse, IncludeState, IpcError, ManagedProcessState,
+    ErrorCode, HostLogLine, HostManaged, HostRequest, HostResponse, IncludeState, IpcError,
+    ManagedCamilla, ManagedEqApo, ManagedProcessState,
 };
+#[cfg(windows)]
+use secs_types::rules::HostLogEvent;
 #[cfg(windows)]
 use transitions::{
     ConsoleEvent as TransitionConsoleEvent, Input as TransitionInput,
-    Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent,
+    Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent, SessionUser,
     State as TransitionState,
 };
 
@@ -139,18 +145,14 @@ fn run(cli: Cli) -> Result<(), IpcError> {
             })?;
             let paths = rules::host_install_paths(&program_files_root()?);
             prepare_service_directory(&paths.directory)?;
-            let existed = secs_sys::host::stop_service_for_update()?;
-            let action = rules::install_action(existed);
-            files::replace_host_executable(&source, &paths).map_err(|error| {
-                IpcError::new(
-                    ErrorCode::ApplyFailed,
-                    format!("install {}: {error}", paths.executable.display()),
-                )
-            })?;
-            secs_sys::host::register_service(
-                &paths.executable,
-                action == rules::InstallAction::ReplaceAndUpdate,
-            )
+            setup::install(&mut OsSetup {
+                stopping: None,
+                replace: &|| {
+                    files::replace_host_executable(&mut files::RealUpdateFileOps, &source, &paths)
+                },
+                executable: &paths.executable,
+                log: &Paths::from_env().log,
+            })
         }
         Action::Uninstall => {
             let paths = rules::host_install_paths(&program_files_root()?);
@@ -186,7 +188,7 @@ fn run(cli: Cli) -> Result<(), IpcError> {
                 if let Err(error) = &result {
                     eprintln!("secs2r-host service: {}", error.detail);
                     let line = rules::log_line(
-                        "service_error",
+                        HostLogEvent::ServiceError,
                         [("detail".to_owned(), error.detail.clone())],
                     );
                     append_log_nonfatal(&paths.log, &line);
@@ -214,6 +216,74 @@ fn run(cli: Cli) -> Result<(), IpcError> {
     }
 }
 
+/// The real service, seen from the program that installs or updates it.
+#[cfg(windows)]
+struct OsSetup<'a> {
+    /// The service this program asked to stop. An update leaves it empty: the
+    /// service stops by itself.
+    stopping: Option<secs_sys::host::StoppingService>,
+    replace: &'a dyn Fn() -> std::io::Result<()>,
+    executable: &'a Path,
+    log: &'a Path,
+}
+
+#[cfg(windows)]
+impl setup::ServiceSetup for OsSetup<'_> {
+    fn request_stop(&mut self) -> Result<bool, IpcError> {
+        self.stopping = secs_sys::host::request_service_stop()?;
+        Ok(self.stopping.is_some())
+    }
+
+    fn wait_until_stopped(&mut self) -> Result<(), IpcError> {
+        if let Some(stopping) = &self.stopping {
+            return stopping.wait();
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while secs_sys::host::service_state() != secs_types::ipc::ServiceState::Stopped {
+            if Instant::now() >= deadline {
+                return Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    "the service did not stop within 30 seconds",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    fn replace_executable(&mut self) -> Result<(), IpcError> {
+        (self.replace)().map_err(|error| {
+            IpcError::new(
+                ErrorCode::ApplyFailed,
+                format!("replace {}: {error}", self.executable.display()),
+            )
+        })
+    }
+
+    fn register(&mut self, action: rules::InstallAction) -> Result<(), IpcError> {
+        secs_sys::host::register_service(
+            self.executable,
+            action == rules::InstallAction::ReplaceAndUpdate,
+        )
+    }
+
+    fn set_recovery(&mut self) -> Result<(), IpcError> {
+        secs_sys::host::set_service_recovery()
+    }
+
+    fn recovery_failed(&mut self, error: &IpcError) {
+        let line = rules::log_line(
+            HostLogEvent::RecoveryFailed,
+            [("detail".to_owned(), error.detail.clone())],
+        );
+        append_log_nonfatal(self.log, &line);
+    }
+
+    fn start(&mut self) -> Result<(), IpcError> {
+        secs_sys::host::start_service()
+    }
+}
+
 #[cfg(windows)]
 fn finish_update() -> Result<(), IpcError> {
     let current = std::env::current_exe().map_err(|error| {
@@ -233,49 +303,30 @@ fn finish_update() -> Result<(), IpcError> {
     // The service starts the verified copy as this helper, so its own version
     // is the one being installed.
     let version = || ("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if secs_sys::host::service_state() == secs_types::ipc::ServiceState::Stopped {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let line = rules::log_line("update_timeout", [version()]);
-            append_log_nonfatal(&paths.log, &line);
-            if secs_sys::host::service_state() == secs_types::ipc::ServiceState::Stopped {
-                secs_sys::host::start_service()?;
-            }
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-
-    let replace_result = files::replace_staged_update(&mut files::RealUpdateFileOps, &update_paths)
-        .map_err(|error| {
-            IpcError::new(
-                ErrorCode::ApplyFailed,
-                format!("finish host update: {error}"),
-            )
-        });
-    let result = match replace_result {
-        Ok(()) => secs_sys::host::start_service(),
-        Err(error) => {
-            let _ = secs_sys::host::start_service();
-            Err(error)
-        }
-    };
-    match &result {
-        Ok(()) => {
-            let line = rules::log_line("update_done", [version()]);
-            append_log_nonfatal(&paths.log, &line);
-        }
-        Err(error) => {
-            let line = rules::log_line(
-                "update_failed",
+    let result = setup::finish_update(&mut OsSetup {
+        stopping: None,
+        replace: &|| files::replace_staged_update(&mut files::RealUpdateFileOps, &update_paths),
+        executable: &update_paths.executable,
+        log: &paths.log,
+    });
+    let (line, result) = match result {
+        Ok(()) => (
+            rules::log_line(HostLogEvent::UpdateDone, [version()]),
+            Ok(()),
+        ),
+        Err(setup::UpdateError::Timeout) => (
+            rules::log_line(HostLogEvent::UpdateTimeout, [version()]),
+            Ok(()),
+        ),
+        Err(setup::UpdateError::Failed(error)) => (
+            rules::log_line(
+                HostLogEvent::UpdateFailed,
                 [version(), ("reason".to_owned(), error.detail.clone())],
-            );
-            append_log_nonfatal(&paths.log, &line);
-        }
-    }
+            ),
+            Err(error),
+        ),
+    };
+    append_log_nonfatal(&paths.log, &line);
     result
 }
 
@@ -356,7 +407,7 @@ fn validate_service_directory(path: &Path) -> Result<(), IpcError> {
 }
 
 #[cfg(windows)]
-fn append_log_nonfatal(path: &Path, line: &secs_types::ipc::HostLogLine) {
+fn append_log_nonfatal(path: &Path, line: &HostLogLine) {
     if let Err(error) = files::append_log(path, line, files::LOG_LIMIT) {
         static LAST_REPORT: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> =
             std::sync::OnceLock::new();
@@ -384,7 +435,7 @@ fn remove_old_host_copy(paths: &Paths) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             let line = rules::log_line(
-                "old_cleanup_failed",
+                HostLogEvent::OldCleanupFailed,
                 [
                     ("path".to_owned(), old.to_string_lossy().into_owned()),
                     ("reason".to_owned(), error.to_string()),
@@ -403,7 +454,7 @@ enum HostWorkResult {
         result: Result<TakeoverWorkResult, IpcError>,
     },
     Repair {
-        target: Option<secs_types::ipc::ManagedEqApo>,
+        target: ManagedEqApo,
         result: Result<transitions::RepairWork, IpcError>,
     },
 }
@@ -414,7 +465,8 @@ enum TakeoverWorkResult {
     Started {
         child: secs_sys::host::ManagedChild,
         pid: u32,
-        takeover: PortTakeover,
+        /// How the port became free, when another CamillaDSP held it.
+        freed: Option<HostLogLine>,
     },
     Busy {
         reason: &'static str,
@@ -423,420 +475,51 @@ enum TakeoverWorkResult {
     NoSession,
 }
 
+/// The operating-system objects that the effects of a transition act on.
 #[cfg(windows)]
-fn service_loop(
-    paths: &Paths,
-    service_events: &mpsc::Receiver<secs_sys::host::ServiceEvent>,
-) -> Result<(), IpcError> {
-    remove_old_host_copy(paths);
-    let managed = match files::load_state(&paths.state) {
-        Ok(managed) => managed,
-        Err(error) => {
-            let line = rules::log_line(
-                "state_corrupt",
-                [("detail".to_owned(), error.detail.clone())],
-            );
-            append_log_nonfatal(&paths.log, &line);
-            HostManaged::default()
-        }
-    };
-    let mut core = Core::new(env!("CARGO_PKG_VERSION"), managed);
-    for line in files::load_logs(&paths.log, 1000) {
-        core.record(line);
-    }
-    let (config_sender, config_events) = mpsc::channel();
-    let (work_sender, work_events) = mpsc::channel();
-    let (mut watcher, watcher_failure) = match configure_watcher(&core, &config_sender) {
-        Ok(watcher) => (watcher, None),
-        Err(error) => (None, Some(error.detail)),
-    };
-    let mut child = None;
-    let active_session = managing_session_or_none(&mut core, paths);
-    let mut transition_state = TransitionState::new(core.managed.clone(), None);
-    if active_session.is_none()
-        && (core.managed.camilla.is_some() || core.managed.eqapo.is_some())
-        && let Some(session) = secs_sys::host::active_console_session()
-    {
-        let (next, effects) = transitions::decide(
-            &transition_state,
-            TransitionInput::Console {
-                event: TransitionConsoleEvent::Connect,
-                session_id: session,
-                owner_matches: false,
-            },
-        );
-        transition_state = next;
-        drive_transition(
-            &mut transition_state,
-            effects,
-            &mut core,
-            &mut child,
-            &mut watcher,
-            &config_sender,
-            &work_sender,
-            paths,
-        )?;
-    }
-    if core.managed.camilla.is_some() && active_session.is_some() {
-        let (next, effects) = transitions::decide(
-            &transition_state,
-            TransitionInput::RestartTick {
-                owner_session: active_session,
-            },
-        );
-        transition_state = next;
-        drive_transition(
-            &mut transition_state,
-            effects,
-            &mut core,
-            &mut child,
-            &mut watcher,
-            &config_sender,
-            &work_sender,
-            paths,
-        )?;
-    }
-    if active_session.is_some() {
-        let (next, effects) = transitions::decide(
-            &transition_state,
-            TransitionInput::ConfigChanged {
-                owner_session: active_session,
-            },
-        );
-        transition_state = next;
-        drive_transition(
-            &mut transition_state,
-            effects,
-            &mut core,
-            &mut child,
-            &mut watcher,
-            &config_sender,
-            &work_sender,
-            paths,
-        )?;
-    }
-    if let Some(detail) = watcher_failure {
-        let (next, effects) =
-            transitions::decide(&transition_state, TransitionInput::WatcherFailed { detail });
-        transition_state = next;
-        drive_transition(
-            &mut transition_state,
-            effects,
-            &mut core,
-            &mut child,
-            &mut watcher,
-            &config_sender,
-            &work_sender,
-            paths,
-        )?;
-    }
-    let mut repair_retry_at = None;
-    let mut pipe_slot = None;
-    let mut pipe_retry_at = Instant::now();
-
-    let mut stop_after_response = false;
-    loop {
-        while let Ok(event) = service_events.try_recv() {
-            match event {
-                secs_sys::host::ServiceEvent::Stop => {
-                    if let Some(running) = child.take() {
-                        let _ = running.stop();
-                    }
-                    return Ok(());
-                }
-                secs_sys::host::ServiceEvent::SessionLogon(session) => {
-                    let owner_matches = managing_session_or_none(&mut core, paths) == Some(session);
-                    let (next, effects) = transitions::decide(
-                        &transition_state,
-                        TransitionInput::Session {
-                            event: TransitionSessionEvent::Logon,
-                            session_id: session,
-                            owner_matches,
-                        },
-                    );
-                    transition_state = next;
-                    drive_transition(
-                        &mut transition_state,
-                        effects,
-                        &mut core,
-                        &mut child,
-                        &mut watcher,
-                        &config_sender,
-                        &work_sender,
-                        paths,
-                    )?;
-                }
-                secs_sys::host::ServiceEvent::SessionLogoff(session) => {
-                    let owner_matches = transition_state.managed.owner_session_id == Some(session);
-                    let (next, effects) = transitions::decide(
-                        &transition_state,
-                        TransitionInput::Session {
-                            event: TransitionSessionEvent::Logoff,
-                            session_id: session,
-                            owner_matches,
-                        },
-                    );
-                    transition_state = next;
-                    drive_transition(
-                        &mut transition_state,
-                        effects,
-                        &mut core,
-                        &mut child,
-                        &mut watcher,
-                        &config_sender,
-                        &work_sender,
-                        paths,
-                    )?;
-                }
-                secs_sys::host::ServiceEvent::ConsoleConnect(session) => {
-                    let owner_matches = managing_session_or_none(&mut core, paths) == Some(session);
-                    let (next, effects) = transitions::decide(
-                        &transition_state,
-                        TransitionInput::Console {
-                            event: TransitionConsoleEvent::Connect,
-                            session_id: session,
-                            owner_matches,
-                        },
-                    );
-                    transition_state = next;
-                    drive_transition(
-                        &mut transition_state,
-                        effects,
-                        &mut core,
-                        &mut child,
-                        &mut watcher,
-                        &config_sender,
-                        &work_sender,
-                        paths,
-                    )?;
-                }
-                secs_sys::host::ServiceEvent::ConsoleDisconnect(session) => {
-                    let owner_matches = transition_state.managed.owner_session_id == Some(session);
-                    let (next, effects) = transitions::decide(
-                        &transition_state,
-                        TransitionInput::Console {
-                            event: TransitionConsoleEvent::Disconnect,
-                            session_id: session,
-                            owner_matches,
-                        },
-                    );
-                    transition_state = next;
-                    drive_transition(
-                        &mut transition_state,
-                        effects,
-                        &mut core,
-                        &mut child,
-                        &mut watcher,
-                        &config_sender,
-                        &work_sender,
-                        paths,
-                    )?;
-                }
-            }
-        }
-
-        while let Ok(work) = work_events.try_recv() {
-            finish_host_work(
-                work,
-                &mut core,
-                &mut child,
-                &mut transition_state,
-                &mut watcher,
-                &config_sender,
-                &work_sender,
-                paths,
-            )?;
-        }
-
-        while config_events.try_recv().is_ok() {
-            let owner_session = managing_session_or_none(&mut core, paths);
-            let (next, effects) = transitions::decide(
-                &transition_state,
-                TransitionInput::ConfigChanged { owner_session },
-            );
-            transition_state = next;
-            drive_transition(
-                &mut transition_state,
-                effects,
-                &mut core,
-                &mut child,
-                &mut watcher,
-                &config_sender,
-                &work_sender,
-                paths,
-            )?;
-        }
-
-        transition_state.sync_repair_retry_deadline(&mut repair_retry_at, Instant::now());
-        if repair_retry_at.is_some_and(|deadline| Instant::now() >= deadline) {
-            repair_retry_at = None;
-            let managing_session = managing_session_or_none(&mut core, paths);
-            let (next, effects) = transitions::decide(
-                &transition_state,
-                TransitionInput::RepairRetry { managing_session },
-            );
-            transition_state = next;
-            drive_transition(
-                &mut transition_state,
-                effects,
-                &mut core,
-                &mut child,
-                &mut watcher,
-                &config_sender,
-                &work_sender,
-                paths,
-            )?;
-        }
-
-        let child_exit = match child.as_ref() {
-            Some(running) => match running.wait(Duration::ZERO) {
-                Ok(Some(exit_code)) => Some(i32::try_from(exit_code).unwrap_or(i32::MAX)),
-                Ok(None) => None,
-                Err(error) => {
-                    record(
-                        &mut core,
-                        paths,
-                        rules::log_line("wait_failed", [("detail".to_owned(), error.detail)]),
-                    )?;
-                    Some(-1_i32)
-                }
-            },
-            None => None,
-        };
-        if let Some(exit_code) = child_exit {
-            let pid = core.camilla.pid;
-            child = None;
-            let (next, effects) = transitions::decide(
-                &transition_state,
-                TransitionInput::ChildExited {
-                    pid,
-                    exit_code,
-                    now: Instant::now(),
-                },
-            );
-            transition_state = next;
-            drive_transition(
-                &mut transition_state,
-                effects,
-                &mut core,
-                &mut child,
-                &mut watcher,
-                &config_sender,
-                &work_sender,
-                paths,
-            )?;
-        }
-
-        if transition_state
-            .restart_due
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            let owner_session = managing_session_or_none(&mut core, paths);
-            let (next, effects) = transitions::decide(
-                &transition_state,
-                TransitionInput::RestartTick { owner_session },
-            );
-            transition_state = next;
-            drive_transition(
-                &mut transition_state,
-                effects,
-                &mut core,
-                &mut child,
-                &mut watcher,
-                &config_sender,
-                &work_sender,
-                paths,
-            )?;
-        }
-
-        if pipe_slot.is_none() && Instant::now() >= pipe_retry_at {
-            match secs_sys::host::PipeServerSlot::create(&paths.pipe) {
-                Ok(slot) => pipe_slot = Some(slot),
-                Err(error) => {
-                    record(
-                        &mut core,
-                        paths,
-                        rules::log_line(
-                            "pipe_create_failed",
-                            [("detail".to_owned(), error.detail)],
-                        ),
-                    )?;
-                    pipe_retry_at = Instant::now() + Duration::from_secs(1);
-                }
-            }
-        }
-        let served = match pipe_slot.as_mut() {
-            Some(slot) => secs_sys::host::pipe_server(
-                slot,
-                Duration::from_millis(100),
-                |identity, request| {
-                    handle_request(
-                        identity,
-                        request,
-                        &mut core,
-                        &mut transition_state,
-                        &mut child,
-                        &mut watcher,
-                        &config_sender,
-                        &work_sender,
-                        paths,
-                        &mut stop_after_response,
-                    )
-                    .unwrap_or_else(HostResponse::Error)
-                },
-            ),
-            None => {
-                std::thread::sleep(Duration::from_millis(100));
-                Ok(false)
-            }
-        };
-        // One client's failure (it left before the answer, a broken frame)
-        // must not stop the service; the retained instance serves the next client.
-        if let Err(error) = served {
-            let line = rules::log_line("pipe_error", [("detail".to_owned(), error.detail)]);
-            append_log_nonfatal(&paths.log, &line);
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if stop_after_response {
-            if let Some(running) = child.take() {
-                let _ = running.stop();
-            }
-            return Ok(());
-        }
-        let _ = &watcher;
-    }
-}
-
-#[cfg(windows)]
-struct RealTransitionPlatform<'a> {
-    core: &'a mut Core,
-    child: &'a mut Option<secs_sys::host::ManagedChild>,
-    watcher: &'a mut Option<secs_sys::host::ConfigWatcher>,
-    config_sender: &'a mpsc::Sender<()>,
-    work_sender: &'a mpsc::Sender<HostWorkResult>,
+struct OsPlatform<'a> {
+    core: Core,
+    child: Option<secs_sys::host::ManagedChild>,
+    watcher: Option<secs_sys::host::ConfigWatcher>,
+    config_sender: mpsc::Sender<()>,
+    work_sender: mpsc::Sender<HostWorkResult>,
     paths: &'a Paths,
 }
 
 #[cfg(windows)]
-impl TransitionPlatform for RealTransitionPlatform<'_> {
+impl OsPlatform<'_> {
+    fn record(&mut self, line: HostLogLine) {
+        append_log_nonfatal(&self.paths.log, &line);
+        self.core.record(line);
+    }
+}
+
+#[cfg(windows)]
+impl TransitionPlatform for OsPlatform<'_> {
     fn save_state(&mut self, managed: &HostManaged) -> Result<(), IpcError> {
         files::save_state(&self.paths.state, managed)
     }
 
-    fn replace_watcher(
-        &mut self,
-        _target: Option<&secs_types::ipc::ManagedEqApo>,
-    ) -> Result<(), IpcError> {
-        *self.watcher = configure_watcher(self.core, self.config_sender)?;
+    fn replace_watcher(&mut self, target: Option<&ManagedEqApo>) -> Result<(), IpcError> {
+        // A failure leaves none: the state then says that nothing is watched.
+        self.watcher = None;
+        self.watcher = target
+            .map(|target| {
+                let sender = self.config_sender.clone();
+                let config_root = validate_eqapo_path(Path::new(&target.config_path))?;
+                secs_sys::host::watch_config(&config_root.join("config.txt"), move || {
+                    let _ = sender.send(());
+                })
+            })
+            .transpose()?;
         Ok(())
     }
 
-    fn repair_eqapo(&mut self, session: u32) -> Result<(), IpcError> {
-        let target = self.core.managed.eqapo.clone();
-        let work_target = target.clone();
+    fn repair_eqapo(&mut self, session: u32, target: &ManagedEqApo) -> Result<(), IpcError> {
+        let target = target.clone();
         let sender = self.work_sender.clone();
         spawn_host_work("secs2r-host-repair", move || {
-            let result = repair_eqapo_work(work_target, session);
+            let result = repair_eqapo_work(&target, session);
             let _ = sender.send(HostWorkResult::Repair { target, result });
         })
     }
@@ -857,156 +540,444 @@ impl TransitionPlatform for RealTransitionPlatform<'_> {
         self.core.camilla.state = state;
     }
 
-    fn count_restart(&mut self) {
-        self.core.camilla.restarts_in_window =
-            self.core.camilla.restarts_in_window.saturating_add(1);
-    }
-
     fn clear_camilla_status(&mut self) {
         self.core.camilla = Default::default();
     }
 
-    fn launch_child(
-        &mut self,
-        session: u32,
-        target: &secs_types::ipc::ManagedCamilla,
-    ) -> Result<(), IpcError> {
+    fn launch_child(&mut self, session: u32, target: &ManagedCamilla) -> Result<(), IpcError> {
         let pending = transitions::PendingTakeover {
             session,
             target: target.clone(),
         };
-        let work = pending.clone();
         let sender = self.work_sender.clone();
         spawn_host_work("secs2r-host-takeover", move || {
-            let result = takeover_work(&work);
+            let result = takeover_work(&pending);
             let _ = sender.send(HostWorkResult::Takeover { pending, result });
         })
     }
 
-    fn log(&mut self, line: &secs_types::ipc::HostLogLine) -> Result<(), IpcError> {
-        record(self.core, self.paths, line.clone())
+    fn log(&mut self, line: &HostLogLine) {
+        self.record(line.clone());
     }
 }
 
+/// The transition state and the one way to change it.
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn drive_transition(
-    state: &mut TransitionState,
-    effects: Vec<transitions::Effect>,
-    core: &mut Core,
-    child: &mut Option<secs_sys::host::ManagedChild>,
-    watcher: &mut Option<secs_sys::host::ConfigWatcher>,
-    config_sender: &mpsc::Sender<()>,
-    work_sender: &mpsc::Sender<HostWorkResult>,
-    paths: &Paths,
-) -> Result<(), IpcError> {
-    core.managed = state.managed.clone();
-    let mut platform = RealTransitionPlatform {
-        core,
-        child,
-        watcher,
-        config_sender,
-        work_sender,
-        paths,
-    };
-    transitions::drive(state, effects, &mut platform)
+struct ServiceLoop<'a> {
+    state: TransitionState,
+    platform: OsPlatform<'a>,
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn handle_request(
-    identity: secs_sys::host::PipeClientIdentity,
-    request: HostRequest,
-    core: &mut Core,
-    transition_state: &mut TransitionState,
-    child: &mut Option<secs_sys::host::ManagedChild>,
-    watcher: &mut Option<secs_sys::host::ConfigWatcher>,
-    config_sender: &mpsc::Sender<()>,
-    work_sender: &mpsc::Sender<HostWorkResult>,
-    paths: &Paths,
-    stop_after_response: &mut bool,
-) -> Result<HostResponse, IpcError> {
-    match request {
-        HostRequest::SetManaged(update) => {
-            authorize_mutation(identity)?;
-            if let Some(eqapo) = &update.eqapo {
-                validate_eqapo_path(Path::new(&eqapo.config_path))?;
+impl ServiceLoop<'_> {
+    /// Takes `input` through [`transitions::decide`] and runs what it asks
+    /// for. Returns the first failure, for a client that waits for the answer.
+    fn request(&mut self, input: TransitionInput) -> Result<(), IpcError> {
+        let (next, effects) = transitions::decide(&self.state, input);
+        self.state = next;
+        transitions::drive(&mut self.state, effects, &mut self.platform)
+    }
+
+    /// The same for an input no client waits for: [`transitions::drive`] has
+    /// logged its failures, and none of them may end the service.
+    fn event(&mut self, input: TransitionInput) {
+        let _ = self.request(input);
+    }
+
+    fn stop_child(&mut self) {
+        let _ = self.platform.stop_child();
+    }
+
+    /// The console session, if the user who started management is using it.
+    fn managing_session(&mut self) -> Option<u32> {
+        match managing_session_for(&self.state.managed) {
+            Ok(session) => session,
+            Err(error) => {
+                self.platform.record(rules::log_line(
+                    HostLogEvent::SessionLookupFailed,
+                    [("detail".to_owned(), error.detail)],
+                ));
+                None
             }
-            let requester_sid = secs_sys::host::session_user_identity(identity.session_id)?;
-            let prospective = transitions::managed_after_update(
-                transition_state,
-                &update,
-                identity.session_id,
-                &requester_sid,
-            );
-            let managing_session = managing_session_for(&prospective)?;
-            let (next, effects) = transitions::decide(
-                transition_state,
-                TransitionInput::SetManaged {
+        }
+    }
+
+    fn console_user(&mut self, session: u32) -> SessionUser {
+        if self.managing_session() == Some(session) {
+            SessionUser::Owner
+        } else if secs_sys::host::session_user_identity(session).is_ok() {
+            SessionUser::Other
+        } else {
+            SessionUser::Nobody
+        }
+    }
+
+    fn start(&mut self) {
+        let watched = self.state.managed.eqapo.clone();
+        let watching = self.platform.replace_watcher(watched.as_ref());
+        let managing_session = self.managing_session();
+        if managing_session.is_none()
+            && (self.state.managed.camilla.is_some() || self.state.managed.eqapo.is_some())
+            && let Some(session_id) = secs_sys::host::active_console_session()
+        {
+            let user = self.console_user(session_id);
+            self.event(TransitionInput::Console {
+                event: TransitionConsoleEvent::Connect,
+                session_id,
+                user,
+            });
+        }
+        if managing_session.is_some() {
+            self.event(TransitionInput::RestartTick {
+                owner_session: managing_session,
+            });
+            self.event(TransitionInput::ConfigChanged {
+                owner_session: managing_session,
+            });
+        }
+        if let Err(error) = watching {
+            self.event(TransitionInput::WatcherFailed {
+                detail: error.detail,
+            });
+        }
+    }
+
+    fn session_event(&mut self, event: TransitionSessionEvent, session_id: u32) {
+        let owner_session = match event {
+            TransitionSessionEvent::Logon => self.managing_session(),
+            TransitionSessionEvent::Logoff => self.state.managed.owner_session_id,
+        };
+        self.event(TransitionInput::Session {
+            event,
+            session_id,
+            owner_matches: owner_session == Some(session_id),
+        });
+    }
+
+    fn console_event(&mut self, event: TransitionConsoleEvent, session_id: u32) {
+        let user = match event {
+            TransitionConsoleEvent::Connect => self.console_user(session_id),
+            TransitionConsoleEvent::Disconnect
+                if self.state.managed.owner_session_id == Some(session_id) =>
+            {
+                SessionUser::Owner
+            }
+            TransitionConsoleEvent::Disconnect => SessionUser::Other,
+        };
+        self.event(TransitionInput::Console {
+            event,
+            session_id,
+            user,
+        });
+    }
+
+    /// Notices that the managed CamillaDSP ended.
+    fn poll_child(&mut self) {
+        let Some(running) = self.platform.child.as_ref() else {
+            return;
+        };
+        let exit_code = match running.wait(Duration::ZERO) {
+            Ok(Some(exit_code)) => Some(exit_code),
+            Ok(None) => return,
+            Err(error) => {
+                self.platform.record(rules::log_line(
+                    HostLogEvent::WaitFailed,
+                    [("detail".to_owned(), error.detail)],
+                ));
+                None
+            }
+        };
+        self.platform.child = None;
+        self.event(TransitionInput::ChildExited {
+            pid: self.platform.core.camilla.pid,
+            exit_code,
+            now: Instant::now(),
+        });
+    }
+
+    fn finish_work(&mut self, work: HostWorkResult) {
+        match work {
+            HostWorkResult::Takeover { pending, result } => self.finish_takeover(pending, result),
+            HostWorkResult::Repair { target, result } => {
+                self.event(TransitionInput::RepairFinished {
+                    target: Some(target),
+                    result,
+                });
+            }
+        }
+    }
+
+    fn finish_takeover(
+        &mut self,
+        pending: transitions::PendingTakeover,
+        result: Result<TakeoverWorkResult, IpcError>,
+    ) {
+        // `decide` says what becomes of a child that only the result holds, so
+        // these two effects are read here instead of driven.
+        let (next, disposition) = transitions::decide(
+            &self.state,
+            TransitionInput::TakeoverWorkFinished {
+                pending: pending.clone(),
+                started_child: matches!(&result, Ok(TakeoverWorkResult::Started { .. })),
+            },
+        );
+        self.state = next;
+        if !matches!(
+            disposition.as_slice(),
+            [transitions::Effect::FinishCurrentTakeover]
+        ) {
+            if let Ok(TakeoverWorkResult::Started { child, .. }) = result {
+                let _ = child.stop();
+            }
+            return;
+        }
+
+        let now = Instant::now();
+        match result {
+            Ok(TakeoverWorkResult::Started { child, pid, freed }) => {
+                if let Some(line) = freed {
+                    self.platform.record(line);
+                }
+                if let Some(previous) = self.platform.child.replace(child) {
+                    let _ = previous.stop();
+                }
+                self.event(TransitionInput::TakeoverFinished {
+                    session: Some(pending.session),
+                });
+                self.platform.record(rules::log_line(
+                    HostLogEvent::Launch,
+                    [
+                        ("pid".to_owned(), pid.to_string()),
+                        ("design_id".to_owned(), pending.target.design_id),
+                    ],
+                ));
+            }
+            Ok(TakeoverWorkResult::Busy { reason, detail }) => {
+                self.event(TransitionInput::PortBusy {
+                    reason,
+                    detail,
+                    now,
+                });
+            }
+            Ok(TakeoverWorkResult::NoSession) => {
+                self.event(TransitionInput::TakeoverFinished { session: None });
+            }
+            Err(error) => self.event(TransitionInput::LaunchFailed {
+                detail: error.detail,
+                now,
+            }),
+        }
+    }
+
+    fn handle_request(
+        &mut self,
+        identity: secs_sys::host::PipeClientIdentity,
+        request: HostRequest,
+        stop_after_response: &mut bool,
+    ) -> Result<HostResponse, IpcError> {
+        match request {
+            HostRequest::SetManaged(update) => {
+                authorize_mutation(identity)?;
+                if let Some(eqapo) = &update.eqapo {
+                    validate_eqapo_path(Path::new(&eqapo.config_path))?;
+                }
+                let requester_sid = secs_sys::host::session_user_identity(identity.session_id)?;
+                let prospective = transitions::managed_after_update(
+                    &self.state,
+                    &update,
+                    identity.session_id,
+                    &requester_sid,
+                );
+                let managing_session = managing_session_for(&prospective)?;
+                self.request(TransitionInput::SetManaged {
                     update,
                     requester_session: identity.session_id,
                     requester_sid,
                     managing_session,
-                },
-            );
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            Ok(HostResponse::Ok)
-        }
-        HostRequest::StopManaging => {
-            authorize_mutation(identity)?;
-            let (next, effects) =
-                transitions::decide(transition_state, TransitionInput::StopManaging);
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            Ok(HostResponse::Ok)
-        }
-        HostRequest::UpdateSelf { from_dir } => {
-            authorize_mutation(identity)?;
-            let install_paths = rules::host_install_paths(&program_files_root()?);
-            validate_service_directory(&install_paths.directory)?;
-            let update_paths = rules::host_update_paths(&install_paths.directory);
-            let staged = stage_host_update(Path::new(&from_dir), &update_paths.staged);
-            let manifest = match staged {
-                Ok(manifest) => manifest,
-                Err(rejection) => {
-                    let _ = std::fs::remove_file(&update_paths.staged);
-                    record_update_rejection(core, paths, &rejection);
-                    return Ok(HostResponse::Error(update_rejection_error(&rejection)));
-                }
-            };
-            if let Err(error) =
-                secs_sys::host::spawn_detached(&update_paths.staged, &["finish-update"])
-            {
-                let rejection = rules::UpdateReject::Io(error.detail);
-                let _ = std::fs::remove_file(&update_paths.staged);
-                record_update_rejection(core, paths, &rejection);
-                return Ok(HostResponse::Error(update_rejection_error(&rejection)));
+                })?;
+                Ok(HostResponse::Ok)
             }
-            let line = rules::log_line("update_staged", [("version".to_owned(), manifest.version)]);
-            let _ = record(core, paths, line);
-            *stop_after_response = true;
-            Ok(HostResponse::Ok)
+            HostRequest::StopManaging => {
+                authorize_mutation(identity)?;
+                self.request(TransitionInput::StopManaging)?;
+                Ok(HostResponse::Ok)
+            }
+            HostRequest::ReleaseTarget { target } => {
+                authorize_mutation(identity)?;
+                self.request(TransitionInput::ReleaseTarget(target))?;
+                Ok(HostResponse::Ok)
+            }
+            HostRequest::UpdateSelf { from_dir } => {
+                authorize_mutation(identity)?;
+                let install_paths = rules::host_install_paths(&program_files_root()?);
+                validate_service_directory(&install_paths.directory)?;
+                let update_paths = rules::host_update_paths(&install_paths.directory);
+                let staged = stage_host_update(Path::new(&from_dir), &update_paths.staged)
+                    .and_then(|manifest| {
+                        secs_sys::host::spawn_detached(&update_paths.staged, &["finish-update"])
+                            .map(|()| manifest)
+                            .map_err(|error| rules::UpdateReject::Io(error.detail))
+                    });
+                match staged {
+                    Ok(manifest) => {
+                        self.platform.record(rules::log_line(
+                            HostLogEvent::UpdateStaged,
+                            [("version".to_owned(), manifest.version)],
+                        ));
+                        *stop_after_response = true;
+                        Ok(HostResponse::Ok)
+                    }
+                    Err(rejection) => {
+                        let _ = std::fs::remove_file(&update_paths.staged);
+                        self.platform.record(rules::log_line(
+                            HostLogEvent::UpdateRejected,
+                            [
+                                ("reason".to_owned(), rejection.log_reason().to_owned()),
+                                ("detail".to_owned(), rejection.detail()),
+                            ],
+                        ));
+                        Ok(HostResponse::Error(update_rejection_error(&rejection)))
+                    }
+                }
+            }
+            other => Ok(self.platform.core.handle(other, &self.state)),
         }
-        other => Ok(core.handle(other, transition_state)),
+    }
+}
+
+#[cfg(windows)]
+fn service_loop(
+    paths: &Paths,
+    service_events: &mpsc::Receiver<secs_sys::host::ServiceEvent>,
+) -> Result<(), IpcError> {
+    remove_old_host_copy(paths);
+    let managed = match files::load_state(&paths.state) {
+        Ok(managed) => managed,
+        Err(error) => {
+            let line = rules::log_line(
+                HostLogEvent::StateCorrupt,
+                [("detail".to_owned(), error.detail)],
+            );
+            append_log_nonfatal(&paths.log, &line);
+            HostManaged::default()
+        }
+    };
+    let mut core = Core::new(env!("CARGO_PKG_VERSION"));
+    for line in files::load_logs(&paths.log, 1000) {
+        core.record(line);
+    }
+    let (config_sender, config_events) = mpsc::channel();
+    let (work_sender, work_events) = mpsc::channel();
+    let mut service = ServiceLoop {
+        state: TransitionState::new(managed, None),
+        platform: OsPlatform {
+            core,
+            child: None,
+            watcher: None,
+            config_sender,
+            work_sender,
+            paths,
+        },
+    };
+    service.start();
+
+    let mut repair_retry_at = None;
+    let mut pipe_slot = None;
+    let mut pipe_retry_at = Instant::now();
+    let mut stop_after_response = false;
+    loop {
+        while let Ok(event) = service_events.try_recv() {
+            match event {
+                secs_sys::host::ServiceEvent::Stop => {
+                    service.stop_child();
+                    return Ok(());
+                }
+                secs_sys::host::ServiceEvent::SessionLogon(session) => {
+                    service.session_event(TransitionSessionEvent::Logon, session);
+                }
+                secs_sys::host::ServiceEvent::SessionLogoff(session) => {
+                    service.session_event(TransitionSessionEvent::Logoff, session);
+                }
+                secs_sys::host::ServiceEvent::ConsoleConnect(session) => {
+                    service.console_event(TransitionConsoleEvent::Connect, session);
+                }
+                secs_sys::host::ServiceEvent::ConsoleDisconnect(session) => {
+                    service.console_event(TransitionConsoleEvent::Disconnect, session);
+                }
+            }
+        }
+
+        while let Ok(work) = work_events.try_recv() {
+            service.finish_work(work);
+        }
+
+        // One save raises several events; one check covers them all.
+        if config_events.try_iter().count() > 0 {
+            let owner_session = service.managing_session();
+            service.event(TransitionInput::ConfigChanged { owner_session });
+        }
+
+        service
+            .state
+            .sync_repair_retry_deadline(&mut repair_retry_at, Instant::now());
+        if repair_retry_at.is_some_and(|deadline| Instant::now() >= deadline) {
+            repair_retry_at = None;
+            let managing_session = service.managing_session();
+            service.event(TransitionInput::RepairRetry { managing_session });
+        }
+
+        service.poll_child();
+
+        if service
+            .state
+            .restart_due
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            let owner_session = service.managing_session();
+            service.event(TransitionInput::RestartTick { owner_session });
+        }
+
+        if pipe_slot.is_none() && Instant::now() >= pipe_retry_at {
+            match secs_sys::host::PipeServerSlot::create(&paths.pipe) {
+                Ok(slot) => pipe_slot = Some(slot),
+                Err(error) => {
+                    service.platform.record(rules::log_line(
+                        HostLogEvent::PipeCreateFailed,
+                        [("detail".to_owned(), error.detail)],
+                    ));
+                    pipe_retry_at = Instant::now() + Duration::from_secs(1);
+                }
+            }
+        }
+        let served = match pipe_slot.as_mut() {
+            Some(slot) => secs_sys::host::pipe_server(
+                slot,
+                Duration::from_millis(100),
+                |identity, request| {
+                    service
+                        .handle_request(identity, request, &mut stop_after_response)
+                        .unwrap_or_else(HostResponse::Error)
+                },
+            ),
+            None => {
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(false)
+            }
+        };
+        // One client's failure (it left before the answer, a broken frame)
+        // must not stop the service; the retained instance serves the next client.
+        if let Err(error) = served {
+            let line = rules::log_line(
+                HostLogEvent::PipeError,
+                [("detail".to_owned(), error.detail)],
+            );
+            append_log_nonfatal(&paths.log, &line);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if stop_after_response {
+            service.stop_child();
+            return Ok(());
+        }
     }
 }
 
@@ -1048,18 +1019,6 @@ fn update_rejection_error(rejection: &rules::UpdateReject) -> IpcError {
 }
 
 #[cfg(windows)]
-fn record_update_rejection(core: &mut Core, paths: &Paths, rejection: &rules::UpdateReject) {
-    let line = rules::log_line(
-        "update_rejected",
-        [
-            ("reason".to_owned(), rejection.log_reason().to_owned()),
-            ("detail".to_owned(), rejection.detail()),
-        ],
-    );
-    let _ = record(core, paths, line);
-}
-
-#[cfg(windows)]
 fn authorize_mutation(identity: secs_sys::host::PipeClientIdentity) -> Result<(), IpcError> {
     if rules::client_session_allowed(
         secs_sys::host::active_console_session(),
@@ -1081,31 +1040,21 @@ fn managing_session_for(managed: &HostManaged) -> Result<Option<u32>, IpcError> 
     let Some(active) = secs_sys::host::active_console_session() else {
         return Ok(None);
     };
-    let sid = secs_sys::host::session_user_identity(active)?;
+    let sid = match secs_sys::host::session_user_identity(active) {
+        Ok(sid) => sid,
+        Err(error) if is_no_session(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     Ok(rules::managed_user_allowed(managed.owner_user_sid.as_deref(), &sid).then_some(active))
 }
 
+/// The console shows the logon screen; that is not a failed lookup.
 #[cfg(windows)]
-fn managing_session(core: &Core) -> Result<Option<u32>, IpcError> {
-    managing_session_for(&core.managed)
-}
-
-#[cfg(windows)]
-fn managing_session_or_none(core: &mut Core, paths: &Paths) -> Option<u32> {
-    match managing_session(core) {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = record(
-                core,
-                paths,
-                rules::log_line(
-                    "session_lookup_failed",
-                    [("detail".to_owned(), error.detail)],
-                ),
-            );
-            None
-        }
-    }
+fn is_no_session(error: &IpcError) -> bool {
+    error
+        .params
+        .get("reason")
+        .is_some_and(|reason| reason == secs_sys::host::NO_SESSION_REASON)
 }
 
 #[cfg(windows)]
@@ -1139,47 +1088,29 @@ fn validate_eqapo_path(requested: &Path) -> Result<PathBuf, IpcError> {
 }
 
 #[cfg(windows)]
-fn configure_watcher(
-    core: &Core,
-    sender: &mpsc::Sender<()>,
-) -> Result<Option<secs_sys::host::ConfigWatcher>, IpcError> {
-    core.managed
-        .eqapo
-        .as_ref()
-        .map(|managed| {
-            let sender = sender.clone();
-            let config_root = validate_eqapo_path(Path::new(&managed.config_path))?;
-            secs_sys::host::watch_config(&config_root.join("config.txt"), move || {
-                let _ = sender.send(());
-            })
-        })
-        .transpose()
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum PortTakeover {
-    Free,
-    TakenOver,
-    /// The old CamillaDSP ignored `Exit`; the service ended this PID.
-    Terminated(u32),
+    /// Nothing holds the port; the line says what did.
+    Free(Option<HostLogLine>),
     /// Why the port stayed busy, for the `port_busy` log line.
     Busy(&'static str, String),
 }
 
+/// Frees `port` for the service's CamillaDSP: a CamillaDSP on it is asked to
+/// exit and, if it does not, ended; another program is left alone. `Err` means
+/// the port could not be examined, not that it is taken.
 #[cfg(windows)]
-fn takeover_port(port: u16) -> PortTakeover {
+fn takeover_port(port: u16) -> Result<PortTakeover, IpcError> {
+    let taken_over = || {
+        PortTakeover::Free(Some(rules::log_line(
+            HostLogEvent::Takeover,
+            [("port".to_owned(), port.to_string())],
+        )))
+    };
     // netstat, not a connect probe, says whether anything listens (see
     // `tcp_listener_pid`: a free loopback port times out a short connect).
-    match secs_sys::host::tcp_listener_pid(port) {
-        Ok(None) => {
-            return match rules::takeover_decision(false, Some(rules::PortObservation::Empty)) {
-                rules::TakeoverDecision::Launch => PortTakeover::Free,
-                _ => PortTakeover::Busy("refused", String::new()),
-            };
-        }
-        Ok(Some(_)) => {}
-        Err(error) => return PortTakeover::Busy("netstat", error.detail),
+    if secs_sys::host::tcp_listener_pid(port)?.is_none() {
+        return Ok(PortTakeover::Free(None));
     }
 
     let address = format!("127.0.0.1:{port}");
@@ -1189,63 +1120,45 @@ fn takeover_port(port: u16) -> PortTakeover {
             Err(secs_apply::ApplyError::Connect {
                 connection_refused: true,
                 ..
-            }) => return PortTakeover::Free,
-            Err(error) => {
-                return match rules::takeover_decision(
-                    false,
-                    Some(rules::PortObservation::OtherProcess),
-                ) {
-                    rules::TakeoverDecision::PortBusy => {
-                        PortTakeover::Busy("not_camilla", error.to_string())
-                    }
-                    _ => PortTakeover::Free,
-                };
-            }
+            }) => return Ok(PortTakeover::Free(None)),
+            Err(error) => return Ok(PortTakeover::Busy("not_camilla", error.to_string())),
         };
-    if rules::takeover_decision(false, Some(rules::PortObservation::CamillaDsp))
-        != rules::TakeoverDecision::RequestExit
-    {
-        return PortTakeover::Busy("policy", String::new());
-    }
     let mut camilla = secs_apply::camilla::Camilla::new(transport);
     if let Err(error) = camilla.version().and_then(|_| camilla.exit()) {
-        return PortTakeover::Busy("exit_request", error.to_string());
+        return Ok(PortTakeover::Busy("exit_request", error.to_string()));
     }
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match secs_sys::host::tcp_listener_pid(port) {
-            Ok(None) => {
-                return match rules::after_exit_decision(false) {
-                    rules::TakeoverDecision::Launch => PortTakeover::TakenOver,
-                    _ => PortTakeover::Busy("policy", String::new()),
-                };
-            }
-            _ if Instant::now() >= deadline => {
-                if rules::after_exit_decision(true) != rules::TakeoverDecision::PortBusy {
-                    return PortTakeover::TakenOver;
-                }
-                // CamillaDSP 4.1.3 stops processing on Exit but keeps the
-                // port when a capture thread blocks (a silent loopback).
-                return match secs_sys::host::terminate_camilla_listener(port) {
-                    Ok(secs_sys::host::ListenerOutcome::Terminated(pid)) => {
-                        if port_closes(port, Duration::from_secs(5)) {
-                            PortTakeover::Terminated(pid)
-                        } else {
-                            PortTakeover::Busy("still_open", format!("ended {pid}"))
-                        }
-                    }
-                    // The listener went away between the last poll and now.
-                    Ok(secs_sys::host::ListenerOutcome::NotFound) => PortTakeover::TakenOver,
-                    Ok(secs_sys::host::ListenerOutcome::NotCamilla { pid, image }) => {
-                        PortTakeover::Busy("other_program", format!("{pid} {image}"))
-                    }
-                    Err(error) => PortTakeover::Busy("terminate_failed", error.detail),
-                };
-            }
+            Ok(None) => return Ok(taken_over()),
+            _ if Instant::now() >= deadline => break,
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+    // CamillaDSP 4.1.3 stops processing on Exit but keeps the
+    // port when a capture thread blocks (a silent loopback).
+    Ok(match secs_sys::host::terminate_camilla_listener(port) {
+        Ok(secs_sys::host::ListenerOutcome::Terminated(pid)) => {
+            if port_closes(port, Duration::from_secs(5)) {
+                PortTakeover::Free(Some(rules::log_line(
+                    HostLogEvent::TakeoverTerminated,
+                    [
+                        ("port".to_owned(), port.to_string()),
+                        ("pid".to_owned(), pid.to_string()),
+                    ],
+                )))
+            } else {
+                PortTakeover::Busy("still_open", format!("ended {pid}"))
+            }
+        }
+        // The listener went away between the last poll and now.
+        Ok(secs_sys::host::ListenerOutcome::NotFound) => taken_over(),
+        Ok(secs_sys::host::ListenerOutcome::NotCamilla { pid, image }) => {
+            PortTakeover::Busy("other_program", format!("{pid} {image}"))
+        }
+        Err(error) => PortTakeover::Busy("terminate_failed", error.detail),
+    })
 }
 
 /// Whether netstat stops showing a listener on `port` within `within`.
@@ -1277,10 +1190,12 @@ fn spawn_host_work(name: &str, work: impl FnOnce() + Send + 'static) -> Result<(
 
 #[cfg(windows)]
 fn takeover_work(pending: &transitions::PendingTakeover) -> Result<TakeoverWorkResult, IpcError> {
-    let takeover = takeover_port(pending.target.port);
-    if let PortTakeover::Busy(reason, detail) = takeover {
-        return Ok(TakeoverWorkResult::Busy { reason, detail });
-    }
+    let freed = match takeover_port(pending.target.port)? {
+        PortTakeover::Free(line) => line,
+        PortTakeover::Busy(reason, detail) => {
+            return Ok(TakeoverWorkResult::Busy { reason, detail });
+        }
+    };
     match secs_sys::host::launch_camilla(
         Path::new(&pending.target.exe_path),
         Path::new(&pending.target.config_path),
@@ -1289,255 +1204,18 @@ fn takeover_work(pending: &transitions::PendingTakeover) -> Result<TakeoverWorkR
     ) {
         Ok(child) => {
             let pid = child.pid()?;
-            Ok(TakeoverWorkResult::Started {
-                child,
-                pid,
-                takeover,
-            })
+            Ok(TakeoverWorkResult::Started { child, pid, freed })
         }
-        Err(error)
-            if error
-                .params
-                .get("reason")
-                .is_some_and(|value| value == "no_session") =>
-        {
-            Ok(TakeoverWorkResult::NoSession)
-        }
+        Err(error) if is_no_session(&error) => Ok(TakeoverWorkResult::NoSession),
         Err(error) => Err(error),
     }
 }
 
 #[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn finish_takeover_work(
-    pending: transitions::PendingTakeover,
-    result: Result<TakeoverWorkResult, IpcError>,
-    core: &mut Core,
-    child: &mut Option<secs_sys::host::ManagedChild>,
-    transition_state: &mut TransitionState,
-    watcher: &mut Option<secs_sys::host::ConfigWatcher>,
-    config_sender: &mpsc::Sender<()>,
-    work_sender: &mpsc::Sender<HostWorkResult>,
-    paths: &Paths,
-) -> Result<(), IpcError> {
-    let started_child = matches!(&result, Ok(TakeoverWorkResult::Started { .. }));
-    let (next, disposition) = transitions::decide(
-        transition_state,
-        TransitionInput::TakeoverWorkFinished {
-            pending: pending.clone(),
-            started_child,
-        },
-    );
-    *transition_state = next;
-    let finish_current = match disposition.as_slice() {
-        [transitions::Effect::FinishCurrentTakeover] => true,
-        [transitions::Effect::StopStartedChild] | [] => false,
-        _ => {
-            return Err(IpcError::new(
-                ErrorCode::ApplyFailed,
-                "unexpected takeover work transition effects",
-            ));
-        }
-    };
-    if !finish_current {
-        if matches!(
-            disposition.as_slice(),
-            [transitions::Effect::StopStartedChild]
-        ) && let Ok(TakeoverWorkResult::Started { child, .. }) = result
-        {
-            let _ = child.stop();
-        }
-        return Ok(());
-    }
-
-    match result {
-        Ok(TakeoverWorkResult::Started {
-            child: running,
-            pid,
-            takeover,
-        }) => {
-            match takeover {
-                PortTakeover::TakenOver => record(
-                    core,
-                    paths,
-                    rules::log_line(
-                        "takeover",
-                        [("port".to_owned(), pending.target.port.to_string())],
-                    ),
-                )?,
-                PortTakeover::Terminated(terminated_pid) => record(
-                    core,
-                    paths,
-                    rules::log_line(
-                        "takeover_terminated",
-                        [
-                            ("port".to_owned(), pending.target.port.to_string()),
-                            ("pid".to_owned(), terminated_pid.to_string()),
-                        ],
-                    ),
-                )?,
-                PortTakeover::Free => {}
-                PortTakeover::Busy(..) => unreachable!("busy work does not launch"),
-            }
-            if let Some(previous) = child.replace(running) {
-                let _ = previous.stop();
-            }
-            let (next, effects) = transitions::decide(
-                transition_state,
-                TransitionInput::TakeoverFinished {
-                    session: Some(pending.session),
-                },
-            );
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            record(
-                core,
-                paths,
-                rules::log_line(
-                    "launch",
-                    [
-                        ("pid".to_owned(), pid.to_string()),
-                        ("design_id".to_owned(), pending.target.design_id),
-                    ],
-                ),
-            )
-        }
-        Ok(TakeoverWorkResult::Busy { reason, detail }) => {
-            let (next, effects) = transitions::decide(
-                transition_state,
-                TransitionInput::PortBusy {
-                    reason,
-                    detail,
-                    now: Instant::now(),
-                },
-            );
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            Ok(())
-        }
-        Ok(TakeoverWorkResult::NoSession) => {
-            let (next, effects) = transitions::decide(
-                transition_state,
-                TransitionInput::TakeoverFinished { session: None },
-            );
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            Ok(())
-        }
-        Err(error) => {
-            let detail = error.detail;
-            record(
-                core,
-                paths,
-                rules::log_line("launch_failed", [("detail".to_owned(), detail.clone())]),
-            )?;
-            let (next, effects) = transitions::decide(
-                transition_state,
-                TransitionInput::PortBusy {
-                    reason: "launch_failed",
-                    detail,
-                    now: Instant::now(),
-                },
-            );
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )?;
-            Ok(())
-        }
-    }
-}
-
-#[cfg(windows)]
-#[allow(clippy::too_many_arguments)]
-fn finish_host_work(
-    work: HostWorkResult,
-    core: &mut Core,
-    child: &mut Option<secs_sys::host::ManagedChild>,
-    transition_state: &mut TransitionState,
-    watcher: &mut Option<secs_sys::host::ConfigWatcher>,
-    config_sender: &mpsc::Sender<()>,
-    work_sender: &mpsc::Sender<HostWorkResult>,
-    paths: &Paths,
-) -> Result<(), IpcError> {
-    match work {
-        HostWorkResult::Takeover { pending, result } => finish_takeover_work(
-            pending,
-            result,
-            core,
-            child,
-            transition_state,
-            watcher,
-            config_sender,
-            work_sender,
-            paths,
-        ),
-        HostWorkResult::Repair { target, result } => {
-            if transition_state.managed.eqapo != target {
-                return Ok(());
-            }
-            let (next, effects) =
-                transitions::decide(transition_state, TransitionInput::RepairFinished { result });
-            *transition_state = next;
-            drive_transition(
-                transition_state,
-                effects,
-                core,
-                child,
-                watcher,
-                config_sender,
-                work_sender,
-                paths,
-            )
-        }
-    }
-}
-
-#[cfg(windows)]
 fn repair_eqapo_work(
-    managed: Option<secs_types::ipc::ManagedEqApo>,
+    managed: &ManagedEqApo,
     session: u32,
 ) -> Result<transitions::RepairWork, IpcError> {
-    let Some(managed) = managed else {
-        return Ok(transitions::RepairWork {
-            include_state: IncludeState::Absent,
-            repaired: None,
-        });
-    };
     let config_root = validate_eqapo_path(Path::new(&managed.config_path))?;
     let config = config_root.join("config.txt");
     let text = std::fs::read_to_string(&config).map_err(|error| {
@@ -1588,7 +1266,7 @@ fn repair_eqapo_work(
         include_state: include_state(&repaired),
         repaired: Some(transitions::RepairRecord {
             path: config.to_string_lossy().into_owned(),
-            design_id: managed.design_id,
+            design_id: managed.design_id.clone(),
             timestamp,
             helper_pid,
         }),
@@ -1629,17 +1307,6 @@ fn repair_eqapo_as_user(config_folder: &Path) -> Result<(), IpcError> {
             format!("repair {}: {error}", config.display()),
         )
     })
-}
-
-#[cfg(windows)]
-fn record(
-    core: &mut Core,
-    paths: &Paths,
-    line: secs_types::ipc::HostLogLine,
-) -> Result<(), IpcError> {
-    append_log_nonfatal(&paths.log, &line);
-    core.record(line);
-    Ok(())
 }
 
 #[cfg(windows)]

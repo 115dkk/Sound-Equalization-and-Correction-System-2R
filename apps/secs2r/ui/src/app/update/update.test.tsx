@@ -48,7 +48,7 @@ const PHASES: Record<string, UpdatePhase> = {
   ready_on_request: { kind: "ready", version: "1.2.0", install: "on_request" },
   installing: { kind: "installing", version: "1.2.0" },
   portable: { kind: "portable", version: "1.2.0", url: URL },
-  failed: { kind: "failed", reason: "Could not check for updates" },
+  failed: { kind: "failed", step: "check", reason: "Could not check for updates" },
 };
 
 function makeApi(status: Partial<UpdateStatus> = {}, view: Partial<Omit<UpdateView, "status">> = {}) {
@@ -183,6 +183,31 @@ describe("update badge", () => {
     expect(actions.restart).toHaveBeenCalledTimes(1);
   });
 
+  it("counts a calculation as work a restart stops, and not the status stream every session keeps running", async () => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => {
+      await session.start();
+      await session.call({ method: "project_open", params: { path: "/saved.secs" } });
+      await session.call({ method: "calibrate", params: { settings: null, subs_only: false } });
+    });
+    const running = () => session.jobs.getSnapshot().jobs.filter((job) => job.status === "running").map((job) => job.kind);
+    expect(running()).toEqual(expect.arrayContaining(["status_watch", "calibrate"]));
+    fireEvent.click(need("update.restart"));
+    expect(need("update.restart.confirm").textContent).toContain("진행 중인 작업은 멈춥니다.");
+    fireEvent.click(need("update.restart.confirm.cancel"));
+
+    await act(async () => {
+      mock.drain(); await session.settled();
+      await session.call({ method: "project_save", params: { path: null } });
+    });
+    expect(running()).toEqual(["status_watch"]);
+    fireEvent.click(need("update.restart"));
+    expect(ui("update.restart.confirm")).toBeNull();
+    await settle();
+    expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+  });
+
   it("opens a portable copy's release page through openRelease and draws a plain bar while downloading", () => {
     const portable = makeApi({ phase: { kind: "portable", version: "1.3.0-rc.1", url: URL } });
     renderWith(<UpdateBadge api={portable.api} />);
@@ -223,6 +248,26 @@ describe("update badge", () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(need("settings.updates.state").dataset.state).toBe("failed");
     expect(ui("update.badge")).toBeNull();
+  });
+
+  it("says within a second that the install after 지금 설치 failed, and offers another try", async () => {
+    const { mock, session } = live(updateStates.readyOnRequest);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await settle();
+    fireEvent.click(need("update.restart"));
+    await settle();
+    expect(need("update.badge").dataset.state).toBe("installing");
+    mock.setUpdateStatus({ ...updateStates.readyOnRequest, phase: { kind: "failed", step: "install", reason: "Could not install the update" } });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(need("update.badge").textContent).toContain("업데이트 설치 실패");
+    fireEvent.click(need("update.badge.retry"));
+    await settle();
+    expect(mock.calls.some((call) => call.method === "update_check")).toBe(true);
+  });
+
+  it.each([["check", "업데이트 확인 실패"], ["download", "업데이트 받기 실패"], ["install", "업데이트 설치 실패"]] as const)("names the step that failed: %s", (step, text) => {
+    renderWith(<UpdateBadge api={makeApi({ phase: { kind: "failed", step, reason: "cause" } }, { userAction: true }).api} />);
+    expect(need("update.badge").querySelector(".update-badge__text")!.textContent).toBe(text);
   });
 });
 
@@ -348,7 +393,7 @@ describe("update settings", () => {
     fireEvent.click(need("update.check"));
     expect(actions.check).toHaveBeenCalledTimes(1);
     expect(need("settings.updates.state").textContent).toBe("새 판 1.2.0 있음");
-    expect(need("settings.updates.meta").textContent).toMatch(/^현재 판 0\.\d+\.\d+.* · 마지막 확인 /);
+    expect(need("settings.updates.meta").textContent).toMatch(/^현재 판 \d+\.\d+\.\d+.* · 마지막 확인 /);
   });
 
   it("offers 받아서 설치 only when a version is available, and keeps a failure's reason behind 자세히", () => {

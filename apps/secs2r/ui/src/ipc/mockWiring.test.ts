@@ -37,7 +37,7 @@ describe("P33 mock wiring", () => {
     const events: JobEvent[] = []; mock.events.subscribe((event) => events.push(event));
     await mock.request({ method: "level_play", params: { role: "L", master_dbfs: -20 } });
     for (let i = 0; i < 5; i++) mock.tick();
-    expect((await mock.request({ method: "levels_fill_defaults" })).levels).toMatchObject({ L: -30, R: -12 });
+    expect((await mock.request({ method: "levels_fill_defaults" })).levels).toMatchObject({ L: -30, R: -23 });
     const ended = events.findIndex((event) => event.event === "log" && event.job === monitor.job && event.code === "level_play_end");
     const lastMeter = events.reduce((index, event, current) => event.event === "meter" && event.job === monitor.job ? current : index, -1);
     expect(ended).toBeGreaterThan(lastMeter);
@@ -381,6 +381,16 @@ describe("P33 mock wiring", () => {
     await mock.request({ method: "apply_eqapo" });
     mock.drain();
     expect((await status()).host_status).toMatchObject({ managed: { camilla: { exe_path: fx.CAMILLA_EXE }, eqapo: { config_path: fx.eqapoXt.config_path, design_id: fx.MOCK_DESIGN_ID } }, eqapo_include: "present" });
+    // 빼기 releases Equalizer APO first, so the service does not put the line back; CamillaDSP stays managed (TD-290).
+    await mock.request({ method: "revert_eqapo" });
+    expect(await status()).toMatchObject({ eqapo: { include: "absent" }, host_status: { managed: { camilla: { exe_path: fx.CAMILLA_EXE } }, eqapo_include: "absent" } });
+    expect((await status()).host_status?.managed.eqapo).toBeUndefined();
+    // Leaving 관리 releases that target too (TD-291).
+    await mock.request({ method: "apply_settings_set", params: { camilla: { level: "apply", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
+    expect((await status()).host_status).toMatchObject({ managed: {}, camilla: { state: { kind: "stopped" } } });
+    await mock.request({ method: "apply_settings_set", params: { camilla: { level: "manage", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
+    await mock.request({ method: "apply_camilla", params: {} });
+    mock.drain();
     // 관리 끄기 lets go of both targets; the service keeps running.
     expect(await mock.request({ method: "host_stop_managing" })).toBeNull();
     expect(await status()).toMatchObject({ host: "running", host_status: { managed: {}, camilla: { state: { kind: "stopped" }, pid: null } } });

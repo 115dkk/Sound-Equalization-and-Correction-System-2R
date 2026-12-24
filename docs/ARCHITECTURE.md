@@ -45,7 +45,7 @@ crates/
   secs-oracle/            골든 읽기 (테스트 전용, 출하하지 않음)
   secs-engine-testkit/    오라클로 엔진 사례를 만드는 테스트 도구 (테스트 전용, 게시하지 않음)
 apps/
-  secs2r/                 Tauri 2 셸 (커맨드 하나)
+  secs2r/                 Tauri 2 셸 (화면이 부르는 커맨드는 하나)
   secs2r/ui/              React 19 + TypeScript + Vite 화면
   secs2r-cli/             헤드리스 CLI
   secs2r-host/            Windows 관리 서비스: 사용자 세션으로 CamillaDSP를 띄우고 Equalizer APO Include를 지킴 (ADR 0018)
@@ -58,42 +58,62 @@ oracle/                   골든 내보내기 스크립트와 골든 (oracle/REA
 
 ## 3. 의존 방향
 
-의존은 아래로만 흐릅니다. `secs-sys`는 앱만 의존하고, 앱이 그 어댑터를 seam에 주입합니다. 그림은 각 `Cargo.toml`의 `[dependencies]`와 같습니다(감사 #92 TD-95).
+의존은 아래로만 흐릅니다. `secs-sys`는 앱만 의존합니다. 운영체제 어댑터와 `Deps`의 기본 조립은 `secs-sys`에 있고, 앱은 그 위에 자기 몫만 얹습니다(ADR 0053). 그림은 큰 방향만 보이고, 크레이트마다의 의존은 그 아래 목록에 모두 있습니다.
 
 ```text
-ui ──IPC──> secs2r ─┬─> secs-service ─┬─> secs-engine ─┬─> secs-dsp
-                    │                 │                ├─> secs-compute
-                    │                 │                ├─> secs-graph (출력 규약)
-                    │                 │                └─> secs-types
-                    │                 ├─> secs-project ──> secs-mdat (출처 정보), secs-types
-                    │                 ├─> secs-rew
-                    │                 ├─> secs-audio ────> secs-dsp
-                    │                 ├─> secs-mdat ─────> secs-jos, secs-dsp
-                    │                 ├─> secs-dirac
-                    │                 ├─> secs-export ───> secs-engine, secs-mdat, secs-graph,
-                    │                 │                    secs-dsp, secs-types
-                    │                 ├─> secs-camilla ──> secs-graph, secs-dsp, secs-types
-                    │                 ├─> secs-filters ──> secs-graph, secs-dsp, secs-types
-                    │                 ├─> secs-graph
-                    │                 └─> secs-compute, secs-dsp, secs-types
-                    ├─> secs-gpu ─────> secs-engine (RidgeBackend seam), secs-compute, secs-types
+ui ──IPC──> secs2r ─┬─> secs-service ─┬─> secs-engine ───> secs-dsp, secs-compute
+                    │                 ├─> secs-project ──> secs-mdat (출처 정보)
+                    │                 ├─> secs-rew, secs-audio, secs-dirac
+                    │                 ├─> secs-mdat ─────> secs-jos
+                    │                 ├─> secs-export ───> secs-engine, secs-mdat, secs-graph
+                    │                 └─> secs-camilla, secs-filters ──> secs-graph
+                    ├─> secs-gpu ─────> secs-engine (RidgeBackend seam)
                     │        └───────> secs-cuda-sys (선택적 네이티브 라이브러리)
                     ├─> secs-sys ─────> wasapi, cpal, OS 조회 크레이트
-                    │        └───────> secs-apply, secs-audio, secs-rew, secs-compute, secs-service, secs-types (adapter와 Deps 조립)
-                    ├─> secs-local-api ─> secs-service, secs-types, axum, tokio
-                    └─> secs-rew, secs-types
-secs2r-cli ─────────> secs-api, secs-service, secs-sys, secs-gpu, secs-compute, secs-types
-secs-api ───────────> secs-types; engine 기능: secs-service, secs-audio, secs-rew, secs-compute, secs-engine;
-                      client 기능: ureq, tungstenite
-secs-graph ─────────> secs-dsp, secs-types (작성기를 의존하지 않음)
-secs-apply ─────────> tungstenite (서비스는 시험에서만 의존)
-secs2r-host ────────> secs-sys, secs-apply, secs-types
-secs2r-host-shell ──> secs-sys, secs-types, tauri
-bindings/python ────> secs-api (engine, client 기능), pyo3
-bindings/dotnet ────> secs-api (engine, client 기능); csbindgen은 빌드 때만
-secs-policy ────────> (파일 시스템만 읽음; 테스트가 IPC 메서드 목록 때문에 secs-types)
-secs-engine-testkit ─> secs-engine, secs-oracle (테스트와 예제만 의존; 출하하지 않음)
+                    │        └───────> secs-service, secs-apply, secs-audio, secs-rew (어댑터와 Deps 조립)
+                    └─> secs-local-api ─> secs-service, axum, tokio
 ```
+
+목록은 작업 공간의 모든 크레이트를 패키지 이름으로 적습니다. 값은 각 `Cargo.toml`의 `[dependencies]`에 있는 작업 공간 크레이트이고, 운영체제별 의존과 선택 의존도 들어갑니다. 테스트와 빌드에만 쓰는 의존, 바깥 크레이트는 적지 않습니다. `secs-policy`의 `architecture_dependency_list_matches_the_manifests`가 매니페스트와 비교하므로, 의존을 바꾸면 이 목록도 함께 고쳐야 합니다(감사 #266 TD-395).
+
+```deps
+secs2r: secs-gpu, secs-local-api, secs-service, secs-sys, secs-types
+secs2r-cli: secs-compute, secs-gpu, secs-service, secs-sys, secs-types, sound-equalization-and-correction-system-rust-api
+secs2r-host: secs-apply, secs-service, secs-sys, secs-types
+secs2r-host-shell: secs-sys, secs-types
+secs-py: sound-equalization-and-correction-system-rust-api
+secs-dotnet-sys: sound-equalization-and-correction-system-rust-api
+sound-equalization-and-correction-system-rust-api: secs-audio, secs-compute, secs-engine, secs-rew, secs-service, secs-types
+secs-local-api: secs-service, secs-types
+secs-sys: secs-apply, secs-audio, secs-compute, secs-rew, secs-service, secs-types
+secs-gpu: secs-compute, secs-cuda-sys, secs-engine, secs-types
+secs-cuda-sys:
+secs-service: secs-audio, secs-camilla, secs-compute, secs-dirac, secs-dsp, secs-engine, secs-export, secs-filters, secs-graph, secs-mdat, secs-project, secs-rew, secs-types
+secs-export: secs-compute, secs-dsp, secs-engine, secs-graph, secs-mdat, secs-types
+secs-camilla: secs-compute, secs-dsp, secs-graph, secs-types
+secs-filters: secs-compute, secs-dsp, secs-graph, secs-types
+secs-engine: secs-compute, secs-dsp, secs-graph, secs-types
+secs-graph: secs-compute, secs-dsp, secs-types
+secs-project: secs-mdat, secs-types
+secs-mdat: secs-compute, secs-dsp, secs-jos
+secs-audio: secs-dsp, secs-types
+secs-apply:
+secs-rew:
+secs-dirac:
+secs-jos:
+secs-dsp:
+secs-compute:
+secs-types:
+secs-engine-testkit: secs-compute, secs-engine, secs-oracle
+secs-oracle:
+secs-policy:
+```
+
+- 공개 크레이트(`crates/secs-api`)의 `secs-types` 말고 나머지는 `engine` 기능을 켤 때만 들어갑니다. `client` 기능은 바깥 크레이트 `ureq`와 `tungstenite`를 더합니다. `secs-py`는 `bindings/python`, `secs-dotnet-sys`는 `bindings/dotnet/native`입니다.
+- `secs2r-host`의 의존은 Windows에서만, `secs-engine`의 `secs-graph`는 `test-support` 기능을 켤 때만 들어갑니다.
+- `secs-graph`는 작성기를 의존하지 않고, 작성기끼리는 시험에서만 의존합니다(ADR 0045).
+- `secs-service`는 `secs-sys`와 `secs-apply`를 의존하지 않습니다. 둘은 앱이 seam으로 넣고, `secs-apply`는 시험에서만 씁니다.
+- `secs-engine-testkit`과 `secs-oracle`은 테스트와 예제만 의존하고 출하하지 않습니다. `secs-policy`는 파일 시스템만 읽고, 테스트가 IPC 메서드 목록 때문에 `secs-types`를 씁니다.
 
 crates.io에 올리는 크레이트는 `secs-api`와 `secs-types`, `secs-dsp`, `secs-compute`, `secs-engine`, `secs-jos`, `secs-mdat`, `secs-project`, `secs-dirac`, `secs-export`, `secs-graph`, `secs-camilla`, `secs-filters`, `secs-rew`, `secs-audio`, `secs-service`의 16개입니다. 이들은 앱과 따로 한 판을 쓰고 서로 정확한 판(`=X.Y.Z`)으로 의존하며, 게시하지 않는 크레이트를 의존하지 않습니다(ADR 0016, `secs-policy` publishing 게이트).
 
@@ -117,8 +137,9 @@ MIMO FIR 서포트는 설계 레이트의 계수(`MimoFilter::FirLowRate { taps_
 보관하고, 48 kHz WAV가 필요한 작성기에서 펼칩니다. 이전의 `Fir { taps_48k }`도 읽습니다
 (ADR 0012). `secs-dsp`의 행렬 컨볼루션과 다중 레이트 커널은 장치에 의존하지 않고,
 `secs-filters::playback::MimoFirPlayback`와 `render_mimo` 예제가 이 값을 직접 재생합니다.
-다중 레이트 재생과 MIMO IIR의 연산자 풀이는 공개 API의 옵션으로만 고르며, 앱 설정과
-IPC의 기본 동작은 바꾸지 않습니다.
+다중 레이트 재생은 공개 API의 옵션으로만 고르며, 앱 설정과 IPC의 기본 동작은 바꾸지
+않습니다. MIMO IIR의 연산자 풀이는 엔진의 시험과 성능 비교에서만 고를 수 있고 출하
+라이브러리에는 들어가지 않습니다(D41).
 
 `secs-engine`의 인터페이스는 한 번의 호출입니다. 측정, 설정, 튜닝, 계산 환경을 넣으면 바뀌지 않는 결과가 나옵니다. 업스트림의 `CorrectionEngine`은 생성자 인자 21개, 생성 뒤 덮어쓰는 속성 5개, `compute()`가 바꾸는 속성 약 25개를 가졌고, 화면·MIMO·내보내기가 그 내부 배열을 직접 읽었습니다. SECS 2R은 이것을 다음 안쪽 모듈로 나눕니다.
 
@@ -136,9 +157,9 @@ IPC의 기본 동작은 바꾸지 않습니다.
 | 성적표 | 타입 있는 지표(±1 dB 비율, 위상 바퀴, GD 폭, 1/24 GD 봉우리, 앞울림) | `scorecard.py` |
 | 오케스트레이터 | 단계 캐시(입력 지문), 취소, 진행, XO 추천의 공유 단계 | `calibration.compute`, `compute_mimo` |
 
-바깥(서비스, GPU, 작성기)이 쓸 수 있는 공개 항목은 ADR 0046이 정한 목록뿐입니다. 크레이트 루트는 `calibrate`와 그 입출력(`Calibration`, `CalibrationRequest`, `ProjectView`, `EngineConfig`, `Measurement`, `MeasurementSet`, `Samples`, `Tuning`), 결과 값 `Design`(안쪽 배열은 `fir`, `stage`, `measured` 같은 메서드로만 읽음), `StageResponses`, `RoleLateEnergy`와 `late_energy`, `Metrics`, `SubFilter`, `ExportAxis`, `EngineError`, 메모 기록(`Note`, `MimoNote`, `GuardCause`는 `secs-types`의 재수출, `NoteRecord`, `NoteRecords`), MIMO 입구(`MimoRun`, `MimoKey`, `availability`, `compute_with_acceleration`, `AccelerationSelection`, `AccelerationError`, `RidgeBackend`, `CpuRidgeBackend`, `ShiftedSystem`, `mimo_cap_text`)를 내보내고, 모듈은 `input`, `preview`, `xo`만 공개합니다. 오라클 골든 시험과 `secs-engine-testkit`이 쓰는 단계 함수(`design`, `DesignRequest`, `FitterFactory`, `FitStage`, `calibrate_with`, `normalize_measurements`, MIMO의 단계별 함수)는 `test-support` 기능을 켰을 때만 쓸 수 있습니다. 공개 목록에 항목을 추가하려면 ADR 0046과 `tests/surface.rs`의 `public_surface_is_the_adr_0046_list`를 함께 고쳐야 합니다.
+바깥(서비스, GPU, 작성기)이 쓸 수 있는 공개 항목은 ADR 0046이 정한 목록뿐입니다. 크레이트 루트는 `calibrate`와 그 입출력(`Calibration`, `CalibrationRequest`, `ProjectView`, `EngineConfig`, `Measurement`, `MeasurementSet`, `Samples`, `Tuning`), 결과 값 `Design`(안쪽 배열은 `fir`, `stage`, `measured` 같은 메서드로만 읽음), `StageResponses`, `RoleLateEnergy`와 `late_energy`, `Metrics`, `SubFilter`, `ExportAxis`, `EngineError`, 메모(`Note`, `MimoNote`, `GuardCause`는 `secs-types`의 재수출), MIMO 입구(`MimoRun`, `MimoKey`, `availability`, `compute_with_acceleration`, `AccelerationSelection`, `AccelerationError`, `RidgeBackend`, `CpuRidgeBackend`, `ShiftedSystem`, `mimo_cap_text`)를 내보내고, 모듈은 `input`, `preview`, `xo`만 공개합니다. 오라클 골든 시험과 `secs-engine-testkit`이 쓰는 단계 함수(`design`, `DesignRequest`, `FitterFactory`, `FitStage`, `calibrate_with`, `normalize_measurements`, MIMO의 단계별 함수)는 `test-support` 기능을 켰을 때만 쓸 수 있습니다. 공개 목록에 항목을 추가하려면 ADR 0046과 `tests/surface.rs`의 `public_surface_is_the_adr_0046_list`를 함께 고쳐야 합니다.
 
-업스트림이 환경 변수로 숨긴 값(`SECS_BOOST_RING_MS`, `SECS_BA_DELAY_MS`, `SECS_BA_EFF`, `SECS_SUB_BUS_FIX`, `SECS_MAIN_W_LO`, `SECS_PHASE_POS`, `SECS_LONG_BOOST_DB`, `SECS_NOBOOST_MS`, `SECS_MIMO_*`)은 명시적 튜닝 값의 필드로 옮기는 대상입니다. 화면에 제공할 때는 해당 기능의 세부 설정에서 펼치며, 사용자 숙련도로 접근을 나누지 않습니다.
+업스트림이 환경 변수로 숨긴 값(`SECS_BOOST_RING_MS`, `SECS_BA_DELAY_MS`, `SECS_BA_EFF`, `SECS_SUB_BUS_FIX`, `SECS_MAIN_W_LO`, `SECS_PHASE_POS`, `SECS_LONG_BOOST_DB`, `SECS_NOBOOST_MS`, `SECS_MIMO_*`)은 명시적 튜닝 값(`Tuning`)의 필드입니다. 서비스는 아직 기본값만 넘깁니다(편차 D22). 화면에 제공할 때는 해당 기능의 세부 설정에서 펼치며, 사용자 숙련도로 접근을 나누지 않습니다.
 
 ## 6. 수치
 
@@ -162,7 +183,7 @@ IPC의 기본 동작은 바꾸지 않습니다.
 - 앱 안에서 해결할 수 있는 문제는 짧은 상태와 실제 조작 또는 해당 설정으로 이동하는 버튼을 제공합니다. 다른 단계의 위치를 문장으로 안내하지 않습니다. 내부 처리 해명과 자명한 조작 설명은 도움말에 옮겨 쌓지 않고 삭제합니다(P57).
 - 결과는 판정 카드(20–200 Hz ±1 dB 비율 전후, 저역 시간 퍼짐, 추가 지연, 위치 간 편차) → 채널별 성적표 → 그래프(응답, 군지연, XO, 서브, 저역 감쇠) 순서로 보입니다.
 - 화면 규칙은 make-interfaces-feel-better를 리뷰 게이트로 씁니다(0003).
-- 앱 셸이 화면에 여는 명령은 `secs_call` 하나입니다. `SECS2R_SELF_TEST`가 보고서 경로를 주면 화면이 뜬 뒤 같은 명령으로 모의 방 측정, 보정, 내보내기를 보내고, 그 결과를 보고서에 쓴 다음 앱을 끝냅니다(`apps/secs2r/src/self_test.rs`). CI와 `release.yml`은 macOS dmg를 이렇게 띄워, 사용자가 받는 앱이 열리고 보정되는지 확인합니다(`.github/scripts/macos_app_check.py`).
+- 화면이 부르는 앱 셸의 명령은 `secs_call` 하나입니다. 자가 시험용 명령 `secs_self_test_report`도 등록하지만 시험이 아니면 아무 일도 하지 않습니다. `SECS2R_SELF_TEST`가 보고서 경로를 주면 화면이 뜬 뒤 `secs_call`로 모의 방 측정, 보정, 내보내기를 보내고, `secs_self_test_report`가 그 결과를 보고서에 쓴 다음 앱을 끝냅니다(`apps/secs2r/src/self_test.rs`). CI와 `release.yml`은 macOS dmg를 이렇게 띄워, 사용자가 받는 앱이 열리고 보정되는지 확인합니다(`.github/scripts/macos_app_check.py`).
 - 화면과 모의 서비스는 서비스 규칙 값(설정 한도, 스윕 길이, 최근 프로젝트 개수 등)을 생성된 `ipc/bindings/rules.ts`와 서비스 테스트가 기록한 `ipc/recorded/` 응답에서 받고, 같은 값을 다시 적지 않습니다. 모의 서비스는 봉투, 잡, 실패 주입, 되돌리기, 프로젝트 상태 보관만 맡습니다(0014).
 
 ## 8. 마일스톤
@@ -182,8 +203,8 @@ IPC의 기본 동작은 바꾸지 않습니다.
 | 담당 | 맡는 일 |
 |---|---|
 | Claude | 설계, ADR, 작업서, `secs-types`의 시그니처, 게이트, CI 설계, 디프 검토, 게이트 재실행, 커밋과 PR |
-| ASTRA (`gpt-6-astra`) | 수치와 외부 규격이 드는 구현: `secs-dsp`, `secs-engine`, `secs-gpu`, `secs-jos`, `secs-mdat`, `secs-dirac`, `secs-rew`; 화면 연결(호출 코드와 상태), 번역 카탈로그, 감사와 성능 감사 |
-| Daybreak Blue (`gpt-daybreak-blue`) | `secs-project`, `secs-camilla`, `secs-filters`, `secs-compute`, `secs-service`, `secs2r-cli`, `secs-sys`, 오라클 내보내기 스크립트, CI 보조 스크립트 |
+| ASTRA (`gpt-6.3-astra`) | 백엔드 구현 전부(모든 크레이트, 서비스, CLI, 관리 서비스, 바인딩, 오라클 내보내기 스크립트, CI 보조 스크립트)와 그 테스트, 화면 연결(호출 코드와 상태), 번역 카탈로그, 감사와 성능 감사 |
+| Daybreak Blue (`gpt-daybreak-blue`) | 폴백: ASTRA가 해내지 못한 작업서 |
 | Opus 5.5 | 화면 전부: 디자인 토큰, 뷰, 컴포넌트, 레이아웃, 튜토리얼 화면 |
 
-작업서는 `docs/packets/`에 둡니다. 워커의 자기 보고는 게이트가 아니며, 모든 결과는 Claude가 포맷·린트·테스트를 다시 돌린 뒤 커밋합니다.
+이 분담은 2026-12-12부터입니다. 그 전에는 ASTRA와 Daybreak Blue가 크레이트를 나눠 맡았고, 옛 작업서와 ADR에는 그 분담이 적혀 있습니다. 작업서는 `docs/packets/`에 둡니다. 워커의 자기 보고는 게이트가 아니며, 모든 결과는 Claude가 포맷·린트·테스트를 다시 돌린 뒤 커밋합니다.

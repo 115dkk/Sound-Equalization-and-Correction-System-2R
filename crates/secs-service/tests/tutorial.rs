@@ -4,54 +4,16 @@
 //! This binary holds one test because it changes the process's current
 //! directory, which every other test in the same process would share.
 
+mod support;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use secs_service::{Deps, EventSink, NoEvents, Service};
 use secs_types::ipc::*;
-
-#[derive(Debug, Default)]
-struct Events {
-    values: Mutex<Vec<JobEvent>>,
-    changed: Condvar,
-}
-
-impl EventSink for Events {
-    fn send(&self, event: JobEvent) {
-        self.values.lock().unwrap().push(event);
-        self.changed.notify_all();
-    }
-}
-
-impl Events {
-    fn succeeded(&self, job: JobId) {
-        let deadline = Instant::now() + Duration::from_secs(300);
-        let mut values = self.values.lock().unwrap();
-        loop {
-            if let Some(event) = values
-                .iter()
-                .find(|event| matches!(event, JobEvent::Finished { job: id, .. } if *id == job))
-            {
-                assert!(
-                    matches!(
-                        event,
-                        JobEvent::Finished {
-                            status: JobStatus::Succeeded,
-                            ..
-                        }
-                    ),
-                    "{event:?}"
-                );
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "job {job:?} did not finish");
-            values = self.changed.wait_timeout(values, remaining).unwrap().0;
-        }
-    }
-}
+use support::{Events, finished_result};
 
 fn call(service: &Service, request: Request, events: Arc<dyn EventSink>) -> Response {
     match service.call(request, events) {
@@ -120,7 +82,7 @@ fn tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the
     ) else {
         panic!()
     };
-    events.succeeded(loaded.job);
+    finished_result(events.wait(loaded.job, Duration::from_secs(300)));
     let Response::Calibrate(calibrated) = call(
         &service,
         Request::Calibrate(CalibrateParams::default()),
@@ -128,7 +90,7 @@ fn tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the
     ) else {
         panic!()
     };
-    events.succeeded(calibrated.job);
+    finished_result(events.wait(calibrated.job, Duration::from_secs(300)));
     let written: Vec<_> = fs::read_dir(&cwd)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())

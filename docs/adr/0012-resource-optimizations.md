@@ -48,3 +48,7 @@ v0.24.3을 기준으로 쓴 리소스 최적화 패치를 받았습니다. 패�
 - 설정은 `CalibrationSettings::peq_analytic_derivatives`와 `mimo_iir_analytic_derivatives`이고 기본값은 둘 다 꺼짐입니다. 화면에서는 보정 범위 카드의 '고급' 안에 '해석적 미분 (실험)' 선택지 하나(쓰지 않음, 일반 PEQ, MIMO IIR, 둘 다)로 두고, CLI에서는 `project set`으로 바꿉니다.
 - 꺼져 있으면 결과, 설정 키, 캐시 바이트가 지금과 같습니다. 켜면 PEQ 설정은 보정 설정 키를, MIMO IIR 설정은 MIMO 설정 키를 바꾸므로 기존 결과는 다른 설정을 바꿨을 때와 같이 낡은 결과가 됩니다.
 - `xo_recommendation_production_envelope`와 `mimo_iir_joint_costs_within_spread`는 기본값만 지킵니다. 해석적 미분을 기본값으로 삼으려면 여전히 판정 규칙을 바꾸는 별도 ADR이 먼저입니다.
+
+## 보충 (2026-12-22)
+
+MIMO IIR의 연산자 풀이는 시험과 측정 도구로 남깁니다(유지보수자 결정, 감사 #266 TD-342). ADR 0046이 엔진의 공개 표면을 줄인 뒤로 크레이트 밖에서는 고를 방법이 없었는데, 문서는 공개 옵션이라고 적고 구현은 쓰이지 않은 채 출하 라이브러리에 들어 있었습니다. `IirSolver::MatrixFree`와 그 구현은 `cfg(any(test, feature = "test-support"))`에서만 컴파일하고, 공개 옵션으로 되살리려면 ADR 0046의 목록을 먼저 고칩니다. 스트리밍 행렬 컨볼루션과 다중 레이트 처리는 전처럼 공개 옵션입니다.

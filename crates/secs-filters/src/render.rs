@@ -224,9 +224,8 @@ impl Route {
 }
 
 /// Chain one more FIR onto a route: the first FIR is shared as is, later ones
-/// convolve with it. The first FIR used to pass through an identity
-/// convolution, which refused taps longer than `max_len`; keep that refusal
-/// so a long FIR errors instead of being cut to the render length.
+/// convolve with it. A FIR longer than `max_len` is refused, not cut to the
+/// render length.
 fn chained_fir(
     current: Option<&Arc<[f64]>>,
     taps: Arc<[f64]>,

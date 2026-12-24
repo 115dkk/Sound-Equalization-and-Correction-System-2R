@@ -19,6 +19,7 @@ use secs_dsp::{
     response::{self, magnitude},
     smooth::{self, Fraction},
 };
+use secs_types::calibration::LowLimit;
 use std::{f64::consts::PI, sync::Arc};
 
 pub struct RcInput<'a> {
@@ -33,8 +34,9 @@ pub struct RcInput<'a> {
     pub bus_rolloff_hz: Option<f64>,
 }
 
-// Only a measured roll-off changes the main PEQ fitter's seed interval.
-// A fixed lower limit already enters the RC target through rc_lo (ADR 0064).
+// Only a measured roll-off shapes the main PEQ fit itself: where it seeds and
+// which centres may boost (ADR 0022). A manual limit enters the RC target
+// through rc_lo and then bounds the fitted response (ADR 0064).
 fn fit_rolloff(input: &RcInput<'_>, rolloff: Option<f64>) -> Option<f64> {
     rolloff.filter(|_| input.config.low_guard == crate::input::LowGuard::Measured)
 }
@@ -327,6 +329,24 @@ pub(crate) fn magnitude_mask(f: f64, bands: &[(f64, f64)]) -> f64 {
                 * ((hi_edge.log2() - lf) / (hi_edge / hi).log2().max(1e-3)).clamp(0.0, 1.0)
         })
         .fold(0.0, f64::max)
+}
+
+/// The largest [`magnitude_mask`] from the upper limit up to the low limit,
+/// or `None` while the two are the right way round. Crossed limits leave only
+/// what their ramps share: all of it when they are equal, a third at 200 over
+/// 150 Hz, nothing an octave apart. An extra band may still cover the range.
+pub(crate) fn crossed_range_peak(setup: &Setup) -> Option<f64> {
+    let (lo, hi) = (setup.rc_lo, setup.rc_hi);
+    let bands = band_set(lo, hi, &setup.rc_bands);
+    (lo >= hi).then(|| {
+        design_freqs()
+            .iter()
+            .copied()
+            .filter(|f| (hi..=lo).contains(f))
+            .chain([(lo * hi).sqrt()])
+            .map(|f| magnitude_mask(f, &bands))
+            .fold(0.0, f64::max)
+    })
 }
 
 pub(crate) fn phase_fade(f: f64, setup: &Setup, bands: &[(f64, f64)]) -> f64 {
@@ -801,6 +821,8 @@ struct FirPreparation {
     m: Vec<C>,
     u: Vec<C>,
     nb: Vec<bool>,
+    /// Where a refitted band may not have its centre and boost.
+    no_boost_centres: Vec<bool>,
     g: Vec<f64>,
     lo_fir: f64,
     rolloff: Option<f64>,
@@ -936,6 +958,11 @@ fn prepare_correction(
     });
     let mut notes = Vec::new();
     let mut nb = no_boost_mask(input);
+    // A manual limit puts a step in the target, up to `boost_max_db` high, so
+    // the fitter stacks boosts just below it against cuts beside them. Taking
+    // the boost from every band centred there left the cuts alone, up to 50 dB
+    // deep (audit #266 TD-286). The response guard finds what really leaks.
+    let gd_centres = matches!(c.low_guard, crate::input::LowGuard::Fixed(_)).then(|| nb.clone());
     let channel_rolloff = (c.low_guard == crate::input::LowGuard::Measured || s.lf_align)
         .then(|| crate::low_protect::rolloff(input.comb, input.main_position, None))
         .flatten();
@@ -1065,7 +1092,7 @@ fn prepare_correction(
             fitter,
         ));
         ctx.cancel().check()?;
-        if let Some(hz) = rolloff {
+        if let Some(hz) = fit_rolloff(input, rolloff) {
             crate::low_protect::clamp_centres(&mut peq, hz);
         }
         let mut design_db = design_db;
@@ -1106,8 +1133,10 @@ fn prepare_correction(
             fitter,
         );
         ctx.cancel().check()?;
-        if let Some(hz) = rolloff {
+        if let Some(hz) = fit_rolloff(input, rolloff) {
             crate::low_protect::clamp_centres(&mut peq, hz);
+        }
+        if let Some(hz) = rolloff {
             protection = crate::low_protect::limit(
                 &mut peq,
                 &vec![C::new(1.0, 0.0); BINS],
@@ -1185,6 +1214,7 @@ fn prepare_correction(
         p,
         m,
         u,
+        no_boost_centres: gd_centres.unwrap_or_else(|| nb.clone()),
         nb,
         g,
         lo_fir,
@@ -1318,7 +1348,9 @@ fn phase_ladder<'a>(
 }
 
 pub(crate) fn needs_phase_reference(setup: &Setup, config: &EngineConfig) -> bool {
-    setup.lift_ms > 0.0 && (setup.rc_lo != 20.0 || config.low_guard != crate::input::LowGuard::Off)
+    setup.lift_ms > 0.0
+        && (setup.rc_lo != LowLimit::Off.rc_start_hz()
+            || config.low_guard != crate::input::LowGuard::Off)
 }
 
 /// D64: compare like phase resolutions. Only the ladder strengths survive
@@ -1333,7 +1365,7 @@ fn reference_strengths(
         return Ok(Vec::new());
     }
     let mut setup = input.setup.clone();
-    setup.rc_lo = 20.0;
+    setup.rc_lo = LowLimit::Off.rc_start_hz();
     let mut config = input.config.clone();
     config.rc_range.0 = setup.rc_lo;
     config.low_guard = crate::input::LowGuard::Off;
@@ -1418,9 +1450,13 @@ fn finish_correction(
             fitter,
         );
         ctx.cancel().check()?;
-        let nb_float: Vec<_> = nb.iter().map(|b| if *b { 1.0 } else { 0.0 }).collect();
+        let no_boost: Vec<_> = prepared
+            .no_boost_centres
+            .iter()
+            .map(|b| if *b { 1.0 } else { 0.0 })
+            .collect();
         for (hz, _, gain) in &mut peq {
-            if interp(*hz, f, &nb_float) > 0.5 {
+            if interp(*hz, f, &no_boost) > 0.5 {
                 *gain = gain.min(0.0);
             }
         }
@@ -1762,6 +1798,7 @@ fn channel_with_cuts_progress(
             rolloff_hz: Some(hz),
             hp_hz: None,
             hp_from: None,
+            xo_peq: false,
             limited,
             reduced: outcome.reduced.len(),
             cuts: outcome.cuts,

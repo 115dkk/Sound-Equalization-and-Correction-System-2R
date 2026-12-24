@@ -1,7 +1,7 @@
 // Port of src/secs/rew_mdat/rew/adapters.py (SECS 2, GPL-3.0-only).
 use secs_jos::{ArrayData, Limits, Node, NodeId, Stream, Value};
 
-use crate::{AllocationBudget, MdatError, models::*};
+use crate::{AllocationBudget, MdatError, MeasurementLabel, models::*, source_info::source_date};
 
 pub(crate) fn node_id(value: Option<&Value>) -> Option<NodeId> {
     match value {
@@ -380,6 +380,37 @@ impl<'a> Adapter<'a, '_> {
             ),
         })
     }
+}
+
+/// The label of every `MeasData` at the top level.
+pub(crate) fn labels(
+    stream: &Stream,
+    budget: &mut AllocationBudget,
+) -> Result<Vec<MeasurementLabel>, MdatError> {
+    let mut labels = Vec::new();
+    for value in &stream.values {
+        let Some(id) = object(stream, Some(value))
+            .filter(|id| stream.class_name(*id) == Some("roomeqwizard.MeasData"))
+        else {
+            continue;
+        };
+        budget.charge(size_of::<MeasurementLabel>())?;
+        let mut text = |name| {
+            let value = stream.get(id, name);
+            if let Some(Node::String { value, .. }) =
+                node_id(value).and_then(|id| stream.nodes.get(id))
+            {
+                budget.charge(value.len())?;
+            }
+            Ok::<_, MdatError>(string(stream, value))
+        };
+        labels.push(MeasurementLabel {
+            title: text("shortDesc")?,
+            notes: text("measNotes")?,
+            date_ms: source_date(stream, id),
+        });
+    }
+    Ok(labels)
 }
 
 pub(crate) fn adapt(

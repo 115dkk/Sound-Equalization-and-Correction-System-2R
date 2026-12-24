@@ -609,9 +609,9 @@ mod windows_backend {
 
     use secs_audio::CaptureRead;
     use wasapi::{
-        AudioCaptureClient, AudioClient, AudioRenderClient, Device, DeviceEnumerator,
-        Direction as WasapiDirection, SampleType, ShareMode as WasapiShareMode, StreamMode,
-        WaveFormat,
+        AudioCaptureClient, AudioClient, AudioRenderClient, Device, DeviceCollection,
+        DeviceEnumerator, Direction as WasapiDirection, SampleType, ShareMode as WasapiShareMode,
+        StreamMode, WaveFormat,
     };
 
     use super::*;
@@ -1542,43 +1542,59 @@ mod windows_backend {
         Ok((client, accepted))
     }
 
-    fn enumerate_direction(
+    /// Every active endpoint of one direction. A failure stands in for the
+    /// endpoint, or for the whole direction, that could not be read.
+    fn read_direction(
         enumerator: &DeviceEnumerator,
         direction: Direction,
-    ) -> Result<Vec<Endpoint>, AudioError> {
+    ) -> Vec<Result<Endpoint, AudioError>> {
         let wasapi_dir = wasapi_direction(direction);
         let default_id = enumerator
             .get_default_device(&wasapi_dir)
             .and_then(|device| device.get_id())
             .ok();
-        let collection = enumerator
+        let listed = enumerator
             .get_device_collection(&wasapi_dir)
-            .map_err(|err| backend_error("failed to enumerate active WASAPI endpoints", err))?;
-        let count = collection
-            .get_nbr_devices()
-            .map_err(|err| backend_error("failed to count WASAPI endpoints", err))?;
-        let mut endpoints = Vec::with_capacity(count as usize);
-        for index in 0..count {
-            let device = collection
-                .get_device_at_index(index)
-                .map_err(|err| backend_error("failed to access WASAPI endpoint", err))?;
-            let id = device
-                .get_id()
-                .map_err(|err| backend_error("failed to read WASAPI endpoint id", err))?;
-            let name = device
-                .get_friendlyname()
-                .map_err(|err| backend_error("failed to read WASAPI endpoint name", err))?;
-            let mix = mix_format(&device)?;
-            endpoints.push(endpoint_from_format(
-                id.clone(),
-                name,
-                direction,
-                mix.get_samplespersec(),
-                mix.get_nchannels(),
-                default_id.as_deref() == Some(id.as_str()),
-            ));
+            .map_err(|err| backend_error("failed to enumerate active WASAPI endpoints", err))
+            .and_then(|collection| {
+                let count = collection
+                    .get_nbr_devices()
+                    .map_err(|err| backend_error("failed to count WASAPI endpoints", err))?;
+                Ok((collection, count))
+            });
+        match listed {
+            Ok((collection, count)) => (0..count)
+                .map(|index| read_endpoint(&collection, index, direction, default_id.as_deref()))
+                .collect(),
+            Err(error) => vec![Err(error)],
         }
-        Ok(endpoints)
+    }
+
+    fn read_endpoint(
+        collection: &DeviceCollection,
+        index: u32,
+        direction: Direction,
+        default_id: Option<&str>,
+    ) -> Result<Endpoint, AudioError> {
+        let device = collection
+            .get_device_at_index(index)
+            .map_err(|err| backend_error("failed to access WASAPI endpoint", err))?;
+        let id = device
+            .get_id()
+            .map_err(|err| backend_error("failed to read WASAPI endpoint id", err))?;
+        let name = device
+            .get_friendlyname()
+            .map_err(|err| backend_error("failed to read WASAPI endpoint name", err))?;
+        let mix = mix_format(&device)?;
+        let is_default = default_id == Some(id.as_str());
+        Ok(endpoint_from_format(
+            id,
+            name,
+            direction,
+            mix.get_samplespersec(),
+            mix.get_nchannels(),
+            is_default,
+        ))
     }
 
     impl AudioBackend for WasapiBackend {
@@ -1594,9 +1610,11 @@ mod windows_backend {
             let _com = ComGuard::initialize(None)?;
             let enumerator = DeviceEnumerator::new()
                 .map_err(|err| backend_error("failed to create WASAPI device enumerator", err))?;
-            let mut endpoints = enumerate_direction(&enumerator, Direction::Output)?;
-            endpoints.extend(enumerate_direction(&enumerator, Direction::Input)?);
-            Ok(endpoints)
+            crate::collect_endpoints(
+                [Direction::Output, Direction::Input]
+                    .into_iter()
+                    .flat_map(|direction| read_direction(&enumerator, direction)),
+            )
         }
 
         fn probe(

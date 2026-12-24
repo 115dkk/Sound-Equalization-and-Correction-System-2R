@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import re
-import runpy
 import shutil
 import socket
 import subprocess
@@ -28,6 +27,10 @@ import urllib.request
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
+
+# ``python -I`` omits the script's own directory from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from virtual_audio import endpoints  # noqa: E402
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 MARKER = b"# SECS2R: managed by SECS 2R (this line and the next)"
@@ -450,7 +453,7 @@ def environment_facts():
                                     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA"),
         "webview2": webview_version(),
         "runner_user_sid": powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"),
-        "wasapi": runpy.run_path(str(Path(__file__).with_name("virtual_audio.py")))["endpoints"](),
+        "wasapi": endpoints(),
     }
 
 
@@ -492,6 +495,10 @@ def install_app(installers):
     require(len(choices) == 1, f"expected one NSIS installer, found {choices}")
     command([choices[0], "/S"], timeout=240)
     folder = find_installed_app()
+    # Here and not in find_installed_app: update_e2e.py also looks up the
+    # previous release, which can be older than the notices.
+    for filename in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt"):
+        require((folder / filename).is_file(), f"the installer left out {filename}")
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
         stream.write(f"SECS_MANAGE_INSTALL={folder}\n")
     print(f"Installed NSIS app: {folder}")
@@ -1044,6 +1051,13 @@ class Scenario:
             require(service_binary_path(service["PathName"]) == PureWindowsPath(str(copy)),
                     f"wrong registered binary: {service}")
             require(service["StartName"] == "LocalSystem" and copy.is_file(), f"wrong service account/copy: {service}")
+            # What the service control manager stored, not what the setup asked for.
+            actions = command(["sc.exe", "qfailure", "SECS2RHost"]).stdout
+            flag = command(["sc.exe", "qfailureflag", "SECS2RHost"]).stdout
+            require(re.findall(r"RESTART -- Delay = (\d+) milliseconds", actions) == ["5000", "30000", "60000"]
+                    and re.search(r"RESET_PERIOD[^:]*:\s*86400\b", actions) is not None, f"wrong service recovery: {actions}")
+            require(re.search(r"FAILURE_ACTIONS_ON_NONCRASH_FAILURES\s*:\s*TRUE\b", flag) is not None,
+                    f"recovery ignores nonzero exit codes: {flag}")
             import winreg
             require(registry_value(winreg.HKEY_CURRENT_USER, RUN_KEY, "SECS2RHostShell") == f'"{self.shell}" --hidden', "missing shell logon command")
             wait_for("Manage enabled", lambda: self.driver.attribute(self.driver.find(ui("export.apply.camilla")), "disabled"), lambda value: value is None)

@@ -1,5 +1,6 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
+mod common;
+use common::{StableCallbacks, callback};
 use secs_rew::*;
 use serde_json::json;
 use std::{
@@ -67,7 +68,7 @@ fn test_server_starts_on_free_port_and_builds_urls() {
 }
 #[test]
 fn test_route_receives_json_body() {
-    let mut s = CallbackServer::new(10);
+    let mut s = CallbackServer::default();
     s.start().unwrap();
     let (tx, rx) = mpsc::channel();
     let url = s.route("/levels", Arc::new(move |v| tx.send(v).unwrap()));
@@ -83,7 +84,6 @@ fn test_route_receives_json_body() {
         rx.recv_timeout(Duration::from_secs(2)).unwrap(),
         json!({"rms":-21.5,"peak":-6.0})
     );
-    assert_eq!(s.history()[0].0, "/levels");
     drop(r);
 }
 #[test]
@@ -119,8 +119,8 @@ fn test_handler_exception_does_not_kill_server() {
     drop(r);
 }
 #[test]
-fn test_history_and_get_health() {
-    let mut s = CallbackServer::new(1);
+fn test_get_health() {
+    let mut s = CallbackServer::default();
     s.start().unwrap();
     let (tx, rx) = mpsc::channel();
     let url = s.route("levels", Arc::new(move |v| tx.send(v).unwrap()));
@@ -130,7 +130,6 @@ fn test_history_and_get_health() {
         assert_eq!(response(&mut r).0, 200);
         rx.recv_timeout(Duration::from_secs(1)).unwrap();
     }
-    assert_eq!(s.history(), vec![("/levels".into(), json!(2))]);
     send(r.get_mut(), "GET", path(&url), b"");
     assert_eq!(response(&mut r), (200, "{\"status\":\"ok\"}".into()));
     drop(r);
@@ -278,9 +277,10 @@ fn test_reply_is_sent_before_dispatch() {
 #[test]
 fn test_level_monitor_subscribes_with_callback_url_and_unsubscribes_on_close() {
     let t = RecordedTransport::new([]);
-    let mut c = RewClient::new(t.clone());
-    let url = c.callback_url("levels").unwrap();
-    let progress = c.callback_url("measure-progress").unwrap();
+    let stable = StableCallbacks::new(t.clone());
+    let mut c = RewClient::new(stable.clone());
+    let url = callback("levels");
+    let progress = callback("measure-progress");
     let post = |p: &str, b| {
         RecordedExchange::new(
             Request::new("POST", p, Some(b), READ_TIMEOUT),
@@ -307,6 +307,7 @@ fn test_level_monitor_subscribes_with_callback_url_and_unsubscribes_on_close() {
     let (tx, rx) = mpsc::channel();
     c.start(Arc::new(move |l| tx.send(l).unwrap())).unwrap();
     c.subscribe_progress(Arc::new(|_| {})).unwrap();
+    let url = stable.address("levels");
     let address = url
         .strip_prefix("http://")
         .unwrap()

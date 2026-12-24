@@ -1,6 +1,6 @@
 // The 보정 step: what the screen draws (CalibrateView) and what the user can
-// do (CalibrateActions). P33 builds the view from the service and implements
-// the actions; the screen never calls the service itself
+// do (CalibrateActions). useCalibrateScreen.ts builds the view from the
+// service and implements the actions; the screen never calls the service itself
 // (docs/packets/M5-screens-common.md, P31b).
 import type { ComputePreference } from "../../ipc/bindings/ComputePreference";
 import type { ComputeStatus } from "../../ipc/bindings/ComputeStatus";
@@ -28,7 +28,7 @@ import type { RangeRejection } from "./settingsView";
  */
 export type CalibrateJob = "calibrate" | "calibrate_subs" | "recommend_xo" | "mimo";
 
-/** What changed since the result was computed, when P33 knows it. */
+/** What changed since the result was computed, as the service says it. */
 export type StaleReason = "settings" | "target" | "measurements" | "config";
 
 export type CalibrateView = {
@@ -96,7 +96,7 @@ export type CalibrateView = {
   staleReason: StaleReason | null;
   /** `results.calibration.mode` and `ultra_ms`; null without a calibration result. */
   resultMode: { mode: Mode; ultra_ms: number } | null;
-  /** Selection P33 keeps across visits; it decides what `result_curves` asks for. */
+  /** Selection kept across visits; it decides what `result_curves` asks for. */
   tab: ResultTab;
   /** Selected channel (role); null lets the service pick the first. */
   channel: string | null;
@@ -164,11 +164,11 @@ export type CalibrateActions = {
   applyXoRecommendation: () => Promise<void>;
   /** mimo { settings: null } */
   computeMimo: () => void;
-  /** result_curves { tab, channel, group: xoGroup }: P33 keeps `tab` */
+  /** result_curves { tab, channel, group: xoGroup }: the session host keeps `tab` */
   selectTab: (tab: ResultTab) => void;
   /** result_curves { tab, channel: role, group }: keeps `channel` and resolves its XO group from the current configuration; the group argument is retained for view callers. */
   selectChannel: (role: string, group: string | null) => void;
-  /** result_curves { tab, channel, group }: P33 keeps `xoGroup` */
+  /** result_curves { tab, channel, group }: the session host keeps `xoGroup` */
   selectXoGroup: (group: string) => void;
   /** result_curves { tab: "xo", channel, group, xo_hz: hz } while the XO line is dragged; stores nothing */
   previewXo: (group: string, hz: number) => void;

@@ -75,8 +75,11 @@ impl ProgressSink for RecordingProgress {
     }
 }
 
-fn run_graph(run: &FilterRun<'_>) -> Result<ExportGraph, FiltersError> {
-    Ok(ExportGraph::build(run.chain, run.mimo, LfeChoice::DOLBY)?)
+/// A chain and its MIMO paths, which the helpers below build the graph from.
+type Design<'a> = (&'a SignalChain, Option<&'a MimoPaths>);
+
+fn design_graph((chain, mimo): Design<'_>) -> Result<ExportGraph, FiltersError> {
+    Ok(ExportGraph::build(chain, mimo, LfeChoice::DOLBY)?)
 }
 
 fn install(
@@ -90,62 +93,79 @@ fn install(
 }
 
 fn export_filter_text_with_options(
+    design: Design<'_>,
     run: &FilterRun<'_>,
     folder: &Path,
     options: &Options,
 ) -> Result<Vec<PathBuf>, FiltersError> {
-    let graph = run_graph(run)?;
+    let graph = design_graph(design)?;
     install(
         folder,
         prepare_filter_text(&graph, run, options, &Context::serial())?,
     )
 }
 
-fn export_filter_text(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-    export_filter_text_with_options(run, folder, &Options::default())
+fn export_filter_text(
+    design: Design<'_>,
+    run: &FilterRun<'_>,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    export_filter_text_with_options(design, run, folder, &Options::default())
 }
 
 fn export_eqapo_with_options(
+    design: Design<'_>,
     run: &FilterRun<'_>,
     folder: &Path,
     options: &Options,
 ) -> Result<Vec<PathBuf>, FiltersError> {
-    let graph = run_graph(run)?;
+    let graph = design_graph(design)?;
     install(
         folder,
         prepare_eqapo(&graph, run, options, None, &Context::serial())?,
     )
 }
 
-fn export_eqapo(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-    export_eqapo_with_options(run, folder, &Options::default())
+fn export_eqapo(
+    design: Design<'_>,
+    run: &FilterRun<'_>,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    export_eqapo_with_options(design, run, folder, &Options::default())
 }
 
 fn prepare_convolution_named_with_options(
+    design: Design<'_>,
     run: &FilterRun<'_>,
     options: &Options,
     design_name: Option<&str>,
     ctx: &Context,
 ) -> Result<secs_graph::files::PreparedBundle, FiltersError> {
-    prepare_convolution(&run_graph(run)?, run, options, design_name, ctx)
+    prepare_convolution(&design_graph(design)?, run, options, design_name, ctx)
 }
 
 fn export_convolution_with_options(
+    design: Design<'_>,
     run: &FilterRun<'_>,
     folder: &Path,
     options: &Options,
 ) -> Result<Vec<PathBuf>, FiltersError> {
     install(
         folder,
-        prepare_convolution_named_with_options(run, options, None, &Context::serial())?,
+        prepare_convolution_named_with_options(design, run, options, None, &Context::serial())?,
     )
 }
 
-fn export_convolution(run: &FilterRun<'_>, folder: &Path) -> Result<Vec<PathBuf>, FiltersError> {
-    export_convolution_with_options(run, folder, &Options::default())
+fn export_convolution(
+    design: Design<'_>,
+    run: &FilterRun<'_>,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, FiltersError> {
+    export_convolution_with_options(design, run, folder, &Options::default())
 }
 
 fn export_convolution_named(
+    design: Design<'_>,
     run: &FilterRun<'_>,
     folder: &Path,
     design_name: Option<&str>,
@@ -153,6 +173,7 @@ fn export_convolution_named(
     install(
         folder,
         prepare_convolution_named_with_options(
+            design,
             run,
             &Options::default(),
             design_name,
@@ -352,8 +373,6 @@ fn convolution_guide_uses_python_fixed_numbers_td226() {
     chain.mains[0].gain_db = 2.25 - 1e-10;
     chain.mains[0].delay_ms = 1.2345;
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "",
         label: "test",
@@ -362,7 +381,7 @@ fn convolution_guide_uses_python_fixed_numbers_td226() {
         stamp: "2026-11-07 00:00",
     };
     let root = TempDir::new("guide_pyfmt");
-    export_convolution(&run, &root.0).unwrap();
+    export_convolution((&chain, None), &run, &root.0).unwrap();
     let guide = fs::read_to_string(root.0.join(CONVOLUTION_GUIDE)).unwrap();
     assert!(
         guide.contains("L → L | L_to_L.wav | +2.2 dB | 1.234 ms"),
@@ -1152,8 +1171,6 @@ fn eqapo_public_exports_use_single_assignments_f11() {
     ] {
         let chain = f11_synthetic_chain(stereo, fir, subwoofer);
         let run = FilterRun {
-            chain: &chain,
-            mimo: None,
             mode: if fir { "mixed" } else { "zero" },
             note: &export_note(if fir { "mixed" } else { "zero" }, 0.0, 100.0, None),
             label: "Interop synthetic",
@@ -1162,7 +1179,7 @@ fn eqapo_public_exports_use_single_assignments_f11() {
             stamp: "2026-10-21 00:00",
         };
         let folder = root.0.join(case);
-        let paths = export_eqapo(&run, &folder).unwrap();
+        let paths = export_eqapo((&chain, None), &run, &folder).unwrap();
         let config = fs::read_to_string(&paths[0]).unwrap();
         assert_f11_assignments(&config, &expected);
         let guide = fs::read_to_string(folder.join(secs_filters::EQAPO_GUIDE)).unwrap();
@@ -1179,8 +1196,6 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
     let mut chain = f11_synthetic_chain(true, true, false);
     chain.mains[0].delay_ms = 1.25;
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "output rate test",
         label: "output rate test",
@@ -1195,7 +1210,7 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
     let root = TempDir::new("output_rates");
 
     let eqapo = root.0.join("eqapo");
-    let eqapo_files = export_eqapo_with_options(&run, &eqapo, &options).unwrap();
+    let eqapo_files = export_eqapo_with_options((&chain, None), &run, &eqapo, &options).unwrap();
     let config = fs::read_to_string(eqapo.join("config.txt")).unwrap();
     assert!(config.contains("# Device format: 96000 Hz"));
     for path in eqapo_files
@@ -1211,7 +1226,8 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
     }
 
     let text_folder = root.0.join("text");
-    let text_files = export_filter_text_with_options(&run, &text_folder, &options).unwrap();
+    let text_files =
+        export_filter_text_with_options((&chain, None), &run, &text_folder, &options).unwrap();
     let text_path = text_files
         .iter()
         .find(|path| path.extension().is_some_and(|ext| ext == "txt"))
@@ -1226,7 +1242,8 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
         output_rate: 96_000,
         extra_rates: vec![44_100],
     };
-    export_convolution_with_options(&run, &convolution, &convolution_options).unwrap();
+    export_convolution_with_options((&chain, None), &run, &convolution, &convolution_options)
+        .unwrap();
     for (prefix, rate) in [(PathBuf::new(), 96_000), (PathBuf::from("44100Hz"), 44_100)] {
         let routing: Value = serde_json::from_slice(
             &fs::read(convolution.join(&prefix).join("routing.json")).unwrap(),
@@ -1329,7 +1346,7 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
         ),
     ] {
         assert!(matches!(
-            export_convolution_with_options(&run, &root.0.join("invalid"), &invalid),
+            export_convolution_with_options((&chain, None), &run, &root.0.join("invalid"), &invalid),
             Err(FiltersError::Invalid(message)) if message == expected
         ));
     }
@@ -1338,8 +1355,6 @@ fn output_rates_change_eqapo_text_and_convolution_bundles() {
 fn assert_convolution_progress(extra_rates: Vec<u32>) {
     let chain = f11_synthetic_chain(true, true, false);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "record progress",
         label: "record progress",
@@ -1360,7 +1375,7 @@ fn assert_convolution_progress(extra_rates: Vec<u32>) {
         CancelToken::new(),
     );
 
-    prepare_convolution_named_with_options(&run, &options, None, &ctx).unwrap();
+    prepare_convolution_named_with_options((&chain, None), &run, &options, None, &ctx).unwrap();
 
     let reports = progress.0.lock().unwrap();
     let reports = reports
@@ -1394,8 +1409,6 @@ fn convolution_prepare_cancelled_midway_writes_nothing() {
     let destination = TempDir::new("cancelled_convolution_prepare");
     let chain = f11_synthetic_chain(true, true, false);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "cancel inside rate",
         label: "cancel inside rate",
@@ -1410,10 +1423,71 @@ fn convolution_prepare_cancelled_midway_writes_nothing() {
     let (cancel, _checks) = CancelToken::probe(8);
     let ctx = Context::new(1, MemoryBudget::new(u64::MAX), Arc::new(NoProgress), cancel);
 
-    let result = prepare_convolution_named_with_options(&run, &options, None, &ctx);
+    let result = prepare_convolution_named_with_options((&chain, None), &run, &options, None, &ctx);
 
     assert!(matches!(result, Err(FiltersError::Cancelled)));
     assert!(fs::read_dir(&destination.0).unwrap().next().is_none());
+}
+
+/// Only a context with more than one thread encodes the paths on the pool, and
+/// every other test here has one thread (ADR 0007, audit #266 TD-361).
+#[test]
+fn convolution_files_do_not_depend_on_the_thread_count_td361() {
+    let chain = f11_synthetic_chain(true, true, true);
+    let mimo = MimoPaths {
+        fsiso: 120.0,
+        paths: vec![MimoPath {
+            input: "L".into(),
+            support: "R".into(),
+            filter: MimoFilter::FirLowRate {
+                taps_low: vec![0.0, 0.25, 0.5, 0.25],
+                fs_low: 1000.0,
+            },
+            low_hz: 30.0,
+            delay_ms: 1.0,
+        }],
+    };
+    let run = FilterRun {
+        mode: "mixed",
+        note: "threads",
+        label: "threads",
+        latency_ms: chain.latency_ms,
+        rc_pieces: &[],
+        stamp: "2026-12-22 00:00",
+    };
+    let options = Options {
+        extra_rates: vec![44_100],
+        ..Options::default()
+    };
+    let bundle = |threads| {
+        let ctx = Context::new(
+            threads,
+            MemoryBudget::new(u64::MAX),
+            Arc::new(NoProgress),
+            CancelToken::new(),
+        );
+        let design = (&chain, Some(&mimo));
+        prepare_convolution_named_with_options(design, &run, &options, None, &ctx).unwrap()
+    };
+    let (one, four) = (bundle(1), bundle(4));
+    let names = |bundle: &secs_graph::files::PreparedBundle| {
+        let names = bundle.files().iter().map(|(path, _)| path.clone());
+        names.collect::<Vec<_>>()
+    };
+
+    // The sub bus, the MIMO path and the extra rate are all among the files.
+    let written = names(&one);
+    for path in [
+        PathBuf::from("L_to_SW1.wav"),
+        PathBuf::from("L_to_R.wav"),
+        Path::new("44100Hz").join("L_to_R.csv"),
+    ] {
+        assert!(written.contains(&path), "{path:?} is not in {written:?}");
+    }
+    assert_eq!(names(&four), written);
+    for ((path, one), (_, four)) in one.files().iter().zip(four.files()) {
+        assert!(one == four, "{} differs with four threads", path.display());
+    }
 }
 
 #[test]
@@ -1646,8 +1720,6 @@ fn filter_text_files_match_oracle_bytes() {
         let value = &fixture.inputs()["run"];
         let (label, rc_pieces, stamp) = run_parts(&fixture);
         let run = FilterRun {
-            chain: &chain,
-            mimo: None,
             mode: &export_mode(value),
             note: &export_note(
                 &export_mode(value),
@@ -1660,7 +1732,7 @@ fn filter_text_files_match_oracle_bytes() {
             rc_pieces: &rc_pieces,
             stamp: &stamp,
         };
-        let paths = export_filter_text(&run, &root.0).unwrap();
+        let paths = export_filter_text((&chain, None), &run, &root.0).unwrap();
         assert_written(&fixture, "text", &root.0, &paths);
     }
 }
@@ -1683,8 +1755,6 @@ fn equalizer_apo_files_match_oracle_bytes() {
         let value = &fixture.inputs()["run"];
         let (label, rc_pieces, stamp) = run_parts(&fixture);
         let run = FilterRun {
-            chain: &chain,
-            mimo: None,
             mode: &export_mode(value),
             note: &export_note(
                 &export_mode(value),
@@ -1718,8 +1788,6 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     let run_value = &fixture.inputs()["run"];
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let run = FilterRun {
-        chain: &rc_chain,
-        mimo: None,
         mode: &export_mode(run_value),
         note: &export_note(
             &export_mode(run_value),
@@ -1733,9 +1801,9 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
         stamp: &stamp,
     };
     let root = TempDir::new("wrappers");
-    let text = export_filter_text(&run, &root.0.join("text")).unwrap();
+    let text = export_filter_text((&rc_chain, None), &run, &root.0.join("text")).unwrap();
     assert_written(&fixture, "text", &root.0.join("text"), &text);
-    let eqapo = export_eqapo(&run, &root.0.join("eqapo")).unwrap();
+    let eqapo = export_eqapo((&rc_chain, None), &run, &root.0.join("eqapo")).unwrap();
     assert_written(&fixture, "eqapo", &root.0.join("eqapo"), &eqapo);
 
     let fixture = Fixture::load("filters", "ba_edges");
@@ -1743,8 +1811,6 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let value = &fixture.inputs()["run"];
     let run = FilterRun {
-        chain: &ba_chain,
-        mimo: None,
         mode: &export_mode(value),
         note: &export_note(
             &export_mode(value),
@@ -1759,7 +1825,7 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     };
     let blocked = root.0.join("blocked_subs");
     assert!(matches!(
-        export_filter_text(&run, &blocked),
+        export_filter_text((&ba_chain, None), &run, &blocked),
         Err(FiltersError::Graph(_))
     ));
     assert!(!blocked.exists());
@@ -1770,8 +1836,6 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let value = &fixture.inputs()["run"];
     let run = FilterRun {
-        chain: &chain,
-        mimo: Some(&mimo),
         mode: &export_mode(value),
         note: &export_note(
             &export_mode(value),
@@ -1786,12 +1850,12 @@ fn public_wrappers_match_oracle_and_eqapo_carries_mimo_f12() {
     };
     let blocked_text = root.0.join("blocked_mimo_text");
     assert!(matches!(
-        export_filter_text(&run, &blocked_text),
+        export_filter_text((&chain, Some(&mimo)), &run, &blocked_text),
         Err(FiltersError::Scope(ExportBlock::Subs))
     ));
     assert!(!blocked_text.exists());
     let eqapo = root.0.join("mimo_eqapo");
-    let written = export_eqapo(&run, &eqapo).unwrap();
+    let written = export_eqapo((&chain, Some(&mimo)), &run, &eqapo).unwrap();
     assert!(written.iter().all(|path| path.exists()));
     let config = fs::read_to_string(eqapo.join("config.txt")).unwrap();
     assert_eq!(eqapo_body_path(&config), "secs_mixed/secs_mixed.txt");
@@ -1837,8 +1901,6 @@ fn computed_public_wrappers_match_oracle_files() {
         let value = &fixture.inputs()["run"];
         let (label, rc_pieces, stamp) = run_parts(&fixture);
         let run = FilterRun {
-            chain: &chain,
-            mimo: None,
             mode: &export_mode(value),
             note: &export_note(
                 &export_mode(value),
@@ -1853,13 +1915,13 @@ fn computed_public_wrappers_match_oracle_files() {
         };
         let root = TempDir::new(case);
         let eqapo_root = root.0.join("eqapo");
-        let paths = export_eqapo(&run, &eqapo_root).unwrap();
+        let paths = export_eqapo((&chain, None), &run, &eqapo_root).unwrap();
         report_preamp_difference(&fixture, &eqapo_root);
         assert_computed_written(&fixture, "eqapo", &eqapo_root, &paths);
         dump_f11_export(case, &eqapo_root, &paths);
         if fixture.outputs()["written"].get("text").is_some() {
             let text_root = root.0.join("text");
-            let paths = export_filter_text(&run, &text_root).unwrap();
+            let paths = export_filter_text((&chain, None), &run, &text_root).unwrap();
             assert_computed_written(&fixture, "text", &text_root, &paths);
         }
     }
@@ -1872,8 +1934,6 @@ fn computed_subwoofer_text_scope_matches_oracle() {
     let value = &fixture.inputs()["run"];
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: &export_mode(value),
         note: &export_note(
             &export_mode(value),
@@ -1889,7 +1949,7 @@ fn computed_subwoofer_text_scope_matches_oracle() {
     let root = TempDir::new("computed_scope");
     let blocked = root.0.join("blocked");
     assert!(matches!(
-        export_filter_text(&run, &blocked),
+        export_filter_text((&chain, None), &run, &blocked),
         Err(FiltersError::Scope(ExportBlock::Subs))
     ));
     assert!(!blocked.exists());
@@ -1911,8 +1971,6 @@ fn filter_run_note_newline_writes_nothing_td224() {
     let mode = export_mode(value);
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: &mode,
         note: "a\nb",
         label: &label,
@@ -1922,7 +1980,7 @@ fn filter_run_note_newline_writes_nothing_td224() {
     };
     let root = TempDir::new("note_newline");
     let folder = root.0.join("eqapo");
-    let error = export_eqapo(&run, &folder).unwrap_err();
+    let error = export_eqapo((&chain, None), &run, &folder).unwrap_err();
     assert!(matches!(&error, FiltersError::Invalid(_)), "{error}");
     assert!(error.to_string().contains("note"), "{error}");
     assert!(!folder.exists());
@@ -1937,9 +1995,7 @@ fn invalid_values_write_nothing_and_existing_files_are_replaced_atomically() {
     let invalid = root.0.join("invalid");
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let value = &fixture.inputs()["run"];
-    let bad_run = FilterRun {
-        chain: &bad_chain,
-        mimo: None,
+    let run = FilterRun {
         mode: &export_mode(value),
         note: &export_note(
             &export_mode(value),
@@ -1953,7 +2009,7 @@ fn invalid_values_write_nothing_and_existing_files_are_replaced_atomically() {
         stamp: &stamp,
     };
     assert!(matches!(
-        export_filter_text(&bad_run, &invalid),
+        export_filter_text((&bad_chain, None), &run, &invalid),
         Err(FiltersError::Graph(secs_graph::GraphError::NonFinite(_)))
     ));
     assert!(!invalid.exists());
@@ -1961,31 +2017,17 @@ fn invalid_values_write_nothing_and_existing_files_are_replaced_atomically() {
     let mut unsafe_chain = chain(&fixture);
     unsafe_chain.mains[0].role = "../L".into();
     let unsafe_folder = root.0.join("unsafe_role");
-    let unsafe_run = FilterRun {
-        chain: &unsafe_chain,
-        ..bad_run
-    };
     assert!(matches!(
-        export_eqapo(&unsafe_run, &unsafe_folder),
+        export_eqapo((&unsafe_chain, None), &run, &unsafe_folder),
         Err(FiltersError::Graph(_))
     ));
     assert!(!unsafe_folder.exists());
 
     let chain = chain(&fixture);
-    let valid_run = FilterRun {
-        chain: &chain,
-        mimo: None,
-        mode: &export_mode(value),
-        note: "note",
-        label: &label,
-        latency_ms: number(&value["latency_ms"]),
-        rc_pieces: &rc_pieces,
-        stamp: &stamp,
-    };
     let replace = root.0.join("replace");
-    let first = export_eqapo(&valid_run, &replace).unwrap();
+    let first = export_eqapo((&chain, None), &run, &replace).unwrap();
     fs::write(&first[0], b"old").unwrap();
-    let second = export_eqapo(&valid_run, &replace).unwrap();
+    let second = export_eqapo((&chain, None), &run, &replace).unwrap();
     assert_eq!(first, second);
     assert_ne!(fs::read(&second[0]).unwrap(), b"old");
 }
@@ -2018,8 +2060,6 @@ fn fir_taps_that_overflow_f32_write_nothing_td45() {
     bad.mains[0].fir[1] = 1e100;
     let graph = ExportGraph::build(&bad, None, LfeChoice::Omit).unwrap();
     let run = FilterRun {
-        chain: &bad,
-        mimo: None,
         mode: "mixed",
         note: "note",
         label: "mode",
@@ -2048,8 +2088,6 @@ fn fir_taps_that_overflow_f32_write_nothing_td45() {
     };
     let graph = ExportGraph::build(&chain, Some(&mimo), LfeChoice::Omit).unwrap();
     let run = FilterRun {
-        chain: &chain,
-        mimo: Some(&mimo),
         mode: "mixed",
         note: "note",
         label: "mode",
@@ -2073,6 +2111,36 @@ fn negative_delays_write_nothing_td94() {
     bad.subs[0].delay_ms = -1.0;
     let error = make_plan_with_lfe(&bad, None, None, 120.0).unwrap_err();
     assert!(error.to_string().contains("\"SW1\""), "{error}");
+}
+
+#[test]
+fn writers_refuse_a_hand_built_plan_with_a_negative_delay_td358() {
+    let plan = |ms: f64| FilterPlan {
+        inputs: vec!["L".into()],
+        outputs: vec!["L".into()],
+        input_ops: vec![("L".into(), Vec::new())],
+        main_ops: vec![("L".into(), vec![Op::Delay { ms, fixed: false }])],
+        send_ops: Vec::new(),
+        lfe_ops: Vec::new(),
+        subs: Vec::new(),
+        mimo: Vec::new(),
+    };
+    let numbers = [("L".to_owned(), 1)];
+    for ms in [-5.0, f64::NAN] {
+        let plan = plan(ms);
+        for error in [
+            eqapo_filters(&plan, &[], "").unwrap_err(),
+            eqapo_config(&plan, "x.txt", 0.0, &numbers, &numbers, None).unwrap_err(),
+            filter_text(&plan, &[], "x", &[]).unwrap_err(),
+            render_paths(&plan, 1 << 16).unwrap_err(),
+        ] {
+            let message = error.to_string();
+            assert!(message.contains("delay"), "{ms}: {message}");
+            assert!(message.contains('L'), "{ms}: {message}");
+        }
+    }
+    // Half a sample of float noise is no delay, as in the export graph.
+    eqapo_filters(&plan(-0.4 / 48.0), &[], "").unwrap();
 }
 
 #[test]
@@ -2124,7 +2192,7 @@ fn extra_rc_bands_keep_every_eqapo_header_line_a_comment() {
     let run_value = &fixture.inputs()["run"];
     let (label, rc_pieces, stamp) = run_parts(&fixture);
     let mode = export_mode(run_value);
-    let note = secs_graph::emit::note::eqapo_note_with_bands(
+    let note = secs_graph::emit::note::eqapo_note(
         &mode,
         number(&run_value["latency_ms"]),
         number(&run_value["rc_hi_hz"]),
@@ -2141,8 +2209,6 @@ fn extra_rc_bands_keep_every_eqapo_header_line_a_comment() {
         None,
     );
     let run = FilterRun {
-        chain: &rc_chain,
-        mimo: None,
         mode: &mode,
         note: &note,
         label: &label,
@@ -2151,7 +2217,7 @@ fn extra_rc_bands_keep_every_eqapo_header_line_a_comment() {
         stamp: &stamp,
     };
     let root = TempDir::new("rc_bands_note");
-    export_eqapo(&run, &root.0).unwrap();
+    export_eqapo((&rc_chain, None), &run, &root.0).unwrap();
     let config = fs::read_to_string(root.0.join("config.txt")).unwrap();
     let body = fs::read_to_string(root.0.join(eqapo_body_path(&config))).unwrap();
     let header: Vec<_> = body.lines().take_while(|line| !line.is_empty()).collect();
@@ -2181,7 +2247,7 @@ fn export_mode(value: &Value) -> String {
 
 fn export_note(mode: &str, latency: f64, rc_hi: f64, mimo: Option<&MimoPaths>) -> String {
     let mimo = mimo.and_then(|paths| secs_graph::emit::note::MimoNote::for_paths(paths, 0));
-    secs_graph::emit::note::eqapo_note(mode, latency, rc_hi, mimo.as_ref())
+    secs_graph::emit::note::eqapo_note(mode, latency, rc_hi, &[], mimo.as_ref())
 }
 
 /// Issue #106: with Dirac ART on a Denon receiver in Stereo mode, the
@@ -2459,8 +2525,6 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
     let fixture = Fixture::load("filters", "computed_dolby");
     let chain = chain(&fixture);
     let run = FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
         note: "",
         label: "computed Dolby",
@@ -2470,7 +2534,7 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
     };
     let root = TempDir::new("convolution_bundle");
     let folder = root.0.join("bundle");
-    let files = export_convolution(&run, &folder).unwrap();
+    let files = export_convolution((&chain, None), &run, &folder).unwrap();
     let routing: Value =
         serde_json::from_slice(&fs::read(folder.join("routing.json")).unwrap()).unwrap();
     assert_eq!(routing["schema"], 1);
@@ -2582,6 +2646,7 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
     }
     let repeated = root.0.join("repeated");
     let repeated_files = export_convolution(
+        (&chain, None),
         &FilterRun {
             stamp: "another stamp",
             ..run
@@ -2597,7 +2662,13 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
         );
     }
     let named = root.0.join("named");
-    export_convolution_named(&run, &named, Some("거실 \"보정\"\\새 폴더\n다음")).unwrap();
+    export_convolution_named(
+        (&chain, None),
+        &run,
+        &named,
+        Some("거실 \"보정\"\\새 폴더\n다음"),
+    )
+    .unwrap();
     let named_script = fs::read_to_string(named.join("secs2r_reaper.lua")).unwrap();
     assert!(
         named_script.starts_with("local design_name = \"거실 \\\"보정\\\"\\\\새 폴더\\010다음\"\n")
@@ -2605,13 +2676,9 @@ fn convolution_bundle_contains_complete_paths_and_is_atomic() {
 
     let mut invalid = chain.clone();
     invalid.sample_rate = 44_100;
-    let invalid_run = FilterRun {
-        chain: &invalid,
-        ..run
-    };
     let invalid_folder = root.0.join("invalid");
     assert!(matches!(
-        export_convolution(&invalid_run, &invalid_folder),
+        export_convolution((&invalid, None), &run, &invalid_folder),
         Err(FiltersError::Graph(GraphError::Invalid(message)))
             if message.starts_with("chain.sample_rate ")
     ));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TARGET_LIMITS, addPoint, clampPoint, movePoint, nudgePoint, removePoint, targetAt, type TargetPoint } from "./targetEdit";
+import { addPoint, clampPoint, movePoint, nudgePoint, removePoint, targetAt, type TargetPoint } from "./targetEdit";
 
 const points: TargetPoint[] = [
   { hz: 20, db: 4 },
@@ -9,8 +9,8 @@ const points: TargetPoint[] = [
 
 describe("target editing", () => {
   it("clamps points to 10–24000 Hz and ±30 dB", () => {
-    expect(clampPoint({ hz: 3, db: 45 })).toEqual({ hz: TARGET_LIMITS.hzMin, db: TARGET_LIMITS.dbMax });
-    expect(clampPoint({ hz: 40000, db: -99 })).toEqual({ hz: TARGET_LIMITS.hzMax, db: TARGET_LIMITS.dbMin });
+    expect(clampPoint({ hz: 3, db: 45 })).toEqual({ hz: 10, db: 30 });
+    expect(clampPoint({ hz: 40000, db: -99 })).toEqual({ hz: 24000, db: -30 });
   });
 
   it("adds a clamped point in frequency order and returns its index", () => {

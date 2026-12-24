@@ -31,6 +31,10 @@ namespace Secs2R
 
         /// <summary>
         ///  Frees an embedded engine handle. Unknown handles are ignored.
+        ///
+        ///  The engine's jobs are cancelled. This waits up to three seconds for a
+        ///  measurement to leave its device and for a save to write its mdat file.
+        ///  Other handles stay usable meanwhile.
         /// </summary>
         [DllImport(__DllName, EntryPoint = "secs_engine_free", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         internal static extern void secs_engine_free(ulong engine);

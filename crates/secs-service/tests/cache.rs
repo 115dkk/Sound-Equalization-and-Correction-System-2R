@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 
 mod support;
@@ -101,8 +100,12 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
     fs::create_dir_all(&root).unwrap();
     let (path, mut settings) = write_case(&root, "room_dba");
     let ir_path = secs_project::ir_file(&path, "L", 1);
-    let (samples, _) = secs_project::read_wav_float32(&fs::read(&ir_path).unwrap()).unwrap();
-    fs::write(&ir_path, secs_project::write_wav_float32(&samples, 96_000)).unwrap();
+    let (samples, _) = secs_project::read_mono_float_wav(&fs::read(&ir_path).unwrap()).unwrap();
+    fs::write(
+        &ir_path,
+        secs_project::try_write_wav_float32(&samples, 96_000).unwrap(),
+    )
+    .unwrap();
     let original = fs::read(&ir_path).unwrap();
     let original_project: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -162,11 +165,7 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
         }),
         Arc::new(NoEvents),
     );
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
     let reopened = deterministic_service();
     open(&reopened, &path);
     assert!(read_results(&reopened).calibration.unwrap().stale);
@@ -211,7 +210,10 @@ fn resampled_calibration_and_cached_mdat_export_preserve_original_ir() {
         96_000
     );
     assert_eq!(fs::read(&ir_path).unwrap(), original);
-    assert_eq!(secs_project::read_wav_float32(&original).unwrap().1, 96_000);
+    assert_eq!(
+        secs_project::read_mono_float_wav(&original).unwrap().1,
+        96_000
+    );
     let saved_project: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
@@ -295,13 +297,12 @@ fn filter_text_export_matches_direct_and_reopened_bytes_without_redesign() {
         *schroeder_hz,
         settings.room_volume_m3,
         false,
+        &[],
     );
     let label = settings.label();
     let direct_run = secs_filters::FilterRun {
-        chain: &chain,
-        mimo: None,
         mode: "mixed",
-        note: &secs_camilla::note::eqapo_note("mixed", summary.latency_ms, *rc_hi_hz, None),
+        note: &secs_camilla::note::eqapo_note("mixed", summary.latency_ms, *rc_hi_hz, &[], None),
         label: &label,
         latency_ms: summary.latency_ms,
         rc_pieces: &rc_pieces,
@@ -481,16 +482,18 @@ fn save_as_preserves_reopened_cached_results_and_export() {
 
     open(&service, &source);
     assert!(read_results(&service).calibration.is_some());
+    let save_events = Arc::new(Events::default());
     let Response::ProjectSave(info) = call_ok(
         &service,
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
             path: Some(target.to_string_lossy().into_owned()),
         }),
-        Arc::new(NoEvents),
+        save_events.clone(),
     ) else {
         panic!("save as must succeed");
     };
-    assert_eq!(info.path, target.to_string_lossy());
+    side_mdat_written(&save_events);
+    assert_eq!(info.project.path, target.to_string_lossy());
     assert!(read_results(&service).calibration.is_some());
     export_and_wait(
         &service,
@@ -617,11 +620,7 @@ fn removing_a_speaker_marks_live_and_cached_calibration_stale() {
     let live = read_results(&service).calibration.unwrap();
     assert!(live.stale);
     assert_eq!(live.stale_reason.as_deref(), Some("config"));
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
 
     let reopened = Service::new(Deps::default());
     open(&reopened, &path);
@@ -704,11 +703,7 @@ fn convolution_export_with_subs_and_mimo_reopens_byte_identically() {
         }),
         Arc::new(NoEvents),
     );
-    call_ok(
-        &service,
-        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
-        Arc::new(NoEvents),
-    );
+    save_side_mdat(&service);
 
     let export = export_and_wait(
         &service,
@@ -869,11 +864,7 @@ fn gpu_reports_survive_cache_and_fallback_exports() {
             assert_eq!(summary.compute.detail, None);
             previous_paths = Some(paths);
         }
-        call_ok(
-            &service,
-            Request::ProjectSave(secs_types::ipc::ProjectSaveParams::default()),
-            Arc::new(NoEvents),
-        );
+        save_side_mdat(&service);
         let reopened = Service::new(deps.clone());
         open(&reopened, &path);
         let Response::Results(cached) = call_ok(&reopened, Request::Results, Arc::new(NoEvents))
@@ -1181,7 +1172,7 @@ fn cached_resample_replay_releases_read_memory_before_calibrating_td130() {
     let large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
     fs::write(
         secs_project::ir_file(&path, "L", 1),
-        secs_project::write_wav_float32(&large_samples, 44_100),
+        secs_project::try_write_wav_float32(&large_samples, 44_100).unwrap(),
     )
     .unwrap();
 

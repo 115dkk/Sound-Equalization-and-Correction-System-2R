@@ -27,13 +27,16 @@ import { colorTokens } from "../../ui/plot/series";
 import {
   AGREEMENT_MIN_POSITIONS,
   BAND_TYPES,
+  BOOST_DEFAULT_DB,
   INFRA_DEFAULT_HZ,
   LIMITS,
   LOW_LIMIT_KINDS,
   LOW_LIMIT_MANUAL_START_HZ,
   MAX_EXTRA_BANDS,
   NEW_PROJECT_MIMO_MAX_SUPPORTS,
+  RC_HI_FALLBACK_HZ,
   SUB_LIMITS,
+  MIMO_EARLY_DEFAULT_MS,
   MIMO_MIN_POSITIONS,
   ALLPASS_Q_DEFAULT,
   UPPER_CHOICES,
@@ -48,6 +51,7 @@ import {
   upperChoice,
   upperEdits,
   usesSchroeder,
+  xoCurrent,
   xoRecInclude,
   xoRecOffByEdit,
   type LowLimitKind,
@@ -59,7 +63,7 @@ import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/output
 import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
 import { SettingRow, TargetShape, scrollToTop } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
-import { rowShown, type SettingRowId } from "./settingRows";
+import { rowShown, settingRow, type SettingRowId } from "./settingRows";
 
 type Props = { view: CalibrateView; actions: CalibrateActions };
 type FailureProps = Props & { onSampleRateSettings: () => void };
@@ -476,7 +480,7 @@ function resolveRcUpper(view: CalibrateView): ResolvedRcUpper {
   }
 
   if (missingVolume) {
-    return { hz: 500, isDefault: true, missingVolume: true, previousNoVolume: false, stale: false, validCeiling: null };
+    return { hz: RC_HI_FALLBACK_HZ, isDefault: true, missingVolume: true, previousNoVolume: false, stale: false, validCeiling: null };
   }
 
   const ceiling = candidate();
@@ -527,7 +531,8 @@ function rcUpperTooltip(
   resolved: ResolvedRcUpper,
   rcNotices: CalibrateView["lines"]["rc"],
 ): ReactNode {
-  if (resolved.missingVolume) return t("calibrate.range.upper_display.help.no_volume");
+  const fallback = { hz: number(RC_HI_FALLBACK_HZ) };
+  if (resolved.missingVolume) return t("calibrate.range.upper_display.help.no_volume", fallback);
   const primary = t(
     resolved.isDefault
       ? resolved.previousNoVolume
@@ -540,6 +545,7 @@ function rcUpperTooltip(
           : choice === "agreement"
             ? "calibrate.range.upper_display.help.agreement"
             : "calibrate.range.upper_display.help.manual",
+    fallback,
   );
   const details: string[] = [];
   if (resolved.stale) details.push(t("calibrate.range.upper_display.help.stale"));
@@ -590,7 +596,7 @@ function RcUpperDisplay({
   const t = useT();
   const number = useNumber();
   const { hz, isDefault, missingVolume, stale } = resolved;
-  // The limit fell back to 500 Hz although the room volume is known: no decay time could be read.
+  // The limit fell back although the room volume is known: no decay time could be read.
   const fallback = isDefault && !missingVolume && !stale && hz !== null;
   const tooltip = rcUpperTooltip(t, number, choice, resolved, rcNotices);
   return (
@@ -735,8 +741,7 @@ function ExtraBands({ settings, primaryHi, rejection, rejectionToken, change }: 
   );
 }
 
-/** `advancedOpen`: gallery and tests start with 고급 open or folded. */
-/** The range card (exported for the gallery's card specimens). */
+/** The range card (exported for the gallery's card specimens). `advancedOpen`: gallery and tests start with 고급 open or folded. */
 export function RangeSection({ view, actions, advancedOpen }: Props & { advancedOpen?: boolean | undefined }) {
   const t = useT();
   const number = useNumber();
@@ -744,7 +749,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   const analytic = analyticScope(s);
   const choice = upperChoice(s);
   const resolved = resolveRcUpper(view);
-  const shownHi = resolved.hz !== null ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved.hz))) : 500;
+  const shownHi = resolved.hz !== null ? Math.round(Math.min(LIMITS.rc_hi[1], Math.max(LIMITS.rc_hi[0], resolved.hz))) : RC_HI_FALLBACK_HZ;
   // The measured positions the project reports (project_info.positions), as MIMO counts them.
   const count = view.positions.length;
   const short = count < AGREEMENT_MIN_POSITIONS;
@@ -769,7 +774,7 @@ export function RangeSection({ view, actions, advancedOpen }: Props & { advanced
   const activeItems: string[] = [];
   if (usesSchroeder(choice) && (s.room_volume_m3 ?? 0) > 0 && s.rc_hi_transition !== 1) activeItems.push(t("calibrate.range.badge.transition", { factor: number(s.rc_hi_transition) }));
   if (s.rc_bands.length > 0) activeItems.push(t("calibrate.range.badge.extra", { count: s.rc_bands.length }));
-  if (s.boost_max_db !== LIMITS.boost[1]) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
+  if (s.boost_max_db !== BOOST_DEFAULT_DB) activeItems.push(t("calibrate.range.badge.boost", { db: number(s.boost_max_db, 1) }));
   if (s.mode !== "zero" && s.lf_align) activeItems.push(t("calibrate.lf_align"));
   if (s.mode !== "zero" && s.hf_phase) activeItems.push(t("calibrate.hf_phase"));
   if (s.mode_decay) activeItems.push(t("calibrate.mode_decay"));
@@ -944,7 +949,7 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
       </SettingsCard>
     );
   }
-  const hz = s.xo[group] ?? 80;
+  const hz = xoCurrent(s, group);
   const rec = s.xo_rec[group];
   const recommended = groups.some((g) => s.xo_rec[g] !== undefined);
   const busy = view.running !== null;
@@ -1400,6 +1405,13 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
 
 /* ── MIMO ───────────────────────────────────────────────────────────────── */
 
+/** The rows under the MIMO card's 고급, a line each: drawn and counted from here. */
+const MIMO_ADVANCED: readonly (readonly SettingRowId[])[] = [
+  ["calibrate.mimo.seat_guard", "calibrate.mimo.low_auto"],
+  ["calibrate.mimo.low", "calibrate.mimo.max"],
+  ["calibrate.mimo.early"],
+];
+
 /** The MIMO card (exported for the gallery's card specimens). */
 export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen }: FailureProps & { advancedOpen?: boolean | undefined }) {
   const t = useT();
@@ -1424,16 +1436,10 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
           : t("calibrate.mimo.badge.max", { count: number(s.mimo_max_supports) }),
       );
     }
-    if (s.mimo_early_ms !== LIMITS.mimo_early_ms[1]) activeItems.push(t("calibrate.mimo.badge.early", { ms: number(s.mimo_early_ms) }));
+    if (s.mimo_early_ms !== MIMO_EARLY_DEFAULT_MS) activeItems.push(t("calibrate.mimo.badge.early", { ms: number(s.mimo_early_ms) }));
   }
-  const mimoRowIds: readonly SettingRowId[] = [
-    "calibrate.mimo.seat_guard",
-    "calibrate.mimo.low_auto",
-    "calibrate.mimo.low",
-    "calibrate.mimo.max",
-    "calibrate.mimo.early",
-  ];
-  const mimoAdvancedCount = mimoRowIds.filter((id) => rowShown(id, view)).length;
+  const mimoAdvancedCount = MIMO_ADVANCED.flat().filter((id) => rowShown(id, view)).length;
+  const notes = mimo ? noteLines(t, number, [...mimo.notes, ...mimo.notices], true) : [];
   const state = (): ReactNode => {
     if (view.running === "mimo" || view.runningMimo || view.failure?.job === "mimo") return null;
     if (!result) return <p className="calibrate-hint" data-ui="calibrate.mimo.reason">{t("calibrate.mimo.needs_result")}</p>;
@@ -1501,26 +1507,22 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
           </div>
           {state()}
           {/* The MIMO run's own notes (guard reductions and the like), collapsed like the verdict's calculation notes. */}
-          {mimo && (mimo.notes.length > 0 || mimo.notices.length > 0) && (
+          {notes.length > 0 && (
             <details className="ui-details calibrate-notes" data-ui="calibrate.mimo.notes">
-              <summary>{t("calibrate.verdict.notes", { count: mimo.notes.length + mimo.notices.length })}</summary>
+              <summary>{t("calibrate.verdict.notes", { count: notes.length })}</summary>
               <ul>
-                {noteLines(t, number, [...mimo.notes, ...mimo.notices], true).map((line, i) => (
+                {notes.map((line, i) => (
                   <li key={i}>{line}</li>
                 ))}
               </ul>
             </details>
           )}
           <Advanced id="calibrate.mimo.advanced" count={mimoAdvancedCount} summary={activeItems} open={open} onOpenChange={setOpen}>
-            <SettingRow id="calibrate.mimo.seat_guard" view={view} change={actions.changeSetting} />
-            <SettingRow id="calibrate.mimo.low_auto" view={view} change={actions.changeSetting} />
-            <div className="calibrate-fields">
-              <SettingRow id="calibrate.mimo.low" view={view} change={actions.changeSetting} />
-              <SettingRow id="calibrate.mimo.max" view={view} change={actions.changeSetting} />
-            </div>
-            <div className="calibrate-fields">
-              <SettingRow id="calibrate.mimo.early" view={view} change={actions.changeSetting} />
-            </div>
+            {MIMO_ADVANCED.map((ids) => {
+              const rows = ids.map((id) => <SettingRow key={id} id={id} view={view} change={actions.changeSetting} />);
+              // A line of switches stacks; number fields share a line.
+              return ids.every((id) => settingRow(id).control === "toggle") ? rows : <div key={ids[0]} className="calibrate-fields">{rows}</div>;
+            })}
           </Advanced>
         </>
       )}

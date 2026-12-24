@@ -211,7 +211,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 - **프로젝트 메뉴**: 새로 만들기, 열기…, 저장, 다른 이름으로 저장…. **설정**: 언어, 테마(시스템·밝게·어둡게), 스킨(기본·하드웨어 랙·시그널 매트릭스), 로고, 로컬 API, 업데이트. 세부 항목은 해당 기능에서 펼치며 전역 숙련도 설정은 두지 않습니다(P58).
 - **업데이트 표시**(ADR 0020, `app/update/`): 레일 아래 칸의 '설정'과 '도움말' 위에 두 줄짜리 상태가 섭니다. 받기 전의 새 판(알림만), 받는 중, 받은 판, 포터블 판의 새 판에서만 보이고, 실패와 설치 중은 사용자가 '지금 확인', '받아서 설치', '지금 다시 시작'을 누른 결과일 때만 보입니다. 첫 줄은 상태의 점과 명사구('다음 실행 때 1.2.0 적용')이고, 둘째 줄은 작은 단추 높이의 막대 또는 보조 단추 하나('받아서 설치', '지금 다시 시작', deb에서는 '지금 설치', '릴리스 페이지', '다시 확인')입니다. 나타나면 아래 칸이 위로 자라고 가운데의 스크롤 영역만 그만큼 줄어, 단계와 단계 머리, 내용은 움직이지 않습니다. '지금 다시 시작'은 닫기 흐름의 저장 확인을 거치지 않으므로, 저장하지 않은 변경 사항이 있거나 작업이 돌고 있으면 확인 대화상자 하나로 먼저 알립니다.
 - **업데이트 알림**: 새 판을 처음 실행할 때 한 번 열리는 대화상자입니다. 제목은 '1.2.0 업데이트 완료'이고, 본문은 그 판의 CHANGELOG 절(`###` 제목, `-` 항목과 이어지는 줄, 문단, 코드, 굵게, 링크는 글자만)입니다. 건너뛴 판이 있으면 '릴리스 페이지 열기'가 붙습니다. '닫기', Esc, 닫기 단추가 `update_notice_dismiss`를 부르고 창은 곧바로 닫힙니다. 시작할 때 함께 열리는 '새 프로젝트' 같은 대화상자 위에 쌓이고(`Dialog`의 `above`) 초점을 지키지만, 확인 대화상자(`ConfirmDialog`)가 열려 있으면 그것이 닫힐 때까지 기다립니다.
-- **설정의 업데이트**: 설정 팝오버의 로컬 API 아래에 정책('자동 설치', '알림만', '확인 안 함', 각각의 효과는 라벨 옆 도움말), 상태와 '지금 확인', 상태가 요구하는 동작('받아서 설치', 포터블 판의 설명과 '릴리스 페이지', 실패 원인은 '자세히'), 현재 판과 마지막 확인 시각이 있습니다. 릴리스 페이지는 어디서든 `update_open_release`로 시스템 브라우저에서 엽니다.
+- **설정의 업데이트**: 설정 팝오버의 로컬 API 아래에 정책('자동 설치', '알림만', '확인 안 함', 각각의 효과는 라벨 옆 도움말), 상태와 '지금 확인', 상태가 요구하는 동작('받아서 설치', 포터블 판의 설명과 '릴리스 페이지', 실패 원인은 '자세히'. 실패 상태는 확인, 받기, 설치 가운데 어디서 났는지를 말합니다), 현재 판과 마지막 확인 시각이 있습니다. 릴리스 페이지는 어디서든 `update_open_release`로 시스템 브라우저에서 엽니다.
 - **단축키**는 `app/shortcuts.ts` 한 곳에 있고 메뉴의 힌트도 여기서 읽습니다. macOS에서는 Ctrl 대신 ⌘입니다. 한글 자판에서도 물리 키(`code`)로 맞춥니다.
 
 | 키 | 동작 |
@@ -222,7 +222,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | Ctrl+O | 열기 |
 | F1 | 도움말 |
 
-- **작업 트레이**(U8, `app/jobs/`): 업스트림의 작업 패널, 로딩 카드, 물방울을 하나로 모읍니다. 잡마다 이름, 단계, 진행, 경과, 속도를 알게 된 뒤의 남은 시간, 실제로 멈추는 취소가 있습니다. 진행 막대는 서비스가 잰 값(완료/전체)으로만 움직입니다. 값은 단계의 단위를 따릅니다. 대부분은 개수이고, 파일 저장(`export.write`)은 바이트라 크기로 표시합니다(예: 50.0 / 125.5 MB). 서비스가 전체량을 보고하지 않은 잡과, 전체량을 미리 알 수 없어 이름만 알리는 단계(서브 정렬, mdat의 보정 응답 계산)에는 막대가 없고 회전 표시와 경과 시간만 있습니다. 시간에 따라 움직이는 막대는 진행에 관해 알려 주는 것이 없어 두지 않습니다(판례: 2026-11-11 사용자 판정, 표시줄의 막대는 실제 진행도여야 한다. U20). 기록에는 `Log` 알림, 완료, 취소, 오류(원인과 다음 행동, '자세히'의 원문)가 쌓입니다. 서비스가 밀어 보내는 `JobEvent`(Started, Progress, Log, Finished)와 처음 한 번의 `jobs` 응답만으로 그리고 폴링하지 않습니다. 남은 시간은 지금 단계의 진행 속도로만 셉니다.
+- **작업 트레이**(U8, `app/jobs/`): 업스트림의 작업 패널, 로딩 카드, 물방울을 하나로 모읍니다. 잡마다 이름, 단계, 진행, 경과, 속도를 알게 된 뒤의 남은 시간, 실제로 멈추는 취소가 있습니다. 진행 막대는 서비스가 잰 값(완료/전체)으로만 움직입니다. 값은 단계의 단위를 따릅니다. 대부분은 개수이고, 파일 저장(`export.write`)은 바이트라 크기로 표시합니다(예: 50.0 / 125.5 MB). 서비스가 전체량을 보고하지 않은 잡과, 전체량을 미리 알 수 없어 이름만 알리는 단계(서브 정렬, mdat의 보정 응답 계산)에는 막대가 없고 회전 표시와 경과 시간만 있습니다. 시간에 따라 움직이는 막대는 진행에 관해 알려 주는 것이 없어 두지 않습니다(판례: 2026-11-11 사용자 판정, 표시줄의 막대는 실제 진행도여야 한다. U20). 기록에는 `Log` 알림, 완료, 취소, 오류(원인과 다음 행동, '자세히'의 원문)가 쌓입니다. 서비스가 밀어 보내는 `JobEvent`(Started, Progress, Log, Finished)와 처음 한 번의 `jobs` 응답으로 그리고, 화면이 시작한 작업은 폴링하지 않습니다. 화면 밖에서 시작한 작업(로컬 API)이 도는 동안만 `jobs`를 1초마다 다시 읽습니다(ADR 0003의 폴링 예외 표). 남은 시간은 지금 단계의 진행 속도로만 셉니다. 보조 기술에는 돌고 있는 작업의 이름과 단계, 그리고 도는 작업이 없다는 것만 알립니다(`role="status"`). 1초마다 바뀌는 시간과 개수는 그 영역 밖에 둡니다.
 
 ## 8. 구성 요소
 
@@ -239,7 +239,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | `Stepper` | 하한·상한에서 단추 끔 | `role="spinbutton"` 탭 하나, ↑/↓/Home/End |
 | `Toggle` | 켬, 끔, 비활성, 설명 | `role="switch"`, 라벨은 켠 상태를 말함 |
 | `Segmented` | 고름, 비활성, 작음 | `radiogroup`, 탭 하나, 화살표로 이동하며 고름 |
-| `DataTable` | 묶음 머리줄, 숫자 칸, 고른 줄, 빈 표 | `caption`, `scope`, 고를 수 있는 줄은 Enter·Space, `aria-current` |
+| `DataTable` | 묶음 머리줄, 숫자 칸, 고른 줄, 빈 표 | `caption`, `scope`, 줄 고르기는 `select` 칸의 단추(Enter·Space, `aria-current`)이고 줄 전체는 마우스로도 누름. 칸마다 자기 컨트롤이 있는 출력 패치는 단추를 두지 않고, 키보드로는 방 배치도에서 고름 |
 | `LevelMeter` | 측정 전, 낮음, 적정(−30…−15 띠), 높음, 클리핑; 최고값 표시 | `role="meter"`, 값과 상태를 `aria-valuetext`로 |
 | `ProgressBar` | 확정, 불확정 | `role="progressbar"` |
 | `ToastProvider`, `useToast` | neutral, success, warning, danger; 동작 하나(되돌리기) | `aria-live="polite"`, 커서·초점이 있는 동안 멈춤 |
@@ -289,6 +289,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | CamillaDSP 주소·장치 안내 | `export.apply.camilla.address.field`, `export.apply.camilla.address`, `export.apply.camilla.address.problem`, `export.apply.camilla.address.remote`, `export.apply.camilla.devices_note` |
 | 적용 상태·설계 | `export.apply.<target>.state`, `export.apply.<target>.refresh`, `export.apply.<target>.reason`, `export.apply.<target>.design`, `export.apply.camilla.design.title`, `export.apply.camilla.clipped` |
 | Equalizer APO 설정·빼기 | `export.apply.eqapo.folder`, `export.apply.eqapo.line`, `export.apply.eqapo.line_note`, `export.apply.eqapo.revert`, `export.apply.eqapo.revert.confirm`, `export.apply.eqapo.revert.confirm.cancel`, `export.apply.eqapo.revert.confirm.confirm` |
+| '관리'에서 벗어날 때의 확인 | `export.apply.<target>.level.confirm`, `export.apply.<target>.level.confirm.cancel`, `export.apply.<target>.level.confirm.confirm` |
 | 적용 결과 | `export.apply.<target>.outcome`, `export.apply.<target>.outcome.open`, `export.apply.<target>.outcome.path`, `export.apply.camilla.outcome.camilla_error` |
 | 내보낼 DSP의 출력 레이트(P116, ADR 0017) | `system.dsp.output_rate` |
 | 필터 형식별 출력 레이트(P116) | `export.kind.<kind>.rate` |
@@ -315,7 +316,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 - **화면 투어**: `gallery.html?tour=<장면 id>&theme=light|dark&lang=ko|en`은 견본 대신 실제 `App`을 모의 서비스 위에 창 전체로 띄우고, 장면 표(`gallery/tour/`)의 준비(`setup`, 마운트 전 모의 서비스 조작)와 조작(`ops`, 마운트 뒤 키·누르기·페이지 안 함수)으로 정한 상태에서 멈춥니다. 모의 서비스는 자동 틱 없이(`tickMs: 0`) 돌아 찍을 때마다 같은 그림이 납니다. `node scripts/screen-tour.mjs`가 장면마다 1280×800 창(`tauri.conf.json`의 기본 창)을 밝게·어둡게, 한국어·영어로, 그리고 Rack·Matrix 스킨의 어두운 한국어로 찍어(6개 변형) `screen-shots/`에 PNG와 `manifest.json`을 남깁니다. 실장비 없이는 닿지 않는 상태(측정·계산 중, 실패, 결과, 내보내기 완료)도 실제 화면 코드로 그립니다. 화면을 바꿔 장면의 조작이 맞지 않게 되면 그 PR에서 장면 표를 고칩니다.
 - **리뷰 이슈**: `ui-gallery.yml`이 화면 PR(`apps/secs2r/ui/**`)과 수동 실행에서 투어와 견본을 찍어 `ui-gallery` 브랜치에 올리고, PR마다 리뷰 이슈 하나(`화면 갤러리 리뷰: PR #N`, 라벨 `ui-gallery`)를 열거나 댓글로 갱신합니다. 이슈 글은 `.github/scripts/gallery_issue.py`가 짓습니다(본문은 투어, 댓글은 한국어·밝게 견본). 브랜치에는 장면 전부와 한국어·밝게 견본만 올리고(나머지 견본 변형은 실행 아티팩트), 최근 4번의 실행만 남기도록 매번 다시 쓰므로 저장소를 복제해도 스크린숏이 쌓이지 않고, 더 오래된 이슈는 이미지를 잃습니다. 이슈는 머지를 막지 않고, PR이 머지되거나 닫히면 `ui-gallery-close.yml`이 닫습니다(`.github/scripts/gallery_close.py`).
 - Playwright에는 `locale`을 주어야 합니다. 브라우저 언어 태그가 잘못되면(`en-US@posix`처럼) uPlot이 `Intl.NumberFormat`에서 멈춥니다.
-- **측정 그래프 기준과 저역 하한·극저역 보호 견본**(P145, ADR 0064): `screen.measure.reference-mid`(2.1, 기준 L 위치 1의 200~2000 Hz), `screen.measure.reference-sub`(서브만 있는 프로젝트, 기준 SW1 위치 1의 40~120 Hz), `screen.calibrate.low-protect-off`, `screen.calibrate.low-protect-on`, `screen.calibrate.low-limit-manual`(수동 25 Hz), `screen.calibrate.low-limit-manual.narrow`(좁은 폭 500 px), `screen.calibrate.low-protect-result`(막지 못한 서브 묶음 경고와 채널별 메모), `screen.calibrate.low-protect-lines`(네 경우의 안내 문장). 화면 id는 `measure.plot.reference`, `calibrate.range.low_limit`, `calibrate.verdict.low_protect`입니다.
+- **측정 그래프 기준과 저역 하한 견본**(P145, ADR 0064): `screen.measure.reference-mid`(2.1, 기준 L 위치 1의 200~2000 Hz), `screen.measure.reference-sub`(서브만 있는 프로젝트, 기준 SW1 위치 1의 40~120 Hz), `screen.calibrate.low-protect-off`, `screen.calibrate.low-protect-on`, `screen.calibrate.low-limit-manual`(수동 25 Hz), `screen.calibrate.low-limit-manual.narrow`(좁은 폭 500 px), `screen.calibrate.low-protect-result`(막지 못한 서브 묶음 경고와 채널별 메모), `screen.calibrate.low-protect-lines`(네 경우의 안내 문장). 화면 id는 `measure.plot.reference`, `calibrate.range.low_limit`, `calibrate.verdict.low_protect`입니다.
 - **타겟 곡선 카드 견본**(P252, ADR 0065): `screen.calibrate.target`(새 프로젝트의 보정 설정, 첫 카드가 '기본'), `screen.calibrate.target.min`(최소 창 1024×700, 사용자 지정), `screen.calibrate.target-card.default`·`flat`·`harman`·`cinema`·`custom`(720 px), `screen.calibrate.target-card.harman.narrow`·`custom.narrow`(500 px). 고른 타겟의 모양은 힌트 옆의 작은 그림으로 그립니다. 배경은 `--plot-bg`, 0 dB 선은 `--plot-axis`, 곡선은 `--plot-target`·`--plot-w-target`·`--plot-dash-target`이라 세 스킨에서 그래프의 타겟 선과 같게 보입니다. 세로 눈금은 ±8 dB로 같고, 그보다 큰 점이 있으면 넓어집니다. 그림은 `aria-hidden`이며 저음과 고음의 dB는 옆의 글자가 알립니다.
 - **측정 곡선 불러오기 견본**(감사 #186 TD-237): `screen.measure.curves-loading`(처음 읽는 동안 빈 상태 자리에 표시하는 '측정 곡선 불러오는 중'), `screen.measure.curves-refreshing`(다시 읽는 동안 가진 곡선을 그대로 두고 카드 머리글에 표시하는 '곡선 다시 불러오는 중'). 화면 id는 `measure.graph.loading`, `measure.graph.refreshing`입니다. 곡선은 측정·가져오기 단계가 보일 때만 읽으므로 이 두 상태가 생겼습니다.
 - **보정 범위 추가 구간 견본**(P148, ADR 0024): `screen.calibrate.range-extra-none`(추가 단추만), `screen.calibrate.range-extra-two`(추가 구간 둘), `screen.calibrate.range-extra-refused`(거부 이유가 붙은 상한), `screen.calibrate.range-extra-four`(넷, 추가 단추 없음), `screen.calibrate.spl-extra-band`, `screen.calibrate.spl-extra-bands`(라벨 하나가 빠진 경우), `screen.calibrate.rc-bands-notes`, `screen.calibrate.rc-bands-lines`.
@@ -346,7 +347,7 @@ WCAG 대비는 추정하지 않고 계산합니다. `styles/contrast.test.ts`가
 | 측정한 대비(글자 4.5:1, 테두리·초점·글리프 3:1), 강조색이 상태색과 15° 이상, 중립색의 한 기운, 순흑·순백 없음, 스킨 파일의 어두운 두 벌 일치와 밝게·어둡게 색 토큰 집합 일치, 모든 스킨 × 테마 | `styles/contrast.test.ts` |
 | 카탈로그 키와 자리표시자 일치, -세요 지시와 해요체 문장과 느낌표 없음 | `i18n/i18n.test.ts` |
 | 레일 상태와 막힌 이유, 주 동작 끄기(막힘, 화면이 끔), 곁 패널 자리, 단축키, 상태 요약, 영어 | `app/AppFrame.test.tsx` |
-| 이벤트로 그리는 잡, `job_cancel`, 기록의 원인·다음 행동·자세히 | `app/jobs/JobTray.test.tsx`, `jobStore.test.ts` |
+| 이벤트로 그리는 잡, `job_cancel`, 기록의 원인·다음 행동·자세히 | `app/jobs/JobTray.test.tsx`, `state/jobLedger.test.ts` |
 | 숫자 칸 범위·단계·확정 | `ui/NumberField.test.tsx` |
 | 타겟 점 한계(10–24000 Hz, ±30 dB, 두 점 이상) | `ui/plot/targetEdit.test.ts` |
 | 타겟 점과 XO 선의 한 동작 한 저장(`onCommit`), 점 두 번 누르기, 하한만 있는 RC 대역, `Graph`의 쥔 범위 | `ui/plot/plot.test.tsx` |

@@ -27,7 +27,7 @@ it.each([false, true])("stores the files before refreshing the default folder an
     expect(mock.calls.map((call) => call.method)).toEqual(["export", "export_folder_get"]);
     delayFolder = false;
     if (replace) {
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(session.host.getSnapshot()).toMatchObject({ designName: "", mdatScope: "all", extraRates: [96000], exportTab: "rew" });
     }
     release(); await session.settled();
@@ -59,6 +59,19 @@ it("handles an export that finishes before its start reply only once", async () 
     mock.events.emit(finished); await session.settled();
     expect(mock.calls.map((call) => call.method)).toEqual(["export", "export_folder_get", "open_folder"]);
   } finally { off(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps the notice of a failed read when the finished export opens its folder", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    startExport(session, "before_after_mdat"); await session.settled();
+    mock.failNext("export_folder_get", "project_io", "read failed");
+    mock.drain(); await session.settled();
+    expect(mock.calls.map((call) => call.method)).toContain("open_folder");
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
 it("refreshes the default folder for another client's export without claiming its files or opening them", async () => {

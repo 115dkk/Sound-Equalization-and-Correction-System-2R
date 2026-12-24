@@ -220,6 +220,13 @@ export const ROLE_TABLE = [{
 export const ROLES = ["L", "R", "C", "SW1", "SW2", "SW3", "SW4", "SW5", "SW6", "SW7", "SW8", "Ls", "Rs", "Lb", "Rb", "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr", "Tbl", "Tbr", "Hfl", "Hfr", "Hbl", "Hbr"] as const;
 export const PRESETS = [["2.0", ["L", "R"]], ["2.1", ["L", "R", "SW1"]], ["2.2", ["L", "R", "SW1", "SW2"]], ["4.0", ["L", "R", "Ls", "Rs"]], ["4.1", ["L", "R", "SW1", "Ls", "Rs"]], ["4.2", ["L", "R", "SW1", "SW2", "Ls", "Rs"]], ["5.1", ["L", "R", "C", "SW1", "Ls", "Rs"]], ["7.1", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb"]], ["7.1.4", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Tfl", "Tfr", "Tbl", "Tbr"]], ["9.1.6", ["L", "R", "C", "SW1", "Ls", "Rs", "Lb", "Rb", "Lw", "Rw", "Tfl", "Tfr", "Tml", "Tmr", "Tbl", "Tbr"]]] as const;
 export const ARRANGEMENT_COUNTS = [1, 9, 13, 17] as const;
+export const ARRANGEMENT_POINTS = [[0, 0, 0], [35, 0, 0], [-35, 0, 0], [0, 35, 0], [0, -30, 0], [25, 25, 1], [-25, 25, 1], [25, -20, -1], [-25, -20, -1], [70, 0, 0], [-70, 0, 0], [0, 70, 1], [0, -55, 0], [55, 50, 0], [-55, 50, 0], [55, -50, -1], [-55, -50, -1]] as const;
+export const MAX_OUTPUT_NUMBER = 256;
+export const TARGET_POINT_LIMITS = {
+  hz: [10, 24000],
+  db: [-30, 30],
+  min_points: 2,
+} as const;
 export const JOB_HISTORY_MAX = 32;
 export const ENGINE_KEY_FIELDS = ["mode", "low_limit", "rc_hi", "room_volume_m3", "xo", "ultra_ms", "infra_boost_max_db", "xo_peq_on", "xo_peq_lo", "xo_peq_hi", "boost_max_db", "rc_hi_basis", "rc_hi_transition", "rc_bands", "sample_rate_policy", "lf_align", "mode_decay", "hf_phase", "dip_limit", "peq_analytic_derivatives", "main_delay_off"] as const;
 export const MANUAL_KEY_FIELDS = ["subs_manual", "bundle_layouts", "sub_main_delay_ms"] as const;
@@ -363,6 +370,106 @@ export const STAGE = {
   DONE: "done",
   CANCELLED: "cancelled",
 } as const;
+export const HOST_LOG_EVENTS = [{
+  name: "launch",
+  fields: ["pid", "design_id"],
+}, {
+  name: "exit",
+  fields: ["pid", "code"],
+}, {
+  name: "restart",
+  fields: ["after_ms"],
+}, {
+  name: "given_up",
+  fields: ["reason"],
+}, {
+  name: "launch_failed",
+  fields: ["detail"],
+}, {
+  name: "port_busy",
+  fields: ["port", "reason", "detail"],
+}, {
+  name: "takeover",
+  fields: ["port"],
+}, {
+  name: "takeover_terminated",
+  fields: ["port", "pid"],
+}, {
+  name: "stop_failed",
+  fields: ["detail"],
+}, {
+  name: "wait_failed",
+  fields: ["detail"],
+}, {
+  name: "repair",
+  fields: ["path", "design_id", "timestamp", "helper_pid"],
+}, {
+  name: "repair_failed",
+  fields: ["attempt", "detail"],
+}, {
+  name: "watcher_failed",
+  fields: ["detail"],
+}, {
+  name: "session_logon",
+  fields: ["session"],
+}, {
+  name: "session_logoff",
+  fields: ["session"],
+}, {
+  name: "console_connect",
+  fields: ["session"],
+}, {
+  name: "console_disconnect",
+  fields: ["session"],
+}, {
+  name: "other_user",
+  fields: ["session"],
+}, {
+  name: "session_lookup_failed",
+  fields: ["detail"],
+}, {
+  name: "state_corrupt",
+  fields: ["detail"],
+}, {
+  name: "state_save_failed",
+  fields: ["detail"],
+}, {
+  name: "pipe_create_failed",
+  fields: ["detail"],
+}, {
+  name: "pipe_error",
+  fields: ["detail"],
+}, {
+  name: "service_error",
+  fields: ["detail"],
+}, {
+  name: "recovery_failed",
+  fields: ["detail"],
+}, {
+  name: "update_staged",
+  fields: ["version"],
+}, {
+  name: "update_done",
+  fields: ["version"],
+}, {
+  name: "update_failed",
+  fields: ["version", "reason"],
+}, {
+  name: "update_rejected",
+  fields: ["reason", "detail"],
+}, {
+  name: "update_timeout",
+  fields: ["version"],
+}, {
+  name: "old_cleanup_failed",
+  fields: ["path", "reason"],
+}, {
+  name: "update_self_answer",
+  fields: ["version", "result"],
+}, {
+  name: "app_update_failed",
+  fields: ["detail"],
+}] as const;
 export const SCALAR_EDITS = [{
   kind: "mode",
   field: "mode",
@@ -649,6 +756,9 @@ export const ALLPASS_Q_DEFAULT = 0.71;
 export const TRANSITION_FACTORS = [1, 2, 4] as const;
 export const AGREEMENT_MIN_POSITIONS = 3;
 export const LOW_LIMIT_MANUAL_START_HZ = 25;
+export const RC_HI_FALLBACK_HZ = 500;
+export const BOOST_DEFAULT_DB = 10;
+export const MIMO_EARLY_DEFAULT_MS = 60;
 export const REPETITIONS = [1, 2, 4, 8] as const;
 export const NEW_PROJECT_PRESETS = ["2.0", "2.1", "2.2", "4.0", "4.1", "4.2", "5.1", "7.1", "7.1.4", "9.1.6"] as const;
 export const NEW_PROJECT_DIP_LIMIT = true;

@@ -145,9 +145,9 @@ fn rename_with_retry(
     for attempt in 0..=RETRIES {
         match files.rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(error) if attempt < RETRIES => {
+            // Waiting helps against a lock, not against a file that is not there.
+            Err(error) if attempt < RETRIES && error.kind() != std::io::ErrorKind::NotFound => {
                 files.wait_before_retry(Duration::from_millis(100));
-                let _ = error;
             }
             Err(error) => return Err(error),
         }
@@ -155,7 +155,8 @@ fn rename_with_retry(
     unreachable!("the retry loop always returns")
 }
 
-/// Replaces the stopped service executable and restores it if the second rename fails.
+/// Replaces the stopped service executable, if there is one, and restores it
+/// if the second rename fails.
 pub fn replace_staged_update(
     files: &mut impl UpdateFileOps,
     paths: &HostUpdatePaths,
@@ -165,9 +166,15 @@ pub fn replace_staged_update(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    rename_with_retry(files, &paths.executable, &paths.old)?;
+    let replaced = match rename_with_retry(files, &paths.executable, &paths.old) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
     if let Err(update_error) = rename_with_retry(files, &paths.staged, &paths.executable) {
-        if let Err(restore_error) = rename_with_retry(files, &paths.old, &paths.executable) {
+        if replaced
+            && let Err(restore_error) = rename_with_retry(files, &paths.old, &paths.executable)
+        {
             return Err(std::io::Error::new(
                 restore_error.kind(),
                 format!("install new host: {update_error}; restore old host: {restore_error}"),
@@ -178,7 +185,11 @@ pub fn replace_staged_update(
     Ok(())
 }
 
-pub fn replace_host_executable(source: &Path, paths: &HostInstallPaths) -> std::io::Result<()> {
+pub fn replace_host_executable(
+    files: &mut impl UpdateFileOps,
+    source: &Path,
+    paths: &HostInstallPaths,
+) -> std::io::Result<()> {
     if source == paths.executable {
         return Ok(());
     }
@@ -195,16 +206,18 @@ pub fn replace_host_executable(source: &Path, paths: &HostInstallPaths) -> std::
     std::io::copy(&mut input, &mut output)?;
     output.sync_all()?;
     drop(output);
-    match fs::remove_file(&paths.executable) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    fs::rename(&paths.staged, &paths.executable)
+    replace_staged_update(
+        files,
+        &HostUpdatePaths {
+            executable: paths.executable.clone(),
+            staged: paths.staged.clone(),
+            old: paths.old.clone(),
+        },
+    )
 }
 
 pub fn remove_host_copy(paths: &HostInstallPaths) -> std::io::Result<()> {
-    for path in [&paths.staged, &paths.executable] {
+    for path in [&paths.staged, &paths.old, &paths.executable] {
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -331,11 +344,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use secs_types::ipc::{ManagedCamilla, ManagedEqApo};
+    use secs_types::rules::HostLogEvent;
 
     use super::*;
     use crate::rules::{
-        InstallAction, UPDATE_STAGED_EXECUTABLE, host_install_paths, host_update_paths,
-        install_action, log_line, sha256_hex,
+        InstallAction, STAGED_HOST_EXECUTABLE, UPDATE_STAGED_EXECUTABLE, host_install_paths,
+        host_update_paths, install_action, log_line, sha256_hex,
     };
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -395,7 +409,8 @@ mod tests {
         fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
             self.operations
                 .push(Self::operation("rename", from, Some(to)));
-            if from.file_name() == Some(std::ffi::OsStr::new(UPDATE_STAGED_EXECUTABLE))
+            let staged = [UPDATE_STAGED_EXECUTABLE, STAGED_HOST_EXECUTABLE].map(Some);
+            if staged.contains(&from.file_name().and_then(std::ffi::OsStr::to_str))
                 && self.fail_staged_renames > 0
             {
                 self.fail_staged_renames -= 1;
@@ -603,12 +618,12 @@ mod tests {
         fs::create_dir(&paths.directory).unwrap();
         let source = root.join("source.exe");
         fs::write(&source, b"first").unwrap();
-        replace_host_executable(&source, &paths).unwrap();
+        replace_host_executable(&mut RealUpdateFileOps, &source, &paths).unwrap();
         assert_eq!(fs::read(&paths.executable).unwrap(), b"first");
         assert!(!paths.staged.exists());
 
         fs::write(&source, b"second").unwrap();
-        replace_host_executable(&source, &paths).unwrap();
+        replace_host_executable(&mut RealUpdateFileOps, &source, &paths).unwrap();
         assert_eq!(fs::read(&paths.executable).unwrap(), b"second");
         assert!(!paths.staged.exists());
         remove_host_copy(&paths).unwrap();
@@ -617,14 +632,47 @@ mod tests {
     }
 
     #[test]
+    fn a_reinstall_waits_for_a_locked_file_and_keeps_the_old_service_if_it_stays_locked_td384() {
+        let root = root("install-locked");
+        let paths = host_install_paths(&root);
+        fs::create_dir(&paths.directory).unwrap();
+        fs::write(&paths.executable, b"old").unwrap();
+        let source = root.join("source.exe");
+        fs::write(&source, b"new").unwrap();
+
+        let mut files = TestUpdateFiles {
+            operations: Vec::new(),
+            fail_staged_renames: 51,
+        };
+        assert!(replace_host_executable(&mut files, &source, &paths).is_err());
+        assert_eq!(
+            fs::read(&paths.executable).unwrap(),
+            b"old",
+            "the registered service must still have its file"
+        );
+
+        files.fail_staged_renames = 2;
+        replace_host_executable(&mut files, &source, &paths).unwrap();
+        assert_eq!(fs::read(&paths.executable).unwrap(), b"new");
+
+        remove_host_copy(&paths).unwrap();
+        assert!(!paths.directory.exists(), "nothing is left behind");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn log_rotates_once_at_the_size_cap() {
         let root = root("log");
         let path = root.join("host.log");
         fs::write(&path, vec![b'x'; 64]).unwrap();
-        append_log(&path, &log_line("launch", []), 64).unwrap();
+        let line = log_line(
+            HostLogEvent::SessionLogon,
+            [("session".to_owned(), "7".to_owned())],
+        );
+        append_log(&path, &line, 64).unwrap();
         assert!(root.join("host.log.1").is_file());
         assert!(path.is_file());
-        append_log(&path, &log_line("exit", []), 64).unwrap();
+        append_log(&path, &line, 64).unwrap();
         assert!(root.join("host.log.1").is_file());
         fs::remove_dir_all(root).unwrap();
     }

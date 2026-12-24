@@ -34,6 +34,19 @@ it.each([
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("keeps the notice of a read that failed with the tutorial's project while it prepares the rest", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("target_get", "project_io", "read failed");
+    await session.startTutorial(); await session.settled();
+    expect(mock.calls.map((request) => request.method)).toEqual(expect.arrayContaining(["measure_configure", "config_set_speaker"]));
+    expect(session.tutorialReady.getSnapshot()).toBe(true);
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("prepares an existing gallery tutorial without erasing measurements or calibration, then restarts it", async () => {
   const mock = createMockService({ tickMs: 0 });
   await mock.request({ method: "project_new", params: { path: "", preset: "7.1.4", sub_count: 3, sample: true, tutorial: true } });
@@ -109,7 +122,7 @@ it("does not configure another project while the tutorial replacement's reload i
     mock.calls.length = 0;
     const starting = session.startTutorial({ quest: "measure.sample" });
     await reached;
-    await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
     release(); await starting; await session.settled();
     expect(session.stores.project.getSnapshot()?.tutorial).toBe(false);
     expect(session.tutorialReady.getSnapshot()).toBe(false);
@@ -129,7 +142,7 @@ it("does not declare a failed tutorial ready and allows its preparation to be re
     await session.startTutorial(); await session.settled();
     expect(session.tutorialReady.getSnapshot()).toBe(true);
     expect(session.errors.getSnapshot()).toBeNull();
-    await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
     expect(session.tutorialReady.getSnapshot()).toBe(false);
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });

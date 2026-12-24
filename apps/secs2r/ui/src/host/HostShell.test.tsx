@@ -10,7 +10,7 @@ import type { Translate } from "../i18n/react";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import * as fx from "../ipc/fixtures";
 import { renderWith } from "../test/render";
-import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, hostGivenUp, hostManagingRepaired } from "./fixtures";
+import { HOST_NOW, LOG_GIVEN_UP, LOG_MANAGING, LOG_UPDATE_FAILED, hostEqapoFailed, hostGivenUp, hostManagingRepaired } from "./fixtures";
 import { HostShell, HostShellPage } from "./HostShell";
 import { createMockHostApi } from "./mockApi";
 import { clockText } from "./model";
@@ -59,7 +59,7 @@ describe("host shell", () => {
     api.failNext("trayLabels", { code: "internal", params: {}, retryable: false, detail: "tray unavailable" });
     renderWith(<HostShell api={api} intervalMs={60_000} />);
     await waitFor(() => expect(ui("host.service")?.textContent).toBe("설치 안 됨"));
-    expect(api.calls).toEqual(["trayLabels", "status"]);
+    expect(api.calls).toEqual(["trayLabels", "status", "log"]);
     expect(ui("host.failure")).toBeNull();
   });
 
@@ -109,11 +109,13 @@ describe("host shell", () => {
     expect(api.calls).toHaveLength(7);
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(api.calls).toHaveLength(9);
-    // A service that is not installed has no log to read.
+    // Without the service its lines are gone, and the window has no log to show.
+    expect(ui("host.log")).not.toBeNull();
     api.set("not_installed");
     await act(() => vi.advanceTimersByTimeAsync(2000));
-    expect(api.calls.slice(-2)).toEqual(["log", "status"]);
     expect(ui("host.service")?.textContent).toBe("설치 안 됨");
+    expect(ui("host.log")).toBeNull();
+    expect(ui("host.log.empty")).toBeNull();
   });
 
   it("without the service: why it is needed, 서비스 설치 filled, and the page reads it running once installed", async () => {
@@ -129,7 +131,7 @@ describe("host shell", () => {
     expect(ui("host.uninstall")).toBeNull();
     fireEvent.click(install);
     await waitFor(() => expect(ui("host.service")?.textContent).toBe("실행 중"));
-    expect(api.calls).toEqual(["trayLabels", "status", "install", "status", "log"]);
+    expect(api.calls).toEqual(["trayLabels", "status", "log", "install", "status", "log"]);
     // Running, nothing managed: where to start it, SECS 2R 열기 filled now.
     expect(ui("host.nothing")?.textContent).toContain("관리하는 대상 없음");
     expect(button("host.open_app").classList.contains("ui-button--primary")).toBe(true);
@@ -173,6 +175,16 @@ describe("host shell", () => {
     expect(document.querySelectorAll(".ui-button--primary")).toHaveLength(1);
   });
 
+  it("says that Equalizer APO's line is not kept, with the service's reason behind its disclosure (TD-380)", () => {
+    page({ ...SHELL_MANAGING, host: hostEqapoFailed });
+    expect(ui("host.eqapo.line")?.textContent).toBe("SECS 2R 줄 손상");
+    expect(ui("host.eqapo.reason")?.textContent).toBe(t("host.eqapo.error"));
+    expect(within(ui("host.eqapo")!).getByText(hostEqapoFailed.eqapo_error!).closest("details")?.open).toBe(false);
+    document.body.innerHTML = "";
+    page(SHELL_MANAGING);
+    expect(ui("host.eqapo.reason")).toBeNull();
+  });
+
   it("lists the latest 50 log lines newest first, each a time and a sentence with the raw line behind its disclosure", () => {
     page(SHELL_MANAGING);
     const rows = within(ui("host.log")!).getAllByRole("listitem");
@@ -201,6 +213,33 @@ describe("host shell", () => {
     expect(all[0]!.querySelector(".host-log__text")?.textContent).toBe("알 수 없는 기록");
     expect(all[0]!.querySelector("pre")?.textContent).toContain("telemetry_flush");
     expect(all[1]!.querySelector(".host-log__text")?.textContent).toBe("CamillaDSP를 4초 뒤 다시 시작합니다.");
+  });
+
+  it("shows a failed update of SECS 2R while the service is missing, stopped or does not answer (TD-378)", async () => {
+    vi.useFakeTimers();
+    const api = createMockHostApi();
+    api.logLocally(LOG_UPDATE_FAILED);
+    renderWith(<HostShell api={api} />);
+    for (const service of ["not_installed", "stopped", "unreachable"] as const) {
+      api.set(service);
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      const rows = within(ui("host.log")!).getAllByRole("listitem");
+      expect(rows.map((row) => row.querySelector(".host-log__text")?.textContent), service).toEqual([t("host.log.app_update_failed")]);
+      expect(rows[0]!.querySelector("details pre")?.textContent).toContain(LOG_UPDATE_FAILED.fields!.detail);
+    }
+  });
+
+  it("keeps the lines it showed when a running service does not give its log", async () => {
+    vi.useFakeTimers();
+    const api = createMockHostApi({ service: "running", host: fx.hostManaging, log: LOG_MANAGING });
+    api.logLocally(LOG_UPDATE_FAILED);
+    renderWith(<HostShell api={api} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const rows = () => within(ui("host.log")!).getAllByRole("listitem").length;
+    expect(rows()).toBe(LOG_MANAGING.length + 1);
+    api.failNext("log", { code: "apply_failed", params: {}, retryable: true, detail: "pipe busy" });
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(rows()).toBe(LOG_MANAGING.length + 1);
   });
 
   it("says CamillaDSP is given up with the next step in SECS 2R and the service's reason behind 자세히", () => {

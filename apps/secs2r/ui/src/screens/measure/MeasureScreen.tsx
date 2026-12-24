@@ -6,8 +6,8 @@ import { HelpTip } from "../../ui/HelpTip";
 // REW .mdat files is the other way in and sits on the same screen. Long work
 // (measuring, importing, the demo data) runs as a job: the screen shows the
 // running position's progress and its last warning, the job tray keeps the
-// rest (U8). The screen draws the view and reports what the user did; P33
-// wires the actions to the service.
+// rest (U8). The screen draws the view and reports what the user did;
+// useMeasureScreen.ts wires both to the service.
 import { useMemo, useState, type ReactNode } from "react";
 import { JOB_NAME, MEASURE_PHASES, stageText } from "../../app/jobs/jobText";
 import { STAGE } from "../../ipc/bindings/rules";

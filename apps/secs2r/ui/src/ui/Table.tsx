@@ -1,13 +1,21 @@
 // Data table with optional group header rows (프론트, 센터, 서브 …).
 // Numbers are right-aligned and tabular; a caption names the table for
-// screen readers; selectable rows answer to click, Enter and Space.
-import { Fragment, type KeyboardEvent, type ReactNode } from "react";
+// screen readers; a row to choose answers to a click anywhere on it, and to
+// the keyboard through the button its `select` column holds.
+import { Fragment, type ReactNode } from "react";
 
 export type Column<R> = {
   key: string;
   header: ReactNode;
   cell: (row: R) => ReactNode;
   numeric?: boolean;
+  /**
+   * This cell is the row's button while rows can be chosen: it takes the
+   * focus, Enter and Space, and tells assistive technology what the row does.
+   * Not for a cell with a control of its own; a table without such a column
+   * leaves the keyboard to another way of choosing the same thing.
+   */
+  select?: boolean;
   /** CSS width (e.g. "6rem"); columns without one share the rest. */
   width?: string;
 };
@@ -30,12 +38,7 @@ type TableProps<R> = {
 
 export function DataTable<R>({ id, caption, showCaption, columns, groups, rowKey, selectedKey, onSelect, empty }: TableProps<R>) {
   const total = groups.reduce((sum, group) => sum + group.rows.length, 0);
-  const onRowKey = (event: KeyboardEvent<HTMLTableRowElement>, row: R) => {
-    if (onSelect && (event.key === "Enter" || event.key === " ")) {
-      event.preventDefault();
-      onSelect(row);
-    }
-  };
+  const buttons = onSelect !== undefined && columns.some((column) => column.select);
   const grouped = groups.length > 1 || (groups[0] !== undefined && groups[0].label !== "");
   return (
     <div className="ui-table-wrap">
@@ -73,19 +76,25 @@ export function DataTable<R>({ id, caption, showCaption, columns, groups, rowKey
               {group.rows.map((row) => {
                 const key = rowKey(row);
                 const selected = selectedKey === key;
+                const current = onSelect && selected ? "true" : undefined;
                 return (
                   <tr
                     key={key}
                     data-row={key}
                     className={selected ? "ui-table__row--selected" : undefined}
-                    aria-current={onSelect && selected ? "true" : undefined}
-                    tabIndex={onSelect ? 0 : undefined}
+                    aria-current={buttons ? undefined : current}
                     onClick={onSelect ? () => onSelect(row) : undefined}
-                    onKeyDown={onSelect ? (event) => onRowKey(event, row) : undefined}
                   >
                     {columns.map((column) => (
                       <td key={column.key} className={column.numeric ? "ui-table__num tabular" : undefined}>
-                        {column.cell(row)}
+                        {/* A press on the button is a click on the row: the row's one handler takes both. */}
+                        {onSelect && column.select ? (
+                          <button type="button" className="ui-table__select" aria-current={current}>
+                            {column.cell(row)}
+                          </button>
+                        ) : (
+                          column.cell(row)
+                        )}
                       </td>
                     ))}
                   </tr>

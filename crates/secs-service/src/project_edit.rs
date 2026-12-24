@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use secs_project::{
@@ -10,21 +9,12 @@ use secs_project::{
 use secs_types::calibration::{CalibrationSettings, mode_params};
 use secs_types::ipc::*;
 use secs_types::role::{role_group, role_label};
-use secs_types::rules::{ARRANGEMENT_COUNTS, CONFIG_GROUPS};
+use secs_types::rules::{
+    ARRANGEMENT_COUNTS, ARRANGEMENT_POINTS, CONFIG_GROUPS, TARGET_POINT_LIMITS, TargetPointLimits,
+};
 
 use crate::measure::store_devices;
 use crate::{Service, lock, session};
-
-const FILE_LIMIT: u64 = 1024 * 1024;
-
-fn invalid(field: &str, detail: impl Into<String>) -> IpcError {
-    IpcError::new(ErrorCode::InvalidRequest, detail).with_param("field", field)
-}
-
-fn project_io(path: &Path, error: impl ToString) -> IpcError {
-    IpcError::new(ErrorCode::ProjectIo, error.to_string())
-        .with_param("path", path.to_string_lossy())
-}
 
 fn measurement_count(project: &Project) -> usize {
     match &project.measurements {
@@ -166,37 +156,8 @@ fn dsp_result(project: &Project) -> DspResult {
 }
 
 fn layout_points(count: usize) -> Vec<LayoutPoint> {
-    const RING1: [(f64, f64, i8); 8] = [
-        (35.0, 0.0, 0),
-        (-35.0, 0.0, 0),
-        (0.0, 35.0, 0),
-        (0.0, -30.0, 0),
-        (25.0, 25.0, 1),
-        (-25.0, 25.0, 1),
-        (25.0, -20.0, -1),
-        (-25.0, -20.0, -1),
-    ];
-    const RING2: [(f64, f64, i8); 4] = [
-        (70.0, 0.0, 0),
-        (-70.0, 0.0, 0),
-        (0.0, 70.0, 1),
-        (0.0, -55.0, 0),
-    ];
-    const RING3: [(f64, f64, i8); 4] = [
-        (55.0, 50.0, 0),
-        (-55.0, 50.0, 0),
-        (55.0, -50.0, -1),
-        (-55.0, -50.0, -1),
-    ];
-    let mut raw = vec![(0.0, 0.0, 0)];
-    raw.extend(RING1);
-    if count >= 13 {
-        raw.extend(RING2);
-    }
-    if count >= 17 {
-        raw.extend(RING3);
-    }
-    raw.into_iter()
+    ARRANGEMENT_POINTS
+        .into_iter()
         .take(count)
         .enumerate()
         .map(|(index, (x_cm, y_cm, height))| LayoutPoint {
@@ -337,40 +298,27 @@ fn target_result(project: &Project) -> TargetResult {
 }
 
 fn checked_target(points: Vec<(f64, f64)>) -> Result<TargetCurve, IpcError> {
-    if points.len() < 2 {
-        return Err(invalid("points", "at least two target points are required"));
+    if points.len() < TARGET_POINT_LIMITS.min_points {
+        return Err(IpcError::invalid(
+            "points",
+            "at least two target points are required",
+        ));
     }
     if points
         .iter()
         .any(|(frequency, level)| !frequency.is_finite() || !level.is_finite())
     {
-        return Err(invalid("points", "target points must be finite"));
+        return Err(IpcError::invalid("points", "target points must be finite"));
     }
     Ok(TargetCurve::new(
         points
             .into_iter()
-            .map(|(frequency, level)| (frequency.clamp(10.0, 24_000.0), level.clamp(-30.0, 30.0)))
+            .map(|(frequency, level)| {
+                let TargetPointLimits { hz, db, .. } = TARGET_POINT_LIMITS;
+                (frequency.clamp(hz.0, hz.1), level.clamp(db.0, db.1))
+            })
             .collect(),
     ))
-}
-
-fn read_bounded(path: &Path) -> Result<Vec<u8>, IpcError> {
-    let file = fs::File::open(path).map_err(|error| project_io(path, error))?;
-    let length = file
-        .metadata()
-        .map_err(|error| project_io(path, error))?
-        .len();
-    if length > FILE_LIMIT {
-        return Err(project_io(path, "file exceeds 1 MiB"));
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| project_io(path, error))?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err(project_io(path, "file exceeds 1 MiB"));
-    }
-    Ok(bytes)
 }
 
 impl Service {
@@ -398,7 +346,7 @@ impl Service {
             }
         } else {
             SpeakerConfig::from_preset(&params.preset, &current.device, current.biamp_default)
-                .map_err(|error| invalid("preset", error.to_string()))?
+                .map_err(|error| IpcError::invalid("preset", error.to_string()))?
         };
         let undo_token = clear_measurements(open);
         open.edit(|project| project.config = config);
@@ -449,7 +397,7 @@ impl Service {
             let changed = result.is_ok();
             (result, changed)
         })
-        .map_err(|error| invalid("speaker", error.to_string()))?;
+        .map_err(|error| IpcError::invalid("speaker", error.to_string()))?;
         Ok(config_result(open.project()))
     }
 
@@ -461,7 +409,7 @@ impl Service {
             let changed = result.is_ok();
             (result, changed)
         })
-        .map_err(|error| invalid("speaker", error.to_string()))?;
+        .map_err(|error| IpcError::invalid("speaker", error.to_string()))?;
         Ok(config_result(open.project()))
     }
 
@@ -476,7 +424,7 @@ impl Service {
             let changed = result.is_ok();
             (result, changed)
         })
-        .map_err(|error| invalid("index", error.to_string()))?;
+        .map_err(|error| IpcError::invalid("index", error.to_string()))?;
         Ok(config_result(open.project()))
     }
 
@@ -528,7 +476,7 @@ impl Service {
 
     pub(crate) fn dsp_set(&self, params: DspSetParams) -> Result<DspResult, IpcError> {
         if params.preset.is_some() == params.fields.is_some() {
-            return Err(invalid(
+            return Err(IpcError::invalid(
                 "dsp",
                 "exactly one of preset or fields is required",
             ));
@@ -539,19 +487,22 @@ impl Service {
             let mut presets = DspProfile::presets();
             let dsp = presets
                 .remove(preset.as_str())
-                .ok_or_else(|| invalid("preset", "unknown DSP preset"))?;
+                .ok_or_else(|| IpcError::invalid("preset", "unknown DSP preset"))?;
             open.edit(|project| project.dsp = dsp);
         } else if let Some(fields) = params.fields {
             if let OutputRateChoice::Fixed(rate) = fields.output_rate
                 && !secs_dsp::rate::is_output_rate(rate)
             {
-                return Err(invalid("output_rate", "unsupported output sample rate"));
+                return Err(IpcError::invalid(
+                    "output_rate",
+                    "unsupported output sample rate",
+                ));
             }
             let current = &open.project().dsp;
             if fields.output_rate != current.output_rate
                 && !matches!(current.profile.as_str(), "camilla" | "custom")
             {
-                return Err(invalid(
+                return Err(IpcError::invalid(
                     "output_rate",
                     "this DSP preset has a fixed output sample rate",
                 ));
@@ -566,7 +517,10 @@ impl Service {
             .into_iter()
             .any(|value| value < 0)
             {
-                return Err(invalid("fields", "DSP fields must be non-negative"));
+                return Err(IpcError::invalid(
+                    "fields",
+                    "DSP fields must be non-negative",
+                ));
             }
             // Changing only the output rate keeps the preset (camilla stays
             // camilla); any other field makes the profile custom.
@@ -603,19 +557,28 @@ impl Service {
         if let Some(count) = params.count
             && !ARRANGEMENT_COUNTS.contains(&count)
         {
-            return Err(invalid("count", "arrangement must be 1, 9, 13, or 17"));
+            return Err(IpcError::invalid(
+                "count",
+                "arrangement must be 1, 9, 13, or 17",
+            ));
         }
         if let Some(delay) = params.start_delay.as_deref()
             && !secs_types::rules::START_DELAYS.contains(&delay)
         {
-            return Err(invalid("start_delay", "unknown start delay"));
+            return Err(IpcError::invalid("start_delay", "unknown start delay"));
         }
         if let Some(timing) = &params.timing {
             if !["acoustic", "loopback", "none"].contains(&timing.reference.as_str()) {
-                return Err(invalid("timing.reference", "unknown timing reference"));
+                return Err(IpcError::invalid(
+                    "timing.reference",
+                    "unknown timing reference",
+                ));
             }
             if timing.output < 1 {
-                return Err(invalid("timing.output", "output must be positive"));
+                return Err(IpcError::invalid(
+                    "timing.output",
+                    "output must be positive",
+                ));
             }
         }
         let mut session = lock(&self.session);
@@ -695,7 +658,7 @@ impl Service {
         let (_, target) = target_presets()
             .into_iter()
             .find(|(key, _)| *key == params.preset)
-            .ok_or_else(|| invalid("preset", "unknown target preset"))?;
+            .ok_or_else(|| IpcError::invalid("preset", "unknown target preset"))?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| {
@@ -721,10 +684,12 @@ impl Service {
 
     pub(crate) fn target_load(&self, params: PathParams) -> Result<TargetResult, IpcError> {
         let path = PathBuf::from(params.path);
-        let bytes = read_bounded(&path)?;
-        let text = std::str::from_utf8(&bytes).map_err(|error| project_io(&path, error))?;
-        let raw = loads(text).map_err(|error| project_io(&path, error))?;
-        let parsed = TargetCurve::from_json(raw).map_err(|error| project_io(&path, error))?;
+        let bytes = crate::fs::read_small(&path)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|error| crate::fs::bad_file(&path, error))?;
+        let raw = loads(text).map_err(|error| crate::fs::bad_file(&path, error))?;
+        let parsed =
+            TargetCurve::from_json(raw).map_err(|error| crate::fs::bad_file(&path, error))?;
         let target = checked_target(parsed.points)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
@@ -787,8 +752,8 @@ impl Service {
         &self,
         params: AppSettingsParams,
     ) -> Result<AppSettings, IpcError> {
-        self.app_settings
-            .set(params.settings)
+        self.management
+            .store(|stored| stored.clone_from(&params.settings))
             .map(|revised| revised.settings)
     }
 
@@ -796,7 +761,7 @@ impl Service {
     /// release version reaches the URL, so the screen cannot open anything else.
     pub(crate) fn open_release_page(&self, version: &str) -> Result<(), IpcError> {
         if !is_release_version(version) {
-            return Err(invalid("version", "not a release version"));
+            return Err(IpcError::invalid("version", "not a release version"));
         }
         self.deps.host.open_release_page(&format!(
             "https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/tag/v{version}"

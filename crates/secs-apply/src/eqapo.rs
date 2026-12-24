@@ -1,7 +1,5 @@
 pub const MARKER: &str = "# SECS2R: managed by SECS 2R (this line and the next)";
 pub const INCLUDE: &str = r"Include: SECS2R\SECS.txt";
-pub const FOLDER: &str = "SECS2R";
-pub const BACKUP: &str = "config.txt.secs2r-backup";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncludeState {

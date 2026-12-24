@@ -108,7 +108,7 @@ it("covers settings, results, export and explicit mutations without timers", () 
 it("has a table test row for every stable rule name", () => {
   expect(RULES.map((rule) => rule.name).sort()).toEqual([
     ...reloadCases.map(([key]) => `reload.${key}`), ...responseCases.map(({ name }) => name),
-    ...finishedCases.map(({ name }) => name), "project.replace", "warnings.low-snr",
+    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.low-snr", "compute.gpu_fallback",
   ].sort());
 });
 
@@ -309,32 +309,6 @@ const finishedCases = [
     expect(session.host.getSnapshot().runs.camilla_dsp).toMatchObject({ status: "done", folder: "/export" });
     expect(mock.calls).toContainEqual({ method: "open_folder", params: { path: "/export" } });
   } },
-  { name: "compute.gpu_fallback", trigger: { finished: "mimo", status: "succeeded" }, run: async (session, mock) => {
-    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-    await session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-    mock.drain(); await session.settled();
-    expect(session.stores.results.getSnapshot()?.mimo).not.toBeNull();
-    const original = mock.request;
-    vi.spyOn(mock, "request").mockImplementation(async (request) => {
-      const response = await original(request);
-      if (request.method === "results") {
-        const summary = response as import("../ipc/bindings/ResultsSummary").ResultsSummary;
-        if (summary.mimo) {
-          return {
-            ...summary,
-            mimo: { ...summary.mimo, stale: false, compute: { ...summary.mimo.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 } },
-          } as never;
-        }
-      }
-      return response;
-    });
-    mock.calls.length = 0;
-    await session.call({ method: "mimo", params: { settings: null } });
-    mock.drain(); await session.settled();
-    expect(mock.calls.some((call) => call.method === "compute_status")).toBe(true);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
-    vi.restoreAllMocks();
-  } },
   { name: "xo.recalibrate", trigger: { finished: "recommend_xo", status: "succeeded" }, run: async (session, mock) => {
     await session.call({ method: "recommend_xo" });
     mock.drain(); await session.settled();
@@ -476,109 +450,35 @@ it("reloads saved project, results, folder and recent settings from the rule tab
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
-it("records a live GPU fallback even when a mid-run MIMO edit marks the committed result stale, while ignoring subs_only runs", async () => {
-  const mock = createMockService({ tickMs: 0 });
+it("raises the GPU fallback event from the job's own log, whatever the results read answers, and never for a run without one", async () => {
+  expect(effectsOf({ log: "compute_fallback" }).rules.map((rule) => rule.name)).toEqual(["compute.gpu_fallback"]);
+  const { gpuComputeStatus } = await import("../ipc/fixtures");
+  const mock = createMockService({ tickMs: 0, computeStatus: gpuComputeStatus });
   const session = createSession(mock);
   try {
     await session.start(); await session.configure({ method: "mock" }); await session.settled();
     await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-    await session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-    mock.drain(); await session.settled();
-    expect(session.stores.results.getSnapshot()?.mimo).not.toBeNull();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
     const original = mock.request;
     vi.spyOn(mock, "request").mockImplementation(async (request) => {
-      const response = await original(request);
-      if (request.method === "results") {
-        const summary = response as import("../ipc/bindings/ResultsSummary").ResultsSummary;
-        if (summary.mimo) {
-          return {
-            ...summary,
-            mimo: { ...summary.mimo, stale: true, compute: { ...summary.mimo.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 } },
-          } as never;
-        }
-      }
-      return response;
+      if (request.method === "results") throw new Error("transient results read failure");
+      return original(request);
     });
-    // subs_only calibration does not run MIMO and must not raise a toast event for an existing stale fallback.
-    await session.call({ method: "calibrate", params: { settings: null, subs_only: true, mimo: false } });
-    mock.drain(); await session.settled();
-    expect(session.stores.results.getSnapshot()?.mimo?.stale).toBe(true);
-    expect(session.stores.results.getSnapshot()?.mimo?.compute.fallbacks).toBe(1);
-    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
-    // A live MIMO run whose result is already stale (e.g. fsiso edited mid-run) MUST raise a toast event.
-    await session.call({ method: "mimo", params: { settings: null } });
+    mock.failNextGpuFallback("insufficient_memory");
+    await session.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
+    // MIMO settings changed while it ran: the stored result is behind at once, and the fallback still happened.
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "fsiso", hz: 120 } } });
     mock.drain(); await session.settled();
     expect(session.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
     vi.restoreAllMocks();
+
+    // The stored result still records that fallback; a run that did not fall back says nothing about it.
+    session.host.set({ gpuFallbackEventId: null });
+    await session.call({ method: "calibrate", params: { settings: null, subs_only: true, mimo: false } });
+    mock.drain(); await session.settled();
+    expect(session.stores.results.getSnapshot()?.mimo?.compute.fallbacks).toBe(1);
+    expect(session.host.getSnapshot().gpuFallbackEventId).toBeNull();
   } finally { vi.restoreAllMocks(); session.dispose(); await session.settled(); mock.dispose(); }
-});
-
-it("does not latch a pre-existing GPU fallback when post-job results reload fails, and retries once when superseded", async () => {
-  // Case 1: previous snapshot holds fallbacks: 1, then results reload fails after a clean MIMO run -> must NOT latch.
-  const mock1 = createMockService({ tickMs: 0 });
-  const session1 = createSession(mock1);
-  try {
-    await session1.start(); await session1.configure({ method: "mock" }); await session1.settled();
-    await session1.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-    await session1.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-    mock1.drain(); await session1.settled();
-    const prev = session1.stores.results.getSnapshot()!;
-    session1.stores.results.set({
-      ...prev,
-      mimo: { ...prev.mimo!, stale: false, compute: { ...prev.mimo!.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 } },
-    });
-    const original1 = mock1.request;
-    vi.spyOn(mock1, "request").mockImplementation(async (request) => {
-      if (request.method === "results") throw new Error("transient results read failure");
-      return original1(request);
-    });
-    await session1.call({ method: "mimo", params: { settings: null } });
-    mock1.drain(); await session1.settled();
-    expect(session1.host.getSnapshot().gpuFallbackEventId).toBeNull();
-  } finally { vi.restoreAllMocks(); session1.dispose(); await session1.settled(); mock1.dispose(); }
-
-  // Case 2: post-job results reload is superseded by a concurrent slower reload -> retry reads fresh fallbacks: 1 and latches.
-  const mock2 = createMockService({ tickMs: 0 });
-  const session2 = createSession(mock2);
-  let releaseConcurrent!: () => void;
-  const holdConcurrent = new Promise<void>((resolve) => { releaseConcurrent = resolve; });
-  try {
-    await session2.start(); await session2.configure({ method: "mock" }); await session2.settled();
-    await session2.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
-    await session2.call({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } });
-    mock2.drain(); await session2.settled();
-    const original2 = mock2.request;
-    let resultsCalls = 0;
-    vi.spyOn(mock2, "request").mockImplementation(async (request) => {
-      const response = await original2(request);
-      if (request.method === "results") {
-        resultsCalls += 1;
-        const summary = response as import("../ipc/bindings/ResultsSummary").ResultsSummary;
-        const patched = summary.mimo
-          ? { ...summary, mimo: { ...summary.mimo, stale: false, compute: { ...summary.mimo.compute, backend: "cpu", reason: "device_failure", fallbacks: 1 } } }
-          : summary;
-        if (resultsCalls === 1) {
-          // Supersede the first reload ticket with a second in-flight reload before returning.
-          void session2.stores.results.load();
-          return patched as never;
-        }
-        if (resultsCalls === 2) {
-          await holdConcurrent;
-          return patched as never;
-        }
-        return patched as never;
-      }
-      return response;
-    });
-    await session2.call({ method: "mimo", params: { settings: null } });
-    mock2.drain();
-    // Wait a tick for the retry load (resultsCalls === 3) to run, then release the held concurrent call.
-    await new Promise((r) => setTimeout(r, 10));
-    releaseConcurrent();
-    await session2.settled();
-    expect(resultsCalls).toBeGreaterThanOrEqual(3);
-    expect(session2.host.getSnapshot().gpuFallbackEventId).toBeGreaterThan(0);
-  } finally { releaseConcurrent?.(); vi.restoreAllMocks(); session2.dispose(); await session2.settled(); mock2.dispose(); }
 });
 
 it("reloads computeStatus to device_failure and raises gpuFallbackEventId on a real mock GPU fallback", async () => {

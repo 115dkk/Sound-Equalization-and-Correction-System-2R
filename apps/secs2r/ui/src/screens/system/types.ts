@@ -1,6 +1,6 @@
 // 시스템: what is in the room and how it will be measured (upstream steps 2
 // and 4). The screen draws `SystemView` and reports what the user did
-// through `SystemActions`; P33 wires both to the service.
+// through `SystemActions`; useSystemScreen.ts wires both to the service.
 import type { ConfigResult } from "../../ipc/bindings/ConfigResult";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { DspResult } from "../../ipc/bindings/DspResult";

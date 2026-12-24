@@ -1,6 +1,7 @@
 //! Relative main-speaker polarity check (ADR 0033).
 
-use crate::{MeasurementSet, Note, Samples, levels, measurement};
+use crate::{EngineError, MeasurementSet, Note, Samples, levels, measurement};
+use secs_compute::Context;
 use secs_dsp::{Complex64, fft};
 use std::collections::VecDeque;
 use std::f64::consts::{PI, SQRT_2};
@@ -130,23 +131,26 @@ fn pair_results(
     set: &MeasurementSet,
     mains: &[String],
     main_position: u32,
-) -> Vec<Vec<Option<f64>>> {
-    let spectra: Vec<Vec<WindowSpectrum>> = set
+    ctx: &Context,
+) -> Result<Vec<Vec<Option<f64>>>, EngineError> {
+    let spectra = set
         .positions
         .iter()
         .map(|(position, _)| {
-            mains
+            ctx.cancel().check()?;
+            Ok(mains
                 .iter()
                 .map(|role| {
                     let measurement = set.get(*position, role)?;
                     let window = direct_window(&measurement.samples, measurement.sample_rate)?;
                     Some((measurement.sample_rate, fft::rfft(&window)))
                 })
-                .collect()
+                .collect())
         })
-        .collect();
+        .collect::<Result<Vec<Vec<WindowSpectrum>>, EngineError>>()?;
     let mut result = vec![vec![None; mains.len()]; mains.len()];
     for left in 0..mains.len() {
+        ctx.cancel().check()?;
         for right in left + 1..mains.len() {
             let mut total = 0.0;
             let mut total_weight = 0.0;
@@ -173,7 +177,7 @@ fn pair_results(
             }
         }
     }
-    result
+    Ok(result)
 }
 
 /// One connected set of mains joined by decided pairs, with the sign each
@@ -215,11 +219,16 @@ fn component(
 }
 
 /// Check relative polarity among main channels after configured inversions.
-pub fn check(set: &MeasurementSet, mains: &[String], main_position: u32) -> Vec<Note> {
+pub fn check(
+    set: &MeasurementSet,
+    mains: &[String],
+    main_position: u32,
+    ctx: &Context,
+) -> Result<Vec<Note>, EngineError> {
     if mains.len() < 2 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let pairs = pair_results(set, mains, main_position);
+    let pairs = pair_results(set, mains, main_position, ctx)?;
     // Each set of mains joined by decided pairs is judged on its own: a main
     // nobody could correlate with that set carries no vote on it. Inside a
     // set the decided signs split the mains in two; the smaller side is the
@@ -275,7 +284,7 @@ pub fn check(set: &MeasurementSet, mains: &[String], main_position: u32) -> Vec<
             confidence: levels::median(confidence),
         });
     }
-    notes
+    Ok(notes)
 }
 
 #[cfg(test)]
@@ -283,6 +292,10 @@ mod tests {
     use super::*;
     use crate::Measurement;
     use std::sync::Arc;
+
+    fn check(set: &MeasurementSet, mains: &[String], main_position: u32) -> Vec<Note> {
+        super::check(set, mains, main_position, &Context::serial()).unwrap()
+    }
 
     fn pulse(sign: f64, delay: usize) -> Samples {
         let mut values = vec![0.0; 1024];
@@ -573,5 +586,23 @@ mod tests {
             )],
         };
         assert!(check(&undecided, &roles, 1).is_empty());
+    }
+
+    #[test]
+    fn polarity_check_stops_at_the_next_position_or_main() {
+        // audit #266 TD-259: every measured position costs an onset search and
+        // a transform per main, and every pair an inverse transform.
+        let mains = ["L", "R", "C", "Ls"].map(String::from);
+        let one = set(&[("L", 1.0), ("R", 1.0), ("C", 1.0), ("Ls", -1.0)]);
+        let many = MeasurementSet {
+            positions: (1..=9)
+                .map(|position| (position, one.positions[0].1.clone()))
+                .collect(),
+        };
+        let (notes, polls) = crate::tests::cancel::assert_cancels("polarity", 1, |ctx| {
+            super::check(&many, &mains, 1, ctx)
+        });
+        assert_eq!(notes.len(), 1);
+        assert!(polls >= many.positions.len() + mains.len());
     }
 }

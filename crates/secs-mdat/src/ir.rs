@@ -158,7 +158,10 @@ fn timing_reference(notes: &str) -> String {
                 }
             }
         }
-        offset = start;
+        // A later prefix on this line would search part of what was just
+        // searched, so go on after the line. Resuming at `start` is quadratic
+        // in a note that repeats the prefix (audit #266 TD-288).
+        offset = line_end;
     }
     String::new()
 }
@@ -190,6 +193,23 @@ mod tests {
         assert_eq!(
             timing_reference("Acoustic reference played from  with timing offset"),
             ""
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "scans a 620 kB line; too slow under Miri")]
+    fn a_line_of_unanswered_prefixes_is_scanned_once_td288() {
+        let prefix = "acoustic reference played from ";
+        let notes = format!("{}\n{prefix}R with no timing offset", prefix.repeat(20_000));
+        let started = std::time::Instant::now();
+        assert_eq!(timing_reference(&notes), "R");
+        // Milliseconds when the line is read once; rescanning it from every
+        // prefix takes 6 * 10^9 steps. mdat_scan has no cancel button, and a
+        // note may be 26 times this long (`Limits::max_string_bytes`).
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
         );
     }
 

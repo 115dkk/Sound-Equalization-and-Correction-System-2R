@@ -6,10 +6,11 @@ mod support;
 
 use secs_camilla::{
     CamillaError, Config, DesignLabels, Device, DeviceValue, Options,
-    prepare_config as prepare_config_with_graph, pyfmt::round_ndigits, round_ties_even_i64,
+    prepare_config as prepare_config_with_graph, round_ties_even_i64,
 };
 use secs_compute::Context;
 use secs_dsp::Complex64 as C;
+use secs_graph::emit::pyfmt::round_ndigits;
 use secs_graph::{ExportGraph, LfeChoice};
 use secs_types::chain::{
     BandType, MainChannel, MimoFilter, MimoPath, MimoPaths, Peq, SignalChain, SubChannel,
@@ -292,7 +293,11 @@ fn expected(chain: &SignalChain, mimo: &MimoPaths, input: usize, f: f64, lfe: bo
             .iter()
             .filter(|path| path.input == chain.mains[input].role)
         {
-            let mut h = band(f, round_ndigits(path.low_hz, 3), true, BandType::Lr24);
+            let mut h = if path.low_hz == 0.0 {
+                C::new(1.0, 0.0)
+            } else {
+                band(f, round_ndigits(path.low_hz, 3), true, BandType::Lr24)
+            };
             h *= match &path.filter {
                 MimoFilter::Iir {
                     gain_db,
@@ -404,6 +409,59 @@ fn factored_graph_preserves_every_input_to_output_transfer_and_integer_delay() {
     );
 }
 
+/// F24 reads a low edge of 0 as "no protective high-pass", and so does the
+/// FIR playback. A group without delay then has no filter of its own at all.
+#[test]
+fn zero_low_edge_writes_no_mimo_high_pass_td354() {
+    let (chain, mut mimo) = sample();
+    for path in &mut mimo.paths {
+        path.low_hz = 0.0;
+        if path.filter.is_fir() {
+            path.delay_ms = 0.0;
+        }
+    }
+    let options = Options::default();
+    let config = make_config(
+        &chain,
+        Path::new("/tmp/graph"),
+        Path::new("/tmp/graph/configs"),
+        "secs_",
+        &options,
+        Some(&mimo),
+    )
+    .unwrap();
+    assert!(!config.yaml.contains("\"freq\": 0.0"));
+    assert!(
+        !config.yaml.contains("\"names\": []"),
+        "an empty filter step"
+    );
+    for input in 0..chain.mains.len() {
+        for f in [20.0, 43.0, 120.0, 1000.0] {
+            let expected = expected(&chain, &mimo, input, f, true);
+            let actual = support::camilla_graph::transfer(
+                &config.yaml,
+                &|name| {
+                    config
+                        .coeffs
+                        .iter()
+                        .find(|(path, _)| path.file_name().unwrap() == name)
+                        .unwrap()
+                        .1
+                        .clone()
+                },
+                input,
+                f,
+            );
+            for (output, (got, wanted)) in actual.iter().zip(&expected).enumerate() {
+                assert!(
+                    (*got - *wanted).norm() <= 2e-12 * wanted.norm().max(1.0),
+                    "input {input} output {output} f {f}: {got} != {wanted}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn inverted_main_inverts_the_physical_output_after_the_mimo_merge() {
     let (mut chain, mimo) = sample();
@@ -510,6 +568,68 @@ fn controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema() {
             .contains("title: \"SECS 2R \\u00b7 Oracle room \\u00b7 \\uc800\\uc9c0\\uc5f0\"")
     );
     assert!(configured.yaml.contains("secs-design 0123456789abcdef"));
+    // CamillaGUI shows the description, so it must agree with the devices
+    // below it (audit #266 TD-353). No device chosen: file placeholders.
+    assert!(!configured.yaml.contains("file placeholders"));
+    assert!(
+        configured
+            .yaml
+            .contains("devices are the ones selected for this export")
+    );
+    let without_devices = Options {
+        capture: None,
+        playback: None,
+        ..options.clone()
+    };
+    let placeholders = make_config(
+        &chain,
+        &out,
+        &out.join("configs"),
+        "secs_",
+        &without_devices,
+        Some(&mimo),
+    )
+    .unwrap();
+    assert!(
+        placeholders
+            .yaml
+            .contains("devices are file placeholders: set capture = loopback")
+    );
+    // One side chosen: both texts name the side that still reads or writes a
+    // file, and neither tells the reader to replace the chosen device.
+    let config = |capture: Option<Device>, playback: Option<Device>| {
+        let options = Options {
+            capture,
+            playback,
+            ..options.clone()
+        };
+        make_config(
+            &chain,
+            &out,
+            &out.join("configs"),
+            "secs_",
+            &options,
+            Some(&mimo),
+        )
+        .unwrap()
+        .yaml
+    };
+    let playback_only = config(None, options.playback.clone());
+    assert!(playback_only.contains(
+        "capture is a file placeholder: set it to the loopback, playback is the device selected for this export"
+    ));
+    assert!(playback_only.contains(
+        "# 2) Devices: playback below is the device selected for this export, capture is a FILE placeholder (in.raw) - change it:"
+    ));
+    assert!(!playback_only.contains("playback = your audio interface"));
+    let capture_only = config(options.capture.clone(), None);
+    assert!(capture_only.contains(
+        "playback is a file placeholder: set it to the interface, capture is the device selected for this export"
+    ));
+    assert!(capture_only.contains(
+        "# 2) Devices: capture below is the device selected for this export, playback is a FILE placeholder (out.raw) - change it:"
+    ));
+    assert!(!capture_only.contains("capture = loopback"));
     assert!(
         configured
             .yaml

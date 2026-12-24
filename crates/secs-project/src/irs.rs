@@ -15,17 +15,8 @@ pub fn ir_file(project: &Path, role: &str, pos: i64) -> PathBuf {
 }
 /// Writes the upstream mono float32 RIFF layout.
 ///
-/// For values that Python's `struct.pack('<I', ...)` cannot represent, the
-/// legacy infallible API returns an empty vector instead of panicking. Call
-/// [`try_write_wav_float32`] when the error must be reported.
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn write_wav_float32(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    try_write_wav_float32(samples, sample_rate).unwrap_or_default()
-}
-
+/// Fails for lengths and rates that Python's `struct.pack('<I', ...)` cannot
+/// represent.
 pub fn try_write_wav_float32(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, ProjectError> {
     let bytes = samples
         .len()
@@ -122,7 +113,7 @@ fn parse_wav_format(bytes: &[u8]) -> Result<WavFormat, ProjectError> {
         valid_bits,
     })
 }
-fn wav_chunks(data: &[u8], default_format: Option<WavFormat>) -> Result<WavChunks, ProjectError> {
+fn wav_chunks(data: &[u8]) -> Result<WavChunks, ProjectError> {
     if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(ProjectError::Wav("not a RIFF/WAVE file".into()));
     }
@@ -167,9 +158,7 @@ fn wav_chunks(data: &[u8], default_format: Option<WavFormat>) -> Result<WavChunk
             break;
         }
     }
-    let format = format
-        .or(default_format)
-        .ok_or_else(|| ProjectError::Wav("missing fmt chunk".into()))?;
+    let format = format.ok_or_else(|| ProjectError::Wav("missing fmt chunk".into()))?;
     if format.sample_rate == 0 {
         return Err(ProjectError::Wav("WAV sample rate is zero".into()));
     }
@@ -178,55 +167,12 @@ fn wav_chunks(data: &[u8], default_format: Option<WavFormat>) -> Result<WavChunk
         payload.ok_or_else(|| ProjectError::Wav("missing data chunk".into()))?,
     ))
 }
-#[deprecated(
-    since = "0.23.0",
-    note = "no caller; removed in the next minor (audit #186 TD-219)"
-)]
-pub fn read_wav_float32(data: &[u8]) -> Result<(Vec<f32>, u32), ProjectError> {
-    let default = WavFormat {
-        tag: 3,
-        channels: 1,
-        sample_rate: 48000,
-        block_align: 4,
-        bits: 32,
-        valid_bits: 32,
-    };
-    let (format, payload) = wav_chunks(data, Some(default))?;
-    let payload = &data[payload];
-    if format.channels != 1 {
-        return Err(ProjectError::Wav(format!(
-            "float32 WAV has {} channels (expected 1)",
-            format.channels
-        )));
-    }
-    if format.block_align != 4 {
-        return Err(ProjectError::Wav(format!(
-            "float32 WAV block alignment is {} (expected 4)",
-            format.block_align
-        )));
-    }
-    if format.tag != 3 || format.bits != 32 || !payload.len().is_multiple_of(4) {
-        return Err(ProjectError::Wav(format!(
-            "not 32-bit float WAV (fmt={}, bits={})",
-            format.tag, format.bits
-        )));
-    }
-    Ok((
-        payload
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|x| f32::from_le_bytes(*x))
-            .collect(),
-        format.sample_rate,
-    ))
-}
 /// Reads mono PCM 16/24/32 and IEEE float 32/64 WAV, including extensible WAV.
 /// PCM 8-bit and valid-bit/container combinations other than left-aligned PCM in
 /// a 32-bit container are unsupported. It also does not decode compressed codecs,
 /// RF64, endian-swapped RIFX, multichannel audio, or containers other than WAV.
 pub fn read_mono_float_wav(data: &[u8]) -> Result<(Vec<f32>, u32), ProjectError> {
-    let (format, payload) = wav_chunks(data, None)?;
+    let (format, payload) = wav_chunks(data)?;
     let payload = &data[payload];
     if format.channels != 1 {
         return Err(ProjectError::Wav("WAV is not mono".into()));

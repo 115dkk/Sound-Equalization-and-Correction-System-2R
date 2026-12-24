@@ -61,13 +61,6 @@ pub struct MimoResponses {
     pub applied: Vec<(String, Vec<secs_engine::C>)>,
 }
 
-/// Typed future seam for M3 MIMO stage responses.
-#[derive(Debug, Clone, Copy)]
-enum MimoExport<'a> {
-    None,
-    Responses(&'a MimoResponses),
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum SubWarning {
     NarrowBand {
@@ -229,7 +222,7 @@ pub fn sub_values_text(run: &ExportRun<'_>) -> String {
 }
 
 pub fn rc_pieces(run: &ExportRun<'_>) -> Vec<String> {
-    let mut pieces = rc_pieces_from_values_with_bands(
+    let mut pieces = rc_pieces_from_values(
         run.design.rc_hi(),
         run.design.rc_auto,
         run.design.schroeder_hz,
@@ -241,25 +234,9 @@ pub fn rc_pieces(run: &ExportRun<'_>) -> Vec<String> {
     pieces
 }
 
-/// Builds the upstream RC note fragments from cached scalar values.
+/// Builds the upstream RC note fragments from cached scalar values, and one
+/// for the extra correction bands (ADR 0024) when there are any.
 pub fn rc_pieces_from_values(
-    rc_hi: f64,
-    rc_auto: bool,
-    schroeder_hz: Option<f64>,
-    room_volume_m3: Option<f64>,
-    legacy_fallback: bool,
-) -> Vec<String> {
-    rc_pieces_from_values_with_bands(
-        rc_hi,
-        rc_auto,
-        schroeder_hz,
-        room_volume_m3,
-        legacy_fallback,
-        &[],
-    )
-}
-
-pub fn rc_pieces_from_values_with_bands(
     rc_hi: f64,
     rc_auto: bool,
     schroeder_hz: Option<f64>,
@@ -402,7 +379,7 @@ fn stages(
 
 fn stage_items_with_mimo(
     run: &ExportRun<'_>,
-    mimo: MimoExport<'_>,
+    mimo: Option<&MimoResponses>,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
     let view = run.design.export_view()?;
@@ -471,7 +448,7 @@ fn stage_items_with_mimo(
             &stages.output,
             ExportAxis::Corrected,
         ));
-        if let MimoExport::Responses(mimo) = mimo {
+        if let Some(mimo) = mimo {
             let supports: Vec<_> = mimo
                 .paths
                 .paths
@@ -488,16 +465,12 @@ fn stage_items_with_mimo(
                 let description = supports
                     .iter()
                     .map(|path| match &path.filter {
-                        secs_types::chain::MimoFilter::Fir { taps_48k } => {
-                            format!("{} FIR {}탭", path.support, grouped(taps_48k.len()))
-                        }
-                        secs_types::chain::MimoFilter::FirLowRate { .. } => {
-                            format!(
-                                "{} FIR {}탭",
-                                path.support,
-                                grouped(path.filter.fir_len_48k())
-                            )
-                        }
+                        secs_types::chain::MimoFilter::Fir { .. }
+                        | secs_types::chain::MimoFilter::FirLowRate { .. } => format!(
+                            "{} FIR {}탭",
+                            path.support,
+                            grouped(path.filter.fir_len_48k())
+                        ),
                         secs_types::chain::MimoFilter::Iir {
                             gain_db,
                             delay_ms,
@@ -580,7 +553,7 @@ pub fn stage_items(
     run: &ExportRun<'_>,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    stage_items_with_mimo(run, MimoExport::None, label)
+    stage_items_with_mimo(run, None, label)
 }
 
 pub fn stage_items_mimo(
@@ -588,12 +561,12 @@ pub fn stage_items_mimo(
     mimo: &MimoResponses,
     label: Option<&str>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    stage_items_with_mimo(run, MimoExport::Responses(mimo), label)
+    stage_items_with_mimo(run, Some(mimo), label)
 }
 
 fn before_after_items_with_mimo(
     run: &ExportRun<'_>,
-    mimo: MimoExport<'_>,
+    mimo: Option<&MimoResponses>,
     sources: Option<&Sources>,
     originals: Option<&[Original]>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
@@ -602,10 +575,13 @@ fn before_after_items_with_mimo(
     let label = run.settings.label();
     let source_env = sources.and_then(|sources| sources.get(&position));
     let mut items = Vec::new();
+    // Roles whose measurement at the listening position is in the file.
+    let mut included = Vec::new();
     let mut seq = 0;
     for main in run.design.main_channels() {
         seq += 1;
         if let Some(measured) = run.design.measured(position, &main.role) {
+            included.push(main.role.as_str());
             items.push(measured_item(
                 seq,
                 &main.role,
@@ -648,7 +624,7 @@ fn before_after_items_with_mimo(
             clear_curves(&mut corrected);
         }
         items.push(corrected);
-        if let MimoExport::Responses(mimo) = mimo {
+        if let Some(mimo) = mimo {
             let support_count = mimo
                 .paths
                 .paths
@@ -678,16 +654,14 @@ fn before_after_items_with_mimo(
                     response,
                     ExportAxis::Corrected,
                 );
-                if originals.is_some() {
-                    corrected.computed = true;
-                    clear_curves(&mut corrected);
-                }
+                corrected.computed = originals.is_some();
                 items.push(corrected);
             }
         }
     }
     for sub in run.design.sub_channels() {
         if let Some(measured) = run.design.measured(position, &sub.role) {
+            included.push(sub.role.as_str());
             seq += 1;
             items.push(measured_item(
                 seq,
@@ -704,7 +678,11 @@ fn before_after_items_with_mimo(
         items.extend(
             originals
                 .iter()
-                .filter(|original| original.position != position)
+                // A speaker taken out of the configuration is not in the
+                // design but keeps its measurements (F19).
+                .filter(|original| {
+                    original.position != position || !included.contains(&original.role.as_str())
+                })
                 .map(|original| original.item.clone()),
         );
     }
@@ -761,7 +739,7 @@ pub fn before_after_items(
     run: &ExportRun<'_>,
     sources: Option<&Sources>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    before_after_items_with_mimo(run, MimoExport::None, sources, None)
+    before_after_items_with_mimo(run, None, sources, None)
 }
 
 pub fn before_after_items_mimo(
@@ -769,7 +747,7 @@ pub fn before_after_items_mimo(
     mimo: &MimoResponses,
     sources: Option<&Sources>,
 ) -> Result<Vec<MeasurementInput>, ExportError> {
-    before_after_items_with_mimo(run, MimoExport::Responses(mimo), sources, None)
+    before_after_items_with_mimo(run, Some(mimo), sources, None)
 }
 
 /// Returns the REW mdat file name for the selected contents.
@@ -799,12 +777,7 @@ pub fn rew_mdat_items(
             .collect());
     }
     let run = run.ok_or(ExportError::NoResult)?;
-    let mut items = before_after_items_with_mimo(
-        run,
-        mimo.map_or(MimoExport::None, MimoExport::Responses),
-        sources,
-        Some(originals),
-    )?;
+    let mut items = before_after_items_with_mimo(run, mimo, sources, Some(originals))?;
     if scope == MdatScope::Results {
         items.retain(|item| item.computed);
     }
@@ -854,19 +827,19 @@ mod tests {
     #[test]
     fn rc_pieces_from_values_preserves_live_and_legacy_wording() {
         assert_eq!(
-            rc_pieces_from_values(300.0, true, None, None, false),
+            rc_pieces_from_values(300.0, true, None, None, false, &[]),
             ["RC 상한 300 Hz (기본값)", "자동: 룸 볼륨 없음"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, true, None, None, true),
+            rc_pieces_from_values(300.0, true, None, None, true, &[]),
             ["RC 상한 300 Hz (자동)", "자동: 룸 볼륨 없음"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, false, None, Some(80.0), true),
+            rc_pieces_from_values(300.0, false, None, Some(80.0), true, &[]),
             ["RC 상한 300 Hz (수동)"]
         );
         assert_eq!(
-            rc_pieces_from_values(300.0, true, Some(420.0), Some(80.0), false),
+            rc_pieces_from_values(300.0, true, Some(420.0), Some(80.0), false, &[]),
             [
                 "RC 상한 300 Hz (슈뢰더 420 Hz)",
                 "자동: 룸 볼륨 80 m³",
@@ -874,7 +847,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            rc_pieces_from_values_with_bands(
+            rc_pieces_from_values(
                 300.0,
                 false,
                 None,

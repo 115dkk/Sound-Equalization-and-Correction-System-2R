@@ -242,7 +242,7 @@ function TableSpecimen({ empty = false }: { empty?: boolean }) {
       caption={t("gallery.sample.table")}
       showCaption
       columns={[
-        { key: "role", header: t("gallery.sample.col.channel"), cell: (r) => <strong>{roleCode(r.role)}</strong> },
+        { key: "role", header: t("gallery.sample.col.channel"), select: true, cell: (r) => <strong>{roleCode(r.role)}</strong> },
         { key: "size", header: t("gallery.sample.col.size"), cell: (r) => r.size },
         { key: "out", header: t("gallery.sample.col.output"), numeric: true, width: "7rem", cell: (r) => r.out },
         { key: "pol", header: t("gallery.sample.col.polarity"), cell: (r) => r.pol },

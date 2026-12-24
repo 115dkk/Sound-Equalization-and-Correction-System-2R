@@ -26,6 +26,7 @@ mod export_run;
 mod fs;
 mod ipc;
 mod jobs;
+mod management;
 pub mod mdat_import;
 mod measure;
 pub use measure::{
@@ -38,9 +39,12 @@ mod measurement_load;
 mod mic_calibration;
 mod monitor;
 mod project_edit;
+#[cfg(test)]
+mod recorded_answers;
 mod results;
 mod session;
 mod settings_edit;
+mod side_mdat;
 pub mod update_machine;
 mod watch;
 
@@ -391,9 +395,10 @@ impl ApplyAdapter for NoApplyAdapter {
 
 /// Factories supplied by an application at the operating-system boundary.
 ///
-/// P23a uses the memory probe for compute budgets. P23c connects the typed
-/// audio, REW transport, and process seams to measurement handlers; injecting
-/// them here keeps platform crates out of this service.
+/// The service itself depends on no platform crate. Measurement and level
+/// requests make their audio backend and REW transport here, one for each
+/// operation, and look REW up in the process list; a calculation sizes its
+/// memory budget with the probe.
 #[derive(Clone)]
 pub struct Deps {
     /// Product version shown to users and written into exported files
@@ -560,6 +565,8 @@ pub(crate) enum ServiceError {
     TutorialBlocked,
     #[error("{0}")]
     InvalidRequest(String),
+    #[error("{detail}")]
+    InvalidField { field: &'static str, detail: String },
     #[error("project I/O: {0}")]
     Project(#[from] secs_project::ProjectError),
     #[error("project I/O: {0}")]
@@ -572,28 +579,59 @@ pub(crate) enum ServiceError {
         #[source]
         source: secs_project::ProjectError,
     },
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectWrite {
+        path: PathBuf,
+        #[source]
+        source: secs_project::ProjectError,
+    },
+    /// A file of the open project that Save As could not copy.
+    #[error("project I/O at {path:?}: {source}")]
+    ProjectRead {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// Saving over an existing project failed after it was set aside, and it
+    /// could not be put back.
+    #[error(
+        "project I/O at {path:?}: {source}; the previous project stays in {backups:?}: {restore}"
+    )]
+    SaveRollback {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+        backups: Vec<PathBuf>,
+        restore: std::io::Error,
+    },
 }
 
 fn project_open_ipc(path: PathBuf, source: secs_project::ProjectError) -> IpcError {
-    let (code, reason) = match &source {
+    let reason = match &source {
         secs_project::ProjectError::Io(error)
             if error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            (ErrorCode::PermissionDenied, "permission_denied")
+            "permission_denied"
         }
         secs_project::ProjectError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            (ErrorCode::ProjectIo, "not_found")
+            "not_found"
         }
-        secs_project::ProjectError::Io(_) => (ErrorCode::ProjectIo, "io"),
-        secs_project::ProjectError::Json(_) => (ErrorCode::ProjectIo, "json"),
-        secs_project::ProjectError::Invalid(_) => (ErrorCode::ProjectIo, "invalid"),
-        secs_project::ProjectError::Wav(_) => (ErrorCode::ProjectIo, "wav"),
-        secs_project::ProjectError::IrPath { .. } => (ErrorCode::ProjectIo, "ir_path"),
+        secs_project::ProjectError::Io(_) => "io",
+        secs_project::ProjectError::Json(_) => "json",
+        secs_project::ProjectError::Invalid(_) => "invalid",
+        secs_project::ProjectError::Wav(_) => "wav",
+        secs_project::ProjectError::IrPath { .. } => "ir_path",
     };
-    // TD-208: use IpcError::io once P184 lands.
-    IpcError::new(code, source.to_string())
-        .with_param("path", path.to_string_lossy().into_owned())
-        .with_param("reason", reason)
+    project_file_ipc(&path, source).with_param("reason", reason)
+}
+
+/// A project file that could not be read or written: its path, and denied
+/// access as its own code.
+fn project_file_ipc(path: &std::path::Path, source: secs_project::ProjectError) -> IpcError {
+    match source {
+        secs_project::ProjectError::Io(error) => IpcError::io(ErrorCode::ProjectIo, path, error),
+        error => fs::bad_file(path, error),
+    }
 }
 
 impl From<ServiceError> for IpcError {
@@ -609,12 +647,31 @@ impl From<ServiceError> for IpcError {
             ServiceError::InvalidRequest(detail) => {
                 IpcError::new(ErrorCode::InvalidRequest, detail)
             }
+            ServiceError::InvalidField { field, detail } => IpcError::invalid(field, detail),
             ServiceError::Project(source) => {
                 IpcError::new(ErrorCode::ProjectIo, source.to_string())
             }
             ServiceError::Io(source) => IpcError::new(ErrorCode::ProjectIo, source.to_string()),
             ServiceError::ProjectMessage(detail) => IpcError::new(ErrorCode::ProjectIo, detail),
             ServiceError::ProjectOpen { path, source } => project_open_ipc(path, source),
+            // No `reason`: the reasons' sentences are about opening a file, and
+            // the codes' own sentences about writing one.
+            ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::ProjectRead { path, source } => fs::read_failed(&path, source),
+            ServiceError::SaveRollback {
+                ref path,
+                ref backups,
+                ..
+            } => fs::bad_file(path, &value)
+                .with_param("reason", "save_rollback")
+                .with_param(
+                    "backup",
+                    backups
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
         }
     }
 }
@@ -633,7 +690,7 @@ impl EventSink for ObservedEvents {
 }
 
 #[cfg(test)]
-mod app_effect_tests {
+mod project_error_tests {
     /// TD-208: the mapping itself, so the registration holds on every OS (the
     /// ACL round trip stays a Windows-only integration test).
     #[test]
@@ -664,6 +721,47 @@ mod app_effect_tests {
             Some("not_found")
         );
     }
+
+    #[test]
+    fn a_denied_project_write_is_permission_denied_with_its_path_td208() {
+        let path = std::path::PathBuf::from("locked/room.secs");
+        let written = |source| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectWrite {
+                path: path.clone(),
+                source,
+            })
+        };
+        let denied = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied,
+        )));
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        let full = written(secs_project::ProjectError::Io(std::io::Error::from(
+            std::io::ErrorKind::StorageFull,
+        )));
+        assert_eq!(full.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(full.params["path"], path.to_string_lossy());
+    }
+
+    /// The screen's sentence for a denied folder tells the user to allow
+    /// writing to it, so a denied read says what it is by its reason.
+    #[test]
+    fn a_denied_read_is_told_from_a_denied_write_td208() {
+        let path = std::path::PathBuf::from("locked/room.irs/L_P1.wav");
+        let read = |kind| {
+            secs_types::ipc::IpcError::from(super::ServiceError::ProjectRead {
+                path: path.clone(),
+                source: std::io::Error::from(kind),
+            })
+        };
+        let denied = read(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(denied.code, secs_types::ipc::ErrorCode::PermissionDenied);
+        assert_eq!(denied.params["path"], path.to_string_lossy());
+        assert_eq!(denied.params["reason"], "permission_denied");
+        let broken = read(std::io::ErrorKind::Other);
+        assert_eq!(broken.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert!(!broken.params.contains_key("reason"));
+    }
 }
 
 /// One coherent application-settings snapshot and its save revision.
@@ -681,10 +779,11 @@ pub struct Service {
     deps: Deps,
     session: Arc<Mutex<Session>>,
     gpu_failure: compute::GpuFailure,
-    app_settings: app_settings::AppSettingsStore,
+    app_settings: Arc<app_settings::AppSettingsStore>,
+    management: management::Management,
     settings_notice: Option<Notice>,
     side_mdat_queue: Arc<Mutex<session::SideMdatQueue>>,
-    scanned_mdat: Arc<Mutex<Option<mdat_import::ScannedMdat>>>,
+    scanned_file: Arc<Mutex<Option<measurement::ScannedFile>>>,
     curves_cache: curves::CurvesCache,
     jobs: JobRegistry,
     level: monitor::LevelState,
@@ -697,19 +796,22 @@ impl Service {
         let opened = app_settings::AppSettingsStore::open(deps.app_settings_path.as_deref());
         let settings_warning = opened.warning;
         let settings_notice = opened.notice;
-        let app_settings = opened.store;
+        let app_settings = Arc::new(opened.store);
         app_settings.register(Arc::new(app_settings::UpdatePolicyEffect(
             deps.updates.clone(),
         )));
         let rew = measure::RewLink::new(&deps);
+        let management =
+            management::Management::new(deps.managed_host.clone(), app_settings.clone());
         let service = Self {
             deps,
             session: Arc::new(Mutex::new(Session::default())),
             gpu_failure: compute::GpuFailure::default(),
             app_settings,
+            management,
             settings_notice,
             side_mdat_queue: Arc::new(Mutex::new(session::SideMdatQueue::default())),
-            scanned_mdat: Arc::new(Mutex::new(None)),
+            scanned_file: Arc::new(Mutex::new(None)),
             curves_cache: Mutex::new(std::collections::HashMap::new()),
             jobs: JobRegistry::default(),
             level: monitor::LevelState::default(),
@@ -770,7 +872,9 @@ impl Service {
     }
 
     /// Cancels every cancellable job except a side mdat save and waits at most
-    /// `timeout` for device access and side mdat saves to stop.
+    /// `timeout` for device access and side mdat saves to stop. The service
+    /// still answers: the app also calls this before an update, which can fail
+    /// and leave the app running.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
         self.jobs.cancel_all();
         // A side mdat still running at the deadline is abandoned when the process
@@ -778,8 +882,21 @@ impl Service {
         self.jobs.wait_for_device_and_side_mdat(timeout)
     }
 
+    /// Closes an open tutorial and removes its folder. For a process that ends
+    /// without dropping the service.
+    pub fn close_tutorial(&self) {
+        // A job still holding the session must not keep the app from closing;
+        // the next tutorial removes the folder then.
+        if let Ok(mut session) = self.session.try_lock() {
+            session.end_tutorial();
+        }
+    }
+
     /// Parses and handles an untyped request. Malformed input cannot cross the seam.
     pub fn call_value(&self, request: serde_json::Value, events: Arc<dyn EventSink>) -> Envelope {
+        if let Some(error) = retired_setting(&request) {
+            return Envelope::Err(error);
+        }
         match serde_json::from_value::<Request>(request) {
             Ok(request) => self.call(request, events),
             Err(error) => {
@@ -806,6 +923,28 @@ impl Service {
             settings_notice: self.settings_notice.clone(),
         }
     }
+}
+
+/// Refuses a calibration setting that no longer exists, and the edit of one.
+/// serde passes over keys it does not know, so the caller would be told `ok`
+/// while what it asked for, a low-end limit for example, is off (audit #266
+/// TD-276). An unknown edit fails anyway, but without the name of its successor.
+fn retired_setting(request: &serde_json::Value) -> Option<IpcError> {
+    use secs_types::calibration::{RETIRED_EDITS, RETIRED_SETTINGS};
+
+    let params = &request["params"];
+    let (retired, replacement) = if request["method"] == "calibration_settings_edit" {
+        RETIRED_EDITS
+            .into_iter()
+            .find(|(retired, _)| params["edit"]["kind"] == *retired)?
+    } else {
+        let settings = params["settings"].as_object()?;
+        RETIRED_SETTINGS
+            .into_iter()
+            .find(|(retired, _)| settings.contains_key(*retired))?
+    };
+    let detail = format!("the setting {retired} was replaced by {replacement}");
+    Some(IpcError::invalid(retired, detail).with_param("replacement", replacement))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

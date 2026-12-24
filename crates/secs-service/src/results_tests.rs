@@ -408,6 +408,38 @@ fn a_live_calibration_hides_the_cached_mimo_until_mimo_runs_again() {
     assert_eq!(summary.mimo_export, MimoExportDecision::None);
 }
 
+/// The book keeps the ID between requests, so a result that takes another's
+/// place has to take its ID away too.
+#[test]
+fn the_design_id_follows_every_replaced_result_and_the_mimo_switch_td407() {
+    let mut current = project(3, true);
+    let cpu = ComputeIdentity::default();
+    let expected = |supports| {
+        let mimo = (supports > 0).then(|| paths(supports));
+        Some(crate::design_export::design_id(&empty_chain(), mimo.as_ref()).unwrap())
+    };
+
+    let mut book = ResultBook::default();
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), None);
+    for supports in [1, 2] {
+        let mut cached = cache(&current, supports, cpu.clone());
+        cached.calibration_chain = empty_chain();
+        book.replace_cache(cached);
+        assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(supports));
+    }
+
+    let mut book = live_book(&current, 1, cpu.clone());
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(1));
+    let other = live_book(&current, 2, cpu.clone()).mimo.unwrap();
+    book.commit_mimo(other);
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(2));
+
+    let mut settings = calibration_from_project(&current);
+    settings.mimo_on = false;
+    store_calibration(&mut current, &settings);
+    assert_eq!(book.design_id(&current, &cpu).unwrap(), expected(0));
+}
+
 #[test]
 fn calibration_signature_keeps_old_caches_without_curves() {
     let mut current = project(1, false);
@@ -703,15 +735,47 @@ fn export_decisions_and_recorded_states() {
             }
         }
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/secs2r/ui/src/ipc/recorded/export_states.json");
-    let actual = serde_json::json!(records);
-    if std::env::var("SECS_RECORD").as_deref() == Ok("1") {
-        std::fs::write(path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
-    } else {
-        let expected: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("run SECS_RECORD=1 cargo test -p secs-service --lib export_decisions_and_recorded_states")).unwrap();
-        assert_eq!(actual, expected);
+    crate::recorded_answers::check("export_states", &serde_json::json!(records));
+}
+
+/// The place of MIMO in an export for every state it is decided from, so the
+/// screen's mock looks the order of these checks up instead of keeping its own
+/// (ADR 0052, audit #266 TD-282). Without a result there is nothing to be
+/// stale or without supports, so both are recorded as false.
+#[test]
+fn mimo_decisions_are_recorded_for_every_state() {
+    let compute = ComputeIdentity::default();
+    let mut records = Vec::new();
+    for mimo_on in [false, true] {
+        for enough_positions in [false, true] {
+            for (has_result, stale, has_supports) in [
+                (false, false, false),
+                (true, false, false),
+                (true, false, true),
+                (true, true, false),
+                (true, true, true),
+            ] {
+                let positions = secs_types::rules::MIMO_MIN_POSITIONS;
+                let project = project(positions - usize::from(!enough_positions), mimo_on);
+                let mut book = live_book(&project, usize::from(has_supports), compute.clone());
+                if !has_result {
+                    book.mimo = None;
+                } else if stale {
+                    book.mimo.as_mut().unwrap().settings_key.push_str("changed");
+                }
+                let summary = book.summary(&project, &compute);
+                assert_eq!(
+                    summary.mimo.map(|mimo| mimo.stale),
+                    has_result.then_some(stale)
+                );
+                records.push(serde_json::json!({
+                    "params": { "mimo_on": mimo_on, "enough_positions": enough_positions, "has_result": has_result, "stale": stale, "has_supports": has_supports },
+                    "data": summary.mimo_export,
+                }));
+            }
+        }
     }
+    crate::recorded_answers::check("mimo_decisions", &serde_json::json!(records));
 }
 
 #[test]
@@ -790,20 +854,5 @@ fn recorded_fir_fixture_taps() {
         support_paths.paths[0].filter = MimoFilter::Fir { taps_48k: vec![0.0; taps] };
         serde_json::json!({ "params": { "taps": taps }, "data": mimo_taps_by_rate(&support_paths, true) })
     }).collect();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../apps/secs2r/ui/src/ipc/recorded/fir_fixture_taps.json");
-    let actual = serde_json::json!(entries);
-    if std::env::var("SECS_RECORD").as_deref() == Ok("1") {
-        std::fs::write(
-            path,
-            serde_json::to_string_pretty(&actual).unwrap()
-                + "
-",
-        )
-        .unwrap();
-    } else {
-        let expected: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(actual, expected);
-    }
+    crate::recorded_answers::check("fir_fixture_taps", &serde_json::json!(entries));
 }

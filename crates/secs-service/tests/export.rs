@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 
 mod support;
@@ -196,6 +195,290 @@ fn side_mdat_job_reports_sidecar_warnings_td183() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn new_project(service: &Service, path: &Path) {
+    call_ok(
+        service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "7.1.4".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+}
+
+/// What SECS notes on an original measurement at position 1.
+const SECS_NOTES: &str = "SECS · 위치 1 · 원 측정";
+
+/// An mdat of short measurements with these `(title, notes)`.
+fn mdat_of(labels: &[(&str, &str)]) -> Vec<u8> {
+    let items = labels
+        .iter()
+        .map(|(title, notes)| secs_mdat::MeasurementInput {
+            title: (*title).into(),
+            notes: (*notes).into(),
+            sample_rate_hz: 48_000,
+            samples: vec![1.0, 0.5, 0.25],
+            start_time_s: 0.0,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        })
+        .collect::<Vec<_>>();
+    secs_mdat::build(
+        &items,
+        secs_mdat::TEMPLATE,
+        None,
+        FIXED_MS,
+        &mut || 1,
+        &secs_compute::Context::serial(),
+    )
+    .unwrap()
+}
+
+fn mdat_titles(path: &Path) -> Vec<String> {
+    secs_mdat::load(&fs::read(path).unwrap(), &Default::default())
+        .unwrap()
+        .measurements
+        .into_iter()
+        .map(|measurement| measurement.name)
+        .collect()
+}
+
+/// The rows the scan of the measurement file at `path` suggests to import.
+fn scan_file(service: &Service, path: &Path) -> Vec<secs_types::ipc::MdatAssignment> {
+    let Response::MdatScan(scan) = call_ok(
+        service,
+        Request::MdatScan(secs_types::ipc::MdatScanParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!()
+    };
+    scan.suggestions
+}
+
+/// Imports these rows of the file at `path` and returns how the job ended.
+fn import_rows(
+    service: &Service,
+    path: &Path,
+    assignments: Vec<secs_types::ipc::MdatAssignment>,
+) -> JobEvent {
+    let events = Arc::new(Events::default());
+    let Response::MdatImport(started) = call_ok(
+        service,
+        Request::MdatImport(secs_types::ipc::MdatImportParams {
+            path: path.to_string_lossy().into_owned(),
+            assignments,
+            position: 1,
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    events.wait(started.job, Duration::from_secs(30))
+}
+
+/// Imports the first `rows` suggested rows of the mdat at `path`.
+fn import_mdat(service: &Service, path: &Path, rows: usize) {
+    let mut assignments = scan_file(service, path);
+    assignments.truncate(rows);
+    finished_result(import_rows(service, path, assignments));
+}
+
+#[test]
+fn saving_an_unmeasured_project_leaves_the_users_mdat_beside_it_td273() {
+    let root = temp_root("side-mdat-unmeasured");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let users = path.with_extension("mdat");
+    fs::write(&users, b"measured in REW").unwrap();
+    let service = service();
+    new_project(&service, &path);
+
+    let (_, result) = save_side_mdat(&service);
+
+    assert_eq!(fs::read(&users).unwrap(), b"measured in REW");
+    assert!(result.files.is_empty());
+    // Nothing was going to be written, so there is nothing to report.
+    assert!(result.notes.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn saving_after_importing_a_same_named_mdat_keeps_the_original_and_says_so_td274() {
+    let root = temp_root("side-mdat-original");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let original = path.with_extension("mdat");
+    let bytes = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin"),
+    )
+    .unwrap();
+    fs::write(&original, &bytes).unwrap();
+    let service = service();
+    new_project(&service, &path);
+    import_mdat(&service, &original, usize::MAX);
+
+    let (events, result) = save_side_mdat(&service);
+
+    assert!(
+        fs::read(&original).unwrap() == bytes,
+        "the REW original was changed"
+    );
+    assert!(result.files.is_empty());
+    let shown = original.to_string_lossy().into_owned();
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
+    assert_eq!(result.notes[0].params["path"], shown);
+    assert!(
+        lock(&events.values).iter().any(|event| matches!(
+            event,
+            JobEvent::Log { code, params, .. }
+                if code == "side_mdat_kept" && params["path"] == shown
+        )),
+        "the job log does not say the file was kept"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_side_mdat_upstream_wrote_is_replaced_by_the_next_save_td274() {
+    let root = temp_root("side-mdat-own");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let side_mdat = path.with_extension("mdat");
+    let fixture = secs_oracle::Fixture::load("service_mdat", "side_multi_unplanned");
+    let upstream = fixture.blob(&fixture.outputs()["side_mdat"]);
+    fs::write(&side_mdat, &upstream).unwrap();
+    let service = deterministic_service();
+    open(&service, &path);
+
+    let (_, result) = save_side_mdat(&service);
+
+    assert_eq!(result.files, [side_mdat.to_string_lossy()]);
+    assert!(result.notes.is_empty());
+    let titles = mdat_titles(&side_mdat);
+    let stored = stored_titles_and_rates(&path)
+        .into_iter()
+        .map(|(_, title, _)| title)
+        .collect::<Vec<_>>();
+    assert_eq!(titles, stored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A side mdat moved without its project is the only copy of its measurements.
+#[test]
+fn a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274() {
+    let root = temp_root("side-mdat-moved");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let moved = path.with_extension("mdat");
+    let bytes = mdat_of(&[("L_P1", SECS_NOTES), ("R_P1", SECS_NOTES)]);
+    fs::write(&moved, &bytes).unwrap();
+    let service = service();
+    new_project(&service, &path);
+
+    import_mdat(&service, &moved, 1);
+    let (_, result) = save_side_mdat(&service);
+    assert!(fs::read(&moved).unwrap() == bytes, "R_P1 was lost");
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
+    // Opened again, the project still knows where its measurement came from.
+    let service = self::service();
+    open(&service, &path);
+    let (_, result) = save_side_mdat(&service);
+    assert!(fs::read(&moved).unwrap() == bytes, "R_P1 was lost");
+    assert_eq!(result.notes[0].code, "side_mdat_kept");
+
+    import_mdat(&service, &moved, usize::MAX);
+    let (_, result) = save_side_mdat(&service);
+    assert_eq!(result.files, [moved.to_string_lossy()]);
+    assert!(result.notes.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A file this project's save wrote stays its side mdat, whatever file its
+/// measurements were imported from.
+#[test]
+fn a_side_mdat_this_project_wrote_follows_a_cleared_position_td274() {
+    // A REW file of the same name in another folder, with and without notes of
+    // its own, and a side mdat that was moved here without its project.
+    let second = SECS_NOTES.replace('1', "2");
+    for (name, folder, notes) in [
+        ("rew", "rew", ["", ""]),
+        ("noted", "rew", ["mic at the sofa", "mic at the sofa"]),
+        ("moved", "", [SECS_NOTES, second.as_str()]),
+    ] {
+        let root = temp_root(&format!("side-mdat-cleared-{name}"));
+        let source = root.join(folder).join("room.mdat");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let labels = [
+            ("L_P1", notes[0]),
+            ("R_P1", notes[0]),
+            ("L_P2", notes[1]),
+            ("R_P2", notes[1]),
+        ];
+        fs::write(&source, mdat_of(&labels)).unwrap();
+        let path = root.join("room.secs");
+        let side_mdat = path.with_extension("mdat");
+        let service = service();
+        new_project(&service, &path);
+        import_mdat(&service, &source, usize::MAX);
+        let (_, result) = save_side_mdat(&service);
+        assert!(result.notes.is_empty(), "{name}: {:?}", result.notes);
+        assert_eq!(mdat_titles(&side_mdat), ["L_P1", "R_P1", "L_P2", "R_P2"]);
+
+        call_ok(
+            &service,
+            Request::PositionClear(secs_types::ipc::PositionClearParams { position: 2 }),
+            Arc::new(NoEvents),
+        );
+        let (_, result) = save_side_mdat(&service);
+
+        assert!(result.notes.is_empty(), "{name}: {:?}", result.notes);
+        assert_eq!(mdat_titles(&side_mdat), ["L_P1", "R_P1"], "{name}");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// REW can save to the same name while the side mdat is being built.
+#[test]
+fn an_mdat_saved_there_while_the_side_mdat_is_built_is_kept_td274() {
+    for own_file_first in [false, true] {
+        let root = temp_root("side-mdat-raced");
+        fs::create_dir_all(&root).unwrap();
+        let (path, _) = write_case(&root, "room");
+        let destination = path.with_extension("mdat");
+        if own_file_first {
+            fs::write(&destination, mdat_of(&[("L_P1", SECS_NOTES)])).unwrap();
+        }
+        // The builder asks for its first uuid after the file there was checked.
+        let raced = destination.clone();
+        let service = Service::new(Deps {
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                fs::write(&raced, b"measured in REW").unwrap();
+                Ok(1)
+            }))),
+            ..Deps::default()
+        });
+        open(&service, &path);
+
+        let (_, result) = save_side_mdat(&service);
+
+        assert!(
+            fs::read(&destination).unwrap() == b"measured in REW",
+            "the file REW saved was overwritten"
+        );
+        assert!(result.files.is_empty());
+        assert_eq!(result.notes[0].code, "side_mdat_kept");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn successive_saves_to_two_paths_write_both_side_mdats_td149() {
     let root = temp_root("side-mdat-two-paths");
@@ -312,7 +595,11 @@ fn saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149() {
     );
     blocked_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     samples[0] = changed_sample;
-    fs::write(&wav, secs_project::write_wav_float32(&samples, sample_rate)).unwrap();
+    fs::write(
+        &wav,
+        secs_project::try_write_wav_float32(&samples, sample_rate).unwrap(),
+    )
+    .unwrap();
     for _ in 0..2 {
         call_ok(
             &service,
@@ -354,6 +641,212 @@ fn saves_while_a_side_mdat_job_runs_coalesce_into_one_job_td149() {
     let (saved, _) = loaded.ir_provider.get_ir(&measurement.uuid).unwrap();
     assert!((saved[0] - f64::from(changed_sample)).abs() < 1e-6);
 
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Holds the first request for a UUID. The side mdat job asks for one after it
+/// read the measurements, so a test can save again before the job writes its
+/// file.
+struct UuidGate {
+    blocked: std::sync::mpsc::Receiver<()>,
+    released: std::sync::mpsc::Sender<()>,
+}
+
+impl UuidGate {
+    /// The gate, and a service whose first UUID is `first`.
+    fn before(first: Result<u128, secs_export::ExportError>) -> (Service, Self) {
+        let (blocking, blocked) = std::sync::mpsc::channel();
+        let (released, release) = std::sync::mpsc::channel();
+        let mut first = Some(first);
+        let mut next = 0x1234_5678_9abc_def0;
+        let service = Service::new(Deps {
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                if let Some(first) = first.take() {
+                    blocking.send(()).unwrap();
+                    release.recv().unwrap();
+                    return first;
+                }
+                next += 1;
+                Ok(next)
+            }))),
+            unix_ms: Arc::new(|| FIXED_MS),
+            ..Deps::default()
+        });
+        (service, Self { blocked, released })
+    }
+
+    fn wait(&self) {
+        self.blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    fn release(&self) {
+        self.released.send(()).unwrap();
+    }
+}
+
+/// Saves the open project, under `path` when one is given.
+fn save_to(service: &Service, path: Option<&Path>, events: Arc<dyn EventSink>) {
+    call_ok(
+        service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+        }),
+        events,
+    );
+}
+
+#[test]
+fn a_side_mdat_that_fails_does_not_hold_back_the_save_behind_it_td408() {
+    let root = temp_root("side-mdat-failed-first");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let first_mdat = first.with_extension("mdat");
+    let second_mdat = second.with_extension("mdat");
+    fs::create_dir(&first_mdat).unwrap();
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &first);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, Some(&second), events.clone());
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("the side mdat that failed must be a job error")
+    };
+
+    assert_eq!(error.params["path"], first_mdat.to_string_lossy());
+    assert_eq!(events.started_jobs(JobKind::Export), [job]);
+    let stored = stored_titles_and_rates(&first)
+        .into_iter()
+        .map(|(_, title, _)| title)
+        .collect::<Vec<_>>();
+    assert_eq!(mdat_titles(&second_mdat), stored);
+
+    // The next save tries the failed file again.
+    fs::remove_dir(&first_mdat).unwrap();
+    save_side_mdat(&service);
+    assert_eq!(mdat_titles(&first_mdat), stored);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn every_side_mdat_that_fails_in_one_job_is_named_td408() {
+    let root = temp_root("side-mdat-both-failed");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let mdats = [&first, &second].map(|path| path.with_extension("mdat"));
+    for mdat in &mdats {
+        fs::create_dir(mdat).unwrap();
+    }
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &first);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, Some(&second), events.clone());
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        error: Some(error), ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("side mdats that failed must be a job error")
+    };
+
+    for mdat in &mdats {
+        let shown = mdat.to_string_lossy();
+        assert!(error.detail.contains(&*shown), "{shown}: {}", error.detail);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_side_mdat_that_fails_gives_way_to_a_newer_save_of_the_same_project_td408() {
+    let root = temp_root("side-mdat-failed-then-newer");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let no_uuid = secs_export::ExportError::Random("no randomness".into());
+    let (service, gate) = UuidGate::before(Err(no_uuid));
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+
+    save_to(&service, None, events.clone());
+    gate.wait();
+    save_to(&service, None, events.clone());
+    gate.release();
+
+    let written = side_mdat_written(&events);
+    assert_eq!(
+        written.files,
+        [path.with_extension("mdat").to_string_lossy()]
+    );
+    assert_eq!(events.started_jobs(JobKind::Export).len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Cancels the job that reports progress once `written` exists.
+#[derive(Debug)]
+struct CancelAfterFile {
+    service: Arc<Service>,
+    events: Events,
+    written: PathBuf,
+}
+
+impl EventSink for CancelAfterFile {
+    fn send(&self, event: JobEvent) {
+        self.events.send(event.clone());
+        if let JobEvent::Progress { job, .. } = event
+            && self.written.is_file()
+        {
+            call_ok(
+                &self.service,
+                Request::JobCancel(JobCancelParams { job }),
+                Arc::new(NoEvents),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
+    let root = temp_root("side-mdat-cancel-second");
+    fs::create_dir_all(&root).unwrap();
+    let (first, _) = write_case(&root, "room");
+    let second = root.join("second.secs");
+    let second_mdat = second.with_extension("mdat");
+    let (service, gate) = UuidGate::before(Ok(1));
+    let service = Arc::new(service);
+    open(&service, &first);
+    let sink = Arc::new(CancelAfterFile {
+        service: service.clone(),
+        events: Events::default(),
+        written: first.with_extension("mdat"),
+    });
+
+    save_to(&service, None, sink.clone());
+    gate.wait();
+    save_to(&service, Some(&second), sink.clone());
+    gate.release();
+    let job = sink
+        .events
+        .wait_started(JobKind::Export, Duration::from_secs(2));
+
+    assert_eq!(
+        sink.events.wait_finished(job, Duration::from_secs(30)),
+        JobStatus::Cancelled
+    );
+    assert!(sink.written.is_file());
+    assert!(!second_mdat.exists());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1049,7 +1542,7 @@ fn exported_measurements_keep_their_curves_and_results_drop_them() {
     let position = direct.design.main_position();
     let role = direct.design.main_roles().next().unwrap().to_owned();
     let ir_path = secs_project::ir_file(&path, &role, i64::from(position));
-    let (raw, _) = secs_project::read_wav_float32(&fs::read(&ir_path).unwrap()).unwrap();
+    let (raw, _) = secs_project::read_mono_float_wav(&fs::read(&ir_path).unwrap()).unwrap();
     secs_project::save_source(
         &ir_path,
         Some(&SourceInfo {
@@ -1469,6 +1962,7 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                         settings.mode,
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
+                        &[],
                         None,
                     ),
                     latency_ms: direct.design.latency_ms(),
@@ -1590,13 +2084,12 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 let rc_pieces = secs_export::rc_pieces(&export_run);
                 let label = settings.label();
                 let filter_run = secs_filters::FilterRun {
-                    chain: direct.design.signal_chain(),
-                    mimo: None,
                     mode: &export_mode(&settings),
                     note: &secs_camilla::note::eqapo_note(
                         &export_mode(&settings),
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
+                        &[],
                         None,
                     ),
                     label: &label,
@@ -1770,15 +2263,88 @@ fn measurement_mdat_rejects_all_originals_that_exceed_one_budget_td130() {
         );
         let _ = events.wait(started.job, Duration::from_secs(10));
     }
-    assert!(matches!(
-        first,
-        Some(JobEvent::Finished {
-            status: JobStatus::Failed,
-            error: Some(ref error),
-            ..
-        }) if error.params.get("reason").map(String::as_str) == Some("memory_budget")
-    ));
+    let Some(JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    }) = first
+    else {
+        panic!("the export must be refused: {first:?}")
+    };
+    assert_eq!(error.params["reason"], "memory_budget");
+    // The screen says how much was needed and how much there was (TD-375).
+    let bytes = |name: &str| error.params[name].parse::<u64>().unwrap();
+    assert_eq!(bytes("total"), 64 * 1024 * 1024);
+    assert!(bytes("requested") > bytes("total"));
     fs::remove_dir_all(root).unwrap();
+}
+
+/// The scan's reading of a file serves the import that follows, and goes with
+/// that import or with the project it was scanned for. The file is made
+/// unreadable behind an unchanged size and time, so an import succeeds only
+/// with what the scan kept.
+#[test]
+fn a_scanned_file_serves_one_import_and_is_not_kept_after_it_td310() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for (name, original) in [
+        (
+            "room.mdat",
+            manifest.join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin"),
+        ),
+        (
+            "room.liveproject",
+            manifest.join("../secs-dirac/tests/data/minimal.liveproject"),
+        ),
+    ] {
+        let root = temp_root("scan-kept");
+        fs::create_dir_all(&root).unwrap();
+        let bytes = fs::read(original).unwrap();
+        let file = root.join(name);
+        let write = |bytes: &[u8]| {
+            fs::write(&file, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+                .unwrap();
+        };
+        let project = root.join("project.secs");
+        let service = service();
+        new_project(&service, &project);
+        let scan_then_spoil = || {
+            write(&bytes);
+            let rows = scan_file(&service, &file);
+            write(&vec![0; bytes.len()]);
+            rows
+        };
+        let refused = |event: JobEvent| {
+            matches!(event, JobEvent::Finished { status: JobStatus::Failed, error: Some(error), .. }
+                if error.code == ErrorCode::MeasurementInput)
+        };
+
+        let rows = scan_then_spoil();
+        finished_result(import_rows(&service, &file, rows.clone()));
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: the import left the file in memory"
+        );
+
+        let rows = scan_then_spoil();
+        new_project(&service, &root.join("other.secs"));
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: a new project left the file in memory"
+        );
+
+        let rows = scan_then_spoil();
+        open(&service, &project);
+        assert!(
+            refused(import_rows(&service, &file, rows)),
+            "{name}: another project left the file in memory"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(unix)]
@@ -1841,5 +2407,50 @@ fn mdat_import_reads_the_file_once_before_taking_the_session_lock() {
         panic!()
     };
     assert_eq!(info.positions, [1]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A save that arrives while another one starts the side mdat job answers with
+/// that job, and the job list has it (audit #266 TD-324).
+#[test]
+fn a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324() {
+    #[derive(Debug)]
+    struct SaveOnStart {
+        service: Arc<Service>,
+        joined: Mutex<Option<(JobId, bool)>>,
+    }
+    fn save(service: &Service, events: Arc<dyn EventSink>) -> JobId {
+        let save = Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None });
+        call_ok(service, save, events)
+            .finite_job()
+            .expect("a save names its side mdat job")
+    }
+    impl EventSink for SaveOnStart {
+        fn send(&self, event: JobEvent) {
+            if let JobEvent::Started { .. } = event {
+                let job = save(&self.service, Arc::new(NoEvents));
+                let Response::Jobs(jobs) =
+                    call_ok(&self.service, Request::Jobs, Arc::new(NoEvents))
+                else {
+                    panic!("jobs request must return snapshots")
+                };
+                let listed = jobs.iter().any(|snapshot| snapshot.job == job);
+                *lock(&self.joined) = Some((job, listed));
+            }
+        }
+    }
+
+    let root = temp_root("side-mdat-join");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let service = Arc::new(deterministic_service());
+    open(&service, &path);
+    let events = Arc::new(SaveOnStart {
+        service: service.clone(),
+        joined: Mutex::default(),
+    });
+    let job = save(&service, events.clone());
+    assert_eq!(*lock(&events.joined), Some((job, true)));
+    assert!(service.shutdown(Duration::from_secs(30)));
     fs::remove_dir_all(root).unwrap();
 }

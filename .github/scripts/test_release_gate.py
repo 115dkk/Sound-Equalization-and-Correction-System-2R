@@ -1,6 +1,7 @@
 """Unit tests for release_gate.py (python -m unittest, no dependencies)."""
 import contextlib
 import io
+import re
 import subprocess
 import tempfile
 import unittest
@@ -61,6 +62,19 @@ class ShipsTest(unittest.TestCase):
             "apps/secs2r/ui/src/gallery/tour/scenes.ts",
             "apps/secs2r/ui/scripts/screen-tour.mjs",
             "apps/secs2r/icons/render_icons.py",
+            "apps/secs2r/ui/src/screens/specimens.ts",
+            "apps/secs2r/ui/src/screens/measure/specimens.tsx",
+            "apps/secs2r/ui/src/host/specimens.tsx",
+            "apps/secs2r/ui/src/screens/measure/fixtures.ts",
+            "apps/secs2r/ui/src/ipc/fixtures.ts",
+            "apps/secs2r/ui/src/ipc/mock.ts",
+            "apps/secs2r/ui/src/ipc/recorded.ts",
+            "apps/secs2r/ui/src/ipc/recorded/results.json",
+            "apps/secs2r/ui/src/host/mockApi.ts",
+            "apps/secs2r/ui/src/test/render.tsx",
+            "apps/secs2r/ui/src/screens/calibrate/__snapshots__/typedNotes.test.ts.snap",
+            "crates/secs-sys/examples/hardware_probe.rs",
+            "crates/secs-engine-testkit/src/lib.rs",
             "bindings/python/tests/test_secs2r.py",
             "bindings/python/README.md",
             "bindings/dotnet/tests/Secs2R.Tests/EngineTests.cs",
@@ -79,6 +93,31 @@ class ShipsTest(unittest.TestCase):
             "",
         ]:
             self.assertFalse(g.ships(path), path)
+
+    def test_every_file_the_screens_import_ships(self):
+        """The gallery's own files are left out by name, so nothing an app
+        page reaches may carry such a name: its change would not be released."""
+        ui = Path(__file__).resolve().parents[2] / "apps/secs2r/ui"
+        imported = re.compile(r"""(?:\bfrom|\bimport|\bimport\(|@import|\burl\()\s*["']?(\.\.?/[^"'?)\s]+)""")
+        # The two pages vite.config.ts builds for the app and the host shell.
+        pending = [ui / "src/main.tsx", ui / "src/host/main.tsx"]
+        reached: set[Path] = set()
+        while pending:
+            file = pending.pop()
+            if file in reached:
+                continue
+            reached.add(file)
+            if file.suffix not in (".ts", ".tsx", ".css"):
+                continue
+            for relative in imported.findall(file.read_text(encoding="utf-8")):
+                target = (file.parent / relative).resolve()
+                found = [path for path in (target, Path(f"{target}.ts"), Path(f"{target}.tsx"),
+                                           target / "index.ts") if path.is_file()]
+                self.assertTrue(found, f"{file} imports {relative}")
+                pending.append(found[0])
+        own = [path.relative_to(ui.parents[2]).as_posix() for path in reached if path.is_relative_to(ui)]
+        self.assertGreater(len(own), 200)
+        self.assertEqual([path for path in own if not g.ships(path)], [])
 
 
 class VersionTest(unittest.TestCase):
@@ -167,20 +206,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
 class DecideTest(unittest.TestCase):
     def test_untagged_version_releases_as_is(self):
-        self.assertEqual(g.decide("0.0.1", set(), [], [], False), ("release", "0.0.1"))
-        self.assertEqual(g.decide("1.0.0", {"v0.9.0"}, [], [], False), ("release", "1.0.0"))
+        self.assertEqual(g.decide("0.0.1", set(), [], []), ("release", "0.0.1"))
+        self.assertEqual(g.decide("1.0.0", {"v0.9.0"}, [], []), ("release", "1.0.0"))
 
     def test_shipped_changes_bump(self):
         tags = {"v0.1.0"}
-        self.assertEqual(g.decide("0.1.0", tags, ["Cargo.lock"], ["fix: a"], False),
+        self.assertEqual(g.decide("0.1.0", tags, ["Cargo.lock"], ["fix: a"]),
                          ("bump", "0.1.1"))
         self.assertEqual(g.decide("0.1.3", {"v0.1.3"}, ["crates/x/src/lib.rs"],
-                                  ["feat: b"], False),
+                                  ["feat: b"]),
                          ("bump", "0.2.0"))
 
-    def test_nothing_shipped_does_nothing_unless_forced(self):
-        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], [], False), ("none", "0.1.0"))
-        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], [], True), ("bump", "0.1.1"))
+    def test_the_major_version_is_never_raised_by_the_gate(self):
+        self.assertEqual(g.decide("1.0.0", {"v0.65.0", "v1.0.0"}, ["crates/x/src/lib.rs"],
+                                  ["feat!: c\n\nBREAKING CHANGE: d"]),
+                         ("bump", "1.1.0"))
+
+    def test_nothing_shipped_does_nothing(self):
+        self.assertEqual(g.decide("0.1.0", {"v0.1.0"}, [], []), ("none", "0.1.0"))
 
     def test_stale_triggers_do_not_release(self):
         self.assertFalse(g.is_stale("a" * 40, "a" * 40))
@@ -190,7 +233,7 @@ class DecideTest(unittest.TestCase):
 
     def test_bump_skips_taken_versions(self):
         self.assertEqual(g.decide("0.1.0", {"v0.1.0", "v0.1.1"}, ["Cargo.toml"],
-                                  ["fix: a"], False),
+                                  ["fix: a"]),
                          ("bump", "0.1.2"))
 
     def test_bump_commit_skips_ci_and_keeps_its_subject(self):
@@ -386,7 +429,6 @@ class PlanTest(unittest.TestCase):
                 "secs-dotnet-sys": Path("bindings/dotnet/native/Cargo.toml"),
             },
             "github_ref": "refs/heads/main",
-            "force": False,
         }
         defaults.update(overrides)
         return g.Facts(**defaults)
@@ -533,15 +575,6 @@ class PlanTest(unittest.TestCase):
                 "public API: publish 0.2.0 (changed: [])",
             ),
         )
-
-    def test_force_without_changes_plans_patch_bump(self):
-        planned = g.plan(self.facts(force=True))
-
-        self.assertEqual(planned.app_action, "bump")
-        self.assertEqual(planned.app_version, "0.10.1")
-        self.assertEqual(planned.api_action, "none")
-        self.assertTrue(planned.bump_commit)
-        self.assertIsNone(planned.api_bump)
 
     def test_rejected_push_after_main_moves_becomes_nothing_released(self):
         facts = self.facts(

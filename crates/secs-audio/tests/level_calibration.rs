@@ -1,4 +1,3 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 use secs_audio::level::{analyse_level, level_signal};
 use secs_audio::*;
@@ -12,7 +11,8 @@ fn calibration_files_and_rew_spl_reference() {
     assert_eq!(usb.usb_sens_factor_db(), Some(-18.25));
     assert!(usb.spl_reference().is_none());
     assert_eq!(usb.points()[2].phase_degrees, Some(-20.0));
-    let reference = SplReference::from_usb(&usb, -12.0).unwrap();
+    let reference =
+        SplReference::from_reference(usb.usb_sens_factor_db().unwrap() - 12.0, 94.0).unwrap();
     assert_eq!(reference.offset_db, 124.25);
     let samples = level_signal(
         LevelSignal::SubSine { frequency: 1000.0 },
@@ -255,7 +255,9 @@ fn level_check_uses_simulated_capture_and_calibration() {
         calibration: Some(MicCalibration::parse(include_str!("data/analog.cal")).unwrap()),
         spl_reference: None,
     };
-    let measured = level_check(&room, &output, &input, -20.0, 1.0).unwrap();
+    let measured =
+        level::level_check_cancellable(&room, &output, &input, -20.0, 1.0, &CancelToken::new())
+            .unwrap();
     assert!((measured.input_dbfs - (-20.0 + 20.0 * 0.5_f64.log10())).abs() < 1e-6);
     assert!((measured.spl_db.unwrap() - 20.0 * 0.5_f64.log10() - 100.0).abs() < 1e-6);
 }

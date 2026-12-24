@@ -2,5 +2,9 @@
 
 /**
  * The current lifecycle state of a job.
+ *
+ * A status added to this list has to be an end. An installed client that waits
+ * for a job takes a status it does not know for the end: nothing would tell it
+ * that such a job is over, and it would wait for an event that is long gone.
  */
 export type JobStatus = "running" | "cancel_requested" | "succeeded" | "failed" | "cancelled";

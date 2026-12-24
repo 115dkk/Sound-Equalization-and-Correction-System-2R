@@ -539,20 +539,11 @@ describe("mock service", () => {
       expect((await mock.request({ method: "results" })).mimo).toBeNull();
       expect(await mock.request({ method: "compute_status" })).toEqual(disabled);
 
-      // Switching preference to CPU reports user_cpu while keeping GPU unavailable; switching to GPU reports device_failure and rejects GPU MIMO/calibrate(mimo: true).
       const baseSettings = await mock.request({ method: "app_settings_get" });
-      await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "cpu" } } });
-      expect(await mock.request({ method: "compute_status" })).toEqual({
-        ...gpuComputeStatus, preference: "cpu", selected: "cpu", reason: "user_cpu", gpu_available: false,
-      });
-
       await mock.request({ method: "app_settings_set", params: { settings: { ...baseSettings, compute: "gpu" } } });
-      expect(await mock.request({ method: "compute_status" })).toEqual({ ...disabled, preference: "gpu" });
-      // With FIR (mimo_fir: true, new project default), both mimo and calibrate(mimo: true) reject with compute_unavailable (device_failure).
+      // A failed GPU refuses FIR supports for an explicit GPU; the statuses per preference and the refusals are replayed in recorded.test.ts.
       expect((await mock.request({ method: "calibration_settings_get" })).mimo_fir).toBe(true);
       await expect(mock.request({ method: "mimo", params: { settings: null } }))
-        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "device_failure" } } });
-      await expect(mock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
         .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "device_failure" } } });
 
       // Switching to IIR (mimo_fir: false) passes the GPU check and hits MIMO preconditions (engine_input) on an empty project.
@@ -665,14 +656,12 @@ describe("mock service", () => {
 
       const before = await cpuMock.request({ method: "calibration_settings_get" });
       expect(before.mimo_fir).toBe(false);
-      // (a) FIR (mimo_fir: true) rejects both calibrate(mimo: true) before mutating settings and mimo with compute_unavailable (no_device).
+      // (a) FIR (mimo_fir: true) rejects calibrate(mimo: true) before mutating settings.
       await expect(cpuMock.request({
         method: "calibrate",
         params: { settings: { ...before, mimo_fir: true }, subs_only: false, mimo: true },
       })).rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
       expect(await cpuMock.request({ method: "calibration_settings_get" })).toEqual(before);
-      await expect(cpuMock.request({ method: "mimo", params: { settings: { ...before, mimo_fir: true } } }))
-        .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
 
       // (b) IIR (mimo_fir: false) passes the GPU check: mimo reaches engine_input, and calibrate(mimo: true) + follow-up mimo succeed on CPU.
       const iirPreconditionErr = await cpuMock.request({ method: "mimo", params: { settings: { ...before, mimo_on: true, mimo_fir: false } } })
@@ -733,13 +722,9 @@ describe("mock service", () => {
       await expect(cpuMock.request({ method: "mimo", params: { settings: null } }))
         .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
 
-      // (c) With no project open, settings: null returns compute_unavailable ahead of project_not_open, while explicit IIR reaches project_not_open.
+      // (c) With no project open, explicit IIR gets past the device check to project_not_open.
       const closedMock = createMockService({ tickMs: 0, project: null, appSettings: { compute: "gpu" } });
       try {
-        await expect(closedMock.request({ method: "calibrate", params: { settings: null, subs_only: false, mimo: true } }))
-          .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
-        await expect(closedMock.request({ method: "mimo", params: { settings: null } }))
-          .rejects.toMatchObject({ error: { code: "compute_unavailable", params: { reason: "no_device" } } });
         await expect(closedMock.request({ method: "calibrate", params: { settings: { ...before, mimo_fir: false }, subs_only: false, mimo: true } }))
           .rejects.toMatchObject({ error: { code: "project_not_open" } });
         await expect(closedMock.request({ method: "mimo", params: { settings: { ...before, mimo_fir: false } } }))
@@ -964,7 +949,7 @@ describe("mock measurement graph reference (#127, U17)", () => {
   });
 });
 
-describe("mock 극저역 보호 (ADR 0022)", () => {
+describe("mock 저역 하한 (ADR 0022, 0064)", () => {
   const calibrate = async (mock: ReturnType<typeof createMockService>) => {
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();

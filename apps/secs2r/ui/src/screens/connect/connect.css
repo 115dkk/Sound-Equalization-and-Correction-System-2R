@@ -99,12 +99,6 @@
   font-weight: var(--weight-semibold);
 }
 
-.connect-method__needs {
-  flex: 1;
-  color: var(--text-muted);
-  text-wrap: pretty;
-}
-
 .connect-method__status {
   margin-top: var(--space-1);
 }

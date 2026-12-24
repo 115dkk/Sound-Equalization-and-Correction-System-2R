@@ -267,6 +267,55 @@ def test_keyboard_interrupt_reaches_a_blocked_next_td150(client: bool) -> None:
     ''', client)
 
 
+def test_keyboard_interrupt_reaches_engine_wait_job_td278() -> None:
+    _run_event_probe('''
+        import _thread, threading, time, secs2r
+        engine = secs2r.Engine()
+        # This job runs until it is stopped.
+        job = engine.call({"method": "status_watch_start"})["data"]["job"]
+        timer = threading.Timer(0.2, _thread.interrupt_main)
+        timer.start()
+        started = time.monotonic()
+        try:
+            engine.wait_job(job, 2.0)
+        except KeyboardInterrupt:
+            assert time.monotonic() - started < 1
+        else:
+            raise AssertionError("KeyboardInterrupt must propagate")
+        finally:
+            timer.join()
+    ''', False)
+
+
+def test_dropping_an_engine_leaves_other_threads_running_td322(tmp_path: Path) -> None:
+    engine = secs2r.Engine()
+    engine.call({"method": "project_new", "params": {
+        "path": str(tmp_path / "room.secs"), "preset": "7.1.4", "sub_count": 3,
+        "sample": True, "tutorial": False}})
+    loaded = engine.call({"method": "sample_load", "params": {"positions": 13}})
+    assert engine.wait_job(loaded["data"]["job"], 120.0)["status"] == "succeeded"
+
+    gaps = [0.0]
+    stop = threading.Event()
+
+    def tick() -> None:
+        last = time.monotonic()
+        while not stop.wait(0.005):
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    ticker = threading.Thread(target=tick)
+    ticker.start()
+    # The engine waits for the mdat this starts to write.
+    engine.call({"method": "project_save", "params": {}})
+    started = time.monotonic()
+    del engine
+    took = time.monotonic() - started
+    stop.set()
+    ticker.join()
+    assert max(gaps) < max(0.1, took / 2), f"dropping took {took:.2f} s"
+
 
 def test_client_events_report_lagged_td161() -> None:
     import base64

@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["audio", "equalization", "correction", "service"]
 categories = ["multimedia::audio"]
-include = ["Cargo.toml", "README.md", "LICENSE", "src/**", "data/**", "UPSTREAM.toml"]
+include = ["Cargo.toml", "README.md", "LICENSE", "THIRD_PARTY_LICENSES.txt", "src/**", "data/**", "UPSTREAM.toml", "examples/support/case_project.rs"]
 
 [lints]
 workspace = true

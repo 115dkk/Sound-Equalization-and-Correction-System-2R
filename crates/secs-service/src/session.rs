@@ -2,17 +2,22 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use secs_project::{
     DspProfile, MeasurementStore, Project, PyJson, RemovedPosition, measured_positions,
 };
-use secs_types::ipc::{ErrorCode, IpcError, MigrationWarning, Notice, ProjectInfo};
+use secs_types::ipc::{
+    ErrorCode, IpcError, JobId, MigrationWarning, Notice, ProjectInfo, ProjectSaved,
+};
 
 use crate::jobs::JobContext;
 use crate::measurement_load::LoadedOriginals;
 use crate::results::CacheOwner;
 use crate::{EventSink, Service, ServiceError, lock};
+
+mod save_as;
+use save_as::SaveAs;
 
 #[derive(Debug, Default)]
 pub(crate) struct Session {
@@ -219,12 +224,46 @@ impl Drop for StoreEdit<'_> {
 /// The private folder a tutorial session writes its measurements and
 /// results into instead of the given path (under the user's app-data folder).
 /// Dropping it removes the folder, best effort, so closing, replacing or
-/// opening another project cleans up (TD-90).
+/// opening another project cleans up (TD-90). A folder whose process ended
+/// without that is removed by the next tutorial (TD-402).
 #[derive(Debug)]
 pub(crate) struct TutorialFolder {
     folder: PathBuf,
     /// The path the screen gave, reported back unchanged.
     requested: PathBuf,
+    /// Beside the folder and locked while the session lives, which is how
+    /// another running instance knows the folder is in use.
+    lock_path: PathBuf,
+    _lock: fs::File,
+}
+
+const TUTORIAL_PREFIX: &str = "secs2r-tutorial-";
+
+fn tutorial_lock_path(base: &Path, name: &str) -> PathBuf {
+    base.join(format!(".{name}.lock"))
+}
+
+/// Removes the tutorial folders below `base` that no process holds, best
+/// effort. One without a lock file is from a version that wrote none.
+fn remove_abandoned_tutorials(base: &Path) {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name
+            .to_str()
+            .filter(|name| name.starts_with(TUTORIAL_PREFIX))
+        else {
+            continue;
+        };
+        let lock_path = tutorial_lock_path(base, name);
+        let abandoned = match fs::File::open(&lock_path) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if abandoned {
+            let _ = fs::remove_dir_all(entry.path());
+            let _ = fs::remove_file(lock_path);
+        }
+    }
 }
 
 impl TutorialFolder {
@@ -232,16 +271,39 @@ impl TutorialFolder {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let base = app_data.join("tutorial");
         fs::create_dir_all(&base)?;
+        remove_abandoned_tutorials(&base);
         loop {
-            let folder = base.join(format!(
-                "secs2r-tutorial-{}-{}",
+            let name = format!(
+                "{TUTORIAL_PREFIX}{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&folder) {
-                Ok(()) => return Ok(Self { folder, requested }),
+            );
+            let lock_path = tutorial_lock_path(&base, &name);
+            let lock = match fs::File::create_new(&lock_path) {
+                Ok(lock) => lock,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
+            };
+            // Locked before the folder exists, so no other instance sees the
+            // folder without its lock. Where files cannot be locked, nobody
+            // else can take the lock either and the folder stays.
+            let _ = lock.lock();
+            let folder = base.join(name);
+            match fs::create_dir(&folder) {
+                Ok(()) => {
+                    return Ok(Self {
+                        folder,
+                        requested,
+                        lock_path,
+                        _lock: lock,
+                    });
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&lock_path);
+                    if error.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(error.into());
+                    }
+                }
             }
         }
     }
@@ -254,6 +316,7 @@ impl TutorialFolder {
 impl Drop for TutorialFolder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.folder);
+        let _ = fs::remove_file(&self.lock_path);
     }
 }
 
@@ -279,6 +342,10 @@ impl Session {
         tutorial: bool,
         app_data: &Path,
     ) -> Result<ProjectInfo, ServiceError> {
+        // A tutorial writes into its own folder and only reports `path` back.
+        if !tutorial {
+            refuse_empty_path(&path)?;
+        }
         let sample = sample || tutorial;
         let selected_preset = if sample { "7.1.4" } else { preset };
         let mut project = Project::from_preset(selected_preset)?;
@@ -337,7 +404,10 @@ impl Session {
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
         if !tutorial {
-            store.save()?;
+            store.save().map_err(|source| ServiceError::ProjectWrite {
+                path: path.clone(),
+                source,
+            })?;
         }
         self.open = Some(OpenProject {
             path,
@@ -371,22 +441,22 @@ impl Session {
         self.info()
     }
 
-    pub fn save(&mut self, path: Option<PathBuf>) -> Result<ProjectInfo, ServiceError> {
+    /// Saves the project under the path it has.
+    pub fn save(&mut self) -> Result<(), ServiceError> {
         let open = self.require_mut()?;
-        if open.tutorial {
-            return Err(ServiceError::TutorialBlocked);
-        }
-        if let Some(path) = path
-            && path != open.path
-        {
-            let next = prepare_save_as(open, &path)?;
-            open.path = path;
-            open.store = next.finish();
-        } else {
-            open.store.save()?;
-        }
+        open.store
+            .save()
+            .map_err(|source| ServiceError::ProjectWrite {
+                path: open.path.clone(),
+                source,
+            })?;
         open.mark_saved();
-        self.info()
+        Ok(())
+    }
+
+    /// Closes an open tutorial, which removes its folder.
+    pub(crate) fn end_tutorial(&mut self) {
+        self.open.take_if(|open| open.tutorial);
     }
 
     pub fn info(&self) -> Result<ProjectInfo, ServiceError> {
@@ -454,15 +524,47 @@ impl Service {
         Ok(read(open, &compute))
     }
 
+    /// Saves the open project, under `path` when that is another one. Returns
+    /// the session still locked, and what the save replaced.
+    fn save_open(
+        &self,
+        path: Option<PathBuf>,
+    ) -> Result<(MutexGuard<'_, Session>, Vec<PathBuf>), IpcError> {
+        let mut session = lock(&self.session);
+        let open = session.require()?;
+        if open.tutorial {
+            return Err(ServiceError::TutorialBlocked.into());
+        }
+        let Some(destination) = path.filter(|path| *path != open.path) else {
+            session.save()?;
+            return Ok((session, Vec::new()));
+        };
+        refuse_empty_path(&destination)?;
+        let source = open.path.clone();
+        let ticket = session.ticket()?;
+        drop(session);
+
+        let copy = SaveAs::copy(&source, &destination)?;
+
+        let mut session = lock(&self.session);
+        let open = session.holding(ticket)?;
+        if open.path != copy.source() {
+            return Err(IpcError::new(
+                ErrorCode::StaleInputs,
+                "the project was saved under another path meanwhile",
+            ));
+        }
+        let replaced = copy.install(open)?;
+        Ok((session, replaced))
+    }
+
     pub(crate) fn project_save(
         &self,
         params: secs_types::ipc::ProjectSaveParams,
         events: Arc<dyn EventSink>,
-    ) -> Result<ProjectInfo, IpcError> {
-        let mut session = lock(&self.session);
-        let info = session
-            .save(params.path.map(Into::into))
-            .map_err(IpcError::from)?;
+    ) -> Result<ProjectSaved, IpcError> {
+        let (session, replaced) = self.save_open(params.path.map(PathBuf::from))?;
+        let info = session.info()?;
         let originals = session.snapshot().map_err(IpcError::from)?;
         let destination = originals.path.with_extension("mdat");
         let work = SideMdatWork {
@@ -472,30 +574,37 @@ impl Service {
             now_ms: (self.deps.unix_ms)(),
         };
         drop(session);
+        save_as::remove_replaced(&replaced, &self.deps.log);
 
         let queue = self.side_mdat_queue.clone();
-        let start = {
+        let (side_mdat_job, admitted) = {
             let mut queue = lock(&queue);
             queue.next_generation = queue.next_generation.saturating_add(1);
             let generation = queue.next_generation;
             queue.pending.insert(destination, (generation, work));
-            if queue.running {
-                false
+            if let Some(job) = queue.running {
+                (job, None)
             } else {
-                queue.running = true;
-                true
+                // On the job list before the lock goes, so that a save which
+                // joins this job answers with a number its caller can wait for.
+                let admitted = self.jobs.admit_side_mdat();
+                queue.running = Some(admitted.id());
+                (admitted.id(), Some(admitted))
             }
         };
-        if start {
+        if let Some(admitted) = admitted {
             let worker_queue = queue.clone();
-            if let Err(error) = self
-                .start_side_mdat_job(events, move |job| write_side_mdat_queue(worker_queue, job))
-            {
-                lock(&queue).running = false;
+            if let Err(error) = self.launch_side_mdat_job(admitted, events, move |job| {
+                write_side_mdat_queue(worker_queue, job)
+            }) {
+                lock(&queue).running = None;
                 return Err(error);
             }
         }
-        Ok(info)
+        Ok(ProjectSaved {
+            project: info,
+            side_mdat_job: Some(side_mdat_job),
+        })
     }
 }
 
@@ -629,187 +738,14 @@ pub(crate) fn info(open: &OpenProject) -> ProjectInfo {
     }
 }
 
-struct PreparedSaveAs {
-    store: MeasurementStore,
-    old_project: Option<PathBuf>,
-    old_irs: Option<PathBuf>,
-}
-
-impl PreparedSaveAs {
-    fn finish(self) -> MeasurementStore {
-        if let Some(path) = self.old_project {
-            let _ = remove_path(&path);
-        }
-        if let Some(path) = self.old_irs {
-            let _ = remove_path(&path);
-        }
-        self.store
-    }
-}
-
-fn prepare_save_as(open: &OpenProject, destination: &Path) -> Result<PreparedSaveAs, ServiceError> {
-    let source_irs = open.path.with_extension("irs");
-    let destination_irs = destination.with_extension("irs");
-    reject_nested_irs(&open.path, &source_irs, &destination_irs)?;
-    if destination.exists() && !destination.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::IsADirectory,
-            "project destination is not a file",
-        )
-        .into());
-    }
-    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let temporary_irs = unique_sibling(&destination_irs, "tmp")?;
-    fs::create_dir(&temporary_irs)?;
-    let temporary_project = unique_sibling(destination, "tmp")?;
-    let result = (|| {
-        if source_irs.is_dir() {
-            copy_tree_contents(&source_irs, &temporary_irs)?;
-        }
-        let mut project = open.project().clone();
-        rewrite_ir_directory(&mut project, &open.path, destination);
-        let mut staged = MeasurementStore::new(&temporary_project, project.clone());
-        staged.save()?;
-
-        let old_project = swap_aside(destination, "old")?;
-        let old_irs = match swap_aside(&destination_irs, "old") {
-            Ok(path) => path,
-            Err(error) => {
-                restore_aside(destination, old_project.as_deref());
-                return Err(error);
-            }
-        };
-        if let Err(error) = fs::rename(&temporary_irs, &destination_irs) {
-            restore_aside(&destination_irs, old_irs.as_deref());
-            restore_aside(destination, old_project.as_deref());
-            return Err(error.into());
-        }
-        if let Err(error) = fs::rename(&temporary_project, destination) {
-            let _ = fs::rename(&destination_irs, &temporary_irs);
-            restore_aside(&destination_irs, old_irs.as_deref());
-            restore_aside(destination, old_project.as_deref());
-            return Err(error.into());
-        }
-        Ok(PreparedSaveAs {
-            store: open.store().relocated(destination.to_path_buf(), project),
-            old_project,
-            old_irs,
-        })
-    })();
-    if result.is_err() {
-        let _ = remove_path(&temporary_project);
-        let _ = remove_path(&temporary_irs);
-    }
-    result
-}
-
-fn reject_nested_irs(
-    project: &Path,
-    source: &Path,
-    destination: &Path,
-) -> Result<(), ServiceError> {
-    let source_exists = source.is_dir();
-    let project = normalised_path(project)?;
-    let source = normalised_path(source)?;
-    let destination = normalised_path(destination)?;
-    if (destination == source && source_exists)
-        || destination.starts_with(&source) && destination != source
-        || source.starts_with(&destination) && source != destination
-        || project.starts_with(&destination)
-    {
-        return Err(ServiceError::InvalidRequest(
-            "cannot save a project inside its own measurement folder".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn normalised_path(path: &Path) -> Result<PathBuf, ServiceError> {
-    // A save destination may not exist yet. Resolve its deepest existing
-    // ancestor, then append the missing components without following links.
-    let mut existing = path;
-    let mut rest = Vec::new();
-    let resolved = loop {
-        match existing.canonicalize() {
-            Ok(path) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                rest.push(existing.file_name().ok_or_else(|| {
-                    ServiceError::ProjectMessage("invalid measurement folder".into())
-                })?);
-                existing = existing
-                    .parent()
-                    .filter(|parent| !parent.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    Ok(rest
-        .iter()
-        .rev()
-        .fold(resolved, |resolved, part| resolved.join(part)))
-}
-
-fn unique_sibling(path: &Path, kind: &str) -> Result<PathBuf, std::io::Error> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("project");
-    static TEMP: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..100 {
-        let id = TEMP.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{name}.{kind}-{}-{id}", std::process::id()));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not reserve a project staging path",
-    ))
-}
-
-fn swap_aside(path: &Path, kind: &str) -> Result<Option<PathBuf>, ServiceError> {
-    if !path.exists() {
-        return Ok(None);
-    }
-    let aside = unique_sibling(path, kind)?;
-    fs::rename(path, &aside)?;
-    Ok(Some(aside))
-}
-
-fn restore_aside(path: &Path, aside: Option<&Path>) {
-    let _ = remove_path(path);
-    if let Some(aside) = aside {
-        let _ = fs::rename(aside, path);
-    }
-}
-
-fn remove_path(path: &Path) -> Result<(), std::io::Error> {
-    if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn copy_tree_contents(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let target = destination.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            fs::create_dir(&target)?;
-            copy_tree_contents(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
+/// An empty path fails only at the final rename, as a missing file, after the
+/// project was already prepared.
+fn refuse_empty_path(path: &Path) -> Result<(), ServiceError> {
+    if path.as_os_str().is_empty() {
+        return Err(ServiceError::InvalidField {
+            field: "path",
+            detail: "a project needs a file path".into(),
+        });
     }
     Ok(())
 }
@@ -864,7 +800,8 @@ struct SideMdatWork {
 pub(crate) struct SideMdatQueue {
     pending: BTreeMap<PathBuf, (u64, SideMdatWork)>,
     next_generation: u64,
-    running: bool,
+    /// The job that writes the pending files, while there is one.
+    running: Option<JobId>,
 }
 
 impl std::fmt::Debug for SideMdatQueue {
@@ -878,40 +815,77 @@ impl std::fmt::Debug for SideMdatQueue {
     }
 }
 
-struct SideMdatRunningGuard {
+/// One job's turn at the queue. It ends in one step with finding the queue
+/// empty, so a save made after that finds no job running and starts its own.
+struct SideMdatRun {
     queue: Arc<Mutex<SideMdatQueue>>,
-    armed: bool,
+    /// Saves whose file could not be written. They go back only when the run
+    /// ends, for the next job to try again: back in the queue at once, a file
+    /// that cannot be written would keep this job from ever ending.
+    failed: BTreeMap<PathBuf, (u64, SideMdatWork, IpcError)>,
+    errors: Vec<IpcError>,
+    ended: bool,
 }
 
-impl SideMdatRunningGuard {
+impl SideMdatRun {
     fn new(queue: Arc<Mutex<SideMdatQueue>>) -> Self {
-        Self { queue, armed: true }
-    }
-
-    fn stop(&mut self) {
-        if self.armed {
-            lock(&self.queue).running = false;
-            self.armed = false;
+        Self {
+            queue,
+            failed: BTreeMap::new(),
+            errors: Vec::new(),
+            ended: false,
         }
     }
 
-    fn requeue_and_stop(&mut self, destination: PathBuf, generation: u64, work: SideMdatWork) {
-        let mut queue = lock(&self.queue);
-        let replace = queue
-            .pending
-            .get(&destination)
-            .is_none_or(|(pending_generation, _)| *pending_generation < generation);
-        if replace {
-            queue.pending.insert(destination, (generation, work));
+    /// Takes the next save to write, or ends the run when there is none or the
+    /// job was cancelled.
+    fn next(&mut self, cancelled: bool) -> Option<(PathBuf, u64, SideMdatWork)> {
+        let queue = self.queue.clone();
+        let mut queue = lock(&queue);
+        if !cancelled && let Some((destination, (generation, work))) = queue.pending.pop_first() {
+            // A save made after one that failed replaces it: how the newest
+            // version ends is what the job reports.
+            self.failed.remove(&destination);
+            return Some((destination, generation, work));
         }
-        queue.running = false;
-        self.armed = false;
+        self.end(&mut queue);
+        None
+    }
+
+    fn end(&mut self, queue: &mut SideMdatQueue) {
+        if self.ended {
+            return;
+        }
+        self.ended = true;
+        for (destination, (generation, work, error)) in std::mem::take(&mut self.failed) {
+            // A save already waiting for this file was made after the failed one.
+            queue
+                .pending
+                .entry(destination)
+                .or_insert((generation, work));
+            self.errors.push(error);
+        }
+        queue.running = None;
+    }
+
+    /// What the ended run could not write. A job reports one error, so the
+    /// details of the others follow the first one's.
+    fn into_error(mut self) -> Option<IpcError> {
+        let mut errors = std::mem::take(&mut self.errors).into_iter();
+        let mut first = errors.next()?;
+        for error in errors {
+            first.detail.push_str("; ");
+            first.detail.push_str(&error.detail);
+        }
+        Some(first)
     }
 }
 
-impl Drop for SideMdatRunningGuard {
+impl Drop for SideMdatRun {
+    /// A job that panicked must not keep the next save from starting one.
     fn drop(&mut self) {
-        self.stop();
+        let queue = self.queue.clone();
+        self.end(&mut lock(&queue));
     }
 }
 
@@ -919,39 +893,26 @@ fn write_side_mdat_queue(
     queue: Arc<Mutex<SideMdatQueue>>,
     job: JobContext,
 ) -> Result<secs_types::ipc::JobResult, IpcError> {
-    let mut running = SideMdatRunningGuard::new(queue.clone());
+    let mut run = SideMdatRun::new(queue);
     let mut completed = None;
-    loop {
-        let next = {
-            let mut pending = lock(&queue);
-            if job.cancel().is_cancelled() {
-                pending.running = false;
-                running.armed = false;
-                return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
-            }
-            match pending.pending.pop_first() {
-                Some((destination, (generation, work))) => Some((destination, generation, work)),
-                None => {
-                    pending.running = false;
-                    running.armed = false;
-                    None
-                }
-            }
-        };
-        let Some((destination, generation, work)) = next else {
-            return completed.ok_or_else(|| {
-                IpcError::new(ErrorCode::Internal, "side mdat queue finished without work")
-            });
-        };
-        match write_side_mdat_entry(&queue, generation, &work, &job) {
+    while let Some((destination, generation, work)) = run.next(job.cancel().is_cancelled()) {
+        job.end_commit();
+        match write_side_mdat_entry(&run.queue, generation, &work, &job) {
             Ok(Some(result)) => completed = Some(result),
             Ok(None) => {}
             Err(error) => {
-                running.requeue_and_stop(destination, generation, work);
-                return Err(error);
+                run.failed.insert(destination, (generation, work, error));
             }
         }
     }
+    if job.cancel().is_cancelled() {
+        return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
+    }
+    if let Some(error) = run.into_error() {
+        return Err(error);
+    }
+    completed
+        .ok_or_else(|| IpcError::new(ErrorCode::Internal, "side mdat queue finished without work"))
 }
 
 fn write_side_mdat_entry(
@@ -960,6 +921,25 @@ fn write_side_mdat_entry(
     work: &SideMdatWork,
     job: &JobContext,
 ) -> Result<Option<secs_types::ipc::JobResult>, IpcError> {
+    let records = work.originals.records();
+    // Upstream writes no side mdat for a project without measurements and
+    // leaves whatever has that name (docs/DEVIATIONS.md F25).
+    if records
+        .iter()
+        .all(|record| record.ir.values().all(String::is_empty))
+    {
+        return Ok(Some(side_mdat_result(
+            &work.destination,
+            Vec::new(),
+            Vec::new(),
+        )));
+    }
+    let must_keep =
+        || crate::side_mdat::must_keep(&work.destination, &records, &work.originals.sources);
+    let checked = crate::fs::file_identity(&work.destination);
+    if must_keep() {
+        return Ok(Some(side_mdat_kept(&work.destination, job)));
+    }
     let context = super::calibration::compute_context(job, false);
     let originals = work.originals.load_originals(job, context.budget())?;
     let LoadedOriginals { values, _permit } = originals;
@@ -967,62 +947,51 @@ fn write_side_mdat_entry(
         .into_iter()
         .map(|original| original.item)
         .collect::<Vec<_>>();
-    let bytes = if inputs.is_empty() {
-        None
-    } else {
-        let uuids = {
-            let mut uuid = lock(&work.uuid);
-            (0..inputs.len())
-                .map(|_| uuid.as_mut()())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| side_mdat_error(&work.destination, error))?
-        };
-        let mut uuids = uuids.into_iter();
-        // `secs_mdat::build` consumes exactly one UUID for each validated input.
-        Some(
-            secs_mdat::build(
-                &inputs,
-                secs_mdat::TEMPLATE,
-                None,
-                work.now_ms,
-                &mut || uuids.next().unwrap_or_default(),
-                &context,
-            )
-            .map_err(|error| side_mdat_error(&work.destination, error))?,
-        )
-    };
-    let queue = lock(queue);
-    if queue
+    let bytes = crate::export::mdat_bytes(&inputs, None, work.now_ms, &work.uuid, &context)
+        .map_err(|error| side_mdat_error(&work.destination, error))?;
+    // The queue is free while the file is written, so a save returns at once
+    // meanwhile. That save starts no job: this one writes it next, whether or
+    // not this file could be written, so the newest version is always the last
+    // one written.
+    let superseded = lock(queue)
         .pending
         .get(&work.destination)
-        .is_some_and(|(pending_generation, _)| *pending_generation > generation)
-    {
+        .is_some_and(|(pending_generation, _)| *pending_generation > generation);
+    if superseded {
         return Ok(None);
     }
+    // REW may have saved to this name since the check: reading every
+    // measurement and building the file takes seconds.
+    if crate::fs::file_identity(&work.destination) != checked && must_keep() {
+        return Ok(Some(side_mdat_kept(&work.destination, job)));
+    }
     job.begin_commit()?;
-    let files = match bytes {
-        Some(bytes) => {
-            let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
-            fs::create_dir_all(parent)
-                .map_err(|error| side_mdat_error(&work.destination, error))?;
-            secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
-                .map_err(|error| side_mdat_error(&work.destination, error))?;
-            vec![work.destination.to_string_lossy().into_owned()]
-        }
-        None => {
-            match fs::remove_file(&work.destination) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(side_mdat_error(&work.destination, error)),
-            }
-            Vec::new()
-        }
-    };
-    drop(queue);
-    Ok(Some(side_mdat_result(&work.destination, files)))
+    let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| side_mdat_error(&work.destination, error))?;
+    secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
+        .map_err(|error| side_mdat_error(&work.destination, error))?;
+    Ok(Some(side_mdat_result(
+        &work.destination,
+        vec![work.destination.to_string_lossy().into_owned()],
+        Vec::new(),
+    )))
 }
 
-fn side_mdat_result(destination: &Path, files: Vec<String>) -> secs_types::ipc::JobResult {
+/// Reports a file the save left alone because it is not this project's.
+fn side_mdat_kept(destination: &Path, job: &JobContext) -> secs_types::ipc::JobResult {
+    let kept = Notice {
+        code: "side_mdat_kept".into(),
+        params: [("path".into(), destination.to_string_lossy().into_owned())].into(),
+    };
+    job.log(kept.clone());
+    side_mdat_result(destination, Vec::new(), vec![kept])
+}
+
+fn side_mdat_result(
+    destination: &Path,
+    files: Vec<String>,
+    notes: Vec<Notice>,
+) -> secs_types::ipc::JobResult {
     secs_types::ipc::JobResult::Export(secs_types::ipc::ExportResult {
         files,
         folder: destination
@@ -1032,7 +1001,7 @@ fn side_mdat_result(destination: &Path, files: Vec<String>) -> secs_types::ipc::
             .into_owned(),
         stale: false,
         output_rate: 48_000,
-        notes: Vec::new(),
+        notes,
     })
 }
 
@@ -1045,37 +1014,6 @@ fn side_mdat_error(destination: &Path, error: impl std::fmt::Display) -> IpcErro
         ),
     )
     .with_param("path", destination.to_string_lossy())
-}
-
-fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
-    let old_irs = old.with_extension("irs");
-    let new_irs = new.with_extension("irs");
-    let Some(old_name) = old_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let Some(new_name) = new_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let PyJson::Array(records) = &mut project.measurements else {
-        return;
-    };
-    for record in records {
-        let PyJson::Object(fields) = record else {
-            continue;
-        };
-        let Some((_, PyJson::Object(irs))) = fields.iter_mut().find(|(key, _)| key == "ir") else {
-            continue;
-        };
-        for (_, value) in irs {
-            let PyJson::Str(path) = value else { continue };
-            if let Some(rest) = path
-                .strip_prefix(old_name)
-                .and_then(|value| value.strip_prefix(['/', '\\']))
-            {
-                *path = format!("{new_name}/{rest}");
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1145,7 +1083,10 @@ mod tests {
         open.dirty = true;
         let sources_before_save_as = session.require().unwrap().store().sources_by_position();
         assert!(!sources_before_save_as.is_empty());
-        let saved = session.save(Some(target.clone())).unwrap();
+        let copy = SaveAs::copy(&source, &target).unwrap();
+        let replaced = copy.install(session.require_mut().unwrap()).unwrap();
+        assert!(replaced.is_empty());
+        let saved = session.info().unwrap();
         assert_eq!(saved.path, target.to_string_lossy());
         assert!(!saved.dirty);
         assert_eq!(
@@ -1160,11 +1101,6 @@ mod tests {
 
         let reopened = session.open(target.clone()).unwrap();
         assert_eq!(reopened.positions, vec![1, 2]);
-
-        session.require_mut().unwrap().store.clear_position(1);
-        session.require_mut().unwrap().store.clear_position(2);
-        session.save(None).unwrap();
-        assert!(!target.with_extension("mdat").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

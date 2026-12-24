@@ -731,14 +731,6 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("```rust\nlet v: Vec<u8> = x; // @person https://evil.test\n```", clean)
         self.assertTrue(clean.endswith("&lt;b>"))
 
-    def test_spent_rate_limit_waits_for_its_reset(self):
-        reset = str(int(review.time.time()) + 30)
-        error = http_error(403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset})
-        self.assertGreaterEqual(review._retry_delay(error, 0), 29)
-        far = http_error(403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(review.time.time()) + 600)})
-        with self.assertRaises(urllib.error.HTTPError):
-            review._retry_delay(far, 0)
-
     def test_truncation_cap_and_dropped_blocking_prevent_approval(self):
         many = [finding(priority=index % 4, title="t" * 100, evidence="e" * 1600) for index in range(35)]
         processed = review.validate_result(result(many), metadata())
@@ -1189,16 +1181,6 @@ class ReviewTests(unittest.TestCase):
         code_span = review.sanitize(r"\\`@code`", REPOSITORY)
         self.assertEqual(code_span, r"\\`@code`")
 
-    def test_a_server_error_with_requests_left_is_retried(self):
-        # GitHub sends the window's reset time with nearly every answer; only
-        # a spent window waits for it (the second trial's finding).
-        far = str(int(review.time.time()) + 600)
-        error = http_error(503, headers={"x-ratelimit-remaining": "100", "x-ratelimit-reset": far})
-        self.assertEqual(review._retry_delay(error, 2), 4.0)
-        error = http_error(403, headers={"x-ratelimit-remaining": "100", "x-ratelimit-reset": far,
-                                         "Retry-After": "1"})
-        self.assertEqual(review._retry_delay(error, 0), 1.0)
-
     def test_a_title_without_its_priority_tag_gets_one(self):
         processed = review.validate_result(result([finding(priority=1, title="Fix the bound")]), metadata())
         self.assertEqual(processed["findings"][0]["title"], "[P1] Fix the bound")
@@ -1432,6 +1414,41 @@ class CodexReviewTests(unittest.TestCase):
         codex_review.collect(self.args(outcome="failure"))
         self.assertEqual(json.loads((self.directory / "code" / "failure.json").read_text()),
                          {"stage": "quota", "reason": "quota"})
+
+    def turn_end(self, error, last_agent_message=None):
+        # The line Codex 0.177.1 ends a turn with, as recorded against a
+        # server that answers 429 insufficient_quota.
+        return {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t",
+                                                 "last_agent_message": last_agent_message, "error": error}}
+
+    def test_the_refusal_codex_records_at_the_end_of_a_turn_counts(self):
+        self.rollout({"type": "event_msg", "payload": {"type": "task_started"}},
+                     self.turn_end({"message": "Quota exceeded. Check your plan and billing details.",
+                                    "codex_error_info": "usage_limit_exceeded"}))
+        codex_review.collect(self.args(outcome="failure"))
+        self.assertEqual(json.loads((self.directory / "code" / "failure.json").read_text()),
+                         {"stage": "quota", "reason": "quota"})
+
+    def test_a_quota_code_in_the_last_message_of_a_turn_is_not_a_refusal(self):
+        self.rollout(self.turn_end(None, "The source names insufficient_quota and Quota exceeded."))
+        self.assertFalse(codex_review.quota_refused(self.codex_home))
+        self.assertIsNone(codex_review.last_error(self.codex_home))
+
+    def test_another_failure_reports_the_error_codex_recorded(self):
+        self.rollout(self.turn_end({"message": "stream disconnected\nbefore completion",
+                                    "codex_error_info": "response_stream_disconnected"}))
+        codex_review.collect(self.args(outcome="failure"))
+        failure = json.loads((self.directory / "code" / "failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(failure["stage"], "codex")
+        self.assertIn("'stream disconnected before completion'", failure["reason"])
+        self.assertIn("(failure)", failure["reason"])
+
+    def test_a_failure_without_a_recorded_error_says_so(self):
+        codex_review.collect(self.args(outcome="cancelled"))
+        failure = json.loads((self.directory / "code" / "failure.json").read_text(encoding="utf-8"))
+        self.assertEqual(failure["stage"], "codex")
+        self.assertIn("(cancelled)", failure["reason"])
+        self.assertNotIn("'", failure["reason"])
 
     def test_collect_takes_a_long_korean_result(self):
         many = [finding(title=f"[P3] 긴 근거 {index}", evidence="가" * 1500) for index in range(30)]

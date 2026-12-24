@@ -138,27 +138,22 @@ fn acceleration_error(error: secs_cuda_sys::Error) -> AccelerationError {
     }
 }
 
-/// Successful runtime loading is cached; failures can be retried after setup.
-/// This function never runs the numerical workload merely to display status.
+type Loaded = Result<Runtime, secs_cuda_sys::Error>;
+
+/// Load once and keep the answer, a failure too. The service asks for the
+/// selection on every read of a result, and `docs/GPU.md` already tells the
+/// user to restart the app after installing the runtime.
+fn runtime_once(cell: &OnceLock<Loaded>, load: impl FnOnce() -> Loaded) -> &Loaded {
+    cell.get_or_init(load)
+}
+
+/// Selects a device for `preference`. The runtime is looked for once per
+/// process. This never runs the numerical workload merely to display status.
 pub fn select(preference: ComputePreference) -> AccelerationSelection {
-    static RUNTIME: OnceLock<Mutex<Option<Runtime>>> = OnceLock::new();
+    static RUNTIME: OnceLock<Loaded> = OnceLock::new();
     static LEASES: OnceLock<Mutex<BTreeMap<u32, Arc<MemoryBudget>>>> = OnceLock::new();
-    let runtime = {
-        let mut cached = RUNTIME
-            .get_or_init(Mutex::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(runtime) = cached.as_ref() {
-            Ok(runtime.clone())
-        } else {
-            let loaded = Runtime::load();
-            if let Ok(runtime) = &loaded {
-                *cached = Some(runtime.clone());
-            }
-            loaded
-        }
-    };
-    let (devices, unavailable) = match &runtime {
+    let runtime = runtime_once(&RUNTIME, Runtime::load);
+    let (devices, unavailable) = match runtime {
         Ok(runtime) => match runtime.devices() {
             Ok(devices) => (
                 devices.iter().map(classify).collect(),
@@ -283,6 +278,26 @@ mod tests {
             memory_bytes: 8 * 1024 * 1024 * 1024,
             integrated: false,
         }
+    }
+
+    #[test]
+    fn a_missing_runtime_is_looked_for_once() {
+        // audit #266 TD-345: every read of a result asks for the selection, so
+        // a retry would load the driver and search the toolkit folders each time.
+        let cell = OnceLock::new();
+        let mut loads = 0;
+        for _ in 0..2 {
+            let result = runtime_once(&cell, || {
+                loads += 1;
+                Err(secs_cuda_sys::Error {
+                    kind: ErrorKind::RuntimeUnavailable,
+                    detail: "cuSOLVER is not installed".into(),
+                })
+            });
+            let error = result.as_ref().unwrap_err();
+            assert_eq!(reason(error), ComputeReason::RuntimeUnavailable);
+        }
+        assert_eq!(loads, 1);
     }
 
     #[test]

@@ -1,17 +1,14 @@
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use secs_audio::{CalibrationError, CalibrationIssue, MicCalibration};
-use secs_project::{Project, PyJson};
+use secs_project::{Project, ProjectError, PyJson};
 use secs_types::ipc::{
     ErrorCode, IpcError, MicCalibrationFile, MicCalibrationSetParams, MicCalibrationStatus,
 };
 
+use crate::fs::CALIBRATION_FILE_LIMIT;
 use crate::measure::store_devices;
 use crate::{Service, lock};
-
-const MAX_CALIBRATION_BYTES: u64 = 4 * 1024 * 1024;
 
 struct SelectedCalibration {
     text: String,
@@ -223,33 +220,14 @@ fn read_selected(path: &str) -> Result<SelectedCalibration, IpcError> {
     #[cfg(test)]
     pause_read_for_test(path);
     let name = path_file_name(path);
-    let mut file = File::open(path)
-        .map_err(|error| input_error(&name, "unreadable", error.to_string(), None))?;
-    let length = file
-        .metadata()
-        .map_err(|error| input_error(&name, "unreadable", error.to_string(), None))?
-        .len();
-    if length > MAX_CALIBRATION_BYTES {
-        return Err(input_error(
-            &name,
-            "too_large",
-            format!("calibration file is {length} bytes"),
-            None,
-        ));
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.by_ref()
-        .take(MAX_CALIBRATION_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| input_error(&name, "unreadable", error.to_string(), None))?;
-    if bytes.len() as u64 > MAX_CALIBRATION_BYTES {
-        return Err(input_error(
-            &name,
-            "too_large",
-            "calibration file exceeds 4 MiB",
-            None,
-        ));
-    }
+    let bytes = secs_project::read_bounded(Path::new(path), CALIBRATION_FILE_LIMIT, "calibration")
+        .map_err(|error| {
+            let (issue, detail) = match error {
+                ProjectError::Io(error) => ("unreadable", error.to_string()),
+                _ => ("too_large", "calibration file exceeds 4 MiB".into()),
+            };
+            input_error(&name, issue, detail, None)
+        })?;
     let text =
         decode_text(&bytes).map_err(|detail| input_error(&name, "not_text", detail, None))?;
     let curve = MicCalibration::parse_checked(&text).map_err(|error| parse_error(&name, error))?;
@@ -544,7 +522,7 @@ mod tests {
         let large = root.join("large.cal");
         std::fs::File::create(&large)
             .unwrap()
-            .set_len(MAX_CALIBRATION_BYTES + 1)
+            .set_len(CALIBRATION_FILE_LIMIT + 1)
             .unwrap();
         expect_issue(
             service

@@ -35,6 +35,86 @@ it.each([false, true])("clears the previous project's resources before failed re
   } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
 
+it.each(["results", "project_info"] as const)("keeps the notice of a failed %s read when the start's own follow-up requests succeed", async (method) => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    mock.failNext(method, "project_io", "read failed");
+    await session.start(); await session.settled();
+    expect(mock.calls.map((call) => call.method)).toContain("status_watch_start");
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+    // What the user asks for next and gets clears it.
+    await session.call({ method: "config_validate" });
+    expect(session.errors.getSnapshot()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps the global notice while the level monitor starts and stops", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "read failed");
+    await session.stores.results.load();
+    await session.monitor(true);
+    await session.monitor(false);
+    expect(mock.calls.map((call) => call.method)).toEqual(expect.arrayContaining(["level_monitor_start", "level_monitor_stop"]));
+    expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps the notice of a read that failed while a project opened or an external change was followed", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "opening");
+    await session.call({ method: "project_open", params: { path: "/B.secs" } });
+    expect(session.errors.getSnapshot()?.error.detail).toBe("opening");
+    mock.failNext("results", "project_io", "configuring");
+    await session.call({ method: "config_renumber" });
+    expect(session.errors.getSnapshot()?.error.detail).toBe("configuring");
+    mock.failNext("results", "project_io", "external");
+    emit("target_apply_preset"); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("external");
+    // The next external change reads every resource again, and the results answer.
+    emit("project_save"); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.errors.getSnapshot()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
+it("withdraws the notice of a failed read once the same read answers, and no other notice", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  const shown = () => session.errors.getSnapshot()?.error.detail ?? null;
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("results", "project_io", "results failed");
+    await session.stores.results.load();
+    expect(shown()).toBe("results failed");
+    await session.stores.target.load();
+    expect(shown()).toBe("results failed");
+    await session.stores.results.load();
+    expect(shown()).toBeNull();
+    mock.failNext("result_curves", "project_io", "curves failed");
+    await session.stores.resultCurves.load();
+    mock.failNext("target_get", "project_io", "target failed");
+    await session.stores.target.load();
+    // The curves answer again, but the newer notice is not theirs to take back.
+    await session.stores.resultCurves.load();
+    expect(shown()).toBe("target failed");
+    await session.stores.target.load();
+    expect(shown()).toBeNull();
+    mock.failNext("result_curves", "project_io", "curves failed");
+    await session.stores.resultCurves.load();
+    expect(shown()).toBe("curves failed");
+    await session.stores.resultCurves.load();
+    expect(shown()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it.each([false, true])("releases an edit barrier on replacement without waiting for the old edit (external=%s)", async (external) => {
   const mock = createMockService({ tickMs: 0 });
   let release!: () => void;
@@ -294,7 +374,7 @@ describe("level monitor silence", () => {
     const session = createSession(mock);
     try {
       await session.start(); await session.settled(); await session.configure({ method: "rew" }); await session.monitor(true);
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(5000);
       expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "off", meter: null });
@@ -370,7 +450,7 @@ describe("measurement settings", () => {
     try {
       await session.configure({ method: "mock" });
       await session.call({ method: "project_save", params: { path: "C:/rooms/kept.secs" } });
-      await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+      await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
       expect(session.host.getSnapshot().path).toBeNull();
       mock.calls.length = 0;
       await session.call({ method: "project_open", params: { path: "C:/rooms/kept.secs" } });
@@ -532,7 +612,7 @@ it("counts each project opened or created, so a screen can forget what it hid fo
     await session.call({ method: "project_save", params: { path: "C:/rooms/b.secs" } });
     expect(session.host.getSnapshot().opened).toBe(1);
     expect(session.host.getSnapshot().mdatScope).toBe("measurements");
-    await session.call({ method: "project_new", params: { path: "", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    await session.call({ method: "project_new", params: { path: "C:/rooms/new.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
     expect(session.host.getSnapshot().opened).toBe(2);
     expect(session.host.getSnapshot().mdatScope).toBe("all");
   } finally { session.dispose(); await session.settled(); mock.dispose(); }

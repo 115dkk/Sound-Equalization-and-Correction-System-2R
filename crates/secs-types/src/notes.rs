@@ -318,6 +318,12 @@ pub enum Note {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         hp_from: Option<String>,
+        /// The bound is that of the main's crossover PEQ alone. The automatic
+        /// limit measures it on the main without the subs, so it can differ
+        /// from the bound of the channel's room correction (ADR 0064).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        xo_peq: bool,
         limited: bool,
         reduced: usize,
         cuts: usize,
@@ -342,6 +348,17 @@ pub enum Note {
     },
     RcBands {
         bands: Vec<Band>,
+    },
+    /// The automatic upper limit came out so far below a manual low limit that
+    /// less than half of the magnitude correction is left between the two
+    /// (ADR 0064).
+    RcRangeCrossed {
+        #[serde(with = "finite")]
+        #[ts(type = "number")]
+        lo_hz: f64,
+        #[serde(with = "finite")]
+        #[ts(type = "number")]
+        hi_hz: f64,
     },
     LfAlign {
         role: String,
@@ -461,8 +478,10 @@ mod tests {
             r#"{"code":"sub_filters","filters":[{"role":"SW1","value":{"hp_hz":10.0,"hp_type":"LR12","lp_hz":80.0,"lp_type":"LR24","peq":[{"hz":40.0,"q":1.0,"gain_db":-2.0}]}}]}"#,
             r#"{"code":"low_protect","role":"L","rolloff_hz":30.0,"hp_hz":null,"limited":false,"reduced":0,"cuts":0}"#,
             r#"{"code":"low_protect","role":"SW2","rolloff_hz":null,"hp_hz":21.2,"hp_from":"SW1","limited":true,"reduced":0,"cuts":0}"#,
+            r#"{"code":"low_protect","role":"L","rolloff_hz":76.0,"hp_hz":null,"xo_peq":true,"limited":true,"reduced":1,"cuts":0}"#,
             r#"{"code":"rc_limit","hz":300.0,"auto":true,"schroeder_hz":null,"basis":"strict","factor":1,"band_hz":null,"band_t60_s":null,"positions":null}"#,
             r#"{"code":"rc_bands","bands":[{"lo_hz":20.0,"hi_hz":300.0}]}"#,
+            r#"{"code":"rc_range_crossed","lo_hz":200.0,"hi_hz":149.0}"#,
             r#"{"code":"lf_align","role":"L","strength":0.75,"arrival_ms":null,"limited":false}"#,
             r#"{"code":"mode_decay","role":"L","target_t60_s":0.25,"modes":[{"hz":63.0,"t60_s":0.8,"cut_db":-6.5}]}"#,
             r#"{"code":"hf_phase","role":"L","rotation_deg":-90.0,"limited":false}"#,

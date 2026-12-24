@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// The app's own limit on an update download, for the host shell's updater.
+pub use secs_service::update_machine::exceeds_download_limit;
 use secs_service::{ApplyAdapter, Deps, ManagedHostAdapter};
 use secs_types::ipc::{
     ApplyOutcome, CamillaStatus, ErrorCode, HostRequest, HostResponse, IncludeState, IpcError,

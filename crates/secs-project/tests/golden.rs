@@ -1,10 +1,9 @@
-#![allow(deprecated)]
 #![forbid(unsafe_code)]
 
 use secs_oracle::{Fixture, assert_same, number};
 use secs_project::{
-    Band, DspProfile, Project, ProjectError, PyJson, Speaker, SpeakerConfig, TargetCurve, dumps,
-    loads, read_mono_float_wav, read_wav_float32, snap_focus, write_wav_float32,
+    Band, DspProfile, Project, PyJson, Speaker, SpeakerConfig, TargetCurve, dumps, loads,
+    read_mono_float_wav, snap_focus, try_write_wav_float32,
 };
 use secs_types::role::{
     ROLES, role_code, role_from_title, role_group, role_kind, role_label, role_order, role_position,
@@ -381,25 +380,22 @@ fn wav_writer_and_readers_match_oracle() {
             .iter()
             .map(|v| number(v) as f32)
             .collect();
-        let wav = write_wav_float32(&samples, rate);
+        let wav = try_write_wav_float32(&samples, rate).unwrap();
         assert_eq!(wav, fx.blob(&fx.outputs()["wav"]), "{}", fx.id);
-        let (minimal, minimal_rate) = read_wav_float32(&wav).unwrap();
+        // Upstream has two readers; one replaces both here.
         let (general, general_rate) = read_mono_float_wav(&wav).unwrap();
-        assert_eq!(
-            minimal_rate as u64,
-            fx.outputs()["minimal"]["rate"].as_u64().unwrap()
-        );
-        assert_eq!(
-            general_rate as u64,
-            fx.outputs()["fast"]["rate"].as_u64().unwrap()
-        );
+        for reader in ["minimal", "fast"] {
+            assert_eq!(
+                general_rate as u64,
+                fx.outputs()[reader]["rate"].as_u64().unwrap()
+            );
+        }
         let expected: Vec<f32> = fx.outputs()["minimal"]["samples"]
             .as_array()
             .unwrap()
             .iter()
             .map(|v| number(v) as f32)
             .collect();
-        assert_eq!(minimal, expected);
         assert_eq!(general, expected);
     }
 }
@@ -469,18 +465,11 @@ fn wav_error(bytes: &[u8]) -> String {
 fn wav_readers_reject_zero_rate_and_stereo_float_td228() {
     let mono_samples = le_bytes([0.0_f32; 48].map(f32::to_le_bytes));
     let zero_rate = riff(&fmt_body(3, 1, 0, 4, 32), &mono_samples);
-    for result in [
-        read_mono_float_wav(&zero_rate),
-        read_wav_float32(&zero_rate),
-    ] {
-        assert!(matches!(result, Err(ProjectError::Wav(_))));
-    }
+    assert_eq!(wav_error(&zero_rate), "WAV sample rate is zero");
 
     let stereo_samples = le_bytes([0.0_f32; 96].map(f32::to_le_bytes));
     let stereo = riff(&fmt_body(3, 2, 48_000, 8, 32), &stereo_samples);
-    let error = read_wav_float32(&stereo).unwrap_err();
-    assert!(matches!(&error, ProjectError::Wav(_)));
-    assert!(error.to_string().contains("2 channels"), "{error}");
+    assert_eq!(wav_error(&stereo), "WAV is not mono");
 }
 
 #[test]
@@ -543,10 +532,6 @@ fn wav_reader_decodes_hand_built_fixtures_of_every_supported_format_td47() {
     );
     assert_eq!(
         read_mono_float_wav(&float32).unwrap(),
-        (vec![0.25, -1.5, 0.375], 48_000)
-    );
-    assert_eq!(
-        read_wav_float32(&float32).unwrap(),
         (vec![0.25, -1.5, 0.375], 48_000)
     );
 
@@ -620,15 +605,11 @@ fn wav_reader_rejects_hand_built_malformed_fixtures_td47() {
     // Not left-aligned in a 32-bit container: documented as unsupported.
     let valid20 = riff(&extensible_body(48_000, 3, 24, 20, PCM_GUID), &[0, 0, 0]);
     assert_eq!(wav_error(&valid20), "unsupported WAV format 1/24/20");
-
-    // The float32-only reader refuses PCM.
-    let pcm16 = riff(&fmt_body(1, 1, 48_000, 2, 16), &[0, 0]);
-    assert!(read_wav_float32(&pcm16).is_err());
 }
 
 #[test]
 fn truncated_wav_data_chunk_is_rejected_f17() {
-    let intact = write_wav_float32(&[0.25, -0.5, 0.75, 1.0], 48_000);
+    let intact = try_write_wav_float32(&[0.25, -0.5, 0.75, 1.0], 48_000).unwrap();
     assert_eq!(
         read_mono_float_wav(&intact).unwrap(),
         (vec![0.25, -0.5, 0.75, 1.0], 48_000)
@@ -640,5 +621,4 @@ fn truncated_wav_data_chunk_is_rejected_f17() {
         wav_error(truncated),
         "WAV data chunk declares 16 bytes but the file holds 8"
     );
-    assert!(read_wav_float32(truncated).is_err());
 }

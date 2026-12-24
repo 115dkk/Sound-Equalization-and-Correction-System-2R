@@ -47,7 +47,6 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MEASURE_TIMEOUT: Duration = Duration::from_secs(180);
 pub const DOWN_FAST_FAIL: Duration = Duration::from_millis(2500);
-pub const PROBE_HOLD: Duration = Duration::from_secs(6);
 pub const LIST_CACHE: Duration = Duration::from_secs(2);
 pub const SWEEP_LENGTH_NAMES: [&str; 7] = ["64k", "128k", "256k", "512k", "1M", "2M", "4M"];
 pub const PHASES: [&str; 5] = ["sweep", "running", "process", "done", "cancelled"];

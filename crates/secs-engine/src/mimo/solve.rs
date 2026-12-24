@@ -230,7 +230,7 @@ pub(crate) fn solve(
     }
     let answer: Vec<_> = (0..n).map(|i| rhs[(i, 0)]).collect();
     if answer.iter().any(|v| !v.is_finite()) {
-        return Err(EngineError::Input("singular MIMO normal equations".into()));
+        return Err(EngineError::Solver("singular MIMO normal equations".into()));
     }
     Ok(answer)
 }

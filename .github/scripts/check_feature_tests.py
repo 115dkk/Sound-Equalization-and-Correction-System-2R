@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Every test an implemented feature names must be one Cargo compiles and runs.
 
-secs-policy finds `#[test] fn name` in a crate's sources, but a file that no
-module includes is never compiled. This check asks Cargo for the real test
-list of each crate (`cargo test -p <crate> --all-targets -- --list`)
-and fails when a referenced test is not in it. Run by ci.yml after the tests
-are built. The pure functions are unit-tested in ``test_check_feature_tests.py``.
+secs-policy checks only that a reference reads `crate-name::test_fn`. This
+check asks Cargo for the real test list of each crate
+(`cargo test -p <crate> --all-targets -- --list`) and fails when a referenced
+test is not in it; a file that no module includes is never compiled. Run by
+ci.yml after the tests are built, on each OS with ``--emit-listing``; its
+feature-registry job judges the three listings together with ``--union``.
+
+Without an option it judges this machine alone, for the check before a commit.
+A test that a platform condition (``cfg(windows)`` and the like) leaves out
+here is named and left to CI. Every other test Cargo does not list fails.
+The pure functions are unit-tested in ``test_check_feature_tests.py``.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tomllib
@@ -82,6 +89,129 @@ def missing(wanted: dict[str, set[str]], listed: dict[str, set[str]],
     )
 
 
+# Comments and string literals are single tokens, so what they hold is never
+# taken for code.
+RUST_TOKEN = re.compile(
+    r"""//[^\n]*|/\*.*?\*/"""
+    r"""|b?r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*\""""
+    r"""|'(?:\\.[^']*|[^\\'])'|\w+|[^\w\s]""", re.DOTALL)
+
+
+def rust_tokens(text: str) -> list[str]:
+    tokens = (match.group() for match in RUST_TOKEN.finditer(text))
+    return [token for token in tokens if not token.startswith(("//", "/*"))]
+
+
+def closing(tokens: list[str], start: int) -> int:
+    """Index of the bracket that closes the one at ``start``."""
+    depth = 0
+    for index in range(start, len(tokens)):
+        depth += (tokens[index] in "([{") - (tokens[index] in ")]}")
+        if depth == 0:
+            return index
+    raise ValueError(f"unclosed {tokens[start]}")
+
+
+def holds(predicate: list[str], host: set[str]) -> bool | None:
+    """A cfg predicate on this host (the lines of ``rustc --print cfg``), or
+    None when it turns on something other than the platform, such as a
+    feature."""
+    name, rest = predicate[0], predicate[1:]
+    if rest[:1] == ["("]:
+        parts, start = [], 1
+        while start < len(rest) - 1:
+            end = start
+            while end < len(rest) - 1 and rest[end] != ",":
+                end = closing(rest, end) + 1 if rest[end] == "(" else end + 1
+            parts.append(holds(rest[start:end], host))
+            start = end + 1
+        if name == "not":
+            return None if parts[0] is None else not parts[0]
+        decisive = name == "any"
+        if decisive in parts:
+            return decisive
+        return None if None in parts else not decisive
+    if name in ("windows", "unix"):
+        return name in host
+    if name.startswith("target_"):
+        return "".join(predicate) in host
+    return None
+
+
+def left_out_tests(root: Path, host: set[str]) -> set[str]:
+    """The ``#[test]`` functions a platform condition keeps out of this host's
+    build of the target whose root file is ``root``.
+
+    The condition may stand on the function, on a module around it, on the
+    ``mod`` line that includes its file or at the top of that file, so the
+    module tree is followed from the root as rustc does. A file no module
+    includes is never reached, and its tests are not excused.
+    """
+    def excluded(attribute: list[str]) -> bool:
+        return attribute[:2] == ["cfg", "("] and holds(attribute[2:-1], host) is False
+
+    names: set[str] = set()
+    # (file, folder of its child modules, whether it is left out)
+    files = [(root, root.parent, False)]
+    while files:
+        file, folder, out = files.pop()
+        tokens = rust_tokens(file.read_text(encoding="utf-8"))
+        scopes = [(folder, out)]
+        attributes: list[list[str]] = []
+        inline = None
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            folder, out = scopes[-1]
+            if token == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
+                inner = tokens[index + 1] == "!"
+                end = closing(tokens, index + 1 + inner)
+                attribute = tokens[index + 2 + inner:end]
+                if inner:
+                    scopes[-1] = (folder, out or excluded(attribute))
+                else:
+                    attributes.append(attribute)
+                index = end + 1
+                continue
+            out = out or any(map(excluded, attributes))
+            if token == "fn" and out and ["test"] in attributes:
+                names.add(tokens[index + 1])
+            elif token == "mod" and tokens[index + 2:index + 3] == ["{"]:
+                inline = folder / tokens[index + 1]
+            elif token == "mod" and tokens[index + 2:index + 3] == [";"]:
+                name = tokens[index + 1]
+                paths = [file.parent / a[2].strip('"') for a in attributes if a[:2] == ["path", "="]]
+                for child in paths or [folder / f"{name}.rs", folder / name / "mod.rs"]:
+                    if child.is_file():
+                        own = child.parent if paths or child.name == "mod.rs" else folder / name
+                        files.append((child, own, out))
+            elif token == "{":
+                scopes.append((inline or folder, out))
+                inline = None
+            elif token == "}" and len(scopes) > 1:
+                scopes.pop()
+            if token in ("{", "}", ";"):
+                attributes = []
+            index += 1
+    return names
+
+
+def other_os_tests(crates: set[str]) -> set[str]:
+    """``crate::test`` for the tests of these crates that only another OS compiles."""
+    def output(*command: str) -> str:
+        return subprocess.run(command, check=True, capture_output=True, text=True,
+                              encoding="utf-8").stdout
+
+    host = set(output("rustc", "--print", "cfg").splitlines())
+    metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"))
+    return {
+        f"{package['name']}::{name}"
+        for package in metadata["packages"] if package["name"] in crates
+        for target in package["targets"]
+        for name in left_out_tests(Path(target["src_path"]), host)
+    }
+
+
 def cargo_listings(wanted: dict[str, set[str]]) -> tuple[dict[str, set[str]], dict[str, set[str]]] | None:
     """Ask Cargo on this machine which referenced tests it lists, and which of those are ignored."""
     listed: dict[str, set[str]] = {}
@@ -149,11 +279,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote the listing of {sum(len(n) for n in listed.values())} tests to {args.emit_listing}")
             return 0
     gone = missing(wanted, listed, ignored)
+    elsewhere: list[str] = []
+    if gone and not args.union:
+        # An ignored test is compiled here, so no other OS can excuse it.
+        unlisted = [f"{crate}::{name}" for crate, names in wanted.items()
+                    for name in names - listed.get(crate, set())]
+        left_out = other_os_tests({reference.partition("::")[0] for reference in unlisted})
+        elsewhere = sorted(left_out.intersection(unlisted))
+        gone = [reference for reference in gone if reference not in elsewhere]
+    if elsewhere:
+        print("not compiled on this OS; CI's feature registry job judges them:\n" + "\n".join(elsewhere))
     if gone:
         print("::error::features.toml names tests that Cargo does not run:\n" + "\n".join(gone))
         return 1
     total = sum(len(names) for names in wanted.values())
-    print(f"all {total} referenced tests are compiled and listed by Cargo")
+    print(f"{total - len(elsewhere)} of {total} referenced tests are compiled and listed by Cargo")
     return 0
 
 

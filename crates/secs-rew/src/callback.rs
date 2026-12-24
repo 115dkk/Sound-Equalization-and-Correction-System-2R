@@ -3,10 +3,10 @@ use serde_json::Value;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
-    collections::{HashMap, VecDeque, hash_map::RandomState},
+    collections::{HashMap, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, ErrorKind, Write},
-    net::{TcpListener, TcpStream},
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -20,8 +20,6 @@ const CHUNK: usize = 64 * 1024;
 type Handler = Arc<dyn Fn(Value) + Send + Sync>;
 struct State {
     routes: HashMap<String, Handler>,
-    history: VecDeque<(String, Value)>,
-    keep_history: usize,
 }
 /// Loopback-only HTTP/1.1 subscriber, with a new unguessable path namespace per
 /// instance. Routes must be registered; unknown paths (including health) are 404.
@@ -44,11 +42,11 @@ impl std::fmt::Debug for CallbackServer {
 }
 impl Default for CallbackServer {
     fn default() -> Self {
-        Self::new(0)
+        Self::new()
     }
 }
 impl CallbackServer {
-    pub fn new(keep_history: usize) -> Self {
+    pub fn new() -> Self {
         // RandomState is seeded by the standard library's OS-backed randomness;
         // two independent seeds avoid a predictable timestamp/counter token.
         let token = (0..2)
@@ -63,8 +61,6 @@ impl CallbackServer {
             port: 0,
             state: Arc::new(Mutex::new(State {
                 routes: HashMap::new(),
-                history: VecDeque::new(),
-                keep_history,
             })),
             stop: CancelToken::default(),
             thread: None,
@@ -73,7 +69,9 @@ impl CallbackServer {
         }
     }
     pub fn is_running(&self) -> bool {
-        self.thread.is_some()
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
     }
     pub fn port(&self) -> u16 {
         self.port
@@ -105,14 +103,15 @@ impl CallbackServer {
             path.trim_start_matches('/')
         ));
     }
-    #[deprecated(
-        since = "0.23.0",
-        note = "no caller; removed in the next minor (audit #186 TD-219)"
-    )]
-    pub fn history(&self) -> Vec<(String, Value)> {
-        self.state.lock().unwrap().history.iter().cloned().collect()
-    }
     pub fn start(&mut self) -> Result<String, RewError> {
+        self.start_accepting(TcpListener::accept)
+    }
+    fn start_accepting(
+        &mut self,
+        mut accept: impl FnMut(&TcpListener) -> std::io::Result<(TcpStream, SocketAddr)>
+        + Send
+        + 'static,
+    ) -> Result<String, RewError> {
         if self.is_running() {
             return Ok(self.url());
         }
@@ -141,7 +140,7 @@ impl CallbackServer {
                         i += 1;
                     }
                 }
-                match listener.accept() {
+                match accept(&listener) {
                     Ok((stream, _)) if workers.len() < 16 => {
                         let state = state.clone();
                         let stop = stop.clone();
@@ -156,10 +155,13 @@ impl CallbackServer {
                         }));
                     }
                     Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    // No connection waits, or one failed: a peer that hung up
+                    // before it was accepted, or a system out of descriptors.
+                    // Neither ends the server, because REW keeps sending to an
+                    // address it was given once.
+                    Err(_) => {
                         stop.wait(Duration::from_millis(5));
                     }
-                    Err(_) => break,
                 }
             }
             for worker in workers {
@@ -383,20 +385,6 @@ fn serve(stream: TcpStream, state: Arc<Mutex<State>>, stop: CancelToken) -> std:
                     .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).into_owned()))
             };
             reply(reader.get_mut(), 200, "OK")?;
-            {
-                let mut s = state.lock().unwrap();
-                if s.keep_history > 0 {
-                    let logical = path
-                        .split_once('/')
-                        .and_then(|(_, p)| p.split_once('/'))
-                        .map(|(_, p)| format!("/{p}"))
-                        .unwrap_or_default();
-                    s.history.push_back((logical, payload.clone()));
-                    while s.history.len() > s.keep_history {
-                        s.history.pop_front();
-                    }
-                }
-            }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(payload)));
         } else {
             reply(reader.get_mut(), 400, "Bad Request")?;
@@ -469,9 +457,53 @@ mod tests {
         }
     }
 
+    /// The path of a registered route and what a GET there answers.
+    fn answer(server: &CallbackServer, url: &str) -> String {
+        let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());
+        String::from_utf8_lossy(&request(server.port(), &path).1).into_owned()
+    }
+
+    #[test]
+    fn a_failed_accept_does_not_end_the_server_td386() {
+        let mut failures = vec![
+            ErrorKind::ConnectionAborted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::Interrupted,
+            ErrorKind::OutOfMemory,
+        ];
+        let mut server = CallbackServer::default();
+        server
+            .start_accepting(move |listener| match failures.pop() {
+                Some(kind) => Err(kind.into()),
+                None => listener.accept(),
+            })
+            .unwrap();
+        let url = server.route("levels", Arc::new(|_| {}));
+        assert!(answer(&server, &url).starts_with("HTTP/1.1 200 OK"));
+    }
+
+    #[test]
+    fn a_server_whose_thread_ended_is_not_running_and_starts_again_td386() {
+        let mut server = CallbackServer::default();
+        server
+            .start_accepting(|_| panic!("accept thread ended"))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while server.is_running() {
+            assert!(
+                Instant::now() < deadline,
+                "an ended server reads as running"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.start().unwrap();
+        let url = server.route("levels", Arc::new(|_| {}));
+        assert!(answer(&server, &url).starts_with("HTTP/1.1 200 OK"));
+    }
+
     #[test]
     fn callback_server_drops_a_connection_beyond_16_workers_td220() {
-        let mut server = CallbackServer::new(0);
+        let mut server = CallbackServer::default();
         server.start().unwrap();
         let url = server.route("held", Arc::new(|_| {}));
         let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());
