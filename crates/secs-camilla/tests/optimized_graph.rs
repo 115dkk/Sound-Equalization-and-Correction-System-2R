@@ -781,3 +781,41 @@ fn camilla_refuses_a_filter_above_the_output_nyquist() {
         "{error}"
     );
 }
+
+#[test]
+fn supplementary_characters_use_yaml_escapes() {
+    let (chain, _) = sample();
+    let options = Options {
+        design: Some(DesignLabels {
+            project_name: Some("𠀋".into()),
+            design_name: "🎬".into(),
+            design_id: "a".repeat(64),
+            bypass: false,
+        }),
+        bypass: true,
+        ..Options::default()
+    };
+    let graph = export_graph(&chain, None, &options).unwrap();
+    let bundle = prepare_config_with_graph(
+        &graph,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "test",
+        "secs_",
+        &options,
+        &Context::serial(),
+        &|_| {},
+    )
+    .unwrap()
+    .into_bundle();
+    let mut count = 0;
+    for (path, bytes) in bundle.files() {
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            let yaml = std::str::from_utf8(bytes).unwrap();
+            assert!(!yaml.contains("\\ud83c"), "surrogate pair in {path:?}");
+            assert!(yaml.contains("\\U0001f3ac") && yaml.contains("\\U0002000b"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
+}

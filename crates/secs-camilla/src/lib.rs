@@ -262,16 +262,8 @@ fn json_string_into(value: &str, out: &mut String) {
             ch if (ch as u32) <= 0xffff => {
                 write!(out, "\\u{:04x}", ch as u32).expect("String write")
             }
-            ch => {
-                let code = ch as u32 - 0x1_0000;
-                write!(
-                    out,
-                    "\\u{:04x}\\u{:04x}",
-                    0xd800 + (code >> 10),
-                    0xdc00 + (code & 0x3ff)
-                )
-                .expect("String write");
-            }
+            // YAML requires one Unicode scalar, not a JSON surrogate pair.
+            ch => write!(out, "\\U{:08x}", ch as u32).expect("String write"),
         }
     }
     out.push('"');
