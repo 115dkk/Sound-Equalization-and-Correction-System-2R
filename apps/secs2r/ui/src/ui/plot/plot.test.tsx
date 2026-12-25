@@ -441,6 +441,19 @@ describe("Graph axis range", () => {
     expect(document.querySelector('[data-ui="g.axes.popover"]')).toBeNull();
   });
 
+  it("leaves Enter on 자동 to the button instead of fixing the shown range", async () => {
+    const onRangeChange = vi.fn();
+    renderWith(<Graph id="g" label="graph" freqs={FREQS} curves={CURVES} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} range={{ x: [20, 2000], y: [-10, 10] }} onRangeChange={onRangeChange} />);
+    openPopover();
+    const auto = ui("g.axes.auto");
+    // false would mean the key's default, the button's click, was prevented.
+    expect(fireEvent.keyDown(auto, { key: "Enter" })).toBe(true);
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(onRangeChange).not.toHaveBeenCalled();
+    fireEvent.click(auto);
+    expect(onRangeChange.mock.calls).toEqual([[{ x: null, y: null }]]);
+  });
+
   it("keeps the pick itself when nobody holds it", () => {
     const onRangeChange = vi.fn();
     renderWith(<Graph id="g" label="graph" freqs={FREQS} curves={CURVES} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} xRange={[5, 20000]} onRangeChange={onRangeChange} />);
