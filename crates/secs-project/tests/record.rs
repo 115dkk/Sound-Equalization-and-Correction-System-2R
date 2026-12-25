@@ -1488,3 +1488,28 @@ fn an_output_rate_the_writer_leaves_out_does_not_come_back_from_the_file_f16() {
         assert!(!saved.contains("output_rate"));
     }
 }
+
+#[test]
+fn a_recording_without_an_spl_offset_drops_the_old_one() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.spl_offset_db = Some(95.0);
+    store.record(first, Some(&roles)).unwrap();
+    store.record(result("R", 1, "other"), Some(&roles)).unwrap();
+    let mut next = result("L", 1, "two");
+    next.spl_offset_db = None;
+    next.snr_db = None;
+    store.record(next, Some(&roles)).unwrap();
+    let entry = store.entry_for(1).unwrap();
+    assert!(!entry.spl_offset.contains_key("L"));
+    assert!(!entry.snr_db.contains_key("L"));
+    assert_eq!(entry.spl_offset["R"], 116.1);
+    assert!(
+        !MeasurementStore::open(path)
+            .unwrap()
+            .entry_for(1)
+            .unwrap()
+            .spl_offset
+            .contains_key("L")
+    );
+}

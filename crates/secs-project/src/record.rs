@@ -509,6 +509,10 @@ impl MeasurementStore {
         set_nested(entry, "t0", &role, PyJson::Float(result.t0_s));
         if let Some(value) = result.spl_offset_db {
             setdefault_nested(entry, "spl_offset", &role, PyJson::Float(value));
+        } else if let Some(offsets) =
+            value_for_mut(entry, "spl_offset").and_then(PyJson::object_mut)
+        {
+            offsets.retain(|(name, _)| name != &role);
         }
         set_value(
             entry,
@@ -550,6 +554,8 @@ impl MeasurementStore {
         }
         if let Some(value) = result.snr_db {
             self.snr_db.insert((result.pos, role), value);
+        } else {
+            self.snr_db.remove(&(result.pos, role));
         }
         self.save().map_err(RecordError::SaveFailed)?;
         Ok(self
