@@ -279,7 +279,9 @@ fn scan_loaded(
         let indices = measurements
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.position == pos)
+            // A row without an IR cannot be imported, so it takes no channel
+            // from the readable rows.
+            .filter(|(_, m)| m.position == pos && m.looks_like_sub.is_some())
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         let titles = indices

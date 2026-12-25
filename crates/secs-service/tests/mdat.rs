@@ -614,3 +614,59 @@ fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
         [Some("L"), Some("R"), Some("SW1"), Some("SW2")]
     );
 }
+
+/// The oracle's three rows (L, Tfl, SW1) with the second one's IR and the
+/// third one's group delay taken out, as REW saves an average and an
+/// excess-phase copy.
+#[test]
+fn a_row_without_an_ir_does_not_stop_the_other_rows() {
+    let dir = TempDir::new("mdat-no-ir");
+    let bytes =
+        std::fs::read(root().join("oracle/goldens/mdat/build_3_real_48000_bytes.bin")).unwrap();
+    let mut stream = secs_jos::parse(&bytes, &Default::default()).unwrap();
+    let rows = stream
+        .values
+        .iter()
+        .filter_map(|value| match value {
+            secs_jos::Value::Node(id)
+                if stream.class_name(*id) == Some("roomeqwizard.MeasData") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // Named like the readable row, which must keep the channel.
+    let title = stream.get(rows[0], "shortDesc").unwrap().clone();
+    assert!(stream.set(rows[1], "shortDesc", title));
+    assert!(stream.set(rows[1], "irData", secs_jos::Value::Null));
+    assert!(stream.set(rows[2], "gdValues", secs_jos::Value::Null));
+    let path = dir.0.join("average.mdat");
+    std::fs::write(&path, secs_jos::write(&stream)).unwrap();
+
+    let roles = ["L", "R", "SW1"].map(String::from);
+    let reader = measurement_file::open(&path, &roles, None, 1).unwrap();
+    assert_eq!(
+        reader
+            .rows()
+            .iter()
+            .map(|row| (row.looks_like_sub.is_some(), row.role.as_deref()))
+            .collect::<Vec<_>>(),
+        [(true, Some("L")), (false, None), (true, Some("SW1"))]
+    );
+    let mut store = MeasurementStore::new(
+        dir.0.join("average.secs"),
+        Project::from_preset("2.1").unwrap(),
+    );
+    assert_eq!(load_mdat(&mut store, &path, None).unwrap(), 2);
+    assert_eq!(
+        store
+            .entry_for(1)
+            .unwrap()
+            .ir
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["L", "SW1"]
+    );
+}
