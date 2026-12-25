@@ -32,6 +32,7 @@ const cases = [
   { reason: "missing_reference_position", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_main_measurement", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_sub_measurement", params: { position: "3", role: "SW2" }, required: ["position", "role"], shown: ["3", "SW2"] },
+  { reason: "sub_filter_order", params: { role: "SW2", hp_hz: "90.5", lp_hz: "80" }, required: ["role", "hp_hz", "lp_hz"], shown: ["SW2", "90.5", "80"] },
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
 
@@ -65,6 +66,12 @@ describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (loca
       });
       expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
     }
+  });
+
+  // The XO recommendation names a sub missing at any position, not only the reference (secs-engine `check_scored_positions`).
+  it("does not call the position of a missing sub the reference (engine_ba_xo-06)", () => {
+    const text = words(locale, { reason: "missing_sub_measurement", position: "2", role: "SW2" });
+    expect(`${text.cause} ${text.next}`).not.toMatch(/기준 위치|reference position/);
   });
 
   it("does not infer a measurement cause from diagnostic text or malformed metadata", () => {
