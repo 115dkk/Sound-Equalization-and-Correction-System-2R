@@ -1326,7 +1326,13 @@ fn design_selected(
     let supports: Vec<_> = (0..candidates.len())
         .map(|k| convolve(&lp, &u[k * taps..(k + 1) * taps]))
         .collect();
-    let mut scale = 1.0;
+    // The sweep hands back its first trial when no step meets the drive limit;
+    // the level is then cut to it, as the IIR supports' is (`postprocess`).
+    let mut scale = if ratio > target {
+        (target / ratio).sqrt()
+    } else {
+        1.0
+    };
     let mut guards = Vec::new();
     let band_guard = BandGuard::new(xs, req.fsiso, req.seat_guard);
     let mut tail_guard = T60Guard::new(xs, 6, req.seat_guard);
