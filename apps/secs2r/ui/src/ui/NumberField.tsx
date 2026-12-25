@@ -94,10 +94,18 @@ export function NumberField({
   const shown = (v: number) => plainNumber(number, v, digits);
   const [draft, setDraft] = useState(() => shown(value));
   const [touched, setTouched] = useState(false);
+  // Arrow steps sent and not stored yet, oldest first: the next step starts from the last of them, and the reply to an earlier one does not move the draft back.
+  const sent = useRef<number[]>([]);
+  const seen = useRef({ value, rejected, rejectionToken });
 
   // Follow outside changes while the user is not mid-edit, and snap back on service refusals.
   useEffect(() => {
-    if (!touched) setDraft(shown(value));
+    const before = seen.current;
+    seen.current = { value, rejected, rejectionToken };
+    if ((rejected && rejected !== before.rejected) || (rejectionToken && rejectionToken !== before.rejectionToken)) sent.current = [];
+    // A value that was not sent (clamped, or changed elsewhere) ends the wait.
+    else if (value !== before.value) sent.current = sent.current.includes(value) ? sent.current.slice(sent.current.indexOf(value) + 1) : [];
+    if (!touched && sent.current.length === 0) setDraft(shown(value));
   }, [value, digits, touched, rejected, rejectionToken]);
 
   const check = checkNumber(draft, min, max);
@@ -112,6 +120,8 @@ export function NumberField({
   const inlineHint = hint ?? (showRange ? range : undefined);
 
   const commit = () => {
+    const waiting = sent.current.length > 0;
+    sent.current = [];
     if (!touched) {
       setDraft(shown(value));
       return;
@@ -121,28 +131,32 @@ export function NumberField({
       const rounded = Math.round(check.value * factor) / factor;
       setTouched(false);
       setDraft(shown(rounded));
-      if (rounded !== value) onChange(rounded);
+      // A step still on its way would replace the stored value this one equals.
+      if (rounded !== value || waiting) onChange(rounded);
     }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       event.preventDefault();
-      const base = check.ok ? check.value : value;
+      const last = sent.current.at(-1) ?? value;
+      const base = check.ok ? check.value : last;
       const delta = (event.key === "ArrowUp" ? step : -step) * (event.shiftKey ? 10 : 1);
       const next = stepNumber(base, delta, min, max, digits);
-      if (next !== value) {
+      if (next !== last) {
+        sent.current.push(next);
         setTouched(false);
         setDraft(shown(next));
         onChange(next);
       } else if (touched) {
         setTouched(false);
-        setDraft(shown(value));
+        setDraft(shown(last));
       }
     } else if (event.key === "Enter") {
       commit();
     } else if (event.key === "Escape" && touched) {
       event.stopPropagation();
+      sent.current = [];
       setTouched(false);
       setDraft(shown(value));
     }
