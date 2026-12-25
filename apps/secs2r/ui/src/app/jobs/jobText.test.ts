@@ -189,7 +189,7 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(logText(t, "level_play_end", { role: "L", outcome: "done" }).text).toBe(t("jobs.log.level_play_end"));
   });
 
-  it.each(["measurement_clock_unreliable"])("recognises %s as a warning", (code) => {
+  it.each(["measurement_clock_unreliable", "measurement_clipped"])("recognises %s as a warning", (code) => {
     expect(logText(t, code, { role: "Tfl" }).known).toBe(true);
     expect(WARNING_LOGS.has(code)).toBe(true);
   });

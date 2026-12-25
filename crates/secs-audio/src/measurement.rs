@@ -11,6 +11,8 @@ pub const LOW_SNR_DB: f64 = 20.0;
 /// The engine's short analysis window. A direct sound that leaves less than this
 /// before the slot ends was recorded too late to use.
 const SHORTEST_RESPONSE_SECONDS: f64 = 0.5;
+/// Just below the largest 16-bit sample.
+const FULL_SCALE: f64 = 0.999;
 
 #[derive(Clone, Debug)]
 pub struct RoleOutput {
@@ -90,6 +92,9 @@ pub struct MeasuredRole {
     pub t0: f64,
     /// Direct 10 ms IR energy / expected deconvolved baseline-noise energy.
     pub snr_db: f64,
+    /// Microphone samples at full scale in this role's slot. The clipped part of
+    /// the sweep reads too low, although the SNR rises.
+    pub clipped_samples: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -474,6 +479,7 @@ pub fn measure_position(
             ir: cropped,
             t0,
             snr_db,
+            clipped_samples: mic.iter().filter(|x| x.abs() >= FULL_SCALE).count(),
         });
     }
     check_cancel(cancel)?;

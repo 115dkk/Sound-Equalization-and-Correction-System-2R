@@ -18,6 +18,9 @@ impl std::fmt::Debug for NativeMeasurer {
             .finish()
     }
 }
+/// One or two samples at full scale can be a click; a clipped sweep has many.
+const CLIPPED_SAMPLES: usize = 3;
+
 impl NativeMeasurer {
     pub fn from_backend(backend: Box<dyn AudioBackend>, settings: MeasurementSettings) -> Self {
         Self {
@@ -187,6 +190,14 @@ impl Measurer for NativeMeasurer {
             }
             other => other?,
         };
+        for role in &got.roles {
+            if role.clipped_samples >= CLIPPED_SAMPLES {
+                self.notices.push(secs_types::ipc::Notice {
+                    code: "measurement_clipped".into(),
+                    params: [("role".into(), role.role.clone())].into(),
+                });
+            }
+        }
         if got.roles.len() > 1 && got.clock_skew_ppm.is_none() {
             self.notices.push(secs_types::ipc::Notice {
                 code: "measurement_clock_unreliable".into(),

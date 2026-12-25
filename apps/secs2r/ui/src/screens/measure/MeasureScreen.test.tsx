@@ -364,6 +364,27 @@ describe("측정·가져오기 screen", () => {
     expect(ui("measure.warning").textContent).toContain("SW2 신호 대 잡음비 17.2 dB: 기준 20 dB보다 낮습니다.");
   });
 
+  it("names clipped channels and asks for less gain, not for more", () => {
+    const clipped = { code: "measurement_clipped", params: { role: "Tfl" } };
+    renderStep({ ...lowSnrView, warnings: [{ position: 4, notices: [clipped, ...lowSnrView.warnings[0]!.notices] }] });
+    const text = ui("measure.warning").textContent;
+    expect(text).toContain("클리핑");
+    expect(text).toContain("Ltf");
+    expect(text).toContain("SW2");
+    expect(text).toContain("낮춘");
+    expect(text).not.toContain("올린");
+  });
+
+  it("says that the clocks could not be compared", () => {
+    renderStep({ ...lowSnrView, warnings: [{ position: 4, notices: [{ code: "measurement_clock_unreliable", params: {} }] }] });
+    const text = ui("measure.warning").textContent;
+    expect(text).toContain("클록");
+    expect(text).not.toContain("신호 대 잡음비");
+    cleanup();
+    renderStep({ ...lowSnrView, warnings: [{ position: 3, notices: [{ code: "measurement_clock_unreliable", params: {} }] }] });
+    expect(ui("measure.warning").textContent).toContain("위치 3");
+  });
+
   it("clears the last position after confirming and offers undo (U5)", async () => {
     const actions = renderStep(partialView);
     fireEvent.click(ui("measure.redo"));

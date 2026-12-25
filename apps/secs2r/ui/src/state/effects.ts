@@ -133,7 +133,8 @@ export const RULES: readonly Rule[] = [
     apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
-    name: "warnings.low-snr", when: (trigger) => "log" in trigger && trigger.log === "measurement_low_snr",
+    name: "warnings.position",
+    when: (trigger) => "log" in trigger && ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"].includes(trigger.log),
     beforeReload: ({ source, host }) => {
       if (!("event" in source) || source.event.event !== "log" || source.request?.method !== "measure_position") return;
       const { event, request } = source;

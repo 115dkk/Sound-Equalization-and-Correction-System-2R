@@ -248,7 +248,7 @@ function WhereCard({
         <ArrangementMap id="measure.map" count={count} points={micPoints(view.layout)} done={donePositions(view)} current={current} onSelect={onSelect} />
       </div>
       {measuring && <RunProgress job={measuring} roleCount={view.config.roles.length} onCancel={() => void actions.cancelJob(measuring.job)} />}
-      {!measuring && warning && <SnrWarning notices={warning.notices} position={warning.position === current ? null : warning.position} />}
+      {!measuring && warning && <PositionWarning notices={warning.notices} position={warning.position === current ? null : warning.position} />}
       {view.path === "import" && (
         <p className="measure-note" data-ui="measure.import.note">
           <Icon name="info" size={16} />
@@ -306,12 +306,13 @@ function RunProgress({ job, roleCount, onCancel }: { job: DeviceJob; roleCount: 
 }
 
 /**
- * The low S/N notices of one position (U6: the threshold comes with the
- * notice, 20 dB). One notice reads as its sentence; several as one sentence
- * with the channels listed. `position` is the position to name when it is not
- * the one the card shows.
+ * What the measurement of one position warned about, in one notice. Low S/N
+ * (U6: the threshold comes with the notice, 20 dB) reads as its sentence for
+ * one channel; several as one sentence with the channels listed. Clipping
+ * comes first and gives the next step: raising the gain would make it worse.
+ * `position` is the position to name when it is not the one the card shows.
  */
-function SnrWarning({ notices, position }: { notices: readonly Notice[]; position: number | null }) {
+function PositionWarning({ notices, position }: { notices: readonly Notice[]; position: number | null }) {
   const t = useT();
   const number = useNumber();
   const value = (text: string | undefined, digits: number) => {
@@ -323,18 +324,31 @@ function SnrWarning({ notices, position }: { notices: readonly Notice[]; positio
     snr_db: value(notice.params.snr_db, 1),
     threshold_db: value(notice.params.threshold_db, 0),
   });
-  const [first] = notices;
-  if (!first) return null;
-  const cause =
-    notices.length === 1
-      ? t("notice.measurement_low_snr", params(first))
-      : t("measure.warning.low_snr", {
-          threshold_db: params(first).threshold_db,
-          // Each "SW2 17.2 dB" stays on one line.
-          list: notices.map((notice) => t("measure.warning.low_snr.item", params(notice)).replace(/ /g, "\u00a0")).join(", "),
-        });
-  if (position === null) return <ErrorNotice id="measure.warning" tone="warning" cause={cause} next={t("notice.measurement_low_snr.next")} />;
-  return <ErrorNotice id="measure.warning" tone="warning" cause={t("measure.warning.position", { n: position, cause })} next={t("measure.warning.position.next", { n: position })} />;
+  const of = (code: string) => notices.filter((notice) => notice.code === code);
+  const clipped = of("measurement_clipped");
+  const clock = of("measurement_clock_unreliable");
+  const low = of("measurement_low_snr");
+  const causes: string[] = [];
+  if (clipped.length > 0) causes.push(t("measure.warning.clipped", { list: clipped.map((notice) => params(notice).role).join(", ") }));
+  if (clock.length > 0) causes.push(t("measure.warning.clock"));
+  if (low.length === 1) causes.push(t("notice.measurement_low_snr", params(low[0]!)));
+  if (low.length > 1)
+    causes.push(
+      t("measure.warning.low_snr", {
+        threshold_db: params(low[0]!).threshold_db,
+        // Each "SW2 17.2 dB" stays on one line.
+        list: low.map((notice) => t("measure.warning.low_snr.item", params(notice)).replace(/ /g, "\u00a0")).join(", "),
+      }),
+    );
+  if (causes.length === 0) return null;
+  const cause = causes.join(" ");
+  const [here, there] = clipped.length > 0
+    ? (["measure.warning.clipped.next", "measure.warning.clipped.position.next"] as const)
+    : low.length > 0
+      ? (["notice.measurement_low_snr.next", "measure.warning.position.next"] as const)
+      : (["measure.warning.clock.next", "measure.warning.clock.position.next"] as const);
+  if (position === null) return <ErrorNotice id="measure.warning" tone="warning" cause={cause} next={t(here)} />;
+  return <ErrorNotice id="measure.warning" tone="warning" cause={t("measure.warning.position", { n: position, cause })} next={t(there, { n: position })} />;
 }
 
 /* ── Positions ──────────────────────────────────────────────────────────── */
