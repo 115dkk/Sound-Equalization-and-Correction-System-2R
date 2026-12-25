@@ -71,6 +71,8 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   // A design the chosen format or output rate cannot hold (secs-service `export.rs`).
   "export_failed.above_nyquist": { cause: "error.export_failed.above_nyquist", next: "error.export_failed.above_nyquist.next", required: ["hz", "rate"] },
   "export_failed.invalid_design": { cause: "error.export_failed.invalid_design", next: "error.export_failed.invalid_design.next", required: [] },
+  "rew_failed.stop": { cause: "error.rew_failed.stop", next: "error.rew_failed.stop.next", required: [] },
+  "rew_failed.cancel": { cause: "error.rew_failed.cancel", next: "error.rew_failed.cancel.next", required: [] },
   // Opening a project (secs-service `project_open_ipc`).
   "project_io.not_found": { cause: "error.project_io.not_found", next: "error.project_io.not_found.next", required: ["path"] },
   "project_io.io": { cause: "error.project_io.io", next: "error.project_io.io.next", required: ["path"] },
@@ -224,6 +226,7 @@ export function logText(t: Translate, code: string, params: Record<string, strin
   if (params.snr_db && Number.isFinite(Number(params.snr_db))) values.snr_db = Number(params.snr_db).toFixed(1);
   // A level check burst that failed names its error code; the sentence is the code's, not the raw detail.
   if (code === "level_play_end" && params.outcome === "failed") {
+    if (params.reason === "stop") return { text: `${t("error.rew_failed.stop")} ${t("error.rew_failed.stop.next")}`, known: true };
     const failed = ERROR_TEXT[params.error_code as ErrorCode] ?? ERROR_TEXT.internal;
     return { text: t("jobs.log.level_play_end.failed", { code: values.code ?? "", cause: t(failed.cause) }), known: true };
   }
@@ -234,6 +237,6 @@ export function logText(t: Translate, code: string, params: Record<string, strin
 /** Log codes that are warnings (the rest are notes). */
 export const WARNING_LOGS = new Set([
   "measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable", "mdat_duplicate_roles", "mdat_nothing_selected",
-  "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
+  "measurement_cancel_failed", "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
   "measurement.source.skipped", "measurement.source.budget", "side_mdat_kept", "compute_fallback",
 ]);

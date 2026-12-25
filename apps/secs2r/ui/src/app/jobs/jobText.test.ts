@@ -229,6 +229,13 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(text.cause).not.toContain("websocket closed");
   });
 
+  it("points to the REW Generator when Stop failed", () => {
+    const params = { role: "Tfl", reason: "stop", outcome: "failed" };
+    const text = errorText(t, ipcError("rew_failed", "", params));
+    expect(text.next).toContain("Generator");
+    expect(logText(t, "level_play_end", params).text).toContain("Generator");
+  });
+
   it("writes a failed level check burst with its error code's sentence, never the raw detail", () => {
     const { text, known } = logText(t, "level_play_end", { role: "Tfl", outcome: "failed", error_code: "device_unavailable", detail: "WASAPI 0x88890004" });
     expect(known).toBe(true);
@@ -242,7 +249,7 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
   });
 
   it("knows the measurement and sidecar logs and counts them as warnings", () => {
-    for (const code of ["measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing", "measurement.source.skipped", "measurement.source.budget"]) {
+    for (const code of ["measurement_cancel_failed", "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing", "measurement.source.skipped", "measurement.source.budget"]) {
       expect(logText(t, code, { role: "L", position: "2", path: "C:/mic.txt", entry: "pos1/L.mdat.json", detail: "x" }).known, code).toBe(true);
       expect(WARNING_LOGS.has(code), code).toBe(true);
     }

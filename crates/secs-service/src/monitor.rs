@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use secs_project::{Project, PyJson};
 use secs_types::ipc::{
-    ErrorCode, IpcError, JobEvent, JobKind, JobResult, JobSnapshot, JobStarted,
+    ErrorCode, IpcError, JobEvent, JobId, JobKind, JobResult, JobSnapshot, JobStarted,
     LevelMonitorStartParams, LevelPlayParams, LevelsResult,
 };
 use secs_types::rules::METER_FLOOR_DBFS;
@@ -28,6 +28,9 @@ struct LevelInner {
 
 #[derive(Debug, Clone)]
 struct PlayRequest {
+    /// The monitor that was asked. A request that lands while it ends must not
+    /// sound in the next one.
+    job: JobId,
     role: String,
     master_dbfs: f64,
     generation: u64,
@@ -42,10 +45,10 @@ struct SettledLevel {
     spl_db: Option<f64>,
 }
 
-enum PlayFinish<'a> {
+enum PlayFinish {
     Done(Option<SettledLevel>),
     Stopped,
-    Failed(&'a IpcError),
+    Failed(IpcError),
 }
 
 struct Monitor<'a> {
@@ -76,7 +79,10 @@ impl<'a> Monitor<'a> {
     }
 
     fn requested_play(&self) -> Option<PlayRequest> {
-        lock(self.state).play.clone()
+        lock(self.state)
+            .play
+            .clone()
+            .filter(|play| play.job == self.job.id())
     }
 
     fn next_play(&self, active_generation: Option<u64>) -> Option<PlayRequest> {
@@ -102,7 +108,7 @@ impl<'a> Monitor<'a> {
         });
     }
 
-    fn finish_play(&mut self, play: PlayRequest, finish: PlayFinish<'_>) -> Result<(), IpcError> {
+    fn finish_play(&mut self, play: PlayRequest, finish: PlayFinish) -> Result<(), IpcError> {
         match finish {
             PlayFinish::Done(settled) => {
                 if let Some(settled) = settled {
@@ -119,7 +125,7 @@ impl<'a> Monitor<'a> {
             }
             PlayFinish::Stopped => send_play_end(self.job, &play.role, "stopped", None),
             PlayFinish::Failed(error) => {
-                send_play_end(self.job, &play.role, "failed", Some(error));
+                send_play_end(self.job, &play.role, "failed", Some(&error));
             }
         }
         self.handled_generation = play.generation;
@@ -158,6 +164,18 @@ impl Service {
             && !plan.roles.contains(role)
         {
             return Err(input("role", "unknown measurement role"));
+        }
+        if method(&project) == "rew" && !self.jobs.running_in_device_group() {
+            // Device changes can take longer than the screen's first-meter timeout.
+            let devices = secs_rew::MeasurementPlan {
+                output_device: plan.output_device.clone(),
+                input_device: plan.input_device.clone(),
+                ..Default::default()
+            };
+            self.rew
+                .client()
+                .open_plan_devices(&devices)
+                .map_err(|error| rew_error(error, &self.rew))?;
         }
         let deps = self.deps.clone();
         let state = self.level.inner.clone();
@@ -214,12 +232,12 @@ impl Service {
         if !params.master_dbfs.is_finite() || !(-120.0..=0.0).contains(&params.master_dbfs) {
             return Err(input("master_dbfs", "level outside -120..0 dBFS"));
         }
-        if self.jobs.running(JobKind::LevelMonitor).is_none() {
+        let Some(job) = self.jobs.running(JobKind::LevelMonitor) else {
             return Err(IpcError::new(
                 ErrorCode::JobNotFound,
                 "level monitor is not running",
             ));
-        }
+        };
         let mut state = lock(&self.level.inner);
         state.next_generation = state.next_generation.wrapping_add(1);
         let generation = state.next_generation;
@@ -227,6 +245,7 @@ impl Service {
             play.cancel.cancel();
         }
         state.play = Some(PlayRequest {
+            job,
             role: params.role,
             master_dbfs: params.master_dbfs,
             generation,
@@ -332,7 +351,7 @@ fn sampled_loop(
             }
             Err(error) => {
                 let error = level_error(error, "level", share);
-                monitor.finish_play(play, PlayFinish::Failed(&error))?;
+                monitor.finish_play(play, PlayFinish::Failed(error))?;
             }
         }
     }
@@ -385,12 +404,64 @@ fn send_play_end(
     if let Some(error) = error {
         params.insert("error_code".into(), wire_name(error.code));
         params.insert("detail".into(), error.detail.clone());
+        if let Some(reason) = error.params.get("reason") {
+            params.insert("reason".into(), reason.clone());
+        }
     }
     job.send(JobEvent::Log {
         job: job.id(),
         code: "level_play_end".into(),
         params,
     });
+}
+
+/// How long a Stop that REW does not take is repeated before the play fails.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+const MONITOR_TICK: Duration = Duration::from_millis(100);
+
+/// A play whose Stop REW has not taken yet. The sound may still be on, so its
+/// end is told only once REW took the Stop, or as `failed` after [`STOP_LIMIT`].
+/// The Stop is repeated after that too, and no other play starts meanwhile.
+struct PendingStop {
+    since: std::time::Instant,
+    /// How the play ends; `None` once that was told.
+    finish: Option<(PlayRequest, PlayFinish)>,
+}
+
+impl PendingStop {
+    fn new(play: PlayRequest, finish: PlayFinish) -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            finish: Some((play, finish)),
+        }
+    }
+
+    /// Sends Stop once. `true` once REW took it.
+    fn attempt(
+        &mut self,
+        rew: &mut impl secs_rew::LevelMonitor,
+        link: &crate::measure::RewLink,
+        monitor: &mut Monitor<'_>,
+    ) -> Result<bool, IpcError> {
+        let Err(error) = rew.stop_generator() else {
+            if let Some((play, finish)) = self.finish.take() {
+                monitor.finish_play(play, finish)?;
+            }
+            return Ok(true);
+        };
+        if self.since.elapsed() >= STOP_LIMIT {
+            // A play asked for since then cannot start either.
+            let play = match self.finish.take() {
+                Some((play, _)) => Some(play),
+                None => monitor.next_play(None),
+            };
+            if let Some(play) = play {
+                let error = rew_error(error, link).with_param("reason", "stop");
+                monitor.finish_play(play, PlayFinish::Failed(error))?;
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn rew_loop(
@@ -407,21 +478,44 @@ fn rew_loop(
     )
     .map_err(|error| rew_error(error, link))?;
     let mut active: Option<(PlayRequest, std::time::Instant, Option<secs_rew::Level>)> = None;
+    let mut stopping: Option<PendingStop> = None;
     let result = (|| {
         while !monitor.job.cancel().is_cancelled() {
+            for level in std::mem::take(&mut *lock(&pending)) {
+                monitor.send_meter(level.input_dbfs, level.peak_dbfs, level.spl_db, level.clip);
+                if let Some((_, _, settled)) = active.as_mut() {
+                    *settled = Some(level);
+                }
+            }
             let requested = monitor.requested_play();
             if active.as_ref().is_some_and(|(play, _, _)| {
                 requested
                     .as_ref()
                     .is_none_or(|requested| requested.generation != play.generation)
-            }) {
-                secs_rew::LevelMonitor::stop_generator(&mut rew);
-                if let Some((play, _, _)) = active.take() {
-                    monitor.finish_play(play, PlayFinish::Stopped)?;
-                }
+            }) && let Some((play, _, _)) = active.take()
+            {
+                stopping = Some(PendingStop::new(play, PlayFinish::Stopped));
+            }
+            if active
+                .as_ref()
+                .is_some_and(|(_, started, _)| started.elapsed() >= PLAY_DURATION)
+                && let Some((play, _, settled)) = active.take()
+            {
+                let settled = settled.map(|level| SettledLevel {
+                    input_dbfs: level.input_dbfs,
+                    spl_db: level.spl_db,
+                });
+                stopping = Some(PendingStop::new(play, PlayFinish::Done(settled)));
+            }
+            if let Some(stop) = &mut stopping
+                && stop.attempt(&mut rew, link, monitor)?
+            {
+                stopping = None;
             }
             let active_generation = active.as_ref().map(|(play, _, _)| play.generation);
-            if let Some(play) = monitor.next_play(active_generation) {
+            if stopping.is_none()
+                && let Some(play) = monitor.next_play(active_generation)
+            {
                 let output = if monitor.plan.roles.iter().any(|role| role == &play.role) {
                     u32::try_from(monitor.plan.output_for(&play.role))
                         .ok()
@@ -431,51 +525,58 @@ fn rew_loop(
                     Err(input("role", "unknown measurement role"))
                 };
                 match output {
-                    Err(error) => monitor.finish_play(play, PlayFinish::Failed(&error))?,
-                    Ok(output) => match secs_rew::LevelMonitor::play_pink(
-                        &mut rew,
-                        &play.role,
-                        output,
-                        play.master_dbfs,
-                    ) {
-                        Ok(()) => active = Some((play, std::time::Instant::now(), None)),
-                        Err(error) => {
-                            // REW may have started the generator before the reply
-                            // was lost, so stop it as the other paths do.
-                            secs_rew::LevelMonitor::stop_generator(&mut rew);
-                            let error = rew_error(error, link);
-                            monitor.finish_play(play, PlayFinish::Failed(&error))?;
+                    Err(error) => monitor.finish_play(play, PlayFinish::Failed(error))?,
+                    Ok(output) => {
+                        let started = secs_rew::LevelMonitor::prepare_pink(
+                            &mut rew,
+                            &play.role,
+                            output,
+                            play.master_dbfs,
+                        )
+                        .and_then(|()| {
+                            // The set-up is several requests long; a stop asked
+                            // for meanwhile must not be followed by the sound.
+                            if play.cancel.is_cancelled() {
+                                return Ok(false);
+                            }
+                            secs_rew::LevelMonitor::start_generator(&mut rew).map(|()| true)
+                        });
+                        match started {
+                            Ok(true) => active = Some((play, std::time::Instant::now(), None)),
+                            Ok(false) => monitor.finish_play(play, PlayFinish::Stopped)?,
+                            Err(error) => {
+                                // REW may have started the generator before the reply
+                                // was lost, so stop it as the other paths do.
+                                let error = rew_error(error, link);
+                                stopping = Some(PendingStop::new(play, PlayFinish::Failed(error)));
+                                continue;
+                            }
                         }
-                    },
+                    }
                 }
             }
-            for level in std::mem::take(&mut *lock(&pending)) {
-                monitor.send_meter(level.input_dbfs, level.peak_dbfs, level.spl_db, level.clip);
-                if let Some((_, _, settled)) = active.as_mut() {
-                    *settled = Some(level);
-                }
-            }
-            if active
-                .as_ref()
-                .is_some_and(|(_, started, _)| started.elapsed() >= PLAY_DURATION)
-            {
-                secs_rew::LevelMonitor::stop_generator(&mut rew);
-                if let Some((play, _, settled)) = active.take() {
-                    let settled = settled.map(|level| SettledLevel {
-                        input_dbfs: level.input_dbfs,
-                        spl_db: level.spl_db,
-                    });
-                    monitor.finish_play(play, PlayFinish::Done(settled))?;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(MONITOR_TICK);
         }
         Ok(JobResult::Stopped)
     })();
-    secs_rew::LevelMonitor::stop_generator(&mut rew);
-    let cleanup = if let Some((play, _, _)) = active.take() {
-        monitor.finish_play(play, PlayFinish::Stopped)
+    let owed = match (active, stopping) {
+        (Some((play, _, _)), _) => Some(PendingStop::new(play, PlayFinish::Stopped)),
+        (None, owed) => owed,
+    };
+    let cleanup = if let Some(mut stop) = owed {
+        // The monitor was closed before the play could end by itself.
+        if let Some((_, finish @ PlayFinish::Done(_))) = &mut stop.finish {
+            *finish = PlayFinish::Stopped;
+        }
+        loop {
+            match stop.attempt(&mut rew, link, monitor) {
+                Ok(false) if stop.finish.is_some() => std::thread::sleep(MONITOR_TICK),
+                outcome => break outcome.map(|_| ()),
+            }
+        }
     } else {
+        // Nothing the monitor started is left to stop, so one request is enough.
+        let _ = secs_rew::LevelMonitor::stop_generator(&mut rew);
         Ok(())
     };
     secs_rew::LevelMonitor::stop(&mut rew);
@@ -557,5 +658,84 @@ fn put_extra_map(project: &mut Project, key: &str, role: &str, value: f64) {
         *stored = PyJson::Float(rounded);
     } else {
         values.push((role.to_owned(), PyJson::Float(rounded)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secs_types::ipc::MeasureConfigureParams;
+
+    #[test]
+    fn a_play_asked_of_an_ended_monitor_is_not_played_by_the_next() {
+        #[derive(Debug)]
+        struct Ends(std::sync::mpsc::Sender<String>);
+        impl EventSink for Ends {
+            fn send(&self, event: JobEvent) {
+                if matches!(event, JobEvent::Meter { .. }) {
+                    self.0.send("meter".into()).unwrap();
+                } else if let JobEvent::Log { code, params, .. } = event
+                    && code == "level_play_end"
+                {
+                    self.0.send(params["role"].clone()).unwrap();
+                }
+            }
+        }
+        let service = Service::new(Default::default());
+        let dir = std::env::temp_dir().join(format!("secs-ended-monitor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        lock(&service.session)
+            .create(dir.join("room.secs"), "2.0", 0, false, false, &dir)
+            .unwrap();
+        service
+            .measure_configure(MeasureConfigureParams {
+                method: "mock".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // The old caller stored its request after the previous monitor cleared the slot.
+        {
+            let mut state = lock(&service.level.inner);
+            state.next_generation = 1;
+            state.play = Some(PlayRequest {
+                job: JobId(u64::MAX),
+                role: "L".into(),
+                master_dbfs: -30.0,
+                generation: 1,
+                cancel: Default::default(),
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        service
+            .start_level_monitor(Default::default(), Arc::new(Ends(tx)))
+            .unwrap();
+        let stale = rx.recv_timeout(Duration::from_millis(500));
+        service
+            .level_play(LevelPlayParams {
+                role: "R".into(),
+                master_dbfs: -30.0,
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let fresh = loop {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if event != "meter" {
+                break event;
+            }
+        };
+        service.stop_level_monitor().unwrap();
+        assert!(
+            service
+                .jobs
+                .wait_for_device_and_side_mdat(Duration::from_secs(2))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            stale.is_err(),
+            "unexpected play from previous monitor: {stale:?}"
+        );
+        assert_eq!(fresh, "R");
     }
 }

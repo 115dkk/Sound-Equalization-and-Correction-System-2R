@@ -265,6 +265,49 @@ fn test_open_plan_devices_skips_missing_and_current_java_devices() {
     t.assert_finished();
 }
 #[test]
+fn test_open_plan_devices_keeps_the_output_on_asio() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Other ASIO".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"Other ASIO"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get(
+            "/audio/asio/devices",
+            json!(["MOTU Gen 5", "Other ASIO"]),
+            5,
+        ),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/device", json!("MOTU Gen 5"), 5),
+        change,
+        get("/audio/driver", data("asio_driver"), 5),
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
+#[test]
+fn test_open_plan_devices_uses_asio_input_when_output_is_missing() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Old speakers".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"MOTU Gen 5"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/inputs", data("inputs"), 5),
+        get("/audio/asio/device", json!("Other ASIO"), 5),
+        change,
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
+#[test]
 fn test_open_plan_devices_sets_asio_device_once() {
     let mut plan = fake_plan(&["L"], &[1]);
     plan.output_device = "Other ASIO".into();
@@ -678,6 +721,7 @@ fn test_record_role_cancelled_before_start_reports_without_requests() {
     );
     assert_eq!(outcome.result, Ok(None));
     assert_eq!(outcome.subscribe_error, None);
+    assert_eq!(outcome.cancel_error, None);
     assert_eq!(*current_role.lock().unwrap(), None);
     assert_eq!(
         *events.lock().unwrap(),
@@ -722,6 +766,96 @@ fn test_run_position_keeps_completed_roles_on_cancel() {
         events.lock().unwrap().last(),
         Some(&progress("R", 1, "cancelled", 0.0, "측정을 취소했습니다"))
     );
+    t.assert_finished();
+}
+
+#[test]
+fn test_record_role_stops_the_sweep_when_polling_fails() {
+    for lost_start in [false, true] {
+        let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
+        let url = callback("measure-progress");
+        t.push(post(
+            "/measure/subscribe",
+            json!({"url":url,"parameters":{}}),
+        ));
+        let mut started = false;
+        let failure = RewError::Connection {
+            path: if lost_start {
+                "/measure/command"
+            } else {
+                "/measurements"
+            }
+            .into(),
+            message: "reply lost".into(),
+        };
+        for mut exchange in role_script("L", 1, 1, true) {
+            if started || (lost_start && exchange.request.path == "/measure/command") {
+                exchange.response = Err(failure.clone());
+                t.push(exchange);
+                break;
+            }
+            started = exchange.request.path == "/measure/command";
+            t.push(exchange);
+        }
+        t.push(post("/measure/command", json!({"command":"Cancel"})));
+        t.push(post("/measure/unsubscribe", json!({"url":url})));
+        let result = c.run_position(
+            &test_plan(&["L"], &[1]),
+            1,
+            Some(Arc::new(|_| {})),
+            &CancelToken::default(),
+        );
+        assert_eq!(result.unwrap_err(), failure);
+        t.assert_finished();
+    }
+}
+
+#[test]
+fn test_record_role_keeps_its_error_when_rew_takes_no_cancel() {
+    #[derive(Debug, Default)]
+    struct HangingRew {
+        sweeping: std::sync::atomic::AtomicBool,
+    }
+    impl Transport for HangingRew {
+        fn request(&self, request: &Request) -> Result<Response, RewError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.sweeping.load(SeqCst) {
+                return Err(RewError::Connection {
+                    path: request.path.clone(),
+                    message: "no answer".into(),
+                });
+            }
+            self.sweeping
+                .store(request.path == "/measure/command", SeqCst);
+            Ok(Response::ok(json!({})))
+        }
+    }
+    let outcome = RewClient::new(HangingRew::default()).record_role(
+        &test_plan(&["L"], &[1]),
+        "L",
+        1,
+        None,
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    let error = outcome.result.unwrap_err();
+    assert!(
+        matches!(&error, RewError::Connection { path, .. } if path == "/measurements"),
+        "{error:?}"
+    );
+    assert!(outcome.cancel_error.unwrap().contains("/measure/command"));
+}
+
+#[test]
+fn test_abort_retries_a_lost_cancel() {
+    let cancel = post("/measure/command", json!({"command":"Cancel"}));
+    let mut lost = cancel.clone();
+    lost.response = Err(RewError::Connection {
+        path: "/measure/command".into(),
+        message: "lost".into(),
+    });
+    let (mut c, t) = client(vec![lost, cancel]);
+    c.abort().unwrap();
     t.assert_finished();
 }
 
@@ -803,7 +937,7 @@ fn test_run_position_respects_cancel() {
 #[test]
 fn test_abort_uses_the_cancel_command() {
     let (mut c, t) = client(vec![post("/measure/command", json!({"command":"Cancel"}))]);
-    c.abort();
+    c.abort().unwrap();
     assert!(MEASURE_COMMANDS.contains(&"Cancel"));
     assert!(MEASURE_COMMANDS.contains(&"Check levels"));
     t.assert_finished();
@@ -895,7 +1029,7 @@ fn test_play_pink_uses_sine_for_subs() {
     let (mut c, t) = client(s);
     c.play_pink("L", 1, -20.0).unwrap();
     c.play_pink("SW1", 3, -24.0).unwrap();
-    c.stop_generator();
+    c.stop_generator().unwrap();
     t.assert_finished();
 }
 #[test]
@@ -1137,6 +1271,35 @@ fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
     assert_eq!(*events.lock().unwrap(), ["sweep", "process", "done"]);
     recorded.assert_finished();
 }
+#[test]
+fn test_r2_record_role_ignores_and_restores_offline_hold() {
+    let mut script = configure(1, "Acoustic", json!(1));
+    script.push(RecordedExchange {
+        request: Request::new("GET", "/audio/input-cal", None, Duration::from_secs(3)),
+        response: Err(RewError::Connection {
+            path: "/audio/input-cal".into(),
+            message: "timeout".into(),
+        }),
+    });
+    script.extend(role_script("L", 1, 1, true));
+    let (mut c, t) = client(script);
+    let plan = test_plan(&["L"], &[1]);
+    c.configure(&plan).unwrap();
+    c.poll_interval = Duration::ZERO;
+    assert_eq!(c.input_calibration_file(), None);
+    let result = c.record_role(
+        &plan,
+        "L",
+        1,
+        None,
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    assert!(result.result.unwrap().is_some());
+    assert!(!c.is_running());
+    t.assert_finished();
+}
+
 #[test]
 fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
     let mut script = vec![RecordedExchange {

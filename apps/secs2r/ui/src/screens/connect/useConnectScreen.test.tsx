@@ -500,6 +500,20 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.levels.R).toBeTypeOf("number");
   });
 
+  it("ends the queue when REW does not stop, and leaves the message to the app's notice", async () => {
+    await session.configure({ method: "native" });
+    const plays = () => mock.calls.filter((call) => call.method === "level_play");
+    const { result } = renderHook(() => useConnectView(false), { wrapper });
+    act(result.current.actions.playAllLevels);
+    await waitFor(() => expect(plays()).toHaveLength(1));
+    const job = session.jobs.getSnapshot().jobs.find((known) => known.kind === "level_monitor")!.job;
+    await act(async () => { mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", error_code: "rew_unreachable", detail: "timeout" } }); });
+    await perform(() => {});
+    expect(plays()).toHaveLength(1);
+    expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false, playFailure: null });
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "stop", role: "L" } });
+  });
+
   it("awaits each blocking burst and a stop cancels the remaining local queue", async () => {
     await session.configure({ method: "mock" });
     const original = mock.request;
