@@ -210,6 +210,13 @@ fn explicit_gpu_without_a_gpu_refuses_fir_supports_only() {
     // IIR supports run on the CPU, so the request gets past the device check
     // and stops at the next precondition: no calibration has run yet.
     assert_eq!(code(false), ErrorCode::EngineInput);
+    settings.mimo_fir = false;
+    settings.mimo_max_supports = 1;
+    support::calibrate_and_run_mimo(&service, &settings);
+    assert_eq!(
+        support::read_results(&service).mimo.unwrap().compute.reason,
+        Some(ComputeReason::IirReference)
+    );
     drop(service);
     fs::remove_dir_all(root).unwrap();
 }

@@ -1217,6 +1217,46 @@ fn mimo_names_the_gap_when_too_few_positions_remain() {
 }
 
 #[test]
+fn iir_runs_without_the_requested_gpu() {
+    use secs_types::compute::{ComputePreference, ComputeReason, ComputeStatus};
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let design = design::replay("room");
+    let gpu = mimo::AccelerationSelection {
+        status: ComputeStatus {
+            preference: ComputePreference::Gpu,
+            reason: ComputeReason::NoDevice,
+            ..Default::default()
+        },
+        backend: None,
+    };
+    let ctx = Context::serial();
+    let run = |fir| {
+        mimo::compute_with_acceleration(
+            &design,
+            &case.measurements,
+            &case.config,
+            &settings(fir),
+            &case.tuning,
+            &ctx,
+            &gpu,
+        )
+    };
+    assert!(run(true).is_err());
+    let actual = run(false).unwrap();
+    assert_eq!(actual.compute.reason, Some(ComputeReason::IirReference));
+    let expected = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(false),
+        &case.tuning,
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(run_bits(&actual), run_bits(&expected));
+}
+
+#[test]
 fn an_input_without_candidates_keeps_its_base() {
     let mut case = cases::load(&crate::tests::Oracle, "room");
     case.config.subs.clear();

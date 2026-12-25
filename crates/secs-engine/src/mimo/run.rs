@@ -266,7 +266,9 @@ pub fn compute_with_acceleration(
     ctx: &Context,
     acceleration: &super::AccelerationSelection,
 ) -> Result<MimoRun, EngineError> {
-    if acceleration.status.preference == secs_types::compute::ComputePreference::Gpu
+    // IIR supports never use the device (`compute_observed_accelerated`).
+    if settings.mimo_fir
+        && acceleration.status.preference == secs_types::compute::ComputePreference::Gpu
         && (acceleration.backend.is_none()
             || acceleration.status.selected != secs_types::compute::ComputeBackend::Cuda)
     {
