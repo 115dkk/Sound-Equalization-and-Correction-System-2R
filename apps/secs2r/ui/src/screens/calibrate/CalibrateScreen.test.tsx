@@ -2969,4 +2969,28 @@ describe("settings whose effect the card has to show (audit uiplot)", () => {
     setup(withSettings(fx.splView, { xo_peq_on: false, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
     expect(ui("calibrate.xo.peq_empty")).toBeNull();
   });
+
+  it("keeps the Q and gain typed into an empty filter row until its frequency sends them", async () => {
+    const actions = mockActions();
+    renderWith(<SettingsHarness initial={fx.planViews.oneSub} actions={actions} />);
+    const shown = (id: string) => (must(id) as HTMLInputElement).value;
+    commitNumber("calibrate.ba.peq.1.gain", "-6");
+    commitNumber("calibrate.ba.peq.1.q", "4");
+    expect([shown("calibrate.ba.peq.1.gain"), shown("calibrate.ba.peq.1.q")]).toEqual(["−6.0", "4.00"]);
+    // A row without a frequency is no filter: nothing to store yet.
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    await act(async () => commitNumber("calibrate.ba.peq.1.hz", "45"));
+    expect(actions.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW1", patch: { peq: [[45, 4, -6]] } }]);
+    cleanupAll();
+
+    const two = mockActions();
+    renderWith(<SettingsHarness initial={withSettings(fx.planViews.threeSubs, { subs_manual: { SW1: normalizeSub({ mode: "fixed" }), SW2: normalizeSub({ mode: "fixed" }) } })} actions={two} />);
+    commitNumber("calibrate.ba.allpass.1.q", "2");
+    // Another sub has rows of its own.
+    fireEvent.click(must("calibrate.ba.edit.SW2"));
+    expect(shown("calibrate.ba.allpass.1.q")).not.toBe("2.00");
+    commitNumber("calibrate.ba.allpass.1.q", "3");
+    await act(async () => commitNumber("calibrate.ba.allpass.1.hz", "60"));
+    expect(two.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW2", patch: { allpass: [[60, 3]] } }]);
+  });
 });

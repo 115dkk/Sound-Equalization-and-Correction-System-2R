@@ -1093,6 +1093,12 @@ function subSummary(t: ReturnType<typeof useT>, number: ReturnType<typeof useNum
   return parts.join(" · ");
 }
 
+/** `rows` without row `k`. */
+function without<T>(rows: Record<number, T>, k: number): Record<number, T> {
+  const { [k]: _, ...others } = rows;
+  return others;
+}
+
 /** How one sub is aligned: 자동, 고정 or a bundle, with the sub's summary under it. */
 function SubModeSelect({ view, actions, role, token }: Props & { role: string; token: string | undefined }) {
   const t = useT();
@@ -1121,11 +1127,20 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
   const change = (patch: Extract<SettingEdit, { kind: "sub" }>["patch"]) => actions.changeSetting({ kind: "sub", role, patch });
   const bandOptions: Option<BandTypeChoice>[] = [{ value: "off", label: t("calibrate.ba.filter.off") }, ...BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))];
   const layout = e.mode === "bundle" ? layoutOf(s, e.bundle) : "values";
-  const allpass = [0, 1].map((k) => e.allpass[k] ?? ([0, ALLPASS_Q_DEFAULT] as [number, number]));
-  const setAllpass = (k: number, value: [number, number]) =>
-    change({ allpass: allpass.map((ap, i) => (i === k ? value : ap)).filter(([hz]) => hz > 0) });
-  const peq = [0, 1, 2].map((k) => e.peq[k] ?? ([0, 1, 0] as [number, number, number]));
-  const setPeq = (k: number, value: [number, number, number]) => change({ peq: peq.map((band, i) => (i === k ? value : band)).filter(([hz]) => hz > 0) });
+  // A row without a frequency is no filter and is not stored: its Q and gain wait here until the frequency sends them.
+  const [held, setHeld] = useState<{ allpass: Record<number, [number, number]>; peq: Record<number, [number, number, number]> }>({ allpass: {}, peq: {} });
+  const allpass = [0, 1].map((k) => e.allpass[k] ?? held.allpass[k] ?? ([0, ALLPASS_Q_DEFAULT] as [number, number]));
+  const setAllpass = async (k: number, value: [number, number]) => {
+    if (value[0] <= 0 && !e.allpass[k]) return setHeld((h) => ({ ...h, allpass: { ...h.allpass, [k]: value } }));
+    const stored = await change({ allpass: allpass.map((ap, i) => (i === k ? value : ap)).filter(([hz]) => hz > 0) });
+    if (stored) setHeld((h) => ({ ...h, allpass: without(h.allpass, k) }));
+  };
+  const peq = [0, 1, 2].map((k) => e.peq[k] ?? held.peq[k] ?? ([0, 1, 0] as [number, number, number]));
+  const setPeq = async (k: number, value: [number, number, number]) => {
+    if (value[0] <= 0 && !e.peq[k]) return setHeld((h) => ({ ...h, peq: { ...h.peq, [k]: value } }));
+    const stored = await change({ peq: peq.map((band, i) => (i === k ? value : band)).filter(([hz]) => hz > 0) });
+    if (stored) setHeld((h) => ({ ...h, peq: without(h.peq, k) }));
+  };
   return (
     <div className="calibrate-sub-editor" data-ui="calibrate.ba.editor">
       {!singleSub && e.mode === "bundle" && (
@@ -1282,6 +1297,8 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
   const s = view.settings;
   const subs = subRoles(view.config);
   const [editing, setEditing] = useState<string | null>(editSub ?? null);
+  // Keys the editor: what is typed for one sub does not move to another sub, or to another project's.
+  const project = useProjectIdentity();
   if (subs.length === 0) {
     return (
       <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
@@ -1322,7 +1339,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
             ))}
           </ul>
         )}
-        <SubEditor view={view} actions={actions} role={only} singleSub={!manual} />
+        <SubEditor key={`${project}.${only}`} view={view} actions={actions} role={only} singleSub={!manual} />
         {mainDelay}
       </SettingsCard>
     );
@@ -1425,7 +1442,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
         options={subs.map((r) => ({ value: r, label: roleCode(r) }))}
         onChange={setEditing}
       />
-      <SubEditor view={view} actions={actions} role={role} />
+      <SubEditor key={`${project}.${role}`} view={view} actions={actions} role={role} />
       {mainDelay}
       {/* 고급 keeps only the infra sub, a rare setup (ADR 0038); the tutorial opens it for its infra quest (App.tsx). */}
       <Advanced id="calibrate.ba.advanced" count={baGroups.length} defaultOpen={advancedOpen}>
