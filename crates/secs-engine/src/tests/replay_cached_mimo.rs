@@ -195,3 +195,50 @@ fn cached_mimo_filter_response(
         }
     }
 }
+
+#[test]
+fn zero_low_edge_replays_without_a_high_pass() {
+    let design = super::design::replay("room");
+    let view = design.export_view().unwrap();
+    let f = crate::grid::design_freqs();
+    let pos = design.main_position();
+    let base = design.stage_in(&view, "L", pos).unwrap().output;
+    let support = view.spectra.get(pos, "SW1").unwrap();
+    for filter in [
+        MimoFilter::Iir {
+            gain_db: -14.0,
+            delay_ms: 1.0,
+            polarity: 1,
+            peq: vec![],
+            allpass: vec![],
+        },
+        MimoFilter::Fir {
+            taps_48k: vec![0.1, -0.02],
+        },
+        MimoFilter::FirLowRate {
+            taps_low: vec![0.1, -0.02],
+            fs_low: 600.0,
+        },
+    ] {
+        let electrical = cached_mimo_filter_response(&filter, f, 150.0);
+        let path = MimoPath {
+            input: "L".into(),
+            support: "SW1".into(),
+            filter,
+            low_hz: 0.0,
+            delay_ms: design.chain.main_extra_ms + 3.0,
+        };
+        let delay = delay_response(path.delay_ms - design.chain.main_extra_ms, f);
+        let actual = design
+            .mimo_responses(&MimoPaths {
+                fsiso: 150.0,
+                paths: vec![path],
+            })
+            .unwrap();
+        let response = &actual.iter().find(|(r, _)| r == "L").unwrap().1;
+        for i in 0..base.len() {
+            assert!(response[i].is_finite(), "nonfinite bin {i}");
+            assert_eq!(response[i], base[i] + support[i] * delay[i] * electrical[i]);
+        }
+    }
+}

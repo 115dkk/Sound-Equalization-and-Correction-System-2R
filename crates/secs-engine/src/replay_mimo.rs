@@ -29,7 +29,12 @@ pub(crate) fn responses(
                 })?;
             let delay_ms = path.delay_ms - design.chain.main_extra_ms;
             let delay = delay_response(delay_ms, frequencies);
-            let high_pass = secs_dsp::response::lr4(frequencies, path.low_hz, "HP");
+            // 0 is off, as for the graph planner and the CamillaDSP writer (DEVIATIONS F24).
+            let high_pass = if path.low_hz == 0.0 {
+                vec![C::new(1.0, 0.0); frequencies.len()]
+            } else {
+                secs_dsp::response::lr4(frequencies, path.low_hz, "HP")
+            };
             let electrical = filter_response(&path.filter, frequencies, paths.fsiso)?;
             for ((((output, acoustic), delay), high_pass), electrical) in response
                 .iter_mut()
