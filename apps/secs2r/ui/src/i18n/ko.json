@@ -1662,7 +1662,7 @@
   "export.apply.eqapo.reverted": "config.txt의 SECS 2R 줄 제거 완료",
   "export.apply.camilla.applied": "CamillaDSP 적용 완료",
   "export.apply.eqapo.applied": "Equalizer APO 적용 완료",
-  "export.apply.camilla.rolled_back": "CamillaDSP가 새 설정을 읽지 못해 이전 설정으로 되돌렸습니다.",
+  "export.apply.camilla.rolled_back": "CamillaDSP가 새 설정이나 그 장치를 열지 못해 이전 설정으로 되돌렸습니다.",
   "export.apply.camilla.said": "CamillaDSP 오류",
   "export.apply.camilla.rolled_back.next": "오류에 표시된 장치나 설정을 고친 뒤 다시 적용하십시오.",
   "export.apply.path": "설정 폴더",

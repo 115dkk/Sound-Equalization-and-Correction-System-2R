@@ -1662,7 +1662,7 @@
   "export.apply.eqapo.reverted": "SECS 2R line removed from config.txt",
   "export.apply.camilla.applied": "Applied to CamillaDSP",
   "export.apply.eqapo.applied": "Applied to Equalizer APO",
-  "export.apply.camilla.rolled_back": "CamillaDSP could not load the new configuration, so the previous one was restored.",
+  "export.apply.camilla.rolled_back": "CamillaDSP could not open the new configuration or its devices, so the previous one was restored.",
   "export.apply.camilla.said": "CamillaDSP error",
   "export.apply.camilla.rolled_back.next": "Fix the device or setting named in the error, then apply again.",
   "export.apply.path": "Config folder",

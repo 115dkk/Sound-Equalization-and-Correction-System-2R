@@ -492,7 +492,7 @@ describe("적용", () => {
     const { unmount: unmountRolled } = renderWith(<Mounted view={applyCamillaRolledBack} act={actions()} />);
     const rolled = ui("export.apply.camilla.outcome")!;
     expect(rolled.compareDocumentPosition(ui("export.apply.camilla.panel")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(rolled.textContent).toContain("CamillaDSP가 새 설정을 읽지 못해 이전 설정으로 되돌렸습니다.");
+    expect(rolled.textContent).toContain("CamillaDSP가 새 설정이나 그 장치를 열지 못해 이전 설정으로 되돌렸습니다.");
     expect(ui("export.apply.camilla.outcome.camilla_error")?.textContent).toBe("Reload: Playback error: could not open device 'Speakers (Tesira)': the device is in use by another application");
     expect(rolled.textContent).toContain("오류에 표시된 장치나 설정을 고친 뒤 다시 적용하십시오.");
     expect(screen.getByText("적용 실패")).toBeTruthy();
