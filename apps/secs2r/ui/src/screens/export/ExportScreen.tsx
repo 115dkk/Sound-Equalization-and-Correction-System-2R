@@ -608,12 +608,12 @@ function FolderRow({ view, actions }: { view: ExportView; actions: ExportActions
 function whereText(t: Translate, kind: ExportKind, view: ExportView): string {
   const name = isFilterKind(kind) ? designNameFor(view) : null;
   if (name !== null) return kind === "camilla_dsp" ? t("export.kind.camilla_dsp.where.named", { name }) : t("export.kind.where.named", { kind, name });
-  if (kind === "camilla_dsp") return t("export.kind.camilla_dsp.where");
   if (kind === "filter_text") return t("export.kind.filter_text.where", { mode: view.settings.mode });
   if (kind === "before_after_mdat" && mdatScopeFor(view.results.calibration, view.mdatScope) === "measurements") {
     return t("export.kind.before_after_mdat.where.measurements");
   }
   const what = view.results.mimo_export === "included" ? "RC_BA_MIMO" : "RC_BA";
+  if (kind === "camilla_dsp") return t("export.kind.camilla_dsp.where", { what, mode: view.settings.mode });
   if (kind === "equalizer_apo") return t("export.kind.equalizer_apo.where", { what, mode: view.settings.mode });
   if (kind === "convolution") return t("export.kind.convolution.where", { what, mode: view.settings.mode });
   return t("export.kind.before_after_mdat.where", { what, mode: view.settings.mode });

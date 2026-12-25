@@ -774,6 +774,7 @@ describe("내보내기", () => {
     expect(ui("export.design_name.hint")?.textContent).toBe("이름을 비워 두면 내보낼 때마다 저장 시각이 붙은 새 폴더를 만듭니다.");
     expect(input.getAttribute("aria-describedby")).toBe("export.design_name-hint");
     expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(ui("export.kind.camilla_dsp")?.querySelector(".export-item__where")?.textContent).toBe("SECS_camilla_RC_BA_mixed_<저장 시각>/camilladsp 폴더 · configs와 coeffs");
     // Unnamed, the rows keep their timestamped folders.
     fireEvent.change(input, { target: { value: "거실 영화" } });
     expect(act.setDesignName.mock.calls).toEqual([["거실 영화"]]);

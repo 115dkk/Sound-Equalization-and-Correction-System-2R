@@ -123,6 +123,18 @@ describe("도움말", () => {
     }
   });
 
+  it("names the folder of an unnamed and a named CamillaDSP export, and the bypass configuration beside it", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      expect(text["help.export.steps.2.see"], locale).toContain("SECS_camilla_RC_BA(_MIMO)_");
+      expect(text["help.export.steps.2.see"], locale).toContain("SECS_camilla_dsp_<");
+      expect(text["help.export.steps.4.see"], locale).toContain("SECS_camilla_RC_BA(_MIMO)_");
+      for (const key of ["help.export.steps.2.see", "help.export.camilla.s4.2"] as const) expect(text[key], `${locale} ${key}`).toContain("_bypass.yml");
+      // The placeholders are there only when they were chosen.
+      expect(text["help.export.steps.6.see"], locale).toContain(`'${text["export.devices.backend.file"]}'`);
+    }
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
