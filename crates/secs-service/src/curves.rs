@@ -140,13 +140,11 @@ fn measurement_reference(
         })
 }
 
+/// The band a sub's level is read from, in Hz.
+const SUB_BAND: (f64, f64) = (40.0, 120.0);
+
 fn sub_reference(curve: &[f64]) -> f64 {
-    let band: Vec<_> = Design::measurement_grid()
-        .into_iter()
-        .zip(curve)
-        .filter(|(frequency, _)| (40.0..=120.0).contains(frequency))
-        .map(|(_, value)| *value)
-        .collect();
+    let band = band_values(&Design::measurement_grid(), curve, SUB_BAND.0, SUB_BAND.1);
     secs_dsp::pairwise_sum(&band) / band.len() as f64
 }
 
@@ -271,13 +269,19 @@ fn curves_from(
             );
             result.grid = Design::spl_grid();
             let sampled_target = target.sample(&result.grid);
-            let level = Design::percentile(&band_values(&result.grid, &curve, 200.0, 2000.0), 50.0)
-                - Design::percentile(
-                    &band_values(&result.grid, &sampled_target, 200.0, 2000.0),
-                    50.0,
-                );
-            let mid =
-                Design::percentile(&band_values(&result.grid, &curve, 20.0, 20000.0), 50.0) - level;
+            // A sub is levelled where it plays, as `sub_reference` does; its
+            // response at 200-2000 Hz is the skirt of its low-pass.
+            let sub = role_kind(&role) == RoleKind::Sub;
+            let (level_band, axis_band) = if sub {
+                (SUB_BAND, SUB_BAND)
+            } else {
+                ((200.0, 2000.0), (20.0, 20000.0))
+            };
+            let median = |values: &[f64], (lo, hi): (f64, f64)| {
+                Design::percentile(&band_values(&result.grid, values, lo, hi), 50.0)
+            };
+            let level = median(&curve, level_band) - median(&sampled_target, level_band);
+            let mid = median(&curve, axis_band) - level;
             result.axes.value = [mid - 30.0, mid + 15.0];
             result.curves = vec![
                 series("before", None, &curve, level),
