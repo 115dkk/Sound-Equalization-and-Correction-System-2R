@@ -20,7 +20,13 @@ function useFloating(open: boolean, anchor: RefObject<HTMLElement | null>, panel
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    // The panel can grow while it is open (another language, an update's message).
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (panel.current) observer?.observe(panel.current);
+    return () => {
+      window.removeEventListener("resize", place);
+      observer?.disconnect();
+    };
   }, [open, anchor, panel, placement]);
   return pos;
 }

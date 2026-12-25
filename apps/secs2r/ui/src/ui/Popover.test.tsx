@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 // Menu choices: a checked item is a menu radio item with a check; a checked
 // choice that only reports a state stays readable and cannot be chosen.
-import { fireEvent, screen, within } from "@testing-library/react";
-import { createRef } from "react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWith } from "../test/render";
 import { Menu, Popover, type MenuItem } from "./Popover";
@@ -85,4 +85,32 @@ it("a popover closes on Escape after its own text was clicked, but not under a m
   modal.remove();
   fireEvent.keyDown(document.body, { key: "Escape" });
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("moves an open panel that grows back inside the window", () => {
+  const observed: { node: Element; grown: () => void }[] = [];
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly grown: () => void) {}
+    observe(node: Element) { observed.push({ node, grown: this.grown }); }
+    disconnect() { observed.length = 0; }
+  });
+  let height = 100;
+  const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.getAttribute("role") === "dialog" ? new DOMRect(0, 0, 320, height) : new DOMRect(10, window.innerHeight - 200, 40, 20);
+  });
+  try {
+    const anchor = createRef<HTMLButtonElement>();
+    function Settings() {
+      const [open, setOpen] = useState(false);
+      return <><button type="button" ref={anchor} onClick={() => setOpen(true)}>open</button><Popover open={open} onClose={() => {}} anchor={anchor} label="Settings">text</Popover></>;
+    }
+    const { unmount } = renderWith(<Settings />);
+    fireEvent.click(anchor.current!);
+    const panel = screen.getByRole("dialog", { name: "Settings" });
+    height = 400;
+    act(() => observed.find((entry) => entry.node === panel)?.grown());
+    expect(parseFloat(panel.style.top) + height).toBeLessThanOrEqual(window.innerHeight);
+    unmount();
+    expect(observed).toEqual([]);
+  } finally { box.mockRestore(); vi.unstubAllGlobals(); }
 });
