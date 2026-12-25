@@ -642,3 +642,29 @@ fn output_rate_refuses_filters_at_or_above_half_the_rate() {
         }
     }
 }
+
+#[test]
+fn output_rate_checks_sub_mimo_and_lfe_operations() {
+    for index in 0..4 {
+        let mut chain = chain();
+        let mut paths = mimo();
+        let mut lfe = LfeChoice::DOLBY;
+        match index {
+            0 => chain.subs[0].allpass[0].0 = 22500.,
+            1 => chain.mains[0].xo_hz = Some(23100.),
+            2 => {
+                lfe = LfeChoice::Include {
+                    gain_db: 0.,
+                    lp_hz: 22050.,
+                }
+            }
+            _ => paths.paths[0].low_hz = 22100.,
+        }
+        let graph = ExportGraph::build(&chain, Some(&paths), lfe).unwrap();
+        assert!(matches!(
+            graph.plan().check_output_rate(44100),
+            Err(GraphError::AboveNyquist { .. })
+        ));
+        graph.plan().check_output_rate(48000).unwrap();
+    }
+}

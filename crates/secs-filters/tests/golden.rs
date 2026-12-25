@@ -3140,9 +3140,7 @@ fn writers_refuse_a_filter_above_the_output_nyquist() {
         prepare_convolution(&graph, &run, &opt, None, &ctx),
         prepare_convolution(&graph, &run, &extra, None, &ctx),
     ] {
-        let error = result
-            .err()
-            .expect("writer accepted a 22300 Hz filter at 44100 Hz");
+        let error = result.expect_err("writer accepted a 22300 Hz filter at 44100 Hz");
         assert!(
             error.to_string().contains("44100") && error.to_string().contains("22300"),
             "{error}"

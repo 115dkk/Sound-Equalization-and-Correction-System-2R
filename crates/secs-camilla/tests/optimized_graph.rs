@@ -773,8 +773,7 @@ fn camilla_refuses_a_filter_above_the_output_nyquist() {
         &options,
         None,
     )
-    .err()
-    .expect("Camilla accepted a 22300 Hz filter at 44100 Hz");
+    .expect_err("Camilla accepted a 22300 Hz filter at 44100 Hz");
     assert!(
         error.to_string().contains("44100") && error.to_string().contains("22300"),
         "{error}"

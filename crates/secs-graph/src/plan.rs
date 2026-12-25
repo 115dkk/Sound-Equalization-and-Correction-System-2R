@@ -4,6 +4,7 @@
 //! `headroom_db`).
 
 use crate::emit::guard::find_ops;
+use crate::emit::pyfmt::round_ndigits;
 use crate::validate::non_negative_delay;
 use crate::{GraphError, LfeChoice, SAMPLE_RATE};
 use secs_dsp::Complex64;
@@ -307,7 +308,7 @@ impl FilterPlan {
                     };
                     return Err(GraphError::AboveNyquist {
                         field: format!("{prefix}{channel}.{kind}[{index}]"),
-                        hz: hz.to_string(),
+                        hz: round_ndigits(hz, 2).to_string(),
                         rate,
                     });
                 }

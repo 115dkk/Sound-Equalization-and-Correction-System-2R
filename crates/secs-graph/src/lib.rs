@@ -87,7 +87,7 @@ pub enum GraphError {
     AboveNyquist {
         /// Channel and operation.
         field: String,
-        /// Frequency as emitted.
+        /// Frequency as emitted, to at most two decimals.
         hz: String,
         /// Output samples per second.
         rate: u32,
