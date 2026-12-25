@@ -469,6 +469,7 @@ describe("useConnectScreen REW status", () => {
   let listsDevices: boolean;
   /** The status watch's event after REW changed. */
   const report = () => session.stores.methods.set({ ...session.stores.methods.getSnapshot()!, rew: { ...rew } });
+  const reads = () => mock.calls.filter((call) => call.method === "rew_info").length;
 
   beforeEach(async () => {
     rew = { running: false, reachable: false, pro: null }; afterLaunch = rew; listsDevices = true;
@@ -536,5 +537,43 @@ describe("useConnectScreen REW status", () => {
     rew = { running: true, reachable: true, pro: null };
     await perform(report);
     expect(result.current.view?.rew).toMatchObject({ problem: null, problemDetail: null });
+  });
+
+  it("reads REW's details when it starts answering, and again only while a device list is empty (rew-03)", async () => {
+    const { result } = renderHook(() => useConnectScreen(true), { wrapper });
+    await perform(() => {});
+    expect(result.current.view?.rew.details.version).toBeNull();
+    vi.useFakeTimers();
+    mock.calls.length = 0; listsDevices = false;
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(reads()).toBe(1);
+    expect(result.current.view?.rew.details.version).not.toBeNull();
+    expect(result.current.view?.rew.details.outputs).toEqual([]);
+    listsDevices = true;
+    await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(2);
+    expect(result.current.view?.rew.details.outputs?.length).toBeGreaterThan(0);
+    await perform(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(2);
+  });
+
+  it("stops reading after 15 empty answers, and as soon as the screen is left (rew-03)", async () => {
+    const { rerender } = renderHook(({ active }) => useConnectScreen(active), { wrapper, initialProps: { active: true } });
+    await perform(() => {});
+    vi.useFakeTimers();
+    mock.calls.length = 0; listsDevices = false;
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    for (let i = 0; i < 20; i++) await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(16);
+    // Opening the screen again asks anew, and leaving it ends that.
+    await perform(() => rerender({ active: false }));
+    await perform(() => rerender({ active: true }));
+    await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(18);
+    await perform(() => rerender({ active: false }));
+    await perform(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(18);
   });
 });

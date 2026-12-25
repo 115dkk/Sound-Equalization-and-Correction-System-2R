@@ -6,6 +6,9 @@ import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem }
 
 /** How long a started REW may take to answer before the card says so (upstream step1_devices.py LAUNCH_WAIT_S). */
 const LAUNCH_WAIT_MS = 40_000;
+/** REW answers before it has listed its audio devices: how often and how many times to read it again (upstream step1_devices.py). */
+const DEVICE_RETRY_MS = 2000;
+const DEVICE_RETRIES = 15;
 
 /**
  * 연결·점검's state and actions. The level monitor's live fields are not in
@@ -27,13 +30,23 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   const rew = useResource("rew");
   const micCalibration = useResource("micCalibration");
   const reachable = methods?.rew.reachable ?? false;
+  const noDevices = reachable && rew !== null && rew.reachable && !(rew.input_devices?.length && rew.output_devices?.length);
+  const retries = useRef(0);
   const queue = useRef(0);
   const cancelWait = useRef<(() => void) | null>(null);
   const ready = host.path !== "mdat" && settings !== null && pathReady({ path: host.path, methods });
   useEffect(() => () => { queue.current++; cancelWait.current?.(); }, []);
+  // On opening, and when REW starts or stops answering: the status watch says no more than that.
   useEffect(() => {
+    retries.current = 0;
     if (active) session.run(() => session.stores.rew.load());
-  }, [active, session]);
+  }, [active, reachable, session]);
+  // `rew` is a dependency because every answer, also an empty one, is a new value.
+  useEffect(() => {
+    if (!active || !noDevices || retries.current >= DEVICE_RETRIES) return;
+    const timer = setTimeout(() => { retries.current++; session.run(() => session.stores.rew.load()); }, DEVICE_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [active, noDevices, rew, session]);
   useEffect(() => {
     if (active && host.path === "native") session.run(() => session.stores.micCalibration.load());
   }, [active, host.path, session]);
