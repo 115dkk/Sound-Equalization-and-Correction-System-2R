@@ -5,7 +5,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderWith } from "../test/render";
-import { Menu, type MenuItem } from "./Popover";
+import { Menu, Popover, type MenuItem } from "./Popover";
 
 function items(onSelect: (id: string) => void, current: "a" | "b" | null): MenuItem[] {
   return [
@@ -68,4 +68,21 @@ describe("menu choices", () => {
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement?.textContent).toBe("Save");
   });
+});
+
+it("a popover closes on Escape after its own text was clicked, but not under a modal dialog", () => {
+  const anchor = createRef<HTMLButtonElement>();
+  const onClose = vi.fn();
+  renderWith(<><button type="button" ref={anchor}>open</button><Popover open onClose={onClose} anchor={anchor} label="Settings"><input aria-label="name" /></Popover></>);
+  (document.activeElement as HTMLElement).blur();
+  expect(document.activeElement).toBe(document.body);
+  const modal = document.createElement("div");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  document.body.append(modal);
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(onClose).not.toHaveBeenCalled();
+  modal.remove();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledOnce();
 });
