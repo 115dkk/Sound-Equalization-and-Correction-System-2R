@@ -244,6 +244,32 @@ describe("보정 screen", () => {
     expect(ui("calibrate.plot.preview")).toBeNull();
   });
 
+  it("does not print a seat spread that was not computed (engine_rc-01, engine_ba_xo-02)", () => {
+    const withSpread = (sub_roles: string[], position_spread_db: number): CalibrateView => {
+      const calibration = fx.splView.results.calibration!;
+      return { ...fx.splView, results: { ...fx.splView.results, calibration: { ...calibration, sub_roles, verdict: { ...calibration.verdict, position_spread_db } } } };
+    };
+    const spread = (view: CalibrateView, locale: "ko" | "en" = "ko") => {
+      cleanupAll();
+      setup(view, { locale });
+      return must("calibrate.verdict.spread").textContent;
+    };
+    expect(fx.splView.positions.length).toBeGreaterThan(2);
+    expect(spread(withSpread([], 0))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], 0))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], 0), "en")).toBe("Seat spreadNeeds two subs");
+    // Two subs, but only one position has both.
+    expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
+    expect(spread({ ...withSpread(["SW1", "SW2"], 0), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
+    expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
+  });
+
+  it("says one position has every sub when the BA seat spread is missing (numbers-09)", () => {
+    const lines = { ...fx.baTwoSubsView.lines, ba: { ...fx.baTwoSubsView.lines.ba!, seat_spread_db: null, positions: 1 } };
+    setup({ ...fx.baTwoSubsView, tab: "ba", positions: [1, 2, 3], lines });
+    expect(must("calibrate.ba.metrics").textContent).toContain("좌석 편차 없음(서브를 모두 측정한 위치 1곳)");
+  });
+
   it("keeps the last curves while new ones load: busy at once, dimmed with a status only after the delay", () => {
     vi.useFakeTimers();
     try {
