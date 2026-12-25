@@ -47,6 +47,10 @@ fn test_rew_process_running_uses_injected_probe() {
     assert!(rew_process_running(&Probe(Ok(vec![
         "ROOMeqWizard.exe".into()
     ]))));
+    assert!(rew_process_running(&Probe(Ok(vec!["REW.app".into()]))));
+    assert!(!rew_process_running(&Probe(Ok(vec![
+        "JavaApplicationStub".into()
+    ]))));
     assert!(!rew_process_running(&Probe(Ok(vec!["not-rew.exe".into()]))));
     assert!(!rew_process_running(&Probe(Err(RewError::Connection {
         path: "processes".into(),
