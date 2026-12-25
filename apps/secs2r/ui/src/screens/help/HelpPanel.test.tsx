@@ -113,6 +113,16 @@ describe("도움말", () => {
     expect(catalogs.en["help.system.steps.goal"]).not.toContain("the export channels follow the output patch");
   });
 
+  it("ties the timing reference to REW, the only method that shows it (U15), and names its place", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      for (const key of ["help.system.steps.9.do", "help.system.steps.9.see", "help.system.checks.6", "help.system.trouble.4.symptom", "help.system.trouble.5.symptom"] as const) expect(text[key], `${locale} ${key}`).toContain("REW");
+      for (const label of ["ui.advanced", "system.timing.label", "system.timing.role"] as const) expect(text["help.system.steps.9.do"], `${locale} ${label}`).toContain(`'${text[label]}'`);
+      expect(text["help.system.steps.9.do"], locale).toContain(text["system.layout.title"]);
+      expect(text["help.system.trouble.5.fix"], locale).toContain(`'${text["system.timing.output"]}'`);
+    }
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
