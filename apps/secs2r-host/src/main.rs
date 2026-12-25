@@ -158,6 +158,11 @@ fn run(cli: Cli) -> Result<(), IpcError> {
             let paths = rules::host_install_paths(&program_files_root()?);
             validate_service_directory_if_present(&paths.directory)?;
             secs_sys::host::unregister_service()?;
+            // The service is gone either way; an old state only matters to a
+            // later installation.
+            if let Err(error) = forget_managed_state(&program_data_root()) {
+                eprintln!("secs2r-host: {}", error.detail);
+            }
             // A scanner or the exiting service can hold the file briefly.
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
@@ -384,6 +389,36 @@ fn keep_state_directory(path: &Path) -> Result<(), IpcError> {
         }
         _ => prepare_state_directory(path),
     }
+}
+
+/// Removes `host.json` from the service's own state folder. `SECS2R_HOST_STATE`
+/// is left out: this runs elevated for whoever started it.
+#[cfg(windows)]
+fn forget_managed_state(root: &Path) -> Result<(), IpcError> {
+    if !root.exists() {
+        return Ok(());
+    }
+    let facts = secs_sys::host::inspect_state_directory(root)?;
+    let state = root.join("host.json");
+    if !rules::state_directory_allowed(
+        facts.is_directory,
+        facts.is_reparse_point,
+        facts.owner_is_system_or_administrators,
+    ) {
+        return Err(IpcError::new(
+            ErrorCode::PermissionDenied,
+            format!(
+                "{} was kept: the folder is not the service's",
+                state.display()
+            ),
+        ));
+    }
+    files::remove_state(&state).map_err(|error| {
+        IpcError::new(
+            ErrorCode::ApplyFailed,
+            format!("remove {}: {error}", state.display()),
+        )
+    })
 }
 
 #[cfg(windows)]

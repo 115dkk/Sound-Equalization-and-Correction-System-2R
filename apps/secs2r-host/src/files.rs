@@ -275,6 +275,12 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Forgets what the service managed, so that a later installation does not go
+/// on with it. An update keeps the file.
+pub fn remove_state(path: &Path) -> std::io::Result<()> {
+    remove_if_present(path)
+}
+
 /// Removes everything the service reads from a state folder that others could
 /// write to.
 pub fn discard_state_directory(directory: &Path) -> std::io::Result<()> {
@@ -601,6 +607,19 @@ mod tests {
             files.operations.last().map(String::as_str),
             Some("rename:secs2r-host.old.exe:secs2r-host.exe")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_removed_state_leaves_nothing_to_resume() {
+        let root = root("remove-state");
+        let path = root.join("host.json");
+        save_state(&path, &managed()).unwrap();
+        fs::write(root.join("host.log"), b"{}\n").unwrap();
+        remove_state(&path).unwrap();
+        assert_eq!(load_state(&path).unwrap(), HostManaged::default());
+        assert!(root.join("host.log").exists());
+        remove_state(&path).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 
