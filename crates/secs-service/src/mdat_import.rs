@@ -366,11 +366,12 @@ impl MeasurementReader for MdatReader {
             .get(row)
             .and_then(Option::as_ref)
             .ok_or_else(|| MeasureError::Input("mdat measurement has no IR".into()))?;
+        let sample_rate = crate::measure::positive(*rate, "sample rate")?;
         Ok(ImportedIr {
             samples: ir.clone(),
-            sample_rate: crate::measure::positive(*rate, "sample rate")?,
+            sample_rate,
             t0_s: info.start_time_s,
-            uuid: info.uuid.clone(),
+            uuid: measurement_file::content_uuid(ir, sample_rate, info.start_time_s),
             source_info: Some(info.source_info.clone()),
         })
     }

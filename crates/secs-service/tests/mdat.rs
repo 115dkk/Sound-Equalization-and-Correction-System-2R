@@ -78,6 +78,22 @@ fn optional(v: &Value) -> Vec<Option<String>> {
         .map(|v| v.as_str().map(str::to_owned))
         .collect()
 }
+/// Project text without the values of its `uuid` objects: an imported row is
+/// identified by its content here and by its row number upstream (D37).
+fn without_uuids(text: &str) -> String {
+    let mut inside = false;
+    text.lines()
+        .map(|line| {
+            let value = inside && line.contains("\": ");
+            inside = line.trim() == "\"uuid\": {" || inside && value;
+            if value {
+                line.split("\": ").next().unwrap().to_owned() + "\":\n"
+            } else {
+                line.to_owned() + "\n"
+            }
+        })
+        .collect()
+}
 /// The sentence upstream's dialog shows for what `problem_notices` reports.
 fn problem_sentence(assignment: &[Option<String>], positions: &[i64]) -> String {
     let notices = problem_notices(assignment, positions);
@@ -320,7 +336,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                     .collect::<Vec<_>>()
                     .join("\n")
                     + "\n";
-                assert_eq!(legacy, text, "{name}");
+                assert_eq!(without_uuids(&legacy), without_uuids(text), "{name}");
             }
         }
         count += 1;

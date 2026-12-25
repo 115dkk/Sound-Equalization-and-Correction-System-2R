@@ -11,6 +11,7 @@ use std::path::Path;
 
 use secs_mdat::SourceInfo;
 use secs_project::{MeasurementResult, MeasurementStore};
+use sha2::{Digest, Sha256};
 
 use crate::{dirac_import, mdat_import};
 
@@ -67,6 +68,43 @@ pub trait MeasurementReader {
     fn rows(&self) -> &[FileRow];
     /// The IR, its sample rate, t0 and the record's uuid and source info.
     fn take(&self, row: usize) -> Result<ImportedIr, MeasureError>;
+}
+
+/// The record's id for an imported response, made of what it holds. The same
+/// response keeps its id, so importing a file again leaves results current;
+/// another one at the same row, position and t0 gets a new id, which the curve
+/// cache and the measurement signature (D37) go by.
+pub(crate) fn content_uuid(samples: &[f32], sample_rate: u32, t0_s: f64) -> String {
+    let mut hasher = Sha256::new();
+    for sample in samples {
+        hasher.update(sample.to_le_bytes());
+    }
+    hasher.update(sample_rate.to_le_bytes());
+    hasher.update(t0_s.to_bits().to_le_bytes());
+    let digest = hasher.finalize();
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id[6] = (id[6] & 0x0f) | 0x50;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        id[0],
+        id[1],
+        id[2],
+        id[3],
+        id[4],
+        id[5],
+        id[6],
+        id[7],
+        id[8],
+        id[9],
+        id[10],
+        id[11],
+        id[12],
+        id[13],
+        id[14],
+        id[15]
+    )
 }
 
 /// Reads `path` whole, refusing a file over `limit` bytes; `what` names
