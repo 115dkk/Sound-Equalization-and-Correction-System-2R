@@ -222,88 +222,20 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             mdat_scope,
             extra_rates,
             design_name,
-            camilla_capture,
-            camilla_playback,
-            camilla_capture_device,
-            camilla_playback_device,
-            camilla_capture_format,
-            camilla_playback_format,
-            camilla_capture_exclusive,
-            camilla_playback_exclusive,
-            camilla_capture_loopback,
+            camilla,
         } => {
-            let (capture, playback) = (camilla_capture, camilla_playback);
-            let no_device = |backend| backend == CamillaBackendChoice::File;
-            let not_wasapi = |backend| backend != CamillaBackendChoice::Wasapi;
-            // The arguments ask for the backend option, not for a backend that uses the value.
-            let unused = [
-                (
-                    "--camilla-capture-device",
-                    camilla_capture_device.is_some() && no_device(capture),
-                ),
-                (
-                    "--camilla-capture-format",
-                    camilla_capture_format.is_some() && not_wasapi(capture),
-                ),
-                (
-                    "--camilla-capture-exclusive",
-                    camilla_capture_exclusive && not_wasapi(capture),
-                ),
-                (
-                    "--camilla-capture-loopback",
-                    camilla_capture_loopback && not_wasapi(capture),
-                ),
-                (
-                    "--camilla-playback-device",
-                    camilla_playback_device.is_some() && no_device(playback),
-                ),
-                (
-                    "--camilla-playback-format",
-                    camilla_playback_format.is_some() && not_wasapi(playback),
-                ),
-                (
-                    "--camilla-playback-exclusive",
-                    camilla_playback_exclusive && not_wasapi(playback),
-                ),
-            ];
-            if let Some((option, _)) = unused.iter().find(|(_, unused)| *unused) {
-                let error = IpcError::new(
-                    ErrorCode::InvalidRequest,
-                    format!("{option} has no effect with this CamillaDSP backend"),
-                )
-                .with_param("reason", "camilla_devices");
-                runner.fail(error.into());
-                return;
-            }
+            let devices = match camilla_devices(camilla) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    runner.fail(error.into());
+                    return;
+                }
+            };
             runner.open(&project);
             // A backend named for another export kind goes along, so that the service refuses it.
-            let wanted =
-                kind == ExportChoice::CamillaDsp || !no_device(capture) || !no_device(playback);
-            let camilla_devices = wanted.then(|| CamillaDevices {
-                capture: match camilla_capture {
-                    CamillaBackendChoice::File => CamillaCaptureDevice::File,
-                    CamillaBackendChoice::Wasapi => CamillaCaptureDevice::Wasapi {
-                        device: camilla_capture_device,
-                        format: camilla_capture_format.unwrap_or_default().into(),
-                        exclusive: camilla_capture_exclusive,
-                        loopback: camilla_capture_loopback,
-                    },
-                    CamillaBackendChoice::Asio => CamillaCaptureDevice::Asio {
-                        device: camilla_capture_device.unwrap_or_default(),
-                    },
-                },
-                playback: match camilla_playback {
-                    CamillaBackendChoice::File => CamillaPlaybackDevice::File,
-                    CamillaBackendChoice::Wasapi => CamillaPlaybackDevice::Wasapi {
-                        device: camilla_playback_device,
-                        format: camilla_playback_format.unwrap_or_default().into(),
-                        exclusive: camilla_playback_exclusive,
-                    },
-                    CamillaBackendChoice::Asio => CamillaPlaybackDevice::Asio {
-                        device: camilla_playback_device.unwrap_or_default(),
-                    },
-                },
-            });
+            let camilla_devices = (kind == ExportChoice::CamillaDsp
+                || devices != CamillaDevices::default())
+            .then_some(devices);
             runner.export(
                 kind.into(),
                 &out,
@@ -314,7 +246,18 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             );
         }
         Action::Apply { action } => match action {
-            ApplyAction::Camilla { project, address } => {
+            ApplyAction::Camilla {
+                project,
+                address,
+                camilla,
+            } => {
+                let devices = match camilla_devices(camilla) {
+                    Ok(devices) => devices,
+                    Err(error) => {
+                        runner.fail(error.into());
+                        return;
+                    }
+                };
                 runner.open(&project);
                 let mut settings = ApplySettings::default();
                 settings.camilla.level = ApplyLevel::Apply;
@@ -322,7 +265,9 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                     settings.camilla.address = address;
                 }
                 runner.call(Request::ApplySettingsSet(settings));
-                runner.call(Request::ApplyCamilla(ApplyCamillaParams::default()));
+                runner.call(Request::ApplyCamilla(ApplyCamillaParams {
+                    camilla_devices: Some(devices),
+                }));
             }
             ApplyAction::Eqapo {
                 project: None,
@@ -368,6 +313,87 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             mimo,
         } => full_run(runner, &out, project.as_deref(), fill, mimo),
     }
+}
+
+/// The devices that the `--camilla-*` options name.
+fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> {
+    let CamillaDeviceArgs {
+        camilla_capture,
+        camilla_playback,
+        camilla_capture_device,
+        camilla_playback_device,
+        camilla_capture_format,
+        camilla_playback_format,
+        camilla_capture_exclusive,
+        camilla_playback_exclusive,
+        camilla_capture_loopback,
+    } = args;
+    let (capture, playback) = (camilla_capture, camilla_playback);
+    let no_device = |backend| backend == CamillaBackendChoice::File;
+    let not_wasapi = |backend| backend != CamillaBackendChoice::Wasapi;
+    // The arguments ask for the backend option, not for a backend that uses the value.
+    let unused = [
+        (
+            "--camilla-capture-device",
+            camilla_capture_device.is_some() && no_device(capture),
+        ),
+        (
+            "--camilla-capture-format",
+            camilla_capture_format.is_some() && not_wasapi(capture),
+        ),
+        (
+            "--camilla-capture-exclusive",
+            camilla_capture_exclusive && not_wasapi(capture),
+        ),
+        (
+            "--camilla-capture-loopback",
+            camilla_capture_loopback && not_wasapi(capture),
+        ),
+        (
+            "--camilla-playback-device",
+            camilla_playback_device.is_some() && no_device(playback),
+        ),
+        (
+            "--camilla-playback-format",
+            camilla_playback_format.is_some() && not_wasapi(playback),
+        ),
+        (
+            "--camilla-playback-exclusive",
+            camilla_playback_exclusive && not_wasapi(playback),
+        ),
+    ];
+    if let Some((option, _)) = unused.iter().find(|(_, unused)| *unused) {
+        return Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            format!("{option} has no effect with this CamillaDSP backend"),
+        )
+        .with_param("reason", "camilla_devices"));
+    }
+    Ok(CamillaDevices {
+        capture: match camilla_capture {
+            CamillaBackendChoice::File => CamillaCaptureDevice::File,
+            CamillaBackendChoice::Wasapi => CamillaCaptureDevice::Wasapi {
+                device: camilla_capture_device,
+                format: camilla_capture_format.unwrap_or_default().into(),
+                exclusive: camilla_capture_exclusive,
+                loopback: camilla_capture_loopback,
+            },
+            CamillaBackendChoice::Asio => CamillaCaptureDevice::Asio {
+                device: camilla_capture_device.unwrap_or_default(),
+            },
+        },
+        playback: match camilla_playback {
+            CamillaBackendChoice::File => CamillaPlaybackDevice::File,
+            CamillaBackendChoice::Wasapi => CamillaPlaybackDevice::Wasapi {
+                device: camilla_playback_device,
+                format: camilla_playback_format.unwrap_or_default().into(),
+                exclusive: camilla_playback_exclusive,
+            },
+            CamillaBackendChoice::Asio => CamillaPlaybackDevice::Asio {
+                device: camilla_playback_device.unwrap_or_default(),
+            },
+        },
+    })
 }
 
 /// The subwoofers a layout preset brings. The service refuses a name it does not know.
@@ -846,6 +872,11 @@ mod tests {
                 action: ApplyAction::Camilla {
                     project,
                     address: Some("127.0.0.1:9".into()),
+                    camilla: CamillaDeviceArgs {
+                        camilla_capture: CamillaBackendChoice::Wasapi,
+                        camilla_playback: CamillaBackendChoice::Wasapi,
+                        ..CamillaDeviceArgs::default()
+                    },
                 },
             },
             &mut runner,

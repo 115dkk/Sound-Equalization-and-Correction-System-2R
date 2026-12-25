@@ -421,6 +421,12 @@ describe("적용", () => {
     expect(refused({ target: "equalizer_apo" }).cause).toBe(t("export.apply.eqapo.not_installed.cause"));
   });
 
+  it("says that camilladsp.exe on a network location cannot be managed (sec_host-03)", () => {
+    const text = failureText(t, "camilla", { code: "invalid_request", params: { reason: "not_local_drive", field: "apply.camilla.exe_path" }, retryable: false, detail: "raw" });
+    expect(text.cause).toBe("camilladsp.exe가 이 PC의 드라이브에 없어 관리를 시작하지 못했습니다.");
+    expect(text.next).toContain("이 PC의 드라이브에 복사");
+  });
+
   it("asks once in one sentence before taking SECS 2R's line out of config.txt", () => {
     const act = actions();
     renderWith(<Mounted view={applyEqapoPresent} act={act} />);
@@ -492,7 +498,7 @@ describe("적용", () => {
     const { unmount: unmountRolled } = renderWith(<Mounted view={applyCamillaRolledBack} act={actions()} />);
     const rolled = ui("export.apply.camilla.outcome")!;
     expect(rolled.compareDocumentPosition(ui("export.apply.camilla.panel")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(rolled.textContent).toContain("CamillaDSP가 새 설정을 읽지 못해 이전 설정으로 되돌렸습니다.");
+    expect(rolled.textContent).toContain("CamillaDSP가 새 설정이나 그 장치를 열지 못해 이전 설정으로 되돌렸습니다.");
     expect(ui("export.apply.camilla.outcome.camilla_error")?.textContent).toBe("Reload: Playback error: could not open device 'Speakers (Tesira)': the device is in use by another application");
     expect(rolled.textContent).toContain("오류에 표시된 장치나 설정을 고친 뒤 다시 적용하십시오.");
     expect(screen.getByText("적용 실패")).toBeTruthy();

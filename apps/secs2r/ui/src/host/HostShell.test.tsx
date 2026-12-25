@@ -54,6 +54,26 @@ describe("host shell", () => {
     expect(api.calls.filter((call) => call === "trayLabels")).toHaveLength(1);
   });
 
+  it("explains why opening another copy was declined", () => {
+    page({ ...SHELL_MANAGING, failure: { action: "open", error: {
+      code: "apply_failed", params: { reason: "already_running" }, retryable: false, detail: "already running",
+    } } });
+    expect(ui("host.failure")?.textContent).toContain("SECS 2R이 이미 열려 있습니다.");
+  });
+
+  it("shows the same notice for an open request from the tray", async () => {
+    const api = createMockHostApi();
+    const off = vi.fn();
+    api.onTrayOpenError = async (report) => {
+      report({ code: "apply_failed", params: { reason: "already_running" }, retryable: false, detail: "" });
+      return off;
+    };
+    const { unmount } = renderWith(<HostShell api={api} />);
+    expect(await screen.findByText("SECS 2R이 이미 열려 있습니다.")).toBeTruthy();
+    unmount();
+    await waitFor(() => expect(off).toHaveBeenCalledOnce());
+  });
+
   it("keeps polling if setting native tray labels fails", async () => {
     const api = createMockHostApi();
     api.failNext("trayLabels", { code: "internal", params: {}, retryable: false, detail: "tray unavailable" });

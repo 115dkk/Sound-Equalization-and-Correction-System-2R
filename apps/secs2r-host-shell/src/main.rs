@@ -18,7 +18,7 @@ use secs_types::rules::HostLogEvent;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
 const SHELL_HIDDEN_ARGUMENT: &str = "--hidden";
@@ -28,6 +28,8 @@ const SETTINGS_FILE: &str = "settings.json";
 const PENDING_UPDATE_FILE: &str = "update.json";
 const APP_CONFIG_DIRECTORY: &str = "io.github.115dkk.secs2r";
 const TRAY_ID: &str = "main";
+/// Tells the page why the tray's own command did not open SECS 2R.
+const TRAY_OPEN_ERROR: &str = "tray-open-error";
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// The app's own limits. Without one, a server that accepts the connection and
@@ -75,7 +77,8 @@ impl UpdateOffer {
 trait HostPlatform: Send + Sync + 'static {
     fn set_shell_autostart(&self, executable: Option<&Path>) -> Result<(), IpcError>;
     fn spawn_detached(&self, executable: &Path, args: &[&str]) -> Result<(), IpcError>;
-    fn main_app_running(&self) -> bool;
+    /// `None` when the processes could not be listed.
+    fn main_app_running(&self) -> Option<bool>;
 }
 
 #[derive(Debug)]
@@ -90,8 +93,8 @@ impl HostPlatform for NativeHost {
         secs_sys::host::spawn_detached(executable, args)
     }
 
-    fn main_app_running(&self) -> bool {
-        secs_sys::host::process_running_in_current_session(&MAIN_APP_NAMES).unwrap_or(true)
+    fn main_app_running(&self) -> Option<bool> {
+        secs_sys::host::process_running_in_current_session(&MAIN_APP_NAMES).ok()
     }
 }
 
@@ -269,6 +272,13 @@ impl<P: HostPlatform> HostShell<P> {
     }
 
     fn open_app(&self) -> Result<(), IpcError> {
+        // Two copies overwrite each other's settings.
+        if self.platform.main_app_running() == Some(true) {
+            return Err(
+                IpcError::new(ErrorCode::ApplyFailed, "SECS 2R is already open")
+                    .with_param("reason", "already_running"),
+            );
+        }
         let directory = self.install_directory()?;
         let names = std::fs::read_dir(directory)
             .map_err(|error| {
@@ -451,7 +461,7 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
     let shell = app.state::<Arc<HostShell<NativeHost>>>();
     if shell_update_skip(
         install_directory.join(PORTABLE_MARKER).is_file(),
-        shell.platform.main_app_running(),
+        shell.platform.main_app_running() != Some(false),
         policy,
     )
     .is_some()
@@ -490,7 +500,7 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
             .map_err(|error| error.to_string())
     })
     .await?;
-    if shell.platform.main_app_running() {
+    if shell.platform.main_app_running() != Some(false) {
         return Ok(());
     }
 
@@ -662,7 +672,11 @@ fn main() {
                     "open" => show_main(app),
                     "open_app" => {
                         let shell = app.state::<Arc<HostShell<NativeHost>>>();
-                        let _ = shell.open_app();
+                        if let Err(error) = shell.open_app() {
+                            // The tray has no text of its own; the page has.
+                            show_main(app);
+                            let _ = app.emit_to("main", TRAY_OPEN_ERROR, error);
+                        }
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -815,8 +829,8 @@ mod tests {
             Ok(())
         }
 
-        fn main_app_running(&self) -> bool {
-            self.main_running
+        fn main_app_running(&self) -> Option<bool> {
+            Some(self.main_running)
         }
     }
 
@@ -839,6 +853,24 @@ mod tests {
             last_repair: None,
             eqapo_error: None,
         }
+    }
+
+    #[test]
+    fn open_app_does_not_start_a_second_copy() {
+        let root = std::env::temp_dir().join(format!("secs2r-shell-open-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(MAIN_APP_NAMES[0]), b"").unwrap();
+        let mut fake = FakeHost::new(ServiceState::Running, vec![]);
+        let executable = root.join("secs2r-host-shell.exe");
+        host_shell(fake.clone(), executable.clone())
+            .open_app()
+            .unwrap();
+        assert_eq!(fake.actions().len(), 1);
+        fake.main_running = true;
+        let result = host_shell(fake.clone(), executable).open_app();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fake.actions().len(), 1, "spawned a second copy");
+        assert_eq!(result.unwrap_err().params["reason"], "already_running");
     }
 
     #[test]

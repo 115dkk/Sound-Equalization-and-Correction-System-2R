@@ -28,7 +28,6 @@ import { describedBy } from "../../ui/Field";
 import { TextBox } from "./fields";
 import {
   APPLY_LEVELS,
-  addressProblem,
   addressText,
   applyLevel,
   applyProblem,
@@ -61,6 +60,7 @@ const LEVEL_TEXT: Record<ScreenApplyLevel, MessageKey> = { files: "export.apply.
 const ADDRESS_PROBLEM_TEXT: Record<AddressProblem, MessageKey> = {
   format: "export.apply.camilla.address.format",
   port: "export.apply.camilla.address.port",
+  remote: "export.apply.camilla.address.local_only",
 };
 
 /** CamillaDSP's `ProcessingState` names (`GetState`), lower-cased. Anything else shows as CamillaDSP wrote it. */
@@ -248,7 +248,8 @@ function AddressField({ view, actions }: { view: ExportView; actions: ExportActi
   const t = useT();
   const draft = view.apply.addressDraft;
   const text = addressText(view);
-  const problem = draft === null ? null : addressProblem(draft);
+  const issue = applyProblem(view, "camilla");
+  const problem = issue?.field === "address" ? issue.problem : null;
   const error = problem ? t(ADDRESS_PROBLEM_TEXT[problem]) : null;
   const remote = !problem && !isLoopback(text);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -795,6 +796,8 @@ export function failureText(t: Translate, target: ApplyTarget, error: IpcError):
       : { cause: t("export.apply.camilla.permission"), next: t("export.apply.camilla.permission.next") };
   }
   if (target === "eqapo" && error.code === "unsupported" && !error.params.reason) return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
+  // The service (SYSTEM) opens no network path for a request.
+  if (error.params.reason === "not_local_drive" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.not_local.cause"), next: t("export.manage.camilla.exe.not_local.next") };
   // 관리 without camilladsp.exe (the service checks before any job starts).
   if (error.code === "invalid_request" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.missing.cause"), next: t("export.manage.camilla.exe.missing.next") };
   const text = errorText(t, error);

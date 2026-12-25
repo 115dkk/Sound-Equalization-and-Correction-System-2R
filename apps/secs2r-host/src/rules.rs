@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use base64::Engine;
 use secs_types::ipc::{
-    ErrorCode, HOST_PROTOCOL, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError,
-    ManagedProcess,
+    ErrorCode, HOST_PROTOCOL, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus,
+    IpcError, ManagedProcess,
 };
 
 use secs_types::rules::HostLogEvent;
@@ -229,6 +229,47 @@ pub fn install_action(service_exists: bool) -> InstallAction {
     }
 }
 
+/// Whether `path` starts at a drive letter: never a UNC share or a device
+/// path, which the service (SYSTEM) would otherwise open on a caller's behalf.
+pub fn local_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Refuses the paths of a request before the service opens any of them.
+/// `registered` is the Equalizer APO folder in the machine's registry, which
+/// only an administrator chooses.
+pub fn validate_managed_paths(
+    update: &HostManaged,
+    registered: Option<&str>,
+) -> Result<(), IpcError> {
+    let refuse = |path: &str, field: &str| {
+        Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            format!("the service opens local drives only: {path}"),
+        )
+        .with_param("reason", "not_local_drive")
+        .with_param("field", field))
+    };
+    if let Some(camilla) = &update.camilla
+        && !local_drive_path(&camilla.exe_path)
+    {
+        return refuse(&camilla.exe_path, "apply.camilla.exe_path");
+    }
+    if let Some(eqapo) = &update.eqapo
+        && !local_drive_path(&eqapo.config_path)
+        && !registered.is_some_and(|registered| {
+            eqapo_path_allowed(Path::new(&eqapo.config_path), Path::new(registered))
+        })
+    {
+        return refuse(&eqapo.config_path, "eqapo.config_path");
+    }
+    Ok(())
+}
+
 pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
     fn normalized(path: &Path) -> String {
         path.to_string_lossy()
@@ -239,6 +280,25 @@ pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
     normalized(requested) == normalized(detected)
 }
 
+/// Only the active console session may change anything. `reason` tells the
+/// caller that this is not a matter of file access.
+pub fn authorize_mutation(
+    active_session: Option<u32>,
+    client_session: u32,
+    client_pid: u32,
+) -> Result<(), IpcError> {
+    if client_session_allowed(active_session, client_session) {
+        return Ok(());
+    }
+    Err(IpcError::new(
+        ErrorCode::PermissionDenied,
+        "managed-host mutation requires the active console session",
+    )
+    .with_param("reason", "console_session")
+    .with_param("client_pid", client_pid.to_string())
+    .with_param("client_session", client_session.to_string()))
+}
+
 pub fn client_session_allowed(active_session: Option<u32>, client_session: u32) -> bool {
     active_session == Some(client_session)
 }
@@ -247,6 +307,26 @@ pub fn client_session_allowed(active_session: Option<u32>, client_session: u32) 
 /// change at every logon, so only the SID decides.
 pub fn managed_user_allowed(owner_user_sid: Option<&str>, active_user_sid: &str) -> bool {
     owner_user_sid == Some(active_user_sid)
+}
+
+/// Whether only SYSTEM and Administrators can have put what is in the state
+/// folder there. `other_access` is every right granted to anyone else, `None`
+/// when unknown.
+pub fn state_contents_trusted(dacl_is_protected: bool, other_access: Option<u32>) -> bool {
+    /// winnt.h: FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA,
+    /// FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC,
+    /// WRITE_OWNER, GENERIC_ALL and GENERIC_WRITE.
+    const CHANGES: u32 = 0x2
+        | 0x4
+        | 0x10
+        | 0x40
+        | 0x100
+        | 0x1_0000
+        | 0x4_0000
+        | 0x8_0000
+        | 0x1000_0000
+        | 0x4000_0000;
+    dacl_is_protected && other_access.is_some_and(|access| access & CHANGES == 0)
 }
 
 pub fn state_directory_allowed(
@@ -561,6 +641,85 @@ mod tests {
         assert!(repair_text(&repaired).is_none());
         let damaged = format!("{}\nwrong\n", secs_apply::eqapo::MARKER);
         assert!(repair_text(&damaged).is_some());
+    }
+
+    #[test]
+    fn managed_paths_must_be_on_a_local_drive() {
+        let refused = [
+            r"\\server\share\x",
+            "//server/share/x",
+            r"\\?\UNC\s\x",
+            r"\\.\pipe\x",
+            "camilladsp.exe",
+            "C:camilladsp.exe",
+            "",
+        ];
+        let update = |exe_path: &str, config_path: &str| {
+            let mut update = managed();
+            update.camilla.as_mut().unwrap().exe_path = exe_path.into();
+            update.eqapo.as_mut().unwrap().config_path = config_path.into();
+            update
+        };
+        let local = r"D:\audio";
+        for path in refused {
+            assert!(!local_drive_path(path), "{path}");
+            for (update, field) in [
+                (update(path, local), "apply.camilla.exe_path"),
+                (update(local, path), "eqapo.config_path"),
+            ] {
+                let error = validate_managed_paths(&update, Some(r"C:\EqualizerAPO\config"))
+                    .expect_err(path);
+                assert_eq!(error.params["reason"], "not_local_drive");
+                assert_eq!(error.params["field"], field);
+            }
+        }
+        for path in [r"C:\x\camilladsp.exe", "D:/x"] {
+            validate_managed_paths(&update(path, path), None).unwrap();
+        }
+        // An administrator registered this folder.
+        let share = r"\\audio\eqapo\config";
+        validate_managed_paths(&update(local, r"\\audio\eqapo\config\"), Some(share)).unwrap();
+        assert!(validate_managed_paths(&update(share, share), Some(share)).is_err());
+    }
+
+    #[test]
+    fn remote_session_denial_identifies_the_console_requirement() {
+        assert!(authorize_mutation(Some(7), 7, 42).is_ok());
+        for active in [None, Some(9)] {
+            let error = authorize_mutation(active, 7, 42).unwrap_err();
+            assert_eq!(error.code, ErrorCode::PermissionDenied);
+            assert_eq!(
+                error.params.get("reason").map(String::as_str),
+                Some("console_session")
+            );
+            assert_eq!(error.params["client_session"], "7");
+            assert_eq!(error.params["client_pid"], "42");
+        }
+    }
+
+    #[test]
+    fn a_state_folder_others_can_write_is_not_trusted() {
+        // What `secure_state_directory` grants: FR for Users, or nothing.
+        assert!(state_contents_trusted(true, Some(0x12_0089)));
+        assert!(state_contents_trusted(true, Some(0)));
+        for access in [
+            0x13_01bf, // Modify, as folders under C:\ often grant it
+            0x10_0116, // what Users inherit in C:\ProgramData
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x1_0000,
+            0x4_0000,
+            0x8_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(!state_contents_trusted(true, Some(access)), "{access:#x}");
+        }
+        assert!(!state_contents_trusted(false, Some(0)));
+        assert!(!state_contents_trusted(true, None));
     }
 
     #[test]

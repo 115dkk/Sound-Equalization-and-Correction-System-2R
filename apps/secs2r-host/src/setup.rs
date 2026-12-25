@@ -27,9 +27,38 @@ pub enum UpdateError {
     Failed(IpcError),
 }
 
+/// A step of `install` or `uninstall`, with the exit code it leaves when it
+/// fails. The program that asked for administrator rights gets nothing else;
+/// `secs-sys` (`SETUP_STEPS`) turns the code into words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SetupStep {
+    StateFolder = 10,
+    ServiceFolder = 11,
+    Stop = 12,
+    Replace = 13,
+    Register = 14,
+    Start = 15,
+    Remove = 16,
+}
+
+/// Names the step that failed for [`exit_code`].
+pub fn failed_at(step: SetupStep) -> impl FnOnce(IpcError) -> IpcError {
+    move |error| error.with_param("exit_code", (step as u8).to_string())
+}
+
+/// What the elevated program leaves for the one that started it.
+pub fn exit_code(error: &IpcError) -> u8 {
+    error
+        .params
+        .get("exit_code")
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(1)
+}
+
 /// Registers the service, or replaces the one that is there, and starts it.
 pub fn install(setup: &mut impl ServiceSetup) -> Result<(), IpcError> {
-    let existed = setup.request_stop()?;
+    let existed = setup.request_stop().map_err(failed_at(SetupStep::Stop))?;
     let installed = replace_and_register(setup, existed);
     if existed && let Err(error) = installed {
         // Management goes on with the version that is there.
@@ -46,11 +75,17 @@ pub fn install(setup: &mut impl ServiceSetup) -> Result<(), IpcError> {
 
 fn replace_and_register(setup: &mut impl ServiceSetup, existed: bool) -> Result<(), IpcError> {
     if existed {
-        setup.wait_until_stopped()?;
+        setup
+            .wait_until_stopped()
+            .map_err(failed_at(SetupStep::Stop))?;
     }
-    setup.replace_executable()?;
-    setup.register(install_action(existed))?;
-    start_with_recovery(setup)
+    setup
+        .replace_executable()
+        .map_err(failed_at(SetupStep::Replace))?;
+    setup
+        .register(install_action(existed))
+        .map_err(failed_at(SetupStep::Register))?;
+    start_with_recovery(setup).map_err(failed_at(SetupStep::Start))
 }
 
 /// Starts a service that was asked to stop. An accepted stop takes effect even
@@ -140,6 +175,34 @@ mod tests {
         fn start(&mut self) -> Result<(), IpcError> {
             self.step("start")
         }
+    }
+
+    #[test]
+    fn install_reports_the_failed_step_after_recovery() {
+        for (step, code) in [
+            ("request stop", "12"),
+            ("wait", "12"),
+            ("replace", "13"),
+            ("update registration", "14"),
+            ("start", "15"),
+        ] {
+            let mut setup = FakeSetup {
+                registered: true,
+                failing: Some(step),
+                ..Default::default()
+            };
+            let error = install(&mut setup).unwrap_err();
+            assert_eq!(
+                error.params.get("exit_code").map(String::as_str),
+                Some(code),
+                "{step}"
+            );
+            assert_eq!(exit_code(&error).to_string(), code);
+        }
+        assert_eq!(
+            exit_code(&IpcError::new(ErrorCode::ApplyFailed, "other")),
+            1
+        );
     }
 
     #[test]
