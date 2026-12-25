@@ -178,6 +178,13 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     }
   });
 
+  it("gives the signal-to-noise ratio one decimal in the history", () => {
+    const text = (snr_db: string) => logText(t, "measurement_low_snr", { role: "SW2", snr_db, threshold_db: "20" }).text;
+    expect(text("17.233837037231073")).toContain(" 17.2 dB");
+    // What is not a number stays as sent.
+    expect(text("?")).toContain("? dB");
+  });
+
   it("warns with the number of inputs a GPU failure sent back to the CPU", () => {
     const { text, known } = logText(t, "compute_fallback", { count: "3", reason: "device_failure" });
     expect(known).toBe(true);

@@ -202,6 +202,8 @@ export function logText(t: Translate, code: string, params: Record<string, strin
   const key = `jobs.log.${code}`;
   const values: MessageParams = { ...params };
   if (typeof params.role === "string") values.code = roleCode(params.role);
+  // Sent with every digit of the calculation; the measurement screen shows one decimal too.
+  if (params.snr_db && Number.isFinite(Number(params.snr_db))) values.snr_db = Number(params.snr_db).toFixed(1);
   // A level check burst that failed names its error code; the sentence is the code's, not the raw detail.
   if (code === "level_play_end" && params.outcome === "failed") {
     const failed = ERROR_TEXT[params.error_code as ErrorCode] ?? ERROR_TEXT.internal;
