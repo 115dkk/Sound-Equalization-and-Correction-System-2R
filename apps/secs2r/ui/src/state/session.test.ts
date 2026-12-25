@@ -371,6 +371,20 @@ describe("level monitor silence", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
+  it("runs without a first reading on the mock method, which reads only during a play", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled(); await session.configure({ method: "mock" });
+      await session.monitor(true);
+      expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "receiving", meter: null });
+      await session.monitor(false);
+      await session.configure({ method: "native" });
+      await session.monitor(true);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("starting");
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
   it("cancels pending restarts when a project is replaced", async () => {
     vi.useFakeTimers();
     const mock = createMockService({ tickMs: 0 });

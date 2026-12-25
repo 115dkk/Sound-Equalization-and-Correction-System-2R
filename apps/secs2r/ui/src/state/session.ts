@@ -627,7 +627,10 @@ export function createSession(ipc: Ipc) {
     const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
-    if (monitoring) armMeterTimer();
+    if (!monitoring) return;
+    armMeterTimer();
+    // The mock reads only during a play, so no reading would ever say that it runs.
+    if (stores.measurementSettings.getSnapshot()?.method === "mock") level.set({ monitor: "receiving" });
   }
   async function stopMonitor() {
     clearMeterTimer();
