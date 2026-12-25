@@ -30,8 +30,8 @@ pub enum EngineError {
         actual_hz: u32,
         expected_hz: u32,
     },
-    /// An IR is empty, or its samples/time origin contain a nonfinite value.
-    #[error("invalid input: position {position} {role}: empty or nonfinite IR")]
+    /// An IR is empty or silent, or its samples/time origin contain a nonfinite value.
+    #[error("invalid input: position {position} {role}: empty, silent or nonfinite IR")]
     InvalidMeasurement { position: u32, role: String },
     /// A position contains two measurements assigned to the same role.
     #[error("invalid input: position {position}: duplicate role {role}")]
@@ -45,6 +45,23 @@ pub enum EngineError {
     /// A configured sub has no measurement at the reference position.
     #[error("invalid input: position {position}: missing sub measurement {role}")]
     MissingSubMeasurement { position: u32, role: String },
+    /// A sub's fixed high-pass is not below its low-pass.
+    #[error("invalid input: sub_manual.{role}.hp_hz {hp_hz} Hz must be below lp_hz {lp_hz} Hz")]
+    SubFilterOrder {
+        role: String,
+        hp_hz: f64,
+        lp_hz: f64,
+    },
+    /// Too few positions have every channel this calculation needs; the first gap is named.
+    #[error(
+        "invalid input: {usable} positions have every needed channel (need {required}); position {position} has no {role}"
+    )]
+    IncompletePositions {
+        usable: usize,
+        required: usize,
+        position: u32,
+        role: String,
+    },
     /// A DSP primitive rejected its arguments.
     #[error(transparent)]
     Dsp(#[from] secs_dsp::DspError),

@@ -2021,3 +2021,34 @@ pub(super) fn design_bits(d: &MimoDesign) -> Vec<u64> {
     }
     values.into_iter().map(f64::to_bits).collect()
 }
+
+#[test]
+fn a_support_too_weak_for_every_ridge_step_keeps_the_drive_limit() {
+    let mut direct = vec![0.0; 720];
+    direct[0] = 1.0;
+    let mut seat = direct.clone();
+    seat[36] = 0.4;
+    let mut weak = vec![0.0; 720];
+    weak[0] = 1e-6;
+    let req = MimoRequest {
+        taps_low: 70,
+        fsiso: 150.0,
+        mimo_early_ms: 60.0,
+        level_db: -12.0,
+        ..Default::default()
+    };
+    let result = design_input(
+        &vec![seat; 3],
+        &vec![vec![weak]; 3],
+        &direct,
+        &["R".into()],
+        &req,
+        &Context::serial(),
+    )
+    .unwrap();
+    assert!(
+        result.supports.is_empty() || result.level_db <= -12.0 + 1e-9,
+        "drive {} dB",
+        result.level_db
+    );
+}

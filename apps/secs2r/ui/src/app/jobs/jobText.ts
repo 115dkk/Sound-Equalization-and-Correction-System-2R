@@ -60,6 +60,8 @@ const ENGINE_INPUT_TEXT = {
   missing_sub_measurement: { cause: "error.engine_input.missing_sub_measurement", next: "error.engine_input.missing_sub_measurement.next", required: ["position", "role"] },
   // The RC upper limit's agreement basis below its positions (secs-service `check_rc_agreement`, ADR 0021).
   rc_agreement_positions: { cause: "error.engine_input.rc_agreement_positions", next: "error.engine_input.rc_agreement_positions.next", required: ["measured", "required"] },
+  // Too few positions have every channel; the first gap is named (secs-engine `IncompletePositions`).
+  incomplete_positions: { cause: "error.engine_input.incomplete_positions", next: "error.engine_input.incomplete_positions.next", required: ["position", "role", "usable", "required"] },
 } as const satisfies Record<string, { cause: MessageKey; next: MessageKey; required: readonly string[] }>;
 
 /**
@@ -101,6 +103,8 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "invalid_request.other_copy_running": { cause: "error.invalid_request.other_copy_running", next: "error.invalid_request.other_copy_running.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
+  // A sub's fixed filters; not among `ENGINE_INPUT_TEXT`, whose numbers are whole (secs-engine `check_config`).
+  "engine_input.sub_filter_order": { cause: "error.engine_input.sub_filter_order", next: "error.engine_input.sub_filter_order.next", required: ["role", "hp_hz", "lp_hz"] },
   "measurement_input.file_format": { cause: "error.measurement_input.file_format", next: "error.measurement_input.file_format.next", required: ["path"] },
   "measurement_input.file_unreadable": { cause: "error.measurement_input.file_unreadable", next: "error.measurement_input.file_unreadable.next", required: ["path"] },
   "measurement_input.file_too_large": { cause: "error.measurement_input.file_too_large", next: "error.measurement_input.file_too_large.next", required: ["path"] },

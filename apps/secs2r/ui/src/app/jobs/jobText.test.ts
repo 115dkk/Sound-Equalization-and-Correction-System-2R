@@ -26,11 +26,13 @@ it.each(["late", "silent"])("explains a %s recording in both languages", (reason
 const cases = [
   { reason: "measurement_sample_rate", params: { position: "3", role: "Tfl", actual_hz: "44100", expected_hz: "48000" }, required: ["position", "role", "actual_hz", "expected_hz"], shown: ["3", "Ltf", "44,100", "48,000"] },
   { reason: "unsupported_resampling_rate", params: { position: "3", role: "Tfl", actual_hz: "4000", min_hz: "8000", max_hz: "384000" }, required: ["position", "role", "actual_hz", "min_hz", "max_hz"], shown: ["3", "Ltf", "4,000", "8,000", "384,000"] },
+  { reason: "incomplete_positions", params: { position: "4", role: "SW2", usable: "1", required: "3" }, required: ["position", "role", "usable", "required"], shown: ["4", "SW2", "1", "3"] },
   { reason: "invalid_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "duplicate_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "missing_reference_position", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_main_measurement", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_sub_measurement", params: { position: "3", role: "SW2" }, required: ["position", "role"], shown: ["3", "SW2"] },
+  { reason: "sub_filter_order", params: { role: "SW2", hp_hz: "90.5", lp_hz: "80" }, required: ["role", "hp_hz", "lp_hz"], shown: ["SW2", "90.5", "80"] },
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
 
@@ -64,6 +66,12 @@ describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (loca
       });
       expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
     }
+  });
+
+  // The XO recommendation names a sub missing at any position, not only the reference (secs-engine `check_scored_positions`).
+  it("does not call the position of a missing sub the reference (engine_ba_xo-06)", () => {
+    const text = words(locale, { reason: "missing_sub_measurement", position: "2", role: "SW2" });
+    expect(`${text.cause} ${text.next}`).not.toMatch(/기준 위치|reference position/);
   });
 
   it("does not infer a measurement cause from diagnostic text or malformed metadata", () => {
@@ -186,6 +194,8 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(missing.cause).not.toContain("No such file");
     expect(errorText(t, ipcError("project_io", "", { reason: "not_found" })).cause).toBe(t("error.project_io"));
     expect(errorText(t, ipcError("invalid_request", "", { reason: "relative_folder", field: "folder" })).cause).toBe(t("error.invalid_request.relative_folder"));
+    const crossed = { reason: "sub_filter_order", role: "SW2", hp_hz: "90.5", lp_hz: "80" };
+    expect(errorText(t, ipcError("engine_input", "", crossed))).toMatchObject({ cause: t("error.engine_input.sub_filter_order", crossed), generic: false });
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
   });
 

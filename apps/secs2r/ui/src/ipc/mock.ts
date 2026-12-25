@@ -314,7 +314,7 @@ export function createMockService(options: MockOptions = {}): MockService {
   });
   /** `ComputeIdentity::matches_run`, kept by hand: it compares this session's state, which no record can key (ADR 0052). */
   const matchesRun = (currentStatus: ComputeStatus, originalIdentity: ComputeIdentity, report: ComputeReport): boolean =>
-    currentStatus.preference === originalIdentity.preference && (
+    report.reason === "iir_reference" || currentStatus.preference === originalIdentity.preference && (
       (currentStatus.selected === originalIdentity.backend
         && (currentStatus.selected === "cuda" ? (currentStatus.device?.name ?? null) : null) === originalIdentity.device)
       || (currentStatus.reason === "device_failure"

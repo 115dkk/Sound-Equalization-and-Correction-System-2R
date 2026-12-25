@@ -692,3 +692,30 @@ fn ba_single_sub_and_inflight_cancellation() {
     ));
     assert_eq!(s.cost(&input, &result.rows, None, None), 1e30);
 }
+
+#[test]
+fn silent_reference_sub_cannot_set_the_bus_gain() {
+    let mut case = cases::load(&crate::tests::Oracle, "room");
+    case.config.subs.truncate(1);
+    case.tuning.xo_stage = false;
+    let setup = Setup::new(&case.config);
+    let mut prep = crate::measurement::prepare(&case.measurements, &case.config, &setup).unwrap();
+    let position = case.config.main_position;
+    prep.h.set(position, "SW1", vec![C::default(); BINS].into());
+    let cancel = CancelToken::new();
+    let input = BaInput {
+        measurements: &case.measurements,
+        prepared: &prep,
+        setup: &setup,
+        config: &case.config,
+        tuning: &case.tuning,
+        xo_of: &[],
+        ref_level: 0.0,
+        cancel: &cancel,
+    };
+    let result = align(&input, &mut |_| panic!("disabled fitter"));
+    assert!(
+        matches!(result,Err(EngineError::InvalidMeasurement{position:p,role}) if p==position && role=="SW1"),
+        "silent sub accepted"
+    );
+}

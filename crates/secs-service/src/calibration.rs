@@ -99,6 +99,11 @@ impl Service {
             let late_energy = design.late_energy_until(&ctx).map_err(engine_error)?;
             let mut summary = summarize(&design, &prepared.settings, &late_energy);
             summary.notices = prepared.measurement_notices;
+            summary.notices.extend(
+                secs_export::sub_gain_warnings(&design)
+                    .into_iter()
+                    .map(crate::curves::warning),
+            );
             if calibration.resampled > 0 {
                 summary.notices.push(Notice {
                     code: "measurement_resampled".into(),
@@ -319,6 +324,14 @@ impl Service {
         settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
         if is_override {
             settings = settings.checked()?;
+            // The project stores these two within limits `checked` does not
+            // cover. Its own reader cuts them, so that the run uses what is
+            // read back and its result is not stale at once.
+            let mut stored = Project::default();
+            store_calibration(&mut stored, &settings);
+            let stored = calibration_from_project(&stored);
+            settings.subs_manual = stored.subs_manual;
+            settings.room_volume_m3 = stored.room_volume_m3;
             settings.keep_sent_xo(&project_settings);
         }
         Ok(Snapshot {
@@ -717,6 +730,22 @@ pub(crate) fn engine_error(error: secs_engine::EngineError) -> IpcError {
             .with_param("reason", "missing_sub_measurement")
             .with_param("position", position.to_string())
             .with_param("role", role),
+        EngineError::SubFilterOrder { role, hp_hz, lp_hz } => failure
+            .with_param("reason", "sub_filter_order")
+            .with_param("role", role)
+            .with_param("hp_hz", hp_hz.to_string())
+            .with_param("lp_hz", lp_hz.to_string()),
+        EngineError::IncompletePositions {
+            usable,
+            required,
+            position,
+            role,
+        } => failure
+            .with_param("reason", "incomplete_positions")
+            .with_param("usable", usable.to_string())
+            .with_param("required", required.to_string())
+            .with_param("position", position.to_string())
+            .with_param("role", role),
         EngineError::Input(_) => failure,
     }
 }
@@ -758,6 +787,38 @@ mod tests {
                 .settings
                 .boost_max_db,
             10.0
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn calibration_snapshot_clamps_manual_subs_like_the_project_reader() {
+        let (service, root) = snapshot_service();
+        let settings = CalibrationSettings {
+            room_volume_m3: Some(3.0),
+            subs_manual: vec![(
+                "SW1".into(),
+                secs_types::calibration::SubEntry {
+                    mode: "fixed".into(),
+                    gain_db: 30.0,
+                    delay_ms: 600.0,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let mut project = Project::default();
+        store_calibration(&mut project, &settings);
+        let actual = service.snapshot(Some(settings)).unwrap().settings;
+        let sub = &actual.subs_manual[0].1;
+        assert_eq!(
+            (sub.gain_db, sub.delay_ms, actual.room_volume_m3),
+            (20.0, 500.0, Some(5.0))
+        );
+        assert_eq!(
+            actual.engine_key(),
+            calibration_from_project(&project).engine_key()
         );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
@@ -877,7 +938,7 @@ mod tests {
                     role: "SW1".into(),
                 },
                 json!({"reason":"invalid_measurement","position":"2","role":"SW1"}),
-                "invalid input: position 2 SW1: empty or nonfinite IR",
+                "invalid input: position 2 SW1: empty, silent or nonfinite IR",
             ),
             (
                 EngineError::DuplicateMeasurement {
@@ -899,6 +960,25 @@ mod tests {
                 },
                 json!({"reason":"missing_sub_measurement","position":"7","role":"SW2"}),
                 "invalid input: position 7: missing sub measurement SW2",
+            ),
+            (
+                EngineError::SubFilterOrder {
+                    role: "SW2".into(),
+                    hp_hz: 90.5,
+                    lp_hz: 80.0,
+                },
+                json!({"reason":"sub_filter_order","role":"SW2","hp_hz":"90.5","lp_hz":"80"}),
+                "invalid input: sub_manual.SW2.hp_hz 90.5 Hz must be below lp_hz 80 Hz",
+            ),
+            (
+                EngineError::IncompletePositions {
+                    usable: 1,
+                    required: 3,
+                    position: 4,
+                    role: "SW2".into(),
+                },
+                json!({"reason":"incomplete_positions","usable":"1","required":"3","position":"4","role":"SW2"}),
+                "invalid input: 1 positions have every needed channel (need 3); position 4 has no SW2",
             ),
             (
                 EngineError::MissingMainMeasurement { position: 5 },

@@ -168,6 +168,8 @@ fn load_measurements_progress(
     let mut read = read_measurements(store, sources, EVERY, cancel, progress)?;
     read.notices
         .extend(unmeasured_roles(store.project(), &read.measurements));
+    read.notices
+        .extend(incomplete_positions(store.project(), &read.measurements));
     read.notices.extend(position_levels(&read.measurements));
     read.notices
         .extend(store.records().into_iter().filter_map(|record| {
@@ -344,6 +346,36 @@ fn unmeasured_roles(project: &Project, measurements: &MeasurementSet) -> Option<
     (!missing.is_empty()).then(|| Notice {
         code: "calibration_roles_unmeasured".into(),
         params: [("roles".into(), missing.join(","))].into(),
+    })
+}
+
+/// The other positions that lack a channel the reference position has. The
+/// room correction and MIMO leave such a position out of the mains it affects
+/// (docs/DEVIATIONS.md).
+fn incomplete_positions(project: &Project, measurements: &MeasurementSet) -> Option<Notice> {
+    let ((_, reference), others) = measurements.positions.split_first()?;
+    let expected: Vec<_> = reference
+        .iter()
+        .map(|(role, _)| role.as_str())
+        .filter(|role| {
+            let speakers = &project.config.speakers;
+            speakers.iter().any(|speaker| speaker.role == *role)
+        })
+        .collect();
+    let missing: Vec<_> = others
+        .iter()
+        .filter_map(|(position, roles)| {
+            let gaps: Vec<_> = expected
+                .iter()
+                .copied()
+                .filter(|role| !roles.iter().any(|(name, _)| name == role))
+                .collect();
+            (!gaps.is_empty()).then(|| format!("{position}:{}", gaps.join(",")))
+        })
+        .collect();
+    (!missing.is_empty()).then(|| Notice {
+        code: "calibration_positions_incomplete".into(),
+        params: [("missing".into(), missing.join(";"))].into(),
     })
 }
 
@@ -711,6 +743,17 @@ mod tests {
                 .unwrap();
         }
         assert!(unmeasured(&mut store).is_empty());
+        let notices = load_measurements_progress(&mut store, &BTreeMap::new(), &cancel, None)
+            .unwrap()
+            .notices;
+        assert_eq!(
+            notices
+                .iter()
+                .find(|n| n.code == "calibration_positions_incomplete")
+                .expect("missing seat notice")
+                .params["missing"],
+            "2:L,R,SW2"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
