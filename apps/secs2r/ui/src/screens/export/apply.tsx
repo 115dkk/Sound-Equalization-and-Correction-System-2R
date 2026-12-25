@@ -218,16 +218,16 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
 function CamillaApply({ view, actions, managed }: { view: ExportView; actions: ExportActions; managed: boolean }) {
   const t = useT();
   const devices = view.camillaDevices;
-  const placeholders = devices.capture.type === "file" && devices.playback.type === "file";
+  const placeholders = devices.capture.type === "file" || devices.playback.type === "file";
   return (
     <>
       <AddressField view={view} actions={actions} />
       {managed && <ExeField view={view} actions={actions} />}
       {placeholders && (
-        // File placeholders read and write files, not sound: said where 적용 is chosen.
+        // File placeholders hold 적용 off: CamillaDSP would read and write files that are not there. WASAPI and ASIO, the choices here, exist in its Windows builds only.
         <p className="export-apply__note export-apply__value" data-ui="export.apply.camilla.devices_note">
           <Icon name="info" size={18} />
-          <span>{t("export.apply.camilla.placeholders")}</span>
+          <span>{t(view.apply.windows ? "export.apply.camilla.placeholders" : "export.apply.camilla.placeholders.not_windows")}</span>
         </p>
       )}
       <dl className="export-apply__facts">

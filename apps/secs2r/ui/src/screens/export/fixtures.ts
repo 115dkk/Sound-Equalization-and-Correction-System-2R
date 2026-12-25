@@ -439,7 +439,7 @@ const camillaApply = (apply: Partial<ApplyView>): ExportView => ({
   apply: { ...applyIdle, settings: { ...DEFAULT_APPLY, camilla: { level: "apply", address: "127.0.0.1:1234" } }, status: status(camillaUnreachable), ...apply },
 });
 
-/** CamillaDSP 적용 with file placeholders still on both sides: the row says to choose devices. */
+/** CamillaDSP 적용 with file placeholders still on both sides: the row says to choose devices, its button off. */
 export const applyCamillaPlaceholders: ExportView = { ...camillaApply({}), camillaDevices: FILE_DEVICES };
 
 /** CamillaDSP 적용, nothing answering at 127.0.0.1:1234 (the mock's default). */

@@ -333,6 +333,22 @@ describe("적용", () => {
     expect(ui("export.apply.camilla.devices_note")?.textContent).toBe(t("export.apply.camilla.placeholders"));
   });
 
+  it("holds 적용 off while a side is a file placeholder and says where to choose a device, off Windows what to do instead", () => {
+    const act = actions();
+    const { unmount } = renderWith(<Mounted view={{ ...applyCamillaThis, camillaDevices: { ...applyCamillaThis.camillaDevices, capture: { type: "file" } } }} act={act} />);
+    const apply = button("export.apply.camilla");
+    expect(apply.disabled).toBe(true);
+    expect(described(apply)).toBe("입출력 장치 선택 필요");
+    expect(ui("export.apply.camilla.devices_note")?.textContent).toContain("'입출력 장치'에서 실제 장치를 고르십시오.");
+    fireEvent.click(apply);
+    expect(act.applyCamilla).not.toHaveBeenCalled();
+    // The file export carries placeholders and stays on.
+    expect(button("export.run.camilla_dsp").disabled).toBe(false);
+    unmount();
+    renderWith(<Mounted view={{ ...applyCamillaPlaceholders, apply: { ...applyCamillaPlaceholders.apply, windows: false } }} act={actions()} />);
+    expect(ui("export.apply.camilla.devices_note")?.textContent).toContain("CamillaGUI에서 장치를 바꾸십시오.");
+  });
+
   it("reads CamillaDSP's version and state, the design it runs, and clipped samples when there are any", () => {
     const { unmount } = renderWith(<Mounted view={applyCamillaThis} act={actions()} />);
     expect(ui("export.apply.camilla.state")?.textContent).toBe("CamillaDSP 4.1.3 · 처리 중");

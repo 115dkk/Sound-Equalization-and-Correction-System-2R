@@ -343,15 +343,16 @@ export function addressText(view: Pick<ExportView, "apply">): string {
 
 /**
  * What holds `target`'s 적용 or 관리 off, or null when nothing on this
- * screen does. CamillaDSP: the address field, then an ASIO side without a
- * driver (the design name does not matter: 적용 writes to its own folder).
+ * screen does. CamillaDSP: the address field, then a side it cannot open,
+ * an ASIO one without a driver or a file placeholder (the design name does
+ * not matter: 적용 writes to its own folder).
  * Equalizer APO: Windows only, then the install, while the status is unknown
  * or says it is missing. 관리 then needs Windows, CamillaDSP's executable,
  * and a running service.
  */
 export type ApplyProblem =
   | { field: "address"; problem: AddressProblem }
-  | { field: DeviceSide; problem: DeviceProblem }
+  | { field: DeviceSide; problem: DeviceProblem | "file" }
   | { field: "eqapo"; problem: "windows" | "checking" | "not_installed" }
   | { field: "manage"; problem: "windows" }
   | { field: "exe_path"; problem: "missing" }
@@ -362,7 +363,8 @@ export function applyProblem(view: ExportView, target: ApplyTarget): ApplyProble
     const address = view.apply.addressDraft === null ? null : addressProblem(view.apply.addressDraft);
     if (address) return { field: "address", problem: address };
     for (const side of ["capture", "playback"] as const) {
-      const problem = deviceProblem(view.camillaDevices[side]);
+      const device = view.camillaDevices[side];
+      const problem = deviceProblem(device) ?? (device.type === "file" ? "file" : null);
       if (problem) return { field: side, problem };
     }
     return manageProblem(view, target);

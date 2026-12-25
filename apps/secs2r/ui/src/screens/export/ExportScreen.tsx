@@ -162,6 +162,7 @@ const HOST_STATUS: Record<HostProblem, { text: MessageKey; tone: PillTone }> = {
 function problemStatus(problem: InputProblem | ApplyProblem): { text: MessageKey; tone: PillTone } | null {
   if (problem.field === "eqapo") return null;
   if (problem.field === "host") return HOST_STATUS[problem.problem];
+  if (problem.problem === "file") return { text: "export.status.devices", tone: "warning" };
   return { text: PROBLEM_STATUS[problem.field], tone: "warning" };
 }
 

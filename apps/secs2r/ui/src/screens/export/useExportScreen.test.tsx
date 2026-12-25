@@ -811,6 +811,9 @@ describe("useExportScreen 관리", () => {
     await perform(() => result.current.actions.installHost("camilla"));
     expect(mock.calls.map((call) => call.method)).toEqual(["host_install", "apply_status"]);
     expect(result.current.view?.apply.host).toMatchObject({ service: "running", status: fx.hostIdle, installing: false, failure: null });
+    // The service cannot run CamillaDSP on file placeholders either.
+    expect(canApply(result.current.view!, "camilla")).toBe(false);
+    await perform(() => result.current.actions.setCamillaDevices({ capture: { type: "wasapi", device: null, format: "F32", exclusive: false, loopback: false }, playback: { type: "wasapi", device: null, format: "F32", exclusive: false } }));
     expect(canApply(result.current.view!, "camilla")).toBe(true);
     mock.calls.length = 0;
     await perform(result.current.actions.applyCamilla);
