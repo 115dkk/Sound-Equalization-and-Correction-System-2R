@@ -122,7 +122,20 @@ export const RULES: readonly Rule[] = [
       host.set({ warnings: host.getSnapshot().warnings.filter((w) => !positions.has(w.position)) });
     },
   },
-  { name: "warnings.replace-sample", when: requested("sample_load"), beforeReload: ({ host }) => { host.set({ warnings: [] }); } },
+  {
+    name: "warnings.replace-sample",
+    when: requested("sample_load", "config_apply_preset", "config_set_sub_count", "layout_set", "undo"),
+    beforeReload: ({ source, host }) => {
+      if (!("method" in source)) return;
+      if (source.method === "layout_set") {
+        const cleared = Boolean(source.data.undo_token);
+        const count = source.data.layout.count;
+        host.set({ warnings: cleared ? [] : host.getSnapshot().warnings.filter((w) => w.position <= count) });
+        return;
+      }
+      host.set({ warnings: [] });
+    },
+  },
   {
     name: "rew.driver-response", when: requested("rew_driver_set"),
     beforeReload: ({ source, stores }) => {

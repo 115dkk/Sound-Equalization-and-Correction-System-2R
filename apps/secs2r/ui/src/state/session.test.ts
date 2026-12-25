@@ -755,6 +755,23 @@ describe("host state after jobs and switches", () => {
       expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
       await session.call({ method: "position_clear", params: { position: 4 } });
       expect(session.host.getSnapshot().warnings).toEqual([]);
+      // Clearing measurements via preset, sub count, layout change or undo drops stale position warnings.
+      await session.call({ method: "measure_position", params: { position: 4 } }); mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toHaveLength(1);
+      await session.call({ method: "layout_set", params: { count: 1, start_delay: null, timing: null, confirm: true } });
+      expect(session.host.getSnapshot().warnings).toEqual([]);
+      await session.call({ method: "layout_set", params: { count: 9, start_delay: null, timing: null, confirm: true } });
+      await session.call({ method: "measure_position", params: { position: 4 } }); mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toHaveLength(1);
+      const changed = await session.call({ method: "config_set_sub_count", params: { count: 1, confirm: true } });
+      expect(session.host.getSnapshot().warnings).toEqual([]);
+      if (changed.undo_token) {
+        await session.call({ method: "undo", params: { token: changed.undo_token } });
+      }
+      await session.call({ method: "measure_position", params: { position: 4 } }); mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toHaveLength(1);
+      await session.call({ method: "config_apply_preset", params: { preset: "2.0", confirm: true } });
+      expect(session.host.getSnapshot().warnings).toEqual([]);
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
