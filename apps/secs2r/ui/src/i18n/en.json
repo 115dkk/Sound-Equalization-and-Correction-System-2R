@@ -762,7 +762,7 @@
   "system.summary.counts": "Speakers: {speakers} · Measurement outputs: {outputs} · Highest: {max}",
   "system.summary.duplicates": "Duplicate outputs: {count}",
   "system.summary.no_duplicates": "No duplicate outputs",
-  "system.summary.subs": "Subwoofers: {count} · on separate outputs",
+  "system.summary.subs": "Subwoofers: {count}",
   "system.summary.no_subs": "No subwoofer",
   "system.room.title": "Room map",
   "system.speaker.empty": "Choose a speaker on the room map or in the output patch to see its wiring here.",

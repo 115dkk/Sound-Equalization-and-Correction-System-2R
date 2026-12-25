@@ -762,7 +762,7 @@
   "system.summary.counts": "스피커 {speakers}개 · 측정 출력 {outputs}개 · 최대 {max}",
   "system.summary.duplicates": "출력 중복 {count}건",
   "system.summary.no_duplicates": "출력 중복 없음",
-  "system.summary.subs": "서브우퍼 {count}대 · 따로 출력",
+  "system.summary.subs": "서브우퍼 {count}대",
   "system.summary.no_subs": "서브우퍼 없음",
   "system.room.title": "방 배치도",
   "system.speaker.empty": "방 배치도나 출력 패치에서 스피커를 고르면 배선이 여기에 나타납니다.",
