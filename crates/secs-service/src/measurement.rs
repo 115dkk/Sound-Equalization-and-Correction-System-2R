@@ -128,7 +128,7 @@ fn share_name(share: secs_audio::SharePreference) -> &'static str {
         secs_audio::SharePreference::Shared => "shared",
     }
 }
-fn start_delay(project: &Project) -> u64 {
+pub(crate) fn start_delay(project: &Project) -> u64 {
     project
         .extra
         .iter()

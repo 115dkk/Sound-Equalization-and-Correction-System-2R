@@ -1236,6 +1236,43 @@ fn app_settings_writes_are_serialized_with_memory_and_bounded_by_the_read_cap() 
 }
 
 #[test]
+fn native_position_estimate_is_the_length_of_the_sequence() {
+    let dir = root("native-estimate");
+    let service = Service::new(Deps::default());
+    new_project(&service, &dir.join("room.secs"), "7.1.4");
+    call(
+        &service,
+        Request::ConfigSetSubCount(ConfigSubCountParams {
+            count: 1,
+            confirm: true,
+        }),
+    );
+    call(
+        &service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "native".into(),
+            repetitions: Some(8),
+            timing: Some("none".into()),
+            ..Default::default()
+        }),
+    );
+    let Response::PositionEstimate(estimate) = call(&service, Request::PositionEstimate) else {
+        panic!()
+    };
+    // Repetitions and the timing reference are REW's, and 12 channels of a
+    // 5.46 s sweep with a 2.52 s gap take about a minute and a half.
+    let frames = secs_audio::measurement::sequence_frames(48_000, Default::default(), 262_144, 12);
+    let seconds = frames.unwrap() as f64 / 48_000.0;
+    assert!((90.0..115.0).contains(&seconds), "{seconds}");
+    assert!(
+        (estimate.per_position_seconds - seconds).abs() < 1e-9,
+        "{estimate:?}"
+    );
+    assert!((estimate.total_seconds - 9.0 * seconds).abs() < 1e-6);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn split_main_opens_as_single_amp_without_renumbering() {
     let dir = root("split-main");
     let path = dir.join("split.secs");

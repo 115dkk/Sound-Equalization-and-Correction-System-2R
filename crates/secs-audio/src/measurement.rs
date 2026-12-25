@@ -101,6 +101,23 @@ pub struct SweepSequence {
     pub baseline_frames: usize,
 }
 
+/// Frames of a position's playback: the baseline, then a sweep and its decay
+/// gap for each role. `None` when that overflows.
+pub fn sequence_frames(
+    sample_rate: u32,
+    window: MeasurementWindow,
+    sweep_samples: usize,
+    roles: usize,
+) -> Option<usize> {
+    let rate = f64::from(sample_rate);
+    let baseline = (window.noise_seconds * rate).round() as usize;
+    let gap = (window.gap_seconds.max(
+        window.post_onset_seconds + window.max_latency_seconds + 2.0 * window.pre_roll_seconds,
+    ) * rate)
+        .ceil() as usize;
+    baseline.checked_add(sweep_samples.checked_add(gap)?.checked_mul(roles)?)
+}
+
 /// Impulcifer's leading silence + ordered sweeps + silence, adapted to explicit
 /// channel routing. The gap is at least post-onset + latency + two pre-rolls,
 /// so the next role cannot leak into the retained long window.
@@ -150,13 +167,14 @@ pub fn sweep_sequence(
     }
     let channels = plan.roles.iter().map(|r| r.channel).max().unwrap();
     let baseline_frames = (w.noise_seconds * rate).round() as usize;
-    let gap = (w
-        .gap_seconds
-        .max(w.post_onset_seconds + w.max_latency_seconds + 2.0 * w.pre_roll_seconds)
-        * rate)
-        .ceil() as usize;
-    let stride = estimator.test_signal.len() + gap;
-    let frames = baseline_frames + stride * plan.roles.len();
+    let frames = sequence_frames(
+        plan.sample_rate,
+        w,
+        estimator.test_signal.len(),
+        plan.roles.len(),
+    )
+    .ok_or_else(|| invalid("sequence size overflow"))?;
+    let stride = (frames - baseline_frames) / plan.roles.len();
     let count = frames
         .checked_mul(usize::from(channels))
         .ok_or_else(|| invalid("sequence size overflow"))?;
