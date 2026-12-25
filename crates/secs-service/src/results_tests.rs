@@ -858,6 +858,31 @@ fn recorded_fir_fixture_taps() {
 }
 
 #[test]
+fn the_export_note_names_the_mimo_runs_own_support_cap() {
+    let mut project = project(3, true);
+    let mut settings = calibration_from_project(&project);
+    settings.mimo_max_supports = 2;
+    store_calibration(&mut project, &settings);
+    let compute = ComputeIdentity::default();
+    let mut cached = cache(&project, 1, compute.clone());
+    cached.labels.mimo_max_supports = 4;
+    let book = ResultBook::from_cache(Some(cached));
+    let now = crate::LocalTime {
+        year: 2024,
+        month: 1,
+        day: 2,
+        hour: 3,
+        minute: 4,
+        second: 5,
+    };
+    let note = crate::export_run::describe(&book, &project, &compute, now)
+        .unwrap()
+        .camilla()
+        .note;
+    assert!(note.contains("max 2 per input"), "{note}");
+}
+
+#[test]
 fn cached_rc_pieces_use_the_basis_recorded_at_calibration() {
     use secs_types::calibration::RcHiBasis;
     let project = project(3, false);
