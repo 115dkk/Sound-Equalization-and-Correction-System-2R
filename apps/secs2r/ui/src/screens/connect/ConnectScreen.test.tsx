@@ -190,6 +190,8 @@ describe("ConnectScreen", () => {
     const { unmount } = renderWith(<ConnectScreen view={rewNoApiView} actions={actionsMock()} />);
     expect(must("connect.rew.hint").textContent).toContain(ko("connect.rew.hint.no_api"));
     expect(must("connect.rew.launch").textContent).toBe(ko("connect.rew.recheck"));
+    // An open REW can turn its API on without closing (rew-09).
+    expect(must("connect.rew.hint").textContent).toContain("Preferences > API");
     unmount();
     const actions = setup(rewNotProView);
     expect(must("connect.rew.status").textContent).toBe(ko("connect.rew.connected"));
@@ -200,6 +202,12 @@ describe("ConnectScreen", () => {
     expect(must("connect.rew.settings").textContent).toContain("256k");
     fireEvent.click(must("connect.rew.read_settings"));
     expect(actions.readRewSettings).toHaveBeenCalled();
+  });
+
+  it.each(["ko", "en"] as const)("never says that only -api starts REW's API (%s, rew-09)", (locale) => {
+    for (const key of ["connect.rew.hint.no_api.next", "connect.rew.problem.manual", "connect.rew.problem.timed_out.next",
+      "help.connect.checks.1", "help.connect.trouble.1.fix", "help.connect.real.1"] as const) expect(translate(locale, key), key).toContain("Preferences > API");
+    expect(translate(locale, "tutorial.glossary.api")).not.toContain("-api");
   });
 
   it("keeps the licence unknown until REW answers a sweep, and still offers REW (R6)", () => {
