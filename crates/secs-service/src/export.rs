@@ -300,7 +300,7 @@ impl ExportJob<'_> {
             }
             MdatItems::BeforeAfter(scope) => {
                 let originals = (scope == MdatScope::All)
-                    .then(|| project.load_originals(self.job, self.ctx.budget()))
+                    .then(|| self.load_originals(&project))
                     .transpose()?;
                 let originals = originals
                     .as_ref()
@@ -389,12 +389,28 @@ impl ExportJob<'_> {
         Ok((calibration.design, settings))
     }
 
+    /// Reads the stored measurements, and refuses them when one was recorded
+    /// again meanwhile: its new samples would get the old time and level.
+    fn load_originals(
+        &self,
+        project: &ProjectSnapshot,
+    ) -> Result<crate::measurement_load::LoadedOriginals<'_>, IpcError> {
+        let loaded = project.load_originals(self.job, self.ctx.budget())?;
+        if project.recorded_again(&self.deps.session).is_some() {
+            return Err(IpcError::new(
+                ErrorCode::StaleInputs,
+                "project changed while computing",
+            ));
+        }
+        Ok(loaded)
+    }
+
     fn write_measurements(
         &self,
         project: &ProjectSnapshot,
         now_ms: i64,
     ) -> Result<Written, IpcError> {
-        let originals = project.load_originals(self.job, self.ctx.budget())?;
+        let originals = self.load_originals(project)?;
         let scope = MdatScope::Measurements;
         let items = secs_export::rew_mdat_items(None, scope, &originals.values, None, None)
             .map_err(rew_export_error)?;
