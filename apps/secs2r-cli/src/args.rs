@@ -48,6 +48,7 @@ pub(crate) enum Action {
         method: Option<MeasureMethod>,
     },
     /// Import suggested assignments from a REW mdat or a Dirac Live project.
+    /// Rows of a channel or position the project lacks are skipped and named.
     ImportMdat {
         project: PathBuf,
         file: PathBuf,
@@ -92,22 +93,22 @@ pub(crate) enum Action {
         #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
         camilla_playback: CamillaBackendChoice,
         /// Capture endpoint or ASIO driver name.
-        #[arg(long)]
+        #[arg(long, requires = "camilla_capture")]
         camilla_capture_device: Option<String>,
         /// Playback endpoint or ASIO driver name.
-        #[arg(long)]
+        #[arg(long, requires = "camilla_playback")]
         camilla_playback_device: Option<String>,
-        /// Wasapi capture sample format.
-        #[arg(long, value_enum, default_value_t = CamillaFormatChoice::F32)]
-        camilla_capture_format: CamillaFormatChoice,
-        /// Wasapi playback sample format.
-        #[arg(long, value_enum, default_value_t = CamillaFormatChoice::F32)]
-        camilla_playback_format: CamillaFormatChoice,
-        #[arg(long)]
+        /// Wasapi capture sample format; f32 when omitted.
+        #[arg(long, value_enum, requires = "camilla_capture")]
+        camilla_capture_format: Option<CamillaFormatChoice>,
+        /// Wasapi playback sample format; f32 when omitted.
+        #[arg(long, value_enum, requires = "camilla_playback")]
+        camilla_playback_format: Option<CamillaFormatChoice>,
+        #[arg(long, requires = "camilla_capture")]
         camilla_capture_exclusive: bool,
-        #[arg(long)]
+        #[arg(long, requires = "camilla_playback")]
         camilla_playback_exclusive: bool,
-        #[arg(long)]
+        #[arg(long, requires = "camilla_capture")]
         camilla_capture_loopback: bool,
     },
     /// Apply or inspect the current design through an external processor.
@@ -126,9 +127,10 @@ pub(crate) enum Action {
         out: PathBuf,
         #[arg(long)]
         project: Option<PathBuf>,
-        #[arg(long, default_value = "sample")]
+        #[arg(long, default_value = "sample", conflicts_with = "project")]
         fill: FillChoice,
-        #[arg(long)]
+        /// Compute MIMO too; the project needs MIMO on and three measured positions.
+        #[arg(long, requires = "project")]
         mimo: bool,
     },
 }
@@ -175,10 +177,15 @@ pub(crate) enum ProjectAction {
         path: PathBuf,
         #[arg(long, default_value = "2.0")]
         preset: String,
-        #[arg(long, default_value_t = 0)]
-        subs: u8,
-        #[arg(long)]
+        /// Number of subwoofers; the preset's own number when omitted.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=8))]
+        subs: Option<u8>,
+        /// The layout of the sample measurements: 7.1.4 with three subwoofers.
+        #[arg(long, conflicts_with_all = ["preset", "subs"])]
         sample: bool,
+        /// Replace an existing project; its measurement list and settings are lost.
+        #[arg(long)]
+        force: bool,
     },
     /// Open a project and print its information.
     Info { path: PathBuf },
@@ -525,5 +532,67 @@ mod tests {
             panic!("export command must parse")
         };
         assert_eq!(extra_rates, [44_100, 96_000]);
+    }
+
+    #[test]
+    fn run_with_mimo_needs_a_project() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["secs2r-cli", "run", "--out", "o", "--mimo"], args].concat())
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--project", "p"]).is_ok());
+    }
+
+    #[test]
+    fn options_that_cannot_apply_are_refused() {
+        const EXPORT: &[&str] = &["export", "p", "--kind", "camilla-dsp", "--out", "o"];
+        let parse =
+            |base: &[&str], args: &[&str]| Cli::try_parse_from([&["cli"], base, args].concat());
+        for args in [
+            &["--camilla-capture-device", "IN"][..],
+            &["--camilla-capture-format", "s16"],
+            &["--camilla-capture-exclusive"],
+            &["--camilla-capture-loopback"],
+            &["--camilla-playback-device", "DAC"],
+            &["--camilla-playback-format", "s16"],
+            &["--camilla-playback-exclusive"],
+            // A backend of the other direction does not help.
+            &[
+                "--camilla-capture",
+                "wasapi",
+                "--camilla-playback-device",
+                "DAC",
+            ],
+        ] {
+            assert!(parse(EXPORT, args).is_err(), "{args:?}");
+        }
+        for args in [
+            &["run", "--out", "o", "--project", "p", "--fill", "mock"][..],
+            &["project", "new", "p", "--subs", "9"],
+            &["project", "new", "p", "--sample", "--subs", "1"],
+            &["project", "new", "p", "--sample", "--preset", "2.0"],
+        ] {
+            assert!(parse(args, &[]).is_err(), "{args:?}");
+        }
+        for args in [
+            &["run", "--fill", "mock", "--out", "o"][..],
+            &["run", "--project", "p", "--mimo", "--out", "o"],
+            &["project", "new", "p", "--sample"],
+            &["project", "new", "p", "--preset", "7.1.4", "--subs", "8"],
+        ] {
+            assert!(parse(args, &[]).is_ok(), "{args:?}");
+        }
+        assert!(
+            parse(
+                EXPORT,
+                &[
+                    "--camilla-playback",
+                    "wasapi",
+                    "--camilla-playback-device",
+                    "DAC",
+                ],
+            )
+            .is_ok()
+        );
     }
 }

@@ -57,7 +57,7 @@ export function modeName(t: Translate, number: FormatNumber, mode: Mode, ultraMs
 
 /** The room-correction filter details from `mode_spec`; MIMO has its own section. */
 export function modeSpecText(t: Translate, number: FormatNumber, spec: ModeSpecResult): string {
-  if (spec.fir_taps <= 0) return t("calibrate.mode.spec.iir");
+  if (spec.fir_taps <= 0) return spec.peq_bands === null ? t("calibrate.mode.spec.iir") : t("calibrate.mode.spec.iir.bands", { bands: number(spec.peq_bands) });
   return t("calibrate.mode.spec.fir", { taps: number(spec.fir_taps) });
 }
 
@@ -268,8 +268,11 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): strin
     case "phase_strength":
     case "phase_band":
       return phaseText(t, number, [note]);
-    case "long_mode_boost":
-      return note.modes.length === 0 ? [] : [t("notice.long_mode_boost", { cap_db: number(note.cap_db, 1), modes: note.modes.map(({ hz }) => `${number(hz)} Hz`).join(", "), count: note.modes.length })];
+    case "long_mode_boost": {
+      // Every main notes the room's mode for itself, and linear and ultra note it once per phase candidate: name each frequency once.
+      const modes = [...new Set([...note.modes].sort((a, b) => a.hz - b.hz).map(({ hz }) => `${number(hz)} Hz`))];
+      return modes.length === 0 ? [] : [t("notice.long_mode_boost", { cap_db: number(note.cap_db, 1), modes: modes.join(", "), count: modes.length })];
+    }
     case "gd_cuts":
       return note.cuts.length === 0 ? [] : [t("notice.gd_cuts", { code: roleCode(note.role), count: note.cuts.length })];
     case "ba_cost":

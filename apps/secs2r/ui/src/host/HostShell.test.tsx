@@ -142,18 +142,29 @@ describe("host shell", () => {
 
   it("says a declined install failed, keeps the raw text behind 자세히, and clears it on the next try", async () => {
     const api = createMockHostApi();
-    api.failNext("install", { code: "apply_failed", params: {}, retryable: false, detail: "elevated install: The operation was canceled by the user. (os error 1223)" });
+    api.failNext("install", { code: "apply_failed", params: {}, retryable: false, detail: "elevated install exited with exit code: 0xffffffff" });
     renderWith(<HostShell api={api} intervalMs={60_000} />);
     await waitFor(() => expect(ui("host.install")).not.toBeNull());
     fireEvent.click(button("host.install"));
     await waitFor(() => expect(ui("host.failure")).not.toBeNull());
     expect(ui("host.failure")?.textContent).toContain("서비스를 설치하지 못했습니다.");
     expect(ui("host.failure")?.textContent).toContain(t("host.install.failed.next"));
-    expect(ui("host.failure")?.querySelector("details pre")?.textContent).toBe("[apply_failed] elevated install: The operation was canceled by the user. (os error 1223)");
+    expect(ui("host.failure")?.querySelector("details pre")?.textContent).toBe("[apply_failed] elevated install exited with exit code: 0xffffffff");
     expect(ui("host.service")?.textContent).toBe("설치 안 됨");
     fireEvent.click(button("host.install"));
     await waitFor(() => expect(ui("host.service")?.textContent).toBe("실행 중"));
     expect(ui("host.failure")).toBeNull();
+  });
+
+  it.each(["install", "uninstall"] as const)("does not ask for another approval when a step of %s failed after it", (action) => {
+    const error = (reason: string) => ({ code: "apply_failed" as const, params: { reason, exit_code: "12" }, retryable: false, detail: `elevated ${action} exited with 12` });
+    const { unmount } = page({ ...SHELL_MANAGING, failure: { action, error: error("failed") } });
+    expect(ui("host.failure")?.textContent).toContain(t(`host.${action}.failed`));
+    expect(ui("host.failure")?.textContent).not.toContain("승인을 거절했다면");
+    expect(ui("host.failure")?.textContent).toContain("'자세히'에서 실패한 단계를 확인");
+    unmount();
+    page({ ...SHELL_MANAGING, failure: { action, error: error("not_started") } });
+    expect(ui("host.failure")?.textContent).toContain(t(`host.${action}.failed.next`));
   });
 
   it("shows what the service manages: CamillaDSP's state, program, port and design, Equalizer APO's line, last repair and folder", () => {
