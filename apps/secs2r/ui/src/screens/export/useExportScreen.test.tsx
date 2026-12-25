@@ -836,7 +836,7 @@ describe("useExportScreen 관리", () => {
   it("keeps a failed host action in the row it came from, without the global notice", async () => {
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel("eqapo", "manage"));
-    mock.failNext("host_install", "apply_failed", "elevated install: The operation was canceled by the user. (os error 1223)");
+    mock.failNext("host_install", "apply_failed", "elevated install exited with exit code: 0xffffffff");
     await perform(() => result.current.actions.installHost("eqapo"));
     expect(result.current.view?.apply.host).toMatchObject({ service: "not_installed", installing: false, failure: { action: "install", target: "eqapo", error: { code: "apply_failed" } } });
     expect(session.errors.getSnapshot()).toBeNull();

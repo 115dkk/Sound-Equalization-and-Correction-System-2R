@@ -567,9 +567,9 @@ export const manageCamillaNotInstalled: ExportView = camillaManage(hostView("not
 /** 서비스 설치 pressed: Windows's administrator approval is open. */
 export const manageCamillaInstalling: ExportView = camillaManage(hostView("not_installed", null, { installing: true }), {}, camillaUnreachable);
 
-/** The approval was declined: the install failed in this row. */
+/** The approval was declined, so Windows never ran the installer (`0xffffffff`): the install failed in this row. */
 export const manageCamillaInstallFailed: ExportView = camillaManage(
-  hostView("not_installed", null, { failure: { action: "install", target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "elevated install: The operation was canceled by the user. (os error 1223)" } } }),
+  hostView("not_installed", null, { failure: { action: "install", target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "elevated install exited with exit code: 0xffffffff" } } }),
   {},
   camillaUnreachable,
 );

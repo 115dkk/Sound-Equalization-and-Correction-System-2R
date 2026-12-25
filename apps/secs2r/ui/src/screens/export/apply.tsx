@@ -14,7 +14,7 @@
 // the target now, and the quiet 관리 끄기 with its one confirm sentence).
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
-import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, type HostState, type ServiceView } from "../../host/model";
+import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, setupFailedNext, type HostState, type ServiceView } from "../../host/model";
 import { StopManagingConfirm } from "../../host/parts";
 import type { MessageKey } from "../../i18n";
 import { useLocale, useNumber, useT, type Translate } from "../../i18n/react";
@@ -697,7 +697,7 @@ function StopManaging({ target, view, actions }: { target: ApplyTarget; view: Ex
 
 function HostFailureNotice({ failure }: { failure: HostFailure }) {
   const t = useT();
-  const text = failure.action === "install" ? { cause: t("host.install.failed"), next: t("host.install.failed.next") } : { cause: t("host.stop.failed"), next: t("host.stop.failed.next") };
+  const text = failure.action === "install" ? { cause: t("host.install.failed"), next: t(setupFailedNext("install", failure.error)) } : { cause: t("host.stop.failed"), next: t("host.stop.failed.next") };
   return (
     <div className="export-apply__full" data-ui={`export.manage.${failure.target}.failure`}>
       <ErrorNotice cause={text.cause} next={text.next} detail={failure.error.detail} code={failure.error.code} />
