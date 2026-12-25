@@ -29,12 +29,14 @@ export function useProjectScreen(close: () => Promise<void>) {
       setView((v) => ({ ...v, busy: false, error: error instanceof IpcFailure ? error.error : internalError(String(error)) }));
     });
   };
-  const guard = (reason: UnsavedReason, work: () => Promise<void>) => {
-    if (session.hasPendingProjectEdits() || session.stores.project.getSnapshot()?.dirty) {
-      waiting.current = work;
-      show({ kind: "unsaved", reason, fileName: project?.name || null });
-    } else perform(work);
+  /** Asks about unsaved changes when there are any: the answer goes on with `work`. */
+  const asksFirst = (reason: UnsavedReason, work: () => Promise<void>): boolean => {
+    if (!session.hasPendingProjectEdits() && !session.stores.project.getSnapshot()?.dirty) return false;
+    waiting.current = work;
+    show({ kind: "unsaved", reason, fileName: project?.name || null });
+    return true;
   };
+  const guard = (reason: UnsavedReason, work: () => Promise<void>) => { if (!asksFirst(reason, work)) perform(work); };
   async function remember(path: string) {
     if (!path) return;
     // Built on the latest settings when sent, so a pending edit is not undone (TD-68).
@@ -83,7 +85,7 @@ export function useProjectScreen(close: () => Promise<void>) {
     openRecent: (path) => guard("open", () => open(path)),
     browseProject: () => perform(async () => {
       const path = await ask({ method: "dialog_open_project" });
-      if (path) guard("open", () => open(path));
+      if (path && !asksFirst("open", () => open(path))) await open(path);
     }),
   };
   return {

@@ -357,3 +357,20 @@ it.each(["seen", "cancelled"] as const)("a refused edit from before does not can
     expect(mock.calls.filter((r) => r.method === "project_save")).toHaveLength(1);
   } finally { await end(); }
 });
+
+it("stays busy while the browsed project opens", async () => {
+  const { mock, session, hook, release, hold, end } = await lockedScreen();
+  try {
+    hold("project_open");
+    mock.queueDialog("dialog_open_project", "C:/rooms/B.secs");
+    act(() => hook.result.current.menu.onOpen());
+    await act(async () => {
+      hook.result.current.actions.browseProject();
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(hook.result.current.view).toMatchObject({ dialog: { kind: "open" }, busy: true });
+    await act(async () => { release(); await session.settled(); });
+    expect(hook.result.current.view).toMatchObject({ dialog: null, busy: false });
+    expect(session.stores.project.getSnapshot()?.path).toBe("C:/rooms/B.secs");
+  } finally { await end(); }
+});
