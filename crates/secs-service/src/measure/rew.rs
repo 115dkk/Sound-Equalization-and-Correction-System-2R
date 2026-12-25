@@ -257,8 +257,9 @@ fn read_calibration(path: &str) -> Result<Vec<u8>, (&'static str, String)> {
 }
 
 struct RecordedRole {
-    result: Option<secs_rew::MeasurementResult>,
+    result: Result<Option<secs_rew::MeasurementResult>, MeasureError>,
     subscribe_error: Option<String>,
+    cancel_error: Option<String>,
 }
 
 trait RoleRecorder {
@@ -275,7 +276,7 @@ trait RoleRecorder {
         progress: Option<secs_rew::ProgressCallback>,
         current_role: SyncArc<Mutex<Option<String>>>,
         cancel: &secs_rew::CancelToken,
-    ) -> Result<RecordedRole, MeasureError>;
+    ) -> RecordedRole;
 }
 
 impl RoleRecorder for secs_rew::RewClient<Box<dyn secs_rew::Transport>> {
@@ -294,10 +295,11 @@ impl RoleRecorder for secs_rew::RewClient<Box<dyn secs_rew::Transport>> {
         progress: Option<secs_rew::ProgressCallback>,
         current_role: SyncArc<Mutex<Option<String>>>,
         cancel: &secs_rew::CancelToken,
-    ) -> Result<RecordedRole, MeasureError> {
+    ) -> RecordedRole {
         let secs_rew::RoleOutcome {
             result,
             subscribe_error,
+            cancel_error,
         } = secs_rew::RewClient::record_role(
             self,
             plan,
@@ -307,18 +309,16 @@ impl RoleRecorder for secs_rew::RewClient<Box<dyn secs_rew::Transport>> {
             &current_role,
             cancel,
         );
-        match result {
-            Ok(result) => Ok(RecordedRole {
-                result,
-                subscribe_error,
-            }),
-            Err(source) => Err(match subscribe_error {
+        RecordedRole {
+            result: result.map_err(|source| match subscribe_error.clone() {
                 Some(subscribe_error) => MeasureError::RewAfterSubscribeFailure {
                     source,
                     subscribe_error,
                 },
                 None => MeasureError::Rew(source),
             }),
+            subscribe_error,
+            cancel_error,
         }
     }
 }
@@ -339,16 +339,19 @@ impl<S: secs_rew::IrSource> RoleRecorder for secs_rew::FakeRew<S> {
         progress: Option<secs_rew::ProgressCallback>,
         current_role: SyncArc<Mutex<Option<String>>>,
         cancel: &secs_rew::CancelToken,
-    ) -> Result<RecordedRole, MeasureError> {
+    ) -> RecordedRole {
         let mut single = plan.clone();
         single.roles = vec![role.to_owned()];
         *lock(&current_role) = Some(role.to_owned());
         let result = self.run_position(&single, pos, progress, cancel);
         *lock(&current_role) = None;
-        Ok(RecordedRole {
-            result: result?.into_iter().next(),
+        RecordedRole {
+            result: result
+                .map(|results| results.into_iter().next())
+                .map_err(MeasureError::Rew),
             subscribe_error: None,
-        })
+            cancel_error: None,
+        }
     }
 }
 
@@ -421,14 +424,23 @@ where
                     progress.clone(),
                     current_role.clone(),
                     &cancel.rew,
-                )?;
+                );
+                // Said before a failed role returns, and also when the job ends
+                // as cancelled: the sweep may still be playing.
+                if let Some(detail) = recorded.cancel_error {
+                    self.notices.push(secs_types::ipc::Notice {
+                        code: "measurement_cancel_failed".into(),
+                        params: [("role".into(), role.clone()), ("detail".into(), detail)].into(),
+                    });
+                }
+                let result = recorded.result?;
                 if let Some(detail) = recorded.subscribe_error {
                     self.notices.push(secs_types::ipc::Notice {
                         code: "measurement_subscribe_failed".into(),
                         params: [("role".into(), role.clone()), ("detail".into(), detail)].into(),
                     });
                 }
-                let Some(result) = recorded.result else {
+                let Some(result) = result else {
                     break;
                 };
                 if !calibration_loaded {
@@ -457,7 +469,8 @@ where
         let result = (|| {
             let (output_device, input_device) = self.measurement_devices(plan);
             let progress = rew_progress(progress);
-            // This result-only path ignores progress subscription failures.
+            // This result-only path ignores progress subscription failures and
+            // a Cancel that REW did not take.
             let results = self.client.run_position(
                 &to_rew_plan(plan)?,
                 positive(pos, "position")?,

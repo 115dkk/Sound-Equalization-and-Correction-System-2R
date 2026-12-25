@@ -98,6 +98,10 @@ pub fn level_payload(payload: &Value, index: usize) -> Level {
     }
 }
 
+/// How long, and how often, [`RewClient::abort`] repeats a Cancel REW did not take.
+const ABORT_RETRY: Duration = Duration::from_secs(2);
+const ABORT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug)]
 pub struct RewClient<T: Transport> {
     transport: T,
@@ -673,8 +677,21 @@ impl<T: Transport> RewClient<T> {
             self.measure_timeout,
         )
     }
-    pub fn abort(&mut self) {
-        let _ = self.post("/measure/command", json!({"command":"Cancel"}));
+    /// Cancels the sweep. A Cancel that REW did not take is sent again for two
+    /// seconds, because the sweep keeps playing without it.
+    pub fn abort(&mut self) -> Result<(), RewError> {
+        let started = Instant::now();
+        loop {
+            match self.send_cancel() {
+                Ok(()) => return Ok(()),
+                Err(error) if started.elapsed() >= ABORT_RETRY => return Err(error),
+                Err(_) => std::thread::sleep(ABORT_RETRY_INTERVAL),
+            }
+        }
+    }
+    fn send_cancel(&mut self) -> Result<(), RewError> {
+        self.post("/measure/command", json!({"command":"Cancel"}))?;
+        Ok(())
     }
     pub fn impulse_response(&mut self, uuid: &str) -> Result<ImpulseResponse, RewError> {
         let path = format!("/measurements/{}/impulse-response", segment(uuid));
@@ -894,6 +911,7 @@ impl<T: Transport> RewClient<T> {
             return RoleOutcome {
                 result: Ok(None),
                 subscribe_error: None,
+                cancel_error: None,
             };
         }
         *current_role
@@ -938,6 +956,7 @@ impl<T: Transport> RewClient<T> {
         } else {
             (false, None)
         };
+        let mut cancel_error = None;
         let result = (|| {
             if cancel.is_cancelled() {
                 if let Some(callback) = &on_progress {
@@ -965,6 +984,11 @@ impl<T: Transport> RewClient<T> {
             ))?;
             let before = self.measurement_ids()?;
             if let Err(error) = self.start_sweep() {
+                // REW may have started the sweep before the reply was lost. A
+                // refusal means that it did not.
+                if matches!(error, RewError::Connection { .. }) {
+                    cancel_error = self.abort().err();
+                }
                 if matches!(error, RewError::ProRequired { .. }) || !cancel.is_cancelled() {
                     return Err(error);
                 }
@@ -984,9 +1008,16 @@ impl<T: Transport> RewClient<T> {
             *forwarding
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-            let id = id.transpose()?.flatten();
-            if cancel.is_cancelled() {
-                self.abort();
+            let id = id.transpose().map(Option::flatten);
+            let cancelled = cancel.is_cancelled();
+            // Without the new measurement REW may still be sweeping.
+            if !matches!(id, Ok(Some(_))) {
+                cancel_error = self.abort().err();
+            } else if cancelled {
+                let _ = self.send_cancel();
+            }
+            let id = id?;
+            if cancelled {
                 if let Some(callback) = &on_progress {
                     callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
                 }
@@ -1034,13 +1065,15 @@ impl<T: Transport> RewClient<T> {
         RoleOutcome {
             result,
             subscribe_error,
+            cancel_error: cancel_error.map(|error| error.to_string()),
         }
     }
     /// Configures a position and records its roles in plan order.
     ///
     /// Cancellation returns the results so far; the first sweep error is returned.
-    /// Progress subscription failures are ignored here. Use [`Self::record_role`]
-    /// to receive them alongside each role's result.
+    /// Progress subscription failures and a Cancel that REW did not take are
+    /// ignored here. Use [`Self::record_role`] to receive them alongside each
+    /// role's result.
     pub fn run_position(
         &mut self,
         plan: &MeasurementPlan,

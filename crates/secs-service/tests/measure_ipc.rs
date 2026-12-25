@@ -1325,6 +1325,62 @@ impl EventSink for CancelAfterRole {
     }
 }
 #[test]
+fn rew_failed_cancel_is_reported_even_if_the_job_is_cancelled() {
+    #[derive(Clone, Default)]
+    struct RefusingRew {
+        cancels: Arc<Mutex<usize>>,
+        gate: Arc<Gate>,
+    }
+    impl secs_rew::Transport for RefusingRew {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            if request.path == "/measure/command" {
+                if request.body == Some(json!({"command":"Cancel"})) {
+                    *self.cancels.lock().unwrap() += 1;
+                    return Ok(secs_rew::Response {
+                        status: 500,
+                        body: json!("cannot cancel"),
+                    });
+                }
+                self.gate.arrive_and_wait();
+            }
+            Ok(secs_rew::Response::ok(json!({})))
+        }
+    }
+    let root = root("rew-cancel-failure");
+    let rew = RefusingRew::default();
+    let copy = rew.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(copy.clone())),
+        ..Default::default()
+    });
+    new(&service, &root.join("room.secs"));
+    configure(&service, "rew");
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    assert!(rew.gate.wait_arrived(Duration::from_secs(3)));
+    call(&service, Request::JobCancel(JobCancelParams { job }));
+    rew.gate.release();
+    assert_eq!(
+        events.wait_finished(job, Duration::from_secs(4)),
+        JobStatus::Cancelled
+    );
+    assert!(
+        events
+            .values
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, JobEvent::Log {code,..} if code == "measurement_cancel_failed")),
+        "missing REW cancellation warning"
+    );
+    assert!(*rew.cancels.lock().unwrap() > 1, "Cancel must be repeated");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rew_cancel_keeps_already_recorded_role() {
     let root = root("rew-cancel");
     let path = root.join("room.secs");
