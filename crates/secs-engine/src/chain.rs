@@ -107,6 +107,26 @@ pub(crate) fn missing_channel<'a>(
         .find(|role| !measured(role))
 }
 
+/// The first channel of the finished design that keeps `position` from having
+/// a response for every main ([`stage_responses`]).
+pub(crate) fn design_gap(
+    design: &crate::design::Design,
+    measured: impl Fn(&str) -> bool,
+) -> Option<&str> {
+    design.mains.iter().find_map(|main| {
+        let bus = design
+            .subs
+            .as_ref()
+            .filter(|_| main.xo_hz.is_some_and(|xo| xo != 0.0));
+        missing_channel(
+            &main.role,
+            bus.into_iter()
+                .flat_map(|sub| sub.rows.iter().map(|(role, _)| role.as_str())),
+            &measured,
+        )
+    })
+}
+
 #[derive(Debug)]
 pub struct StageResponses {
     pub top_xo: Vec<C>,

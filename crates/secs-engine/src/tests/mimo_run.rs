@@ -1169,3 +1169,49 @@ fn mimo_preparation_budget_refuses_before_spectra() {
     );
     assert_eq!(ctx.budget().available(), ctx.budget().total());
 }
+
+#[test]
+fn mimo_leaves_out_a_position_missing_one_channel() {
+    let case = cases::load(&crate::tests::Oracle, "room_dba");
+    let mut design = design::replay("room_dba");
+    let ctx = Context::serial();
+    let run = |d: &crate::Design, set: &crate::MeasurementSet, fir| {
+        mimo::compute(d, set, &case.config, &settings(fir), &case.tuning, &ctx).unwrap()
+    };
+    for fir in [true, false] {
+        let reference = run(&design, &case.measurements, fir);
+        design.spectra.positions.push(99);
+        for missing in ["L", "SW1"] {
+            let mut set = case.measurements.clone();
+            let mut roles = set.positions[0].1.clone();
+            roles.retain(|(r, _)| r != missing);
+            set.positions.push((99, roles));
+            let result = run(&design, &set, fir);
+            assert!(result.late_energy.iter().all(|row| row.position != 99));
+            assert!(reference.paths == result.paths);
+        }
+        design.spectra.positions.pop();
+    }
+}
+
+#[test]
+fn mimo_names_the_gap_when_too_few_positions_remain() {
+    let mut case = cases::load(&crate::tests::Oracle, "room_dba");
+    let mut design = design::replay("room_dba");
+    design.spectra.positions.truncate(3);
+    case.measurements.positions[1].1.retain(|(r, _)| r != "L");
+    let error = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(true),
+        &case.tuning,
+        &Context::serial(),
+    )
+    .unwrap_err();
+    let position = case.measurements.positions[1].0;
+    assert!(
+        matches!(&error, crate::EngineError::IncompletePositions { usable: 2, required: 3, position: p, role } if *p == position && role == "L"),
+        "{error:?}"
+    );
+}

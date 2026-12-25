@@ -757,6 +757,7 @@ fn mimo_acoustic_metrics_parts(
         let pb = iir::build_problem(
             design,
             &prepared.spectra,
+            &prepared.positions,
             &prepared.align_delay_ms,
             &run.ideal,
             input,
@@ -772,8 +773,7 @@ fn mimo_acoustic_metrics_parts(
             .filter(|p| p.input == *input)
             .collect();
         let (ys, band) = if run.fir {
-            let raw: Vec<Vec<Vec<f64>>> = design
-                .spectra
+            let raw: Vec<Vec<Vec<f64>>> = prepared
                 .positions
                 .iter()
                 .map(|&position| {

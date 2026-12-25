@@ -1514,7 +1514,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
 ) -> Result<(MimoDesign, Vec<(String, InputTrace)>), EngineError> {
     ctx.cancel().check()?;
     let mut out = MimoDesign::default();
-    let positions = &design.spectra.positions;
+    let positions = &prepared.positions;
     if positions.len() < 3 {
         out.notes
             .push(mimo_note(crate::MimoNote::InsufficientPositions {
