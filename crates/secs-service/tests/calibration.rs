@@ -1724,3 +1724,52 @@ fn typed_recommend_xo_can_ask_for_a_background_job_td157() {
     drop(values);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_single_weak_sub_warns_in_calibration_results() {
+    let root = temp_root("weak-sub");
+    fs::create_dir_all(&root).unwrap();
+    let (path, settings) = write_case(&root, "room");
+    let mut store = MeasurementStore::open(&path).unwrap();
+    store
+        .project_mut()
+        .config
+        .speakers
+        .retain(|s| matches!(s.role.as_str(), "L" | "R" | "SW1"));
+    store.project_mut().config.renumber();
+    for record in store.records() {
+        let (samples, sample_rate) = store.ir_of("SW1", record.pos).unwrap();
+        store
+            .record(
+                MeasurementResult {
+                    role: "SW1".into(),
+                    pos: record.pos,
+                    ir: samples.iter().map(|v| v * 1e-4).collect(),
+                    sample_rate,
+                    t0_s: 0.0,
+                    spl_db: None,
+                    spl_offset_db: None,
+                    snr_db: None,
+                    uuid: None,
+                    source: None,
+                    source_info: None,
+                },
+                None,
+            )
+            .unwrap();
+    }
+    store.save().unwrap();
+    let service = service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    let notices = read_results(&service).calibration.unwrap().notices;
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.code == "sub_high_gain" && n.params["role"] == "SW1"),
+        "{notices:?}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

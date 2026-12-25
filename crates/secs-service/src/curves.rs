@@ -836,7 +836,7 @@ fn notice<const N: usize>(code: &str, params: [(&str, String); N]) -> Notice {
         params: params.into_iter().map(|(k, v)| (k.into(), v)).collect(),
     }
 }
-fn warning(warning: secs_export::SubWarning) -> Notice {
+pub(crate) fn warning(warning: secs_export::SubWarning) -> Notice {
     match warning {
         secs_export::SubWarning::NarrowBand { role, hp_hz, lp_hz } => notice(
             "sub_narrow_band",

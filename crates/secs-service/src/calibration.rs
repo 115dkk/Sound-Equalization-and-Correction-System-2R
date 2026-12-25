@@ -98,6 +98,11 @@ impl Service {
             let late_energy = design.late_energy_until(&ctx).map_err(engine_error)?;
             let mut summary = summarize(&design, &prepared.settings, &late_energy);
             summary.notices = prepared.measurement_notices;
+            summary.notices.extend(
+                secs_export::sub_gain_warnings(&design)
+                    .into_iter()
+                    .map(crate::curves::warning),
+            );
             if calibration.resampled > 0 {
                 summary.notices.push(Notice {
                     code: "measurement_resampled".into(),
