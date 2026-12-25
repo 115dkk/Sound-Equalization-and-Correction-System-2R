@@ -25,6 +25,8 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
   const result = useResource("results")?.calibration;
   const ready: StepState = { status: "ready" };
   const computing = useJobLedger().jobs.some((job) => job.kind === "calibrate" && isActiveJob(job.status));
+  // A failed recommendation leaves the result as it is; its reason stands at the XO card.
+  const failed = host.failure && !(host.failure.job === "recommend_xo" && result);
   const model: FrameModel = {
     current: host.current,
     steps: {
@@ -38,7 +40,7 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
       preset: config?.preset ?? project?.preset ?? null, subCount: config?.summary.sub_count ?? 0,
       outputs: config?.summary.outputs.length ?? 0, positionsDone: records?.records.filter((r) => r.done).length ?? 0,
       positionsTotal: layout?.count ?? 0,
-      calibration: computing ? "computing" : host.failure ? "failed" : result ? result.stale ? "stale" : "done" : "none",
+      calibration: computing ? "computing" : failed ? "failed" : result ? result.stale ? "stale" : "done" : "none",
       path: { kind: host.path ?? "none", state: pathReady({ path: host.path, methods: views.connect?.methods ?? null }) ? "ok" : "warning" },
       fileName: project?.path ? splitProjectPath(project.path).name : null, dirty: project?.dirty ?? false,
       warnings: project?.migration_warnings ?? [], opened: host.opened,

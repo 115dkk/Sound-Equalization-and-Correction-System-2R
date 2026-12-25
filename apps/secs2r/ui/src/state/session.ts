@@ -57,7 +57,7 @@ type SessionCall = <M extends Request["method"]>(
  * The automatic refresh's calculations (`background`) count as such without it.
  */
 export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & RequestContext;
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext;
 /** For a request the user did not ask for. */
 const AUTOMATIC: RequestContext = { keepsErrors: true };
 
@@ -239,9 +239,9 @@ export function createSession(ipc: Ipc) {
     }));
     if (keys.includes("modeSpec") && stores.settings.getSnapshot()) await stores.modeSpec.load();
   }
-  const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job) => {
+  const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
-    if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind)) host.set({ failure: null });
+    if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
   let pendingProjectEdits = 0;
   const projectWork = new Map<Promise<boolean>, number>();
@@ -304,6 +304,7 @@ export function createSession(ipc: Ipc) {
         pendingStart.context.mimo = calibrationMimo(stores);
         if (context?.calibrateOnFailure) pendingStart.context.calibrateOnFailure = true;
       }
+      if (pendingStart && context?.followsFailure) pendingStart.context.followsFailure = true;
       if (pendingStart?.context.background && autoRefresh) pendingStart.context.autoRefreshRevision = autoRefresh.revision;
       const keepsErrors = context?.keepsErrors || pendingStart?.context.background;
       if (refreshInputs.includes(request.method)) autoRefresh?.changed();

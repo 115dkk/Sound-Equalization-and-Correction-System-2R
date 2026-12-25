@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ReactNode } from "react";
 import { translate, type Locale } from "../i18n";
 import type { Notice } from "../ipc/bindings/Notice";
+import { resultsSummary } from "../ipc/fixtures";
 import { createMockService } from "../ipc/mock";
 import { SessionProvider } from "../state/react";
 import { createSession } from "../state/session";
@@ -59,6 +60,17 @@ it.each([["C:\\rooms\\new.secs", "old", "new"], ["/x/room.secs", "", "room"], ["
   const { result } = renderHook(useModel, { wrapper });
   await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path, name }); });
   expect(result.current.project.fileName).toBe(shown);
+});
+
+it("shows the calculation's state after a failed recommendation, and the failure where there is no result", async () => {
+  const { result } = renderHook(useModel, { wrapper });
+  const failure = { job: "recommend_xo" as const, error: { code: "engine_input" as const, params: {}, retryable: false, detail: "" } };
+  await act(async () => { session.host.set({ failure }); });
+  expect(result.current.project.calibration).toBe("failed");
+  await act(async () => { session.stores.results.set(resultsSummary); });
+  expect(result.current.project.calibration).toBe("done");
+  await act(async () => { session.host.set({ failure: { ...failure, job: "calibrate" } }); });
+  expect(result.current.project.calibration).toBe("failed");
 });
 
 describe("the app settings notice (ADR 0051)", () => {
