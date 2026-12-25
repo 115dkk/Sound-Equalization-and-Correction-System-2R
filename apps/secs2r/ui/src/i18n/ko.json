@@ -321,6 +321,8 @@
   "error.engine_input.missing_main_measurement.next": "스피커 구성과 측정 채널을 확인한 뒤 기준 위치 {position}의 메인 스피커 측정을 추가하십시오.",
   "error.engine_input.incomplete_positions": "이 계산에 필요한 채널을 모두 측정한 위치가 {usable}곳뿐입니다. {required}곳 이상 필요합니다. 위치 {position}에는 {role} 측정이 없습니다.",
   "error.engine_input.incomplete_positions.next": "위치 {position}에서 {role}을 측정하거나, 모든 채널을 측정한 위치를 {required}곳 이상으로 늘리십시오.",
+  "error.engine_input.sub_filter_order": "{role}의 하이패스({hp_hz} Hz)가 로우패스({lp_hz} Hz)보다 낮지 않아 계산하지 않았습니다.",
+  "error.engine_input.sub_filter_order.next": "'서브 정렬 (BA)'에서 {role}의 하이패스를 로우패스보다 낮은 주파수로 바꾸십시오.",
   "error.engine_input.rc_agreement_positions": "측정 위치가 {measured}곳이라 측정 위치 일치도로 RC 상한을 정할 수 없습니다. 이 기준은 {required}곳 이상 필요합니다.",
   "error.engine_input.rc_agreement_positions.next": "위치를 {required}곳 이상 측정하거나 RC 주파수 범위에서 다른 상한 기준을 고르십시오.",
   "error.engine_input.memory_budget": "메모리가 부족해 작업을 진행하지 못했습니다.",

@@ -91,6 +91,8 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "apply_failed.host_unreachable": { cause: "error.apply_failed.host_unreachable", next: "error.apply_failed.host_unreachable.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
+  // A sub's fixed filters; not among `ENGINE_INPUT_TEXT`, whose numbers are whole (secs-engine `check_config`).
+  "engine_input.sub_filter_order": { cause: "error.engine_input.sub_filter_order", next: "error.engine_input.sub_filter_order.next", required: ["role", "hp_hz", "lp_hz"] },
   // A measurement's samples (secs-service `validate_samples`).
   "measurement_input.empty": { cause: "error.measurement_input.empty", next: "error.measurement_input.empty.next", required: ["row"] },
   "measurement_input.non_finite": { cause: "error.measurement_input.non_finite", next: "error.measurement_input.non_finite.next", required: ["row"] },

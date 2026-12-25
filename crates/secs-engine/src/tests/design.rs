@@ -1362,7 +1362,13 @@ fn design_rejects_invalid_settings_before_allocation() {
             &context,
             &*design::production_fitters(&context),
         );
-        if !matches!(&result, Err(crate::EngineError::Input(m)) if m.starts_with(&prefix)) {
+        // The filter order has a variant of its own, with the same message.
+        let refused = matches!(
+            &result,
+            Err(error @ (crate::EngineError::Input(_) | crate::EngineError::SubFilterOrder { .. }))
+                if error.to_string().starts_with(&format!("invalid input: {prefix}"))
+        );
+        if !refused {
             failures.push(format!("{prefix}: {:?}", result.err()));
         }
     }
@@ -1463,4 +1469,18 @@ fn rc_skips_positions_without_every_sub() {
         assert_eq!(partial.gain_db.to_bits(), full.gain_db.to_bits());
         assert!(partial.response == full.response, "{}", partial.role);
     }
+}
+
+#[test]
+fn inactive_sub_filters_do_not_block_design() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_manual").config;
+    let (role, sub) = &mut config.sub_manual[0];
+    (sub.hp_hz, sub.lp_hz) = (90.0, 80.0);
+    let role = &role.clone();
+    let result = design::check_config(&config);
+    assert!(
+        matches!(&result, Err(crate::EngineError::SubFilterOrder { role: r, .. }) if *r == *role)
+    );
+    config.subs.retain(|r| r != role);
+    design::check_config(&config).unwrap();
 }

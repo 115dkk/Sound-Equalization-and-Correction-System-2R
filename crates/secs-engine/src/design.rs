@@ -383,7 +383,13 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
             limits.peq_bands.1
         )));
     }
-    for (role, sub) in &config.sub_manual {
+    // The settings keep the entry of a sub that left the configuration; the
+    // design does not read it (`Setup::new`).
+    for (role, sub) in config
+        .sub_manual
+        .iter()
+        .filter(|(role, _)| config.subs.contains(role))
+    {
         for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
             if hz != 0.0 {
                 range(
@@ -395,10 +401,11 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
             }
         }
         if sub.hp_hz != 0.0 && sub.lp_hz != 0.0 && sub.hp_hz >= sub.lp_hz {
-            return Err(EngineError::Input(format!(
-                "sub_manual.{role}.hp_hz {} Hz must be below lp_hz {} Hz",
-                sub.hp_hz, sub.lp_hz
-            )));
+            return Err(EngineError::SubFilterOrder {
+                role: role.clone(),
+                hp_hz: sub.hp_hz,
+                lp_hz: sub.lp_hz,
+            });
         }
     }
     if !TRANSITION_FACTORS.contains(&config.rc_hi_transition) {

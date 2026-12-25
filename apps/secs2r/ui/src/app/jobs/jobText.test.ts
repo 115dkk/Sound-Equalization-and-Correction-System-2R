@@ -149,6 +149,8 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(missing.cause).not.toContain("No such file");
     expect(errorText(t, ipcError("project_io", "", { reason: "not_found" })).cause).toBe(t("error.project_io"));
     expect(errorText(t, ipcError("invalid_request", "", { reason: "relative_folder", field: "folder" })).cause).toBe(t("error.invalid_request.relative_folder"));
+    const crossed = { reason: "sub_filter_order", role: "SW2", hp_hz: "90.5", lp_hz: "80" };
+    expect(errorText(t, ipcError("engine_input", "", crossed))).toMatchObject({ cause: t("error.engine_input.sub_filter_order", crossed), generic: false });
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
   });
 

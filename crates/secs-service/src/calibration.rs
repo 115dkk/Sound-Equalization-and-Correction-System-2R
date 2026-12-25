@@ -716,6 +716,11 @@ pub(crate) fn engine_error(error: secs_engine::EngineError) -> IpcError {
             .with_param("reason", "missing_sub_measurement")
             .with_param("position", position.to_string())
             .with_param("role", role),
+        EngineError::SubFilterOrder { role, hp_hz, lp_hz } => failure
+            .with_param("reason", "sub_filter_order")
+            .with_param("role", role)
+            .with_param("hp_hz", hp_hz.to_string())
+            .with_param("lp_hz", lp_hz.to_string()),
         EngineError::IncompletePositions {
             usable,
             required,
@@ -909,6 +914,15 @@ mod tests {
                 },
                 json!({"reason":"missing_sub_measurement","position":"7","role":"SW2"}),
                 "invalid input: position 7: missing sub measurement SW2",
+            ),
+            (
+                EngineError::SubFilterOrder {
+                    role: "SW2".into(),
+                    hp_hz: 90.5,
+                    lp_hz: 80.0,
+                },
+                json!({"reason":"sub_filter_order","role":"SW2","hp_hz":"90.5","lp_hz":"80"}),
+                "invalid input: sub_manual.SW2.hp_hz 90.5 Hz must be below lp_hz 80 Hz",
             ),
             (
                 EngineError::IncompletePositions {
