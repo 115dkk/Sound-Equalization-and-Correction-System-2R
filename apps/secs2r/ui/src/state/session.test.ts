@@ -697,6 +697,27 @@ describe("host state after jobs and switches", () => {
   });
 });
 
+it.each(["refused", "unanswered"] as const)("a %s target edit of the previous project leaves no state on the next one's graph (uirest-01)", async (edit) => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    const answer = await mock.request(request);
+    if (edit === "unanswered" && request.method === "target_set_points") await held;
+    return answer;
+  } });
+  try {
+    await session.start(); await session.settled();
+    if (edit === "refused") mock.failNext("target_set_points", "invalid_request");
+    const work = session.call({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } }).catch(() => null);
+    if (edit === "refused") await work;
+    expect(session.host.getSnapshot().targetEdit).toBe(edit === "refused" ? "failed" : "saving");
+    await session.call({ method: "project_open", params: { path: "/B.secs" } });
+    release(); await work; await session.settled();
+    expect(session.host.getSnapshot().targetEdit).toBe("idle");
+  } finally { release(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("counts each project opened or created, so a screen can forget what it hid for the last one", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);

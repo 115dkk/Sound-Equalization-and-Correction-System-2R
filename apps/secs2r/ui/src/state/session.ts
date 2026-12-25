@@ -134,7 +134,7 @@ export function createSession(ipc: Ipc) {
     computeLoading: true, computeSaving: false, computeError: null,
     ...projectHostDefaults(),
     current: "system", graphHidden: false, plotRange: { x: null, y: null },
-    tab: "spl", targetEdit: "idle", xoEdit: "idle",
+    tab: "spl",
     camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
