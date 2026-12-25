@@ -65,6 +65,12 @@ timing_ref_output: number | null,
  */
 share_mode: string, 
 /**
- * The REW executable the project names, when it names one.
+ * The REW executable the project names, when it names one. Never started:
+ * a project file can come from someone else.
  */
-rew_executable?: string, };
+rew_executable?: string, 
+/**
+ * The REW executable chosen on this computer, the one `rew_launch` starts
+ * instead of the installed REW.
+ */
+rew_executable_local?: string, };

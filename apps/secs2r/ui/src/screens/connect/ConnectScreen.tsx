@@ -504,18 +504,22 @@ const REW_EXECUTABLE_ID = "connect.rew_executable";
 /**
  * REW 실행 파일: the REW the service starts, a pasted path (no file dialog:
  * the host's open-file kinds have no executable). Empty means the installed
- * REW. Stored on Enter or when the field is left, only when it changed;
+ * REW. The path belongs to this computer; one that only the project names is
+ * never started and is shown under the field, to be pasted in by its owner.
+ * Stored on Enter or when the field is left, only when it changed;
  * Escape puts the stored path back. The service's refusal (a relative path)
  * shows under the field until the next edit, with the text kept to fix.
  */
 function RewExecutableField({ view, actions }: { view: ConnectView; actions: ConnectActions }) {
-  const stored = view.settings?.rew_executable ?? "";
+  const stored = view.settings?.rew_executable_local ?? "";
+  const named = view.settings?.rew_executable;
   // A path the service takes resets the draft; a refused one keeps it.
-  return <RewExecutableInput key={stored} stored={stored} refused={view.rew.executableError !== null} actions={actions} />;
+  return <RewExecutableInput key={stored} stored={stored} foreign={named && named !== stored ? named : null} refused={view.rew.executableError !== null} actions={actions} />;
 }
 
-function RewExecutableInput({ stored, refused, actions }: { stored: string; refused: boolean; actions: ConnectActions }) {
+function RewExecutableInput({ stored, foreign, refused, actions }: { stored: string; foreign: string | null; refused: boolean; actions: ConnectActions }) {
   const t = useT();
+  const hint = foreign && t("connect.rew_executable.in_project", { path: foreign });
   const [draft, setDraft] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
   const text = draft ?? stored;
@@ -536,7 +540,7 @@ function RewExecutableInput({ stored, refused, actions }: { stored: string; refu
     }
   };
   return (
-    <Field id={REW_EXECUTABLE_ID} label={t("connect.rew_executable")} help={t("connect.rew_executable.help")} error={error}>
+    <Field id={REW_EXECUTABLE_ID} label={t("connect.rew_executable")} help={t("connect.rew_executable.help")} hint={hint} error={error}>
       <TextBox
         id={REW_EXECUTABLE_ID}
         value={text}
@@ -548,7 +552,7 @@ function RewExecutableInput({ stored, refused, actions }: { stored: string; refu
         onBlur={commit}
         onKeyDown={onKeyDown}
         invalid={!!error}
-        describedBy={describedBy(REW_EXECUTABLE_ID, null, error, true)}
+        describedBy={describedBy(REW_EXECUTABLE_ID, hint, error, true)}
       />
     </Field>
   );

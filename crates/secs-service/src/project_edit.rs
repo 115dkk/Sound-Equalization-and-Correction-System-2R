@@ -755,7 +755,12 @@ impl Service {
         params: AppSettingsParams,
     ) -> Result<AppSettings, IpcError> {
         self.management
-            .store(|stored| stored.clone_from(&params.settings))
+            .store(|stored| {
+                // A client may send settings it read before the path was chosen.
+                let rew_executable = stored.rew_executable.take();
+                stored.clone_from(&params.settings);
+                stored.rew_executable = rew_executable;
+            })
             .map(|revised| revised.settings)
     }
 

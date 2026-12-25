@@ -2614,7 +2614,9 @@ pub struct MeasureConfigureParams {
     /// Optional share preference: auto, exclusive, or shared.
     pub share_mode: Option<String>,
     /// Optional absolute path of the REW executable to start instead of the
-    /// installed one; an empty string clears it (audit #186 TD-221).
+    /// installed one; an empty string clears it (audit #186 TD-221). It is
+    /// stored in this computer's app settings, which alone decide what starts,
+    /// and noted in the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
@@ -2653,10 +2655,16 @@ pub struct MeasureConfigResult {
     pub timing_ref_output: Option<u16>,
     /// Share preference: auto, exclusive, or shared.
     pub share_mode: String,
-    /// The REW executable the project names, when it names one.
+    /// The REW executable the project names, when it names one. Never started:
+    /// a project file can come from someone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
+    /// The REW executable chosen on this computer, the one `rew_launch` starts
+    /// instead of the installed REW.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable_local: Option<String>,
 }
 /// Recording status and upstream source values for one arranged position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2740,6 +2748,7 @@ pub struct RewDriverSetParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
 pub struct RewInfoResult {
+    /// The file `rew_launch` starts: the one chosen on this computer, else the installed REW.
     pub executable_path: Option<String>,
     pub running: bool,
     pub reachable: bool,
@@ -3669,6 +3678,11 @@ pub struct AppSettings {
     pub recent_projects: Vec<String>,
     /// Last window size in logical pixels.
     pub last_window_size: Option<(u32, u32)>,
+    /// REW executable to start instead of the installed one. Only
+    /// `measure_configure` changes it; `app_settings_set` keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable: Option<String>,
 }
 impl Default for AppSettings {
     fn default() -> Self {
@@ -3684,6 +3698,7 @@ impl Default for AppSettings {
             auto_refresh: false,
             recent_projects: Vec::new(),
             last_window_size: None,
+            rew_executable: None,
         }
     }
 }

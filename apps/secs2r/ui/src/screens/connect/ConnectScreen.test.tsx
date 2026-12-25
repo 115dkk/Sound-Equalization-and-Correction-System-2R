@@ -27,6 +27,7 @@ import {
   rewOffView,
   rewSwitchingView,
   rewExecutableView,
+  rewForeignExecutableView,
   rewExecutableRefusedView,
   rewUntestedView,
   umikFile,
@@ -299,6 +300,18 @@ describe("ConnectScreen", () => {
     // Native measurement has no REW to start.
     setup(nativeView);
     expect(ui("connect.rew_executable")).toBeNull();
+  });
+
+  it("shows a REW path that only the project names without filling it in (sec_local-01)", () => {
+    setup(rewForeignExecutableView);
+    const input = must("connect.rew_executable") as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(document.getElementById("connect.rew_executable-hint")?.textContent).toBe(ko("connect.rew_executable.in_project", { path: "//nas/share/rew.exe" }));
+    expect(input.getAttribute("aria-describedby")).toContain("connect.rew_executable-hint");
+    cleanupScreen();
+    // The path chosen on this computer needs no word.
+    setup(rewExecutableView);
+    expect(document.getElementById("connect.rew_executable-hint")).toBeNull();
   });
 
   it("switches REW's driver and keeps a driver name REW reports beyond ASIO and Java", () => {

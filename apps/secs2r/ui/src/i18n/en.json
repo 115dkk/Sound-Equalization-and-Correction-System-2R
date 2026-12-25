@@ -896,6 +896,7 @@
   "connect.rew_executable": "REW executable",
   "connect.rew_executable.placeholder": "Installed REW",
   "connect.rew_executable.help": "To start REW from another location, paste the full path to its executable. Leave this empty to start the installed REW.",
+  "connect.rew_executable.in_project": "The REW path in this project ({path}) is not started. If you set it yourself, paste it into this box.",
   "connect.rew_executable.error.relative": "A relative path cannot be used. Enter the full path.",
   "connect.input_device": "Input device",
   "connect.input_channel": "Microphone input channel",

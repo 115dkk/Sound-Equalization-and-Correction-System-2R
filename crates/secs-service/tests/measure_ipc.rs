@@ -1460,7 +1460,127 @@ impl secs_service::Host for RecordingLaunchHost {
     }
 }
 
-/// TD-221: a project may name the REW executable. The launch hands that path
+fn choose_rew(service: &Service, path: &str) -> MeasureConfigResult {
+    let Response::MeasureConfigure(result) = call(
+        service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            rew_executable: Some(path.into()),
+            ..Default::default()
+        }),
+    ) else {
+        panic!()
+    };
+    result
+}
+
+/// Whoever wrote a received project would choose the program that starts
+/// (sec_local-01).
+#[test]
+fn rew_launch_ignores_the_executable_a_project_names() {
+    let root = root("rew-project");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let service = Service::new(Deps {
+        host: host.clone(),
+        ..Default::default()
+    });
+    let absolute = root.join("portable.exe").to_string_lossy().into_owned();
+    for (index, value) in [absolute.as_str(), r"\\nas\apps\rew.exe", "portable/rew"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = root.join(format!("room-{index}.secs"));
+        let mut project = secs_project::Project::from_preset("2.0").unwrap();
+        secs_service::store_devices(
+            &mut project,
+            vec![
+                ("method".into(), secs_project::PyJson::Str("rew".into())),
+                (
+                    "rew_executable".into(),
+                    secs_project::PyJson::Str(value.into()),
+                ),
+            ],
+        );
+        fs::write(&path, project.save_text()).unwrap();
+        support::open(&service, &path);
+        let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+            panic!()
+        };
+        assert_eq!(config.rew_executable.as_deref(), Some(value));
+        // An edit of something else does not take the path over.
+        configure(&service, "rew");
+        call(&service, Request::RewLaunch);
+        let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+            panic!()
+        };
+        assert_ne!(info.executable_path.as_deref(), Some(value));
+        let Response::AppSettingsGet(settings) = call(&service, Request::AppSettingsGet) else {
+            panic!()
+        };
+        assert_eq!(settings.rew_executable, None);
+    }
+    assert_eq!(*host.0.lock().unwrap(), [None, None, None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_launch_keeps_the_local_choice_across_projects_and_settings_updates() {
+    let root = root("rew-local");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let deps = || Deps {
+        host: host.clone(),
+        app_settings_path: Some(root.join("settings.json")),
+        ..Default::default()
+    };
+    let service = Service::new(deps());
+    let exe = root.join("rew.exe");
+    let exe_text = exe.to_string_lossy().into_owned();
+    new(&service, &root.join("first.secs"));
+    choose_rew(&service, &exe_text);
+    // Settings read before the choice, or naming another program.
+    for sent in [None, Some("/elsewhere/rew".to_owned())] {
+        let Response::AppSettingsSet(saved) = call(
+            &service,
+            Request::AppSettingsSet(AppSettingsParams {
+                settings: AppSettings {
+                    rew_executable: sent,
+                    ..AppSettings::default()
+                },
+            }),
+        ) else {
+            panic!()
+        };
+        assert_eq!(saved.rew_executable.as_ref(), Some(&exe_text));
+    }
+    let service = Service::new(deps());
+    new(&service, &root.join("second.secs"));
+    let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+        panic!()
+    };
+    assert_eq!(config.rew_executable, None);
+    assert_eq!(config.rew_executable_local.as_ref(), Some(&exe_text));
+    call(&service, Request::RewLaunch);
+    assert_eq!(choose_rew(&service, "").rew_executable_local, None);
+    call(&service, Request::RewLaunch);
+    assert_eq!(*host.0.lock().unwrap(), [Some(exe), None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_info_names_the_configured_executable() {
+    let root = root("rew-info-local");
+    let service = Service::new(Deps::default());
+    new(&service, &root.join("room.secs"));
+    let exe = root.join("rew.exe").to_string_lossy().into_owned();
+    choose_rew(&service, &exe);
+    let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+        panic!()
+    };
+    assert_eq!(info.executable_path, Some(exe));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// TD-221: a user may choose the REW executable. The launch hands that path
 /// to the host instead of the fixed install paths, an empty value clears it,
 /// and a relative path is refused before it is stored.
 #[test]

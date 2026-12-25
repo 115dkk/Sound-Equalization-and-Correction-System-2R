@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use secs_project::{Project, PyJson};
@@ -221,6 +221,8 @@ fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
         timing_ref_output: p.timing_ref_output.map(channel).transpose()?,
         share_mode: share_name(s.share).into(),
         rew_executable: rew_executable(project).map(|path| path.to_string_lossy().into_owned()),
+        // Not the project's: the callers add it from the app settings.
+        rew_executable_local: None,
     })
 }
 fn measurer(
@@ -313,7 +315,15 @@ impl Service {
 
     pub(crate) fn measure_config_get(&self) -> Result<MeasureConfigResult, IpcError> {
         let session = lock(&self.session);
-        settings(session.require()?.project())
+        let mut result = settings(session.require()?.project())?;
+        result.rew_executable_local = self.app_settings.get().rew_executable;
+        Ok(result)
+    }
+
+    /// The REW executable chosen on this computer. The one a project names is
+    /// never started: whoever wrote the file would choose the program.
+    fn chosen_rew(&self) -> Option<PathBuf> {
+        self.app_settings.get().rew_executable.map(PathBuf::from)
     }
 
     pub(crate) fn measure_configure(
@@ -393,6 +403,7 @@ impl Service {
             }
             values.push(("share".into(), PyJson::Str(share)));
         }
+        let chosen_rew = params.rew_executable.clone();
         if let Some(path) = params.rew_executable {
             if !path.is_empty() && !Path::new(&path).is_absolute() {
                 return Err(input("rew_executable", "executable path must be absolute"));
@@ -437,9 +448,16 @@ impl Service {
         }
         // A cable reference without a native loopback input is no longer an
         // error: only REW reads the timing reference (U15).
-        let result = settings(&project)?;
+        let mut result = settings(&project)?;
         open.edit(|stored| *stored = project);
+        // Storing app settings runs their effects, which may need the session.
         drop(session);
+        if let Some(path) = chosen_rew {
+            self.management.store(|stored| {
+                stored.rew_executable = Some(path.clone()).filter(|path| !path.is_empty());
+            })?;
+        }
+        result.rew_executable_local = self.app_settings.get().rew_executable;
 
         if open_rew_devices {
             let mut client = self.rew.client();
@@ -839,8 +857,10 @@ impl Service {
         if !info.reachable {
             self.rew.forget_license();
         }
-        let executable_path =
-            secs_rew::launch::find_rew_exe().map(|p| p.to_string_lossy().into_owned());
+        let executable_path = self
+            .chosen_rew()
+            .or_else(secs_rew::launch::find_rew_exe)
+            .map(|p| p.to_string_lossy().into_owned());
         info.running |= secs_rew::launch::rew_process_running(self.deps.process.as_ref());
         let devices = |items: Vec<secs_rew::DeviceInfo>| {
             items
@@ -912,11 +932,8 @@ impl Service {
         if status.running {
             return Ok(status);
         }
-        // The project's own executable (TD-221) is tried before the fixed install paths.
-        let executable = lock(&self.session)
-            .require()
-            .ok()
-            .and_then(|open| rew_executable(open.project()));
+        // The chosen executable (TD-221) is tried before the fixed install paths.
+        let executable = self.chosen_rew();
         self.deps
             .host
             .launch_rew(executable.as_deref())

@@ -260,13 +260,13 @@ describe("useConnectScreen", () => {
     mock.calls.length = 0;
     await perform(() => result.current.actions.setRewExecutable("D:/Tools/REW/roomeqwizard.exe"));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "D:/Tools/REW/roomeqwizard.exe", input_device: null, output_device: null })]);
-    expect(result.current.view?.settings?.rew_executable).toBe("D:/Tools/REW/roomeqwizard.exe");
+    expect(result.current.view?.settings?.rew_executable_local).toBe("D:/Tools/REW/roomeqwizard.exe");
     // The card's executable line follows the project's path at once (rew-08).
     expect(result.current.view?.rew.details.executable).toBe("D:/Tools/REW/roomeqwizard.exe");
     mock.calls.length = 0;
     await perform(() => result.current.actions.setRewExecutable(""));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "" })]);
-    expect(result.current.view?.settings).not.toHaveProperty("rew_executable");
+    expect(result.current.view?.settings).not.toHaveProperty("rew_executable_local");
     // The service refuses a relative path with its field: kept at the field, not as a global notice.
     mock.failNext("measure_configure", "measurement_input", "executable path must be absolute", { field: "rew_executable" });
     await perform(() => result.current.actions.setRewExecutable("REW/roomeqwizard.exe"));

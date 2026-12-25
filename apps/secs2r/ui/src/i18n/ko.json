@@ -896,6 +896,7 @@
   "connect.rew_executable": "REW 실행 파일",
   "connect.rew_executable.placeholder": "설치된 REW",
   "connect.rew_executable.help": "다른 위치의 REW를 실행하려면 실행 파일의 전체 경로를 붙여 넣으십시오. 비워 두면 설치된 REW를 실행합니다.",
+  "connect.rew_executable.in_project": "프로젝트에 적힌 REW 경로({path})는 실행하지 않습니다. 직접 정한 경로라면 이 칸에 붙여 넣으십시오.",
   "connect.rew_executable.error.relative": "상대 경로는 쓸 수 없습니다. 전체 경로를 넣으십시오.",
   "connect.input_device": "입력 장치",
   "connect.input_channel": "마이크 입력 채널",

@@ -27,6 +27,7 @@ import {
   rewOffView,
   rewSwitchingView,
   rewExecutableView,
+  rewForeignExecutableView,
   rewExecutableRefusedView,
   rewUntestedView,
 } from "./fixtures";
@@ -128,7 +129,8 @@ export const connectSpecimens: SpecimenDef[] = [
   frame("screen.connect.rew_not_pro", "Connect · REW refused a sweep for want of Pro (settings read)", rewNotProView),
   frame("screen.connect.rew_java", "Connect · REW on Java: unopened devices listed by name only", rewJavaView),
   frame("screen.connect.rew_switching", "Connect · REW switching its driver, device fields waiting", rewSwitchingView),
-  frame("screen.connect.rew_executable", "Connect · REW 실행 파일 filled: a portable REW the project starts instead of the installed one", rewExecutableView),
+  frame("screen.connect.rew_executable", "Connect · REW 실행 파일 filled: a portable REW started instead of the installed one", rewExecutableView),
+  frame("screen.connect.rew_executable_foreign", "Connect · REW 실행 파일 empty: the path only the project names is shown and not started", rewForeignExecutableView),
   frame("screen.connect.rew_executable_refused", "Connect · REW 실행 파일 refused (a relative path): the reason under the field", rewExecutableRefusedView),
   frame("screen.connect.native", "Connect · native measurement with devices", nativeView),
   frame("screen.connect.native-sharing", "Connect · saved device sharing choice shown in local details", {

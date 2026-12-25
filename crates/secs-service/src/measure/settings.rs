@@ -97,7 +97,8 @@ fn devices(project: &Project) -> Option<&PyJson> {
         .map(|(_, v)| v)
 }
 /// The REW executable the project names (`devices.rew_executable`), when the
-/// value is not empty (audit #186 TD-221).
+/// value is not empty (audit #186 TD-221). Only shown: the file can come from
+/// someone else, so what starts is the path in this computer's app settings.
 pub fn rew_executable(project: &Project) -> Option<std::path::PathBuf> {
     devices(project)
         .and_then(|d| d.get("rew_executable"))

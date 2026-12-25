@@ -980,6 +980,7 @@ fn app_settings_are_versioned_bounded_and_capped() {
         auto_refresh: true,
         recent_projects: (0..12).map(|index| format!("{index}.secs")).collect(),
         last_window_size: Some((1280, 720)),
+        rew_executable: None,
     };
     let Response::AppSettingsSet(saved) = call(
         &service,
@@ -1085,6 +1086,7 @@ fn legacy_expert_preference_is_ignored_without_resetting_other_settings() {
                 auto_refresh: false,
                 recent_projects: vec!["living-room.secs".into(), "studio.secs".into()],
                 last_window_size: Some((1440, 900)),
+                rew_executable: None,
             };
             let mut old_settings = serde_json::to_value(&expected).unwrap();
             old_settings["expert_display"] = legacy_expert.into();
