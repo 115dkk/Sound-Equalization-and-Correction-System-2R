@@ -15,6 +15,7 @@ import {
   applyCamillaBadAddress,
   applyCamillaOther,
   applyCamillaRolledBack,
+  applyCamillaPlaceholders,
   applyCamillaThis,
   applyEqapoAbsent,
   applyEqapoMissing,
@@ -248,6 +249,12 @@ describe("적용 (ADR 0018)", () => {
     expect(applyProblem(applyCamillaBadAddress, "camilla")).toEqual({ field: "address", problem: "format" });
     expect(canApply(applyCamillaBadAddress, "camilla")).toBe(false);
     expect(applyProblem({ ...applyCamillaThis, camillaDevices: exportDevicesAsioUnnamed.camillaDevices }, "camilla")).toEqual({ field: "capture", problem: "asio_device" });
+    // File placeholders are for an exported file: CamillaDSP has nothing to open there, on either side.
+    expect(applyProblem(applyCamillaPlaceholders, "camilla")).toEqual({ field: "capture", problem: "file" });
+    expect(canApply(applyCamillaPlaceholders, "camilla")).toBe(false);
+    expect(applyProblem({ ...applyCamillaThis, camillaDevices: { ...applyCamillaThis.camillaDevices, playback: { type: "file" } } }, "camilla")).toEqual({ field: "playback", problem: "file" });
+    expect(applyProblem({ ...manageCamillaRunning, camillaDevices: applyCamillaPlaceholders.camillaDevices }, "camilla")).toEqual({ field: "capture", problem: "file" });
+    expect(inputProblem(applyCamillaPlaceholders, "camilla_dsp")).toBeNull();
     // The design name is the export's business, not 적용's.
     expect(canApply({ ...applyCamillaThis, designName: "CON" }, "camilla")).toBe(true);
     expect(applyProblem(applyEqapoNotWindows, "eqapo")).toEqual({ field: "eqapo", problem: "windows" });

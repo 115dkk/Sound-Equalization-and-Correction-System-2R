@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useHost, useResource, useSession } from "../../state/react";
+import { curveChannels, curveSelection } from "../../state/curveSelection";
 import { useJobLedger } from "../../state/useJobLedger";
 import { isActiveJob, isMonitorJob } from "../../state/jobRetention";
 import type { ResultCurvesParams } from "../../ipc/bindings/ResultCurvesParams";
@@ -33,24 +34,17 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
     const selectedGroup = (channel: string | null) => {
       const config = session.stores.config.getSnapshot();
       if (!config) return null;
-      const measured = new Set(session.stores.records.getSnapshot()?.records.find((record) => record.position === 1)?.roles);
-      const channels = session.stores.results.getSnapshot()?.calibration
-        ? session.stores.lines.getSnapshot()?.channels.map((line) => line.role) ?? []
-        : config.speakers.map((speaker) => speaker.role).filter((role) => measured.has(role));
+      const channels = curveChannels(session.curveSources());
       const role = channel && channels.includes(channel) ? channel : channels[0];
       const group = role ? groupOf(config, role) : null;
       return group && xoGroups(config).includes(group) ? group : null;
     };
-    const curveParams = (): ResultCurvesParams => {
-      const h = session.host.getSnapshot();
-      return { tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
-    };
-    const refresh = () => session.run(() => session.refreshCurves(curveParams()));
+    const refresh = () => session.run(() => session.refreshCurves(session.curveParams()));
     /** The graph shows, or is waiting for, the curves the selection asks for. A read that failed left none. */
     const curvesAsked = () => {
       const held = session.stores.resultCurves.getSnapshot();
       const asked = held?.pending ?? (held?.curves ? held.params : null);
-      const wanted = curveParams();
+      const wanted = session.curveParams();
       return asked !== null && (Object.keys(wanted) as (keyof ResultCurvesParams)[]).every((key) => asked[key] === wanted[key]);
     };
     return {
@@ -114,7 +108,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
       applyTargetPreset: (preset) => session.run(() => session.call({ method: "target_apply_preset", params: { preset } })),
       saveTarget: () => session.run(async () => {
         const guard = session.projectGuard();
-        const path = await session.call({ method: "dialog_save_file", params: { kind: "target", suggested: "타겟.json" } });
+        const path = await session.call({ method: "dialog_save_file", params: { kind: "target", suggested: "target.json" } });
         if (path !== null && guard.alive()) await session.call({ method: "target_save", params: { path } });
       }),
       loadTarget: () => session.run(async () => {
@@ -139,6 +133,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
     : host.failure;
   // The roles recorded at position 1, from measurement_records: the curves are read only for the measure screen.
   const measuredRoles = new Set(records?.records.find((record) => record.position === 1)?.roles);
+  const { tab, channel } = curveSelection(host, { results, lines, config, records });
   return { view: results && lines && settings && modeSpec && target && config && project ? {
     compute: { preference: appSettings?.compute ?? "auto", status: computeStatus, loading: host.computeLoading || !appSettings, saving: host.computeSaving, error: host.computeError,
       locked: jobs.some((job) => !isMonitorJob(job.kind)) },
@@ -150,7 +145,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
     failure, targetEdit: host.targetEdit, xoEdit: host.xoEdit,
     staleReason: results.calibration?.stale_reason === "settings" || results.calibration?.stale_reason === "target" || results.calibration?.stale_reason === "measurements" || results.calibration?.stale_reason === "config" ? results.calibration.stale_reason : null,
     resultMode: results.calibration ? { mode: results.calibration.mode, ultra_ms: results.calibration.ultra_ms } : null,
-    tab: host.tab, channel: host.channel, xoGroup: host.xoGroup, subWarnings: subWarnings ?? [], rangeRejection: host.rangeRejection,
-    curvesLoading: curves?.pending != null && curves.pending.tab === host.tab && curves.pending.channel === host.channel && curves.pending.group === host.xoGroup,
+    tab, channel, xoGroup: host.xoGroup, subWarnings: subWarnings ?? [], rangeRejection: host.rangeRejection,
+    curvesLoading: curves?.pending != null && curves.pending.tab === tab && curves.pending.channel === channel && curves.pending.group === host.xoGroup,
   } : null, actions };
 }

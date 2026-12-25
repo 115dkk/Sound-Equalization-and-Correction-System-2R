@@ -16,6 +16,7 @@ use secs_types::ipc::{
 use crate::jobs::JobContext;
 use crate::results::{CacheOwner, CalibrationRun, MimoResult, ProjectKeys, calibration_stale};
 use crate::session::{self, ProjectSnapshot, ProjectTicket};
+use crate::settings_edit::received_settings;
 use crate::{EventSink, Service, lock};
 
 /// What loading the measurements needs, taken under the session lock
@@ -250,9 +251,10 @@ impl Service {
         let session_guard = lock(&self.session);
         let open = session_guard.require().map_err(IpcError::from)?;
         let ticket = session_guard.ticket()?;
-        let settings = params
-            .settings
-            .unwrap_or_else(|| calibration_from_project(open.project()));
+        let settings = params.settings.map_or_else(
+            || calibration_from_project(open.project()),
+            |settings| received_settings(open.project(), settings),
+        );
         check_mimo_preconditions(open.project(), &settings)?;
         let calibration = open.results.live_calibration().ok_or_else(|| {
             IpcError::new(ErrorCode::EngineInput, "calibration must run before MIMO")
@@ -308,7 +310,10 @@ impl Service {
         let project = session.snapshot().map_err(IpcError::from)?;
         let project_settings = calibration_from_project(&project.project);
         let is_override = override_settings.is_some();
-        let mut settings = override_settings.unwrap_or_else(|| project_settings.clone());
+        let mut settings = override_settings.map_or_else(
+            || project_settings.clone(),
+            |settings| received_settings(&project.project, settings),
+        );
         // A request may carry settings the edit checks never saw; the run, its
         // notes and its export use the bands the engine uses (ADR 0024).
         settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);

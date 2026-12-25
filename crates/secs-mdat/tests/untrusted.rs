@@ -25,14 +25,36 @@ fn template_graph() -> (Stream, usize) {
     miri,
     ignore = "parses the 218 kB template; too slow under Miri, runs natively"
 )]
-fn missing_required_fields_are_schema_errors() {
+fn rows_without_curves_or_an_ir_still_load() {
     let (mut s, id) = template_graph();
-    assert!(s.set(id, "splValues", Value::Null));
+    let load = |s: &Stream| load_mdat_project(&secs_jos::write(s), &Limits::default()).unwrap();
+    // REW leaves the group delay out of an excess-phase copy that has its IR.
+    assert!(s.set(id, "gdValues", Value::Null));
+    let project = load(&s);
+    let response = &project.mdat.measurements[0].frequency_response;
+    assert!(response.group_delay_s.is_empty());
+    assert!(!response.spl_db.is_empty());
+    assert!(project.ir_provider.get_ir("mdat:0").is_some());
+
+    // An average or an RTA capture has a title and a magnitude only. Whether
+    // REW writes no IRData or an IRData without its response, there is no IR.
+    let Some(Value::Node(ir_data)) = s.get(id, "irData") else {
+        unreachable!()
+    };
+    let ir_data = *ir_data;
+    assert!(s.set(ir_data, "ir", Value::Null));
+    assert!(load(&s).ir_provider.get_ir("mdat:0").is_none());
     assert!(s.set(id, "irData", Value::Null));
-    let error = load(&secs_jos::write(&s), &Limits::default()).unwrap_err();
-    assert!(
-        matches!(error, MdatError::Schema(ref message) if message == "MeasData is missing required fields: splValues, irData")
-    );
+    let project = load(&s);
+    assert_eq!(project.measurements.len(), 1);
+    assert!(project.ir_provider.get_ir("mdat:0").is_none());
+
+    // An object of another class is a damaged file, not a missing response.
+    assert!(s.set(id, "irData", Value::Node(id)));
+    assert!(matches!(
+        load_mdat_project(&secs_jos::write(&s), &Limits::default()),
+        Err(MdatError::Schema(ref message)) if message == "irData does not contain roomeqwizard.IRData"
+    ));
 }
 
 #[test]

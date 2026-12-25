@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use secs_project::{
-    DspProfile, Project, PyJson, SpeakerConfig, TargetCurve, TargetJson, calibration_from_project,
-    dumps, loads, position_seconds, store_calibration,
+    DspProfile, Project, PyJson, SpeakerConfig, TargetCurve, TargetJson, dumps, loads,
+    position_seconds, store_calibration,
 };
 use secs_types::calibration::{CalibrationSettings, mode_params};
 use secs_types::ipc::*;
@@ -14,6 +14,7 @@ use secs_types::rules::{
 };
 
 use crate::measure::store_devices;
+use crate::settings_edit::{received_settings, shown_settings};
 use crate::{Service, lock, session};
 
 fn measurement_count(project: &Project) -> usize {
@@ -702,7 +703,7 @@ impl Service {
 
     pub(crate) fn calibration_settings_get(&self) -> Result<CalibrationSettings, IpcError> {
         let session = lock(&self.session);
-        Ok(calibration_from_project(session.require()?.project()))
+        Ok(shown_settings(session.require()?.project()))
     }
 
     pub(crate) fn calibration_settings_set(
@@ -712,8 +713,9 @@ impl Service {
         let settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
+        let settings = received_settings(open.project(), settings);
         open.edit(|project| store_calibration(project, &settings));
-        Ok(calibration_from_project(open.project()))
+        Ok(shown_settings(open.project()))
     }
 
     pub(crate) fn mode_spec(&self, params: ModeSpecParams) -> ModeSpecResult {

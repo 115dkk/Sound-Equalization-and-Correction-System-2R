@@ -52,6 +52,13 @@ function useRegisterConfirm(open: boolean) {
   }, [open]);
 }
 
+/** Whether `panel` is the dialog drawn over the others: an `above` one, else the last opened. */
+function onTop(panel: HTMLElement | null): boolean {
+  const above = document.querySelectorAll(".ui-dialog-backdrop--above > .ui-dialog");
+  const open = above.length > 0 ? above : document.querySelectorAll(".ui-dialog-backdrop > .ui-dialog");
+  return panel !== null && open[open.length - 1] === panel;
+}
+
 export function Dialog({
   open,
   onClose,
@@ -111,9 +118,7 @@ export function Dialog({
     return () => observer.disconnect();
   }, [open, children]);
 
-  if (!open) return null;
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const onKeyDown = (event: Pick<KeyboardEvent, "key" | "shiftKey" | "preventDefault" | "stopPropagation">) => {
     if (event.key === "Escape") {
       event.stopPropagation();
       onClose();
@@ -124,14 +129,30 @@ export function Dialog({
     const first = items[0];
     const last = items[items.length - 1];
     if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
+    const outside = document.activeElement === document.body;
+    if (event.shiftKey && (outside || document.activeElement === first)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (outside || document.activeElement === last)) {
       event.preventDefault();
       first.focus();
     }
   };
+
+  // The focus falls to the page when the dialog's own text is clicked or its
+  // focused button turns off (busy). The keys stay the top dialog's then.
+  const keys = useRef(onKeyDown);
+  keys.current = onKeyDown;
+  useEffect(() => {
+    if (!open || inline) return;
+    const onPageKey = (event: globalThis.KeyboardEvent) => {
+      if (document.activeElement === document.body && onTop(panel.current)) keys.current(event);
+    };
+    document.addEventListener("keydown", onPageKey);
+    return () => document.removeEventListener("keydown", onPageKey);
+  }, [open, inline]);
+
+  if (!open) return null;
 
   const box = (
     <div
