@@ -606,6 +606,32 @@ fn custom_preset_is_empty_and_target_load_is_bounded() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn assert_validation_oracle(notices: &[Notice], fixture: &secs_oracle::Fixture) {
+    assert_eq!(
+        notices
+            .iter()
+            .map(|notice| notice.code.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "role_duplicate",
+            "out_duplicate",
+            "band_unknown",
+            "pol_invalid",
+            "band_combination",
+            "bands_empty",
+        ],
+        "{}",
+        fixture.id
+    );
+    assert_eq!(notices[0].params.get("role").map(String::as_str), Some("L"));
+    assert_eq!(notices[1].params.get("out").map(String::as_str), Some("1"));
+    assert_eq!(
+        notices[2].params.get("band").map(String::as_str),
+        Some("BAD")
+    );
+    assert_eq!(notices[3].params.get("pol").map(String::as_str), Some("x"));
+}
+
 fn assert_config_oracle(result: &ConfigResult, fixture: &secs_oracle::Fixture) {
     assert_eq!(
         serde_json::to_value(&result.preset).unwrap(),
@@ -714,7 +740,24 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
                 ));
                 call(&service, Request::ConfigRenumber)
             }
-            "validate" => call(&service, Request::ConfigValidate),
+            "validate" => {
+                // The fixture checks bands that opening merges into one, as
+                // upstream's wizard does (`single_amp`). The model still has to
+                // name them all; the service reports what is left.
+                let Response::ConfigValidate(open) = call(&service, Request::ConfigValidate) else {
+                    panic!()
+                };
+                let codes = open.iter().map(|notice| notice.code.as_str());
+                assert_eq!(codes.collect::<Vec<_>>(), ["role_duplicate", "bands_empty"]);
+                let stored = secs_project::MeasurementStore::open(&path).unwrap();
+                let project = stored.project();
+                assert_eq!(
+                    project.save_text().as_bytes(),
+                    fixture.blob(&fixture.outputs()["project"])
+                );
+                assert_validation_oracle(&project.config.validation_notices(), &fixture);
+                continue;
+            }
             "dsp_preset" => call(
                 &service,
                 Request::DspSet(DspSetParams {
@@ -798,31 +841,6 @@ fn service_config_oracle_replays_values_and_saved_project_bytes() {
             }
             Response::ConfigRenumber(result) => {
                 assert_config_oracle(&result, &fixture);
-            }
-            Response::ConfigValidate(notices) => {
-                assert_eq!(
-                    notices
-                        .iter()
-                        .map(|notice| notice.code.as_str())
-                        .collect::<Vec<_>>(),
-                    [
-                        "role_duplicate",
-                        "out_duplicate",
-                        "band_unknown",
-                        "pol_invalid",
-                        "band_combination",
-                        "bands_empty",
-                    ],
-                    "{}",
-                    fixture.id
-                );
-                assert_eq!(notices[0].params.get("role").map(String::as_str), Some("L"));
-                assert_eq!(notices[1].params.get("out").map(String::as_str), Some("1"));
-                assert_eq!(
-                    notices[2].params.get("band").map(String::as_str),
-                    Some("BAD")
-                );
-                assert_eq!(notices[3].params.get("pol").map(String::as_str), Some("x"));
             }
             Response::DspSet(result) => {
                 assert_eq!(
@@ -1215,6 +1233,57 @@ fn app_settings_writes_are_serialized_with_memory_and_bounded_by_the_read_cap() 
         Response::AppSettingsGet(before)
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn split_main_opens_as_single_amp_without_renumbering() {
+    let dir = root("split-main");
+    let path = dir.join("split.secs");
+    let mut project = secs_project::Project::from_preset("2.0").unwrap();
+    project.config = secs_project::SpeakerConfig::from_preset("2.0", "", true).unwrap();
+    let left = &mut project.config.speakers[0].bands;
+    left[0].out = 7;
+    left[0].pol = "-".into();
+    left.reverse();
+    let text = project.save_text();
+    fs::write(&path, &text).unwrap();
+    let service = Service::new(Deps::default());
+    let Response::ProjectOpen(info) = call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    ) else {
+        panic!()
+    };
+    assert!(!info.dirty);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let Response::ConfigGet(config) = call(&service, Request::ConfigGet) else {
+        panic!()
+    };
+    assert_eq!(config.summary.outputs, vec![7, 3]);
+    assert_eq!(config.speakers[0].bands[0].pol, "-");
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams { path: None }),
+    );
+    let saved = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(
+        secs_project::measurement_roles(saved.project()),
+        [("L".into(), 7), ("R".into(), 3)]
+    );
+    assert!(!saved.project().config.biamp_default);
+    let Response::ConfigApplyPreset(next) = call(
+        &service,
+        Request::ConfigApplyPreset(ConfigPresetParams {
+            preset: "5.1".into(),
+            confirm: true,
+        }),
+    ) else {
+        panic!()
+    };
+    assert!(next.config.speakers.iter().all(|s| s.bands.len() == 1));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn set_speaker(index: usize) -> ConfigSetSpeakerParams {

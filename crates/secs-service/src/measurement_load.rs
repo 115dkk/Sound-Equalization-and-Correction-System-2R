@@ -227,7 +227,7 @@ fn unmeasured_roles(project: &Project, measurements: &MeasurementSet) -> Option<
     let (_, reference) = measurements.positions.first()?;
     let measured = reference
         .iter()
-        .map(|(role, _)| role.split(':').next().unwrap_or(role))
+        .map(|(role, _)| role.as_str())
         .collect::<BTreeSet<_>>();
     let missing = project
         .config
@@ -599,5 +599,30 @@ mod tests {
             raw.iter().map(|value| value.to_bits()).collect::<Vec<_>>()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn split_main_band_measurements_do_not_count_as_full_range() {
+        let project = Project::from_preset("2.0").unwrap();
+        let roles = ["L:LF", "L:HF", "R"]
+            .into_iter()
+            .map(|role| {
+                (
+                    role.to_string(),
+                    Measurement {
+                        samples: Samples::F32(vec![1.0].into()),
+                        sample_rate: 48_000,
+                        t0: 0.0,
+                    },
+                )
+            })
+            .collect();
+        let inputs = MeasurementSet {
+            positions: vec![(1, roles)],
+        };
+        assert_eq!(
+            unmeasured_roles(&project, &inputs).unwrap().params["roles"],
+            "L"
+        );
     }
 }

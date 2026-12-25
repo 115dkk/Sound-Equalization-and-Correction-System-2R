@@ -1,5 +1,5 @@
-use crate::ProjectError;
 use crate::pyjson::{Shape, field, python_repr_str};
+use crate::{Project, ProjectError, PyJson};
 use secs_types::ipc::Notice;
 use secs_types::role::{PRESETS, ROLES, RoleKind, SUB_ROLES, role_group, role_kind, role_order};
 use serde::{Deserialize, Serialize};
@@ -264,6 +264,30 @@ impl SpeakerConfig {
             preset: name.into(),
             biamp_default: biamp,
         })
+    }
+    /// Gives every speaker one full-range band on the output its LF band has
+    /// (the first band's if it has no LF), and turns bi-amping off for new
+    /// ones. The other outputs are not renumbered: a full-range sweep could end
+    /// up on a tweeter's amplifier. `true` when a speaker was split.
+    fn single_amp(&mut self) -> bool {
+        self.biamp_default = false;
+        let mut split = false;
+        for speaker in &mut self.speakers {
+            if speaker.bands.len() <= 1 {
+                continue;
+            }
+            let low = speaker.bands.iter().position(|band| band.band == "LF");
+            let mut keep = speaker.bands.swap_remove(low.unwrap_or(0));
+            keep.band = if role_kind(&speaker.role) == RoleKind::Sub {
+                "SUB"
+            } else {
+                "FULL"
+            }
+            .into();
+            speaker.bands = vec![keep];
+            split = true;
+        }
+        split
     }
     pub fn roles(&self) -> Vec<&str> {
         self.speakers.iter().map(|s| s.role.as_str()).collect()
@@ -589,6 +613,45 @@ fn validation_row<const N: usize>(
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
         message,
+    }
+}
+
+impl Project {
+    /// Turns a bi-amped project into a single-amp one (`secs.wizard.single_amp`
+    /// of upstream SECS 2, GPL-3.0-only). The measurements stay; a position is
+    /// done when it has every speaker of the new configuration, and a timing
+    /// reference that named a band names its speaker.
+    pub fn single_amp(&mut self) {
+        if !self.config.single_amp() {
+            return;
+        }
+        let roles = self.config.roles();
+        if let PyJson::Array(records) = &mut self.measurements {
+            for record in records {
+                let Some(fields) = record.object_mut() else {
+                    continue;
+                };
+                let irs = field(fields, "ir").and_then(PyJson::object).unwrap_or(&[]);
+                let done = !roles.is_empty()
+                    && roles
+                        .iter()
+                        .all(|role| field(irs, role).is_some_and(PyJson::is_truthy));
+                match fields.iter_mut().find(|(key, _)| key == "done") {
+                    Some((_, value)) => *value = PyJson::Bool(done),
+                    None => fields.push(("done".into(), PyJson::Bool(done))),
+                }
+            }
+        }
+        let devices = self.extra.iter_mut().find(|(key, _)| key == "devices");
+        let reference = devices
+            .and_then(|(_, devices)| devices.object_mut())
+            .and_then(|devices| devices.iter_mut().find(|(key, _)| key == "timing_ref_role"));
+        if let Some((_, PyJson::Str(reference))) = reference
+            && let Some((speaker, _)) = reference.split_once(':')
+            && roles.contains(&speaker)
+        {
+            *reference = speaker.to_owned();
+        }
     }
 }
 

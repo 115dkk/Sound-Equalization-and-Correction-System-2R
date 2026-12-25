@@ -484,10 +484,14 @@ impl Session {
     }
 
     pub fn open(&mut self, path: PathBuf) -> Result<ProjectInfo, ServiceError> {
-        let store = MeasurementStore::open(&path).map_err(|source| ServiceError::ProjectOpen {
-            path: path.clone(),
-            source,
-        })?;
+        let mut store =
+            MeasurementStore::open(&path).map_err(|source| ServiceError::ProjectOpen {
+                path: path.clone(),
+                source,
+            })?;
+        // As upstream's wizard does while it has no bi-amp screens. Not an
+        // unsaved change: the next opening does the same.
+        store.project_mut().single_amp();
         let cached = crate::cache::load(&path);
         self.open = Some(OpenProject {
             path,

@@ -370,10 +370,10 @@ impl Service {
                 speakers: Vec::new(),
                 device: current.device.clone(),
                 preset: "custom".into(),
-                biamp_default: current.biamp_default,
+                biamp_default: false,
             }
         } else {
-            SpeakerConfig::from_preset(&params.preset, &current.device, current.biamp_default)
+            SpeakerConfig::from_preset(&params.preset, &current.device, false)
                 .map_err(|error| IpcError::invalid("preset", error.to_string()))?
         };
         let undo_token = clear_measurements(open);

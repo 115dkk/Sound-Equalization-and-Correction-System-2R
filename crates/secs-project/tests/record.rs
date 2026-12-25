@@ -1592,3 +1592,61 @@ fn a_position_that_cannot_be_recorded_whole_stays_as_it_was() {
     assert_eq!(store.entry_for(1).unwrap(), previous);
     assert!(store.source_of("L", 1).is_some());
 }
+
+#[test]
+fn a_bi_amped_project_becomes_single_amp_like_upstream() {
+    let mut project = Project::from_preset("2.1").unwrap();
+    project.config = secs_project::SpeakerConfig::from_preset("2.1", "", true).unwrap();
+    let left = &mut project.config.speakers[0].bands;
+    left[0].pol = "-".into();
+    left.reverse();
+    let measured = |roles: &[&str]| {
+        let files = roles.iter().map(|role| {
+            let path = format!("room.irs/{role}_P1.wav");
+            ((*role).to_owned(), PyJson::Str(path))
+        });
+        let mut entry = loads(r#"{"pos": 1, "done": true}"#).unwrap();
+        let fields = entry.object_mut().unwrap();
+        fields.push(("ir".into(), PyJson::Object(files.collect())));
+        entry
+    };
+    let bands = measured(&["L:LF", "L:HF", "R", "SW1"]);
+    let whole = measured(&["L", "R", "SW1"]);
+    project.measurements = PyJson::Array(vec![bands, whole]);
+    project.extra.push((
+        "devices".into(),
+        loads(r#"{"timing_ref_role": "R:HF", "input": "mic"}"#).unwrap(),
+    ));
+
+    project.single_amp();
+
+    assert_eq!(
+        secs_project::measurement_roles(&project),
+        [("L".into(), 1), ("R".into(), 3), ("SW1".into(), 5)]
+    );
+    assert_eq!(project.config.speakers[0].bands[0].pol, "-");
+    assert_eq!(project.config.speakers[2].bands[0].band, "SUB");
+    assert!(!project.config.biamp_default);
+    let done = |index: usize| {
+        project.measurements.array().unwrap()[index]
+            .get("done")
+            .cloned()
+    };
+    assert_eq!(done(0), Some(PyJson::Bool(false)));
+    assert_eq!(done(1), Some(PyJson::Bool(true)));
+    let devices = &project
+        .extra
+        .iter()
+        .find(|(key, _)| key == "devices")
+        .unwrap()
+        .1;
+    assert_eq!(
+        devices.get("timing_ref_role").and_then(PyJson::str),
+        Some("R")
+    );
+    assert_eq!(devices.get("input").and_then(PyJson::str), Some("mic"));
+
+    let once = project.save_text();
+    project.single_amp();
+    assert_eq!(project.save_text(), once);
+}
