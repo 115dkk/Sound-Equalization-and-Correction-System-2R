@@ -29,7 +29,7 @@ const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "rec
 /** Project replacement reloads all project resources, including empty results. */
 const PROJECT_REPLACED = ["project_new", "project_open"] as const;
 const reloads = {
-  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo"] },
+  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo", "recommend_xo"] },
   config: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   notices: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   dsp: { mutations: ["dsp_set"], finished: [] },
