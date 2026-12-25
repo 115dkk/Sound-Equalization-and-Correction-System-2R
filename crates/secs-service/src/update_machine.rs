@@ -111,6 +111,13 @@ impl UpdateMachine {
         }
     }
 
+    /// For an adapter that learns only with a release at hand whether and how
+    /// it can install one.
+    pub fn set_install(&mut self, portable: bool, install: UpdateInstall) {
+        self.portable = portable;
+        self.install = install;
+    }
+
     pub fn status(&self) -> &UpdateStatus {
         &self.status
     }

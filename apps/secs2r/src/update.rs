@@ -36,6 +36,9 @@ pub(crate) struct TauriUpdates<R: Runtime = tauri::Wry> {
     endpoint: Option<String>,
     log: UpdateLog,
     other_copy: Arc<dyn Fn() -> bool + Send + Sync>,
+    access: Arc<dyn Fn() -> Access + Send + Sync>,
+    portable: bool,
+    deb: bool,
     shared: Arc<Shared>,
 }
 
@@ -47,6 +50,9 @@ impl<R: Runtime> Clone for TauriUpdates<R> {
             endpoint: self.endpoint.clone(),
             log: self.log.clone(),
             other_copy: self.other_copy.clone(),
+            access: self.access.clone(),
+            portable: self.portable,
+            deb: self.deb,
             shared: self.shared.clone(),
         }
     }
@@ -79,8 +85,61 @@ fn other_copy_running() -> bool {
         .map_or(true, |count| count > 1)
 }
 
-fn install_mode(deb: bool) -> UpdateInstall {
-    if deb {
+/// Whether the update can take the place of this copy of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Yes,
+    NeedsPassword,
+    No,
+}
+
+/// What an update replaces in its folder: the bundle on macOS, the AppImage on
+/// Linux. `None` where an installer or a package does the work, and in a
+/// development build.
+fn replaced_file() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let exe = std::env::current_exe().ok()?;
+        return exe
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+            .map(Path::to_path_buf);
+    }
+    matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::AppImage)
+    )
+    .then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))
+    .flatten()
+}
+
+/// Tries the folder of `target` with a file that is gone again at once. Only a
+/// try tells: a mounted dmg and a translocated app look writable by their mode.
+fn replace_access(target: &Path, asks_password: bool) -> Access {
+    let probe = target.with_file_name(format!(".secs2r-update-{}", std::process::id()));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match made {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Access::Yes
+        }
+        Err(error) => refused_access(error.kind(), asks_password),
+    }
+}
+
+/// The updater asks for the administrator password on macOS only, and only a
+/// permission can be granted that way.
+fn refused_access(error: std::io::ErrorKind, asks_password: bool) -> Access {
+    match error {
+        std::io::ErrorKind::PermissionDenied if asks_password => Access::NeedsPassword,
+        _ => Access::No,
+    }
+}
+
+fn install_mode(deb: bool, access: Access) -> UpdateInstall {
+    if deb || access == Access::NeedsPassword {
         UpdateInstall::OnRequest
     } else {
         UpdateInstall::OnExit
@@ -140,11 +199,11 @@ impl<R: Runtime> TauriUpdates<R> {
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("portable").is_file()))
             .unwrap_or(false);
-        let install = install_mode(matches!(
+        let deb = matches!(
             tauri::utils::platform::bundle_type(),
             Some(tauri::utils::config::BundleType::Deb)
-        ));
-        let mut machine = UpdateMachine::new(&current, portable, install);
+        );
+        let mut machine = UpdateMachine::new(&current, portable, install_mode(deb, Access::Yes));
         machine
             .step(UpdateEvent::Start {
                 policy: UpdatePolicy::Off,
@@ -158,6 +217,13 @@ impl<R: Runtime> TauriUpdates<R> {
                 .map(str::to_owned),
             log,
             other_copy: Arc::new(other_copy_running),
+            access: Arc::new(|| {
+                replaced_file().map_or(Access::Yes, |target| {
+                    replace_access(&target, cfg!(target_os = "macos"))
+                })
+            }),
+            portable,
+            deb,
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     machine,
@@ -308,6 +374,13 @@ impl<R: Runtime> TauriUpdates<R> {
     }
 
     fn finish_check(&self, generation: u64, result: Result<Option<Update>, UpdateFailure>) {
+        // Only with a release at hand: in a folder macOS guards (Downloads, an
+        // external disk) the try can ask the user for permission.
+        let access = if matches!(result, Ok(Some(_))) {
+            (self.access)()
+        } else {
+            Access::Yes
+        };
         let commands = {
             let mut inner = lock(&self.shared.inner);
             let was_checking = matches!(inner.machine.status().phase, UpdatePhase::Checking);
@@ -315,6 +388,9 @@ impl<R: Runtime> TauriUpdates<R> {
                 Ok(Some(mut update)) => {
                     update.timeout = Some(Duration::from_secs(10 * 60));
                     let release = found_release(&update);
+                    inner
+                        .machine
+                        .set_install(self.portable, install_mode(self.deb, access));
                     let commands = inner
                         .machine
                         .step(UpdateEvent::CheckResult {
@@ -643,8 +719,9 @@ mod tests {
             }
         }
 
-        /// Brings the machine to `Ready` without a download.
-        fn make_ready(&self) {
+        /// Starts the scheduled check of the `auto` policy without a request
+        /// and returns its generation.
+        fn checking(&self) -> u64 {
             self.updates
                 .step(UpdateEvent::Start {
                     policy: UpdatePolicy::Auto,
@@ -655,10 +732,34 @@ mod tests {
             let [UpdateCommand::Check { generation }] = commands.as_slice() else {
                 panic!("expected one check command, got {commands:?}");
             };
+            *generation
+        }
+
+        /// A release whose package is behind a closed port and has no valid
+        /// signature.
+        fn release(&self) -> Update {
+            self.app
+                .updater_builder()
+                .target("test")
+                .build()
+                .unwrap()
+                .restore_update(serde_json::json!({
+                    "version": "99.0.0",
+                    "platforms": {
+                        "test": { "url": "https://127.0.0.1:1/setup", "signature": "none" }
+                    }
+                }))
+                .unwrap()
+                .expect("a newer release")
+        }
+
+        /// Brings the machine to `Ready` without a download.
+        fn make_ready(&self) {
+            let generation = self.checking();
             let commands = self
                 .updates
                 .step(UpdateEvent::CheckResult {
-                    generation: *generation,
+                    generation,
                     result: Ok(Some(FoundRelease {
                         version: "99.0.0".into(),
                         notes: "Changes".into(),
@@ -751,20 +852,7 @@ mod tests {
                 .manage(Arc::new(Service::new(secs_service::Deps::default())));
             fixture.make_ready();
             if downloaded {
-                let update = fixture
-                    .app
-                    .updater_builder()
-                    .target("test")
-                    .build()
-                    .unwrap()
-                    .restore_update(serde_json::json!({
-                        "version": "99.0.0",
-                        "platforms": {
-                            "test": { "url": "https://127.0.0.1:1/setup", "signature": "none" }
-                        }
-                    }))
-                    .unwrap()
-                    .expect("a newer release");
+                let update = fixture.release();
                 let mut inner = lock(&fixture.updates.shared.inner);
                 inner.update = Some(update);
                 inner.bytes = Some(b"not the signed package".to_vec());
@@ -820,6 +908,80 @@ mod tests {
                 reason: "Could not check for updates".into()
             }
         );
+    }
+
+    #[test]
+    fn install_mode_waits_for_the_user_when_a_password_is_needed() {
+        for (deb, access, expected) in [
+            (false, Access::Yes, UpdateInstall::OnExit),
+            (false, Access::NeedsPassword, UpdateInstall::OnRequest),
+            (true, Access::Yes, UpdateInstall::OnRequest),
+        ] {
+            assert_eq!(install_mode(deb, access), expected, "{deb} {access:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_that_needs_a_password_is_not_installed_on_exit() {
+        let mut fixture = Fixture::new("password");
+        fixture.updates.access = Arc::new(|| Access::NeedsPassword);
+        let generation = fixture.checking();
+        fixture
+            .updates
+            .finish_check(generation, Ok(Some(fixture.release())));
+        // The download goes to a closed port; only what follows it matters here.
+        fixture.settled(|phase| matches!(phase, UpdatePhase::Downloading { .. }));
+        fixture.make_ready();
+        assert!(matches!(
+            fixture.updates.status().phase,
+            UpdatePhase::Ready {
+                install: UpdateInstall::OnRequest,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn replace_access_tells_a_password_from_a_read_only_place() {
+        use std::io::ErrorKind;
+        for (error, macos, app_image) in [
+            (
+                ErrorKind::PermissionDenied,
+                Access::NeedsPassword,
+                Access::No,
+            ),
+            (ErrorKind::ReadOnlyFilesystem, Access::No, Access::No),
+            (ErrorKind::NotFound, Access::No, Access::No),
+        ] {
+            assert_eq!(refused_access(error, true), macos, "{error:?}");
+            assert_eq!(refused_access(error, false), app_image, "{error:?}");
+        }
+
+        let fixture = Fixture::new("access");
+        let app = fixture.dir.join("SECS 2R.app");
+        assert_eq!(replace_access(&app, true), Access::Yes);
+        assert_eq!(std::fs::read_dir(&fixture.dir).unwrap().count(), 0);
+        assert_eq!(
+            replace_access(&fixture.dir.join("gone/SECS 2R.app"), true),
+            Access::No
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_write_permission_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("access-mode");
+        let folder = fixture.dir.join("locked");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Permissions do not stop root (a container).
+        if std::fs::write(folder.join("root"), "").is_err() {
+            let target = folder.join("SECS 2R.app");
+            assert_eq!(replace_access(&target, true), Access::NeedsPassword);
+            assert_eq!(replace_access(&target, false), Access::No);
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
