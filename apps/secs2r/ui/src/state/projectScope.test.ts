@@ -23,6 +23,7 @@ it.each(["request", "external"] as const)("a %s replacement empties every projec
   try {
     await session.start(); await session.settled();
     session.host.set({ ...projectValues, ...appValues } as never);
+    session.report(new Error("the previous project's notice"));
     const opened = session.host.getSnapshot().opened;
     const epoch = session.jobs.epoch;
     const kept = Object.fromEntries(appResources(session.stores).map((key) => [key, session.stores[key].getSnapshot()]));
@@ -36,6 +37,7 @@ it.each(["request", "external"] as const)("a %s replacement empties every projec
     expect(host.designName).toBe("");
     expect(session.jobs.epoch).toBe(epoch + 1);
     expect(host).toMatchObject(appValues);
+    expect(session.errors.getSnapshot()).toBeNull();
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 

@@ -233,6 +233,8 @@ export function createSession(ipc: Ipc) {
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
+    // An external replacement sends no request that would clear it; the reads that follow raise their own.
+    errors.set(null);
   }
   const scope = { host, stores, resetProjectRuntime };
   const curveSources = (): CurveSources => ({

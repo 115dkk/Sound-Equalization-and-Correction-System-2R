@@ -88,6 +88,27 @@ it("keeps the notice of a read that failed while a project opened or an external
   } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
 
+it.each([
+  ["project_open", false], ["project_new", false], ["project_open", true],
+] as const)("a notice of the previous project does not outlive an external %s (the new project's read fails: %s)", async (method, readFails) => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("project_save", "project_io", "A could not be saved");
+    await expect(session.call({ method: "project_save", params: { path: "/A.secs" } })).rejects.toThrow();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("A could not be saved");
+    await mock.request(method === "project_open" ? { method, params: { path: "/B.secs" } }
+      : { method, params: { path: "/B.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    if (readFails) mock.failNext("results", "project_io", "B's results failed");
+    emit(method); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.stores.project.getSnapshot()?.path).toBe("/B.secs");
+    expect(session.errors.getSnapshot()?.error.detail ?? null).toBe(readFails ? "B's results failed" : null);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
 it("withdraws the notice of a failed read once the same read answers, and no other notice", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
