@@ -1756,6 +1756,8 @@
   "host.shell.log": "Recent activity",
   "host.shell.log.empty": "No entries",
   "host.shell.open_app": "Open SECS 2R",
+  "host.shell.already_open": "SECS 2R is already open.",
+  "host.shell.already_open.next": "Select the SECS 2R window on the taskbar.",
   "host.shell.open_failed": "Could not open SECS 2R.",
   "host.shell.open_failed.next": "Start SECS 2R from the Start menu.",
   "host.shell.read_failed": "Could not read the service state.",

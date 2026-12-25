@@ -1756,6 +1756,8 @@
   "host.shell.log": "최근 기록",
   "host.shell.log.empty": "기록 없음",
   "host.shell.open_app": "SECS 2R 열기",
+  "host.shell.already_open": "SECS 2R이 이미 열려 있습니다.",
+  "host.shell.already_open.next": "작업 표시줄에서 SECS 2R 창을 선택하십시오.",
   "host.shell.open_failed": "SECS 2R을 열지 못했습니다.",
   "host.shell.open_failed.next": "시작 메뉴에서 SECS 2R을 실행하십시오.",
   "host.shell.read_failed": "서비스 상태를 읽지 못했습니다.",
