@@ -91,8 +91,8 @@ fn text_ops(
             )),
             Op::Delay { ms, .. } => lines.push(format!(
                 "  딜레이   {} ms ({} 샘플 @ {} kHz)",
-                format_fixed(*ms, 3, false),
-                secs_dsp::rate::delay_samples(*ms, output_rate),
+                format_fixed(ms.max(0.), 3, false),
+                secs_graph::output_delay_samples(*ms, output_rate),
                 format_rate_khz(output_rate)
             )),
         }
@@ -312,4 +312,25 @@ pub fn prepare_filter_text(
         options.output_rate,
         ctx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerated_delay_prints_zero_at_every_rate() {
+        for rate in secs_dsp::rate::OUTPUT_RATES {
+            let lines = text_ops(
+                &[Op::Delay {
+                    ms: -0.010,
+                    fixed: false,
+                }],
+                &[],
+                rate,
+            )
+            .unwrap();
+            assert!(lines[0].contains("0.000 ms (0 샘플"), "{}", lines[0]);
+        }
+    }
 }

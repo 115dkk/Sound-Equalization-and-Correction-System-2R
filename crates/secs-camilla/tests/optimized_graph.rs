@@ -819,3 +819,28 @@ fn supplementary_characters_use_yaml_escapes() {
     }
     assert_eq!(count, 2);
 }
+
+#[test]
+fn tolerated_delay_is_zero_at_192khz() {
+    let (mut chain, _) = sample();
+    chain.mains[0].delay_ms = -0.010;
+    let options = Options {
+        output_rate: 192000,
+        ..Options::default()
+    };
+    let config = make_config(
+        &chain,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "secs_",
+        &options,
+        None,
+    )
+    .unwrap();
+    let line = config
+        .yaml
+        .lines()
+        .find(|s| s.trim_start().starts_with("main_L_delay:"))
+        .unwrap();
+    assert!(line.contains(r#""delay": 0"#), "{line}");
+}

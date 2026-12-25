@@ -2141,6 +2141,10 @@ fn writers_refuse_a_hand_built_plan_with_a_negative_delay_td358() {
     }
     // Half a sample of float noise is no delay, as in the export graph.
     eqapo_filters(&plan(-0.4 / 48.0), &[], "").unwrap();
+    for rate in secs_dsp::rate::OUTPUT_RATES {
+        let paths = secs_filters::render_paths_at(&plan(-0.010), 1 << 16, rate).unwrap();
+        assert_eq!(paths.paths[0].response[0], 1.);
+    }
 }
 
 #[test]

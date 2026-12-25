@@ -380,7 +380,7 @@ fn combo(kind: &str, frequency: f64, order: i64) -> Json {
 }
 
 fn delay(milliseconds: f64, rate: u32) -> Json {
-    delay_samples(secs_dsp::rate::delay_samples(milliseconds, rate))
+    delay_samples(secs_graph::output_delay_samples(milliseconds, rate))
 }
 
 fn delay_samples(samples: i64) -> Json {
@@ -748,7 +748,7 @@ fn support_groups_for_camilla(
                 _ => 0.0,
             };
             // Round the old complete delay exactly once, then factor integer samples.
-            secs_dsp::rate::delay_samples(path.delay_ms + extra, output_rate)
+            secs_graph::output_delay_samples(path.delay_ms + extra, output_rate)
         })
         .collect();
     // The graph groups support paths by output, family and exact low edge.

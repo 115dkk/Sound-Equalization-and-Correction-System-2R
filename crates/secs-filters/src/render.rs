@@ -3,7 +3,7 @@
 use crate::{FiltersError, SECTION_Q};
 use secs_compute::Context;
 use secs_dsp::iir::{Biquad, Tdf2, rbj_allpass, rbj_band, rbj_peaking};
-use secs_dsp::rate::{DESIGN_RATE, delay_samples, is_output_rate, taps_at};
+use secs_dsp::rate::{DESIGN_RATE, is_output_rate, taps_at};
 use secs_graph::emit::guard::find_ops;
 use secs_graph::{FilterPlan, FirView, Op};
 use std::sync::Arc;
@@ -151,12 +151,7 @@ impl Route {
                     *q,
                 ))?),
                 Op::Delay { ms, .. } => {
-                    let samples = delay_samples(*ms, rate);
-                    if samples < 0 {
-                        return Err(FiltersError::Invalid(format!(
-                            "negative delay on {input} -> {output}"
-                        )));
-                    }
+                    let samples = secs_graph::output_delay_samples(*ms, rate);
                     route.delay_samples = route
                         .delay_samples
                         .checked_add(samples as usize)
@@ -165,7 +160,7 @@ impl Route {
                                 "delay on {input} -> {output} exceeds max_len {max_len}"
                             ))
                         })?;
-                    route.delay_ms += *ms;
+                    route.delay_ms += ms.max(0.);
                 }
             }
         }

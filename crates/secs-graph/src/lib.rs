@@ -48,6 +48,12 @@ pub fn is_negative_delay(milliseconds: f64) -> bool {
     ((milliseconds * f64::from(SAMPLE_RATE) / 1000.0).round_ties_even() as i64) < 0
 }
 
+/// Convert a validated delay. Negative roundoff accepted at the design
+/// rate must remain zero even at higher output rates.
+pub fn output_delay_samples(milliseconds: f64, rate: u32) -> i64 {
+    secs_dsp::rate::delay_samples(milliseconds, rate).max(0)
+}
+
 /// The LFE input the export includes, as upstream's `make_plan` takes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LfeChoice {
