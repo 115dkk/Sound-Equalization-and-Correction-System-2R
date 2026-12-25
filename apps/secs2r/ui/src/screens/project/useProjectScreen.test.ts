@@ -341,6 +341,25 @@ it.each(["saveAndContinue", "discardAndContinue", "cancel", "saveAs"] as const)(
   } finally { await end(); }
 });
 
+it("goes back to the project before the tutorial when the tutorial was started again inside it (uistate-x02)", async () => {
+  const { session, hook, end } = await lockedScreen();
+  try {
+    for (let time = 0; time < 2; time++) {
+      await act(async () => { hook.result.current.offerTutorial(); });
+      await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+      expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: true, path: "" });
+    }
+    await act(async () => { hook.result.current.finishTutorial(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: false, path: "C:/rooms/A.secs" });
+    // A tutorial that starts from a project without a file has none to go back to.
+    await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path: "" }); });
+    await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+    await act(async () => { hook.result.current.finishTutorial(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toEqual({ kind: "new" });
+  } finally { await end(); }
+});
+
 it.each(["seen", "cancelled"] as const)("a refused edit from before does not cancel the next save (%s)", async (when) => {
   const { mock, session, hook, end } = await lockedScreen();
   try {

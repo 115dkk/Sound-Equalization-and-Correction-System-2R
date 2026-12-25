@@ -75,7 +75,9 @@ export function useProjectScreen(close: () => Promise<void>) {
   }
   async function tutorial() {
     const still = onShow();
-    previous.current = session.stores.project.getSnapshot()?.path || null;
+    const current = session.stores.project.getSnapshot();
+    // Started again inside a tutorial, it still goes back to the project before it.
+    if (!current?.tutorial) previous.current = current?.path || null;
     await session.startTutorial();
     session.navigate("system"); if (still()) show(null);
   }
