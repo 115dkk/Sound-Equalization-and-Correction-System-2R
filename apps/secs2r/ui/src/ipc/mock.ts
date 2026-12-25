@@ -911,8 +911,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           timing_ref_output: p.timing_ref_output ?? measureConfig.timing_ref_output, share_mode: p.share_mode ?? measureConfig.share_mode };
         // State only: the REW executable as sent ("" clears it); the service's path check is not copied (tests inject its refusal).
         if (p.rew_executable !== undefined) {
-          const { rew_executable: _stored, ...rest } = measureConfig;
-          measureConfig = p.rew_executable ? { ...rest, rew_executable: p.rew_executable } : rest;
+          const { rew_executable: _named, rew_executable_local: _chosen, ...rest } = measureConfig;
+          measureConfig = p.rew_executable ? { ...rest, rew_executable: p.rew_executable, rew_executable_local: p.rew_executable } : rest;
         }
         if (p.output_device) config.device = p.output_device;
         if (p.output_channels.length) {
@@ -994,7 +994,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       }
       case "rew_launch": return { method: req.method, data: fx.rewStatus };
-      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: measureConfig.rew_executable || rew.executable_path } };
+      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: measureConfig.rew_executable_local || rew.executable_path } };
       case "rew_driver_set":
         if (!req.params.driver.trim()) invalid("driver must not be empty");
         rew.driver = req.params.driver;

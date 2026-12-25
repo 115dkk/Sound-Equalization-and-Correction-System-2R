@@ -1460,7 +1460,127 @@ impl secs_service::Host for RecordingLaunchHost {
     }
 }
 
-/// TD-221: a project may name the REW executable. The launch hands that path
+fn choose_rew(service: &Service, path: &str) -> MeasureConfigResult {
+    let Response::MeasureConfigure(result) = call(
+        service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            rew_executable: Some(path.into()),
+            ..Default::default()
+        }),
+    ) else {
+        panic!()
+    };
+    result
+}
+
+/// Whoever wrote a received project would choose the program that starts
+/// (sec_local-01).
+#[test]
+fn rew_launch_ignores_the_executable_a_project_names() {
+    let root = root("rew-project");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let service = Service::new(Deps {
+        host: host.clone(),
+        ..Default::default()
+    });
+    let absolute = root.join("portable.exe").to_string_lossy().into_owned();
+    for (index, value) in [absolute.as_str(), r"\\nas\apps\rew.exe", "portable/rew"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = root.join(format!("room-{index}.secs"));
+        let mut project = secs_project::Project::from_preset("2.0").unwrap();
+        secs_service::store_devices(
+            &mut project,
+            vec![
+                ("method".into(), secs_project::PyJson::Str("rew".into())),
+                (
+                    "rew_executable".into(),
+                    secs_project::PyJson::Str(value.into()),
+                ),
+            ],
+        );
+        fs::write(&path, project.save_text()).unwrap();
+        support::open(&service, &path);
+        let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+            panic!()
+        };
+        assert_eq!(config.rew_executable.as_deref(), Some(value));
+        // An edit of something else does not take the path over.
+        configure(&service, "rew");
+        call(&service, Request::RewLaunch);
+        let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+            panic!()
+        };
+        assert_ne!(info.executable_path.as_deref(), Some(value));
+        let Response::AppSettingsGet(settings) = call(&service, Request::AppSettingsGet) else {
+            panic!()
+        };
+        assert_eq!(settings.rew_executable, None);
+    }
+    assert_eq!(*host.0.lock().unwrap(), [None, None, None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_launch_keeps_the_local_choice_across_projects_and_settings_updates() {
+    let root = root("rew-local");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let deps = || Deps {
+        host: host.clone(),
+        app_settings_path: Some(root.join("settings.json")),
+        ..Default::default()
+    };
+    let service = Service::new(deps());
+    let exe = root.join("rew.exe");
+    let exe_text = exe.to_string_lossy().into_owned();
+    new(&service, &root.join("first.secs"));
+    choose_rew(&service, &exe_text);
+    // Settings read before the choice, or naming another program.
+    for sent in [None, Some("/elsewhere/rew".to_owned())] {
+        let Response::AppSettingsSet(saved) = call(
+            &service,
+            Request::AppSettingsSet(AppSettingsParams {
+                settings: AppSettings {
+                    rew_executable: sent,
+                    ..AppSettings::default()
+                },
+            }),
+        ) else {
+            panic!()
+        };
+        assert_eq!(saved.rew_executable.as_ref(), Some(&exe_text));
+    }
+    let service = Service::new(deps());
+    new(&service, &root.join("second.secs"));
+    let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+        panic!()
+    };
+    assert_eq!(config.rew_executable, None);
+    assert_eq!(config.rew_executable_local.as_ref(), Some(&exe_text));
+    call(&service, Request::RewLaunch);
+    assert_eq!(choose_rew(&service, "").rew_executable_local, None);
+    call(&service, Request::RewLaunch);
+    assert_eq!(*host.0.lock().unwrap(), [Some(exe), None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_info_names_the_configured_executable() {
+    let root = root("rew-info-local");
+    let service = Service::new(Deps::default());
+    new(&service, &root.join("room.secs"));
+    let exe = root.join("rew.exe").to_string_lossy().into_owned();
+    choose_rew(&service, &exe);
+    let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+        panic!()
+    };
+    assert_eq!(info.executable_path, Some(exe));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// TD-221: a user may choose the REW executable. The launch hands that path
 /// to the host instead of the fixed install paths, an empty value clears it,
 /// and a relative path is refused before it is stored.
 #[test]
@@ -1992,5 +2112,146 @@ fn rew_driver_and_devices_stay_while_a_measurement_runs() {
     assert_eq!(switched.output_device, "Selected Speakers");
     call(&service, Request::LevelMonitorStop);
     monitor_events.wait(monitor.job, Duration::from_secs(5));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mdat_suggestions_follow_the_open_project_without_reclassifying_rows() {
+    let root = root("mdat-plan");
+    let service = Service::new(Deps::default());
+    let scan = |path: &Path| {
+        let Response::MdatScan(scan) = call(
+            &service,
+            Request::MdatScan(MdatScanParams {
+                path: path.to_string_lossy().into_owned(),
+            }),
+        ) else {
+            panic!()
+        };
+        scan
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin");
+    let all = scan(&source);
+    assert_eq!(all.suggestions.len(), 3);
+    new(&service, &root.join("room.secs"));
+    let stereo = scan(&source);
+    assert_eq!(stereo.measurements, all.measurements);
+    assert_eq!(stereo.suggestions.len(), 1);
+    assert_eq!(stereo.suggestions[0].role, "L");
+
+    let mut impulse = vec![0.0; 4096];
+    impulse[100] = 1.0;
+    let centre = root.join("centre.mdat");
+    let row = secs_mdat::MeasurementInput {
+        title: "C".into(),
+        notes: String::new(),
+        sample_rate_hz: 48_000,
+        samples: impulse,
+        start_time_s: 0.0,
+        spl_offset_db: None,
+        source_info: None,
+        computed: false,
+    };
+    let mut uuid = 0;
+    fs::write(
+        &centre,
+        secs_mdat::build(
+            &[row],
+            secs_mdat::TEMPLATE,
+            None,
+            0,
+            &mut || {
+                uuid += 1;
+                uuid
+            },
+            &secs_compute::Context::serial(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let result = scan(&centre);
+    assert_eq!(result.measurements[0].role.as_deref(), Some("C"));
+    assert!(result.suggestions.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_sweep_lengths_fit_the_session_budget() {
+    let root = root("native-budget");
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "7.1.4".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+    );
+    let native = configure(&service, "native");
+    assert!(native.sweep_lengths.contains(&262144));
+    assert!(!native.sweep_lengths.contains(&1048576));
+    assert_eq!(configure(&service, "rew").sweep_lengths.len(), 7);
+    for share in ["auto", "exclusive"] {
+        let Response::MeasureConfigure(selected) = call(
+            &service,
+            Request::MeasureConfigure(MeasureConfigureParams {
+                method: "native".into(),
+                sweep_length: Some(1048576),
+                share_mode: Some(share.into()),
+                ..Default::default()
+            }),
+        ) else {
+            panic!()
+        };
+        assert!(selected.sweep_lengths.contains(&1048576));
+        let Envelope::Err(error) = service.call(
+            Request::MeasurePosition(MeasurePositionParams { position: 1 }),
+            Arc::new(NoEvents),
+        ) else {
+            panic!("oversized sweep accepted")
+        };
+        assert_eq!(error.code, ErrorCode::MeasurementInput);
+        assert_eq!(error.params["reason"], "sweep_too_long");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_sink_can_read_the_project_while_a_sample_loads() {
+    #[derive(Debug)]
+    struct Reader(std::sync::Weak<Service>, Events);
+    impl EventSink for Reader {
+        fn send(&self, event: JobEvent) {
+            if matches!(event, JobEvent::Progress { done: 1, .. }) {
+                call(&self.0.upgrade().unwrap(), Request::ProjectInfo);
+            }
+            self.1.send(event);
+        }
+    }
+    let root = root("sample-observer");
+    let service = Arc::new(Service::new(Deps::default()));
+    new(&service, &root.join("room.secs"));
+    let sink = Arc::new(Reader(Arc::downgrade(&service), Events::default()));
+    let Response::SampleLoad(started) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        sink.clone(),
+    ) else {
+        panic!()
+    };
+    let event = sink.1.try_wait(started.job, Duration::from_secs(20));
+    assert!(
+        matches!(
+            event,
+            Some(JobEvent::Finished {
+                status: JobStatus::Succeeded,
+                ..
+            })
+        ),
+        "sample completion: {event:?}"
+    );
     fs::remove_dir_all(root).unwrap();
 }

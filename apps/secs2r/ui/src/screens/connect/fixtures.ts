@@ -155,11 +155,17 @@ export const rewJavaView: ConnectView = {
 /** REW switching from Java to ASIO: the fields wait until it has reopened its devices. */
 export const rewSwitchingView: ConnectView = { ...rewJavaView, rew: { ...rewJavaView.rew, switchingDriver: true } };
 
-/** A portable REW the project names instead of the installed one (TD-221). */
+/** A portable REW chosen on this computer instead of the installed one (TD-221). */
 export const rewExecutableView: ConnectView = {
   ...rewJavaView,
-  settings: { ...rewJavaView.settings!, rew_executable: "D:/Tools/REW/roomeqwizard.exe" },
+  settings: { ...rewJavaView.settings!, rew_executable: "D:/Tools/REW/roomeqwizard.exe", rew_executable_local: "D:/Tools/REW/roomeqwizard.exe" },
   rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, executable: "D:/Tools/REW/roomeqwizard.exe" } },
+};
+
+/** A received project that names a program: shown as text, never started (sec_local-01). */
+export const rewForeignExecutableView: ConnectView = {
+  ...rewJavaView,
+  settings: { ...rewJavaView.settings!, rew_executable: "//nas/share/rew.exe" },
 };
 
 /** A relative path typed into REW 실행 파일: the service's refusal at the field, the stored path kept. */

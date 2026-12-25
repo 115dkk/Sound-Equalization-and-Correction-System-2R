@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use secs_project::{Project, PyJson};
@@ -157,6 +157,25 @@ const LENGTHS: [(usize, &str); 7] = [
     (2097152, "2M"),
     (4194304, "4M"),
 ];
+fn native_sweep_fits(
+    plan: &secs_project::MeasurementPlan,
+    window: secs_audio::MeasurementWindow,
+    samples: usize,
+) -> bool {
+    let Ok(rate) = u32::try_from(plan.sample_rate) else {
+        return false;
+    };
+    let highest = plan
+        .roles
+        .iter()
+        .map(|role| plan.output_for(role))
+        .max()
+        .unwrap_or(0);
+    secs_audio::measurement::sequence_frames(rate, window, samples, plan.roles.len())
+        .and_then(|frames| frames.checked_mul(usize::try_from(highest).ok()?))
+        .is_some_and(|count| count <= secs_audio::measurement::MAX_PLAYBACK_SAMPLES)
+}
+
 fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
     let s = MeasurementSettings::from_project(project)
         .map_err(|e| measure_error(e, "settings", secs_audio::SharePreference::Auto))?;
@@ -188,12 +207,22 @@ fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
             .map_err(|_| input("repetitions", "invalid repetition count"))?,
         sample_rate: u32::try_from(p.sample_rate)
             .map_err(|_| input("sample_rate", "invalid sample rate"))?,
-        sweep_lengths: LENGTHS.iter().map(|(n, _)| *n).collect(),
+        sweep_lengths: LENGTHS
+            .iter()
+            .filter(|(n, name)| {
+                method(project) != "native"
+                    || *name == p.sweep_length
+                    || native_sweep_fits(&p, s.window, *n)
+            })
+            .map(|(n, _)| *n)
+            .collect(),
         timing: p.timing_reference.as_disk_str().into(),
         loopback_input_channel: s.loopback_input_channel,
         timing_ref_output: p.timing_ref_output.map(channel).transpose()?,
         share_mode: share_name(s.share).into(),
         rew_executable: rew_executable(project).map(|path| path.to_string_lossy().into_owned()),
+        // Not the project's: the callers add it from the app settings.
+        rew_executable_local: None,
     })
 }
 fn measurer(
@@ -286,7 +315,15 @@ impl Service {
 
     pub(crate) fn measure_config_get(&self) -> Result<MeasureConfigResult, IpcError> {
         let session = lock(&self.session);
-        settings(session.require()?.project())
+        let mut result = settings(session.require()?.project())?;
+        result.rew_executable_local = self.app_settings.get().rew_executable;
+        Ok(result)
+    }
+
+    /// The REW executable chosen on this computer. The one a project names is
+    /// never started: whoever wrote the file would choose the program.
+    fn chosen_rew(&self) -> Option<PathBuf> {
+        self.app_settings.get().rew_executable.map(PathBuf::from)
     }
 
     pub(crate) fn measure_configure(
@@ -366,6 +403,7 @@ impl Service {
             }
             values.push(("share".into(), PyJson::Str(share)));
         }
+        let chosen_rew = params.rew_executable.clone();
         if let Some(path) = params.rew_executable {
             if !path.is_empty() && !Path::new(&path).is_absolute() {
                 return Err(input("rew_executable", "executable path must be absolute"));
@@ -410,9 +448,16 @@ impl Service {
         }
         // A cable reference without a native loopback input is no longer an
         // error: only REW reads the timing reference (U15).
-        let result = settings(&project)?;
+        let mut result = settings(&project)?;
         open.edit(|stored| *stored = project);
+        // Storing app settings runs their effects, which may need the session.
         drop(session);
+        if let Some(path) = chosen_rew {
+            self.management.store(|stored| {
+                stored.rew_executable = Some(path.clone()).filter(|path| !path.is_empty());
+            })?;
+        }
+        result.rew_executable_local = self.app_settings.get().rew_executable;
 
         if open_rew_devices {
             let mut client = self.rew.client();
@@ -535,29 +580,37 @@ impl Service {
                 }
                 prepared.push((position, results));
             }
-            let info = session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
-                let existing = secs_project::measured_positions(open.project());
-                let mut store = open.store_mut();
-                for position in existing {
-                    if !embedded || position != 1 {
-                        store.clear_position(position);
+            let (info, recorded) =
+                session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
+                    let existing = secs_project::measured_positions(open.project());
+                    let mut store = open.store_mut();
+                    for position in existing {
+                        if !embedded || position != 1 {
+                            store.clear_position(position);
+                        }
                     }
-                }
-                let mut done = 0;
-                for (position, results) in prepared {
-                    store.start_position(position);
-                    for result in results {
-                        let role = result.role.clone();
-                        store.record(result, Some(&roles)).map_err(|error| {
-                            measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
-                        })?;
-                        done += 1;
-                        ctx.report_progress(&role, done, total);
+                    let mut recorded = Vec::new();
+                    for (position, results) in prepared {
+                        store.start_position(position);
+                        for result in results {
+                            let role = result.role.clone();
+                            store.record(result, Some(&roles)).map_err(|error| {
+                                measure_error(
+                                    error.into(),
+                                    "record",
+                                    secs_audio::SharePreference::Auto,
+                                )
+                            })?;
+                            recorded.push(role);
+                        }
                     }
-                }
-                drop(store);
-                Ok((session::info(open), false))
-            })?;
+                    drop(store);
+                    Ok(((session::info(open), recorded), false))
+                })?;
+            // A sink may ask for project info, which takes the session lock.
+            for (index, role) in recorded.iter().enumerate() {
+                ctx.report_progress(role, index as u64 + 1, total);
+            }
             Ok(JobResult::Measurement(info))
         })
     }
@@ -583,6 +636,15 @@ impl Service {
         let p = plan_for(&project, &s);
         if let Some(error) = p.validate().first() {
             return Err(input("plan", format!("{error:?}")));
+        }
+        if active_method == "native"
+            && let Some((samples, _)) = LENGTHS.iter().find(|(_, name)| *name == p.sweep_length)
+            && !native_sweep_fits(&p, s.window, *samples)
+        {
+            return Err(
+                input("sweep_length", "measurement sequence exceeds 512 MiB")
+                    .with_param("reason", "sweep_too_long"),
+            );
         }
         let share = s.share;
         let delay = start_delay(&project);
@@ -795,8 +857,10 @@ impl Service {
         if !info.reachable {
             self.rew.forget_license();
         }
-        let executable_path =
-            secs_rew::launch::find_rew_exe().map(|p| p.to_string_lossy().into_owned());
+        let executable_path = self
+            .chosen_rew()
+            .or_else(secs_rew::launch::find_rew_exe)
+            .map(|p| p.to_string_lossy().into_owned());
         info.running |= secs_rew::launch::rew_process_running(self.deps.process.as_ref());
         let devices = |items: Vec<secs_rew::DeviceInfo>| {
             items
@@ -868,11 +932,8 @@ impl Service {
         if status.running {
             return Ok(status);
         }
-        // The project's own executable (TD-221) is tried before the fixed install paths.
-        let executable = lock(&self.session)
-            .require()
-            .ok()
-            .and_then(|open| rew_executable(open.project()));
+        // The chosen executable (TD-221) is tried before the fixed install paths.
+        let executable = self.chosen_rew();
         self.deps
             .host
             .launch_rew(executable.as_deref())
@@ -898,15 +959,32 @@ impl Service {
     pub(crate) fn mdat_scan(&self, params: MdatScanParams) -> Result<MdatScanResult, IpcError> {
         let roles = ROLES.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let path = Path::new(&params.path);
-        let reader = read_file(path, &roles, None, 1)
-            .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?;
+        let reader = read_file(path, &roles, None, 1).map_err(|e| {
+            measure_error(e, "path", secs_audio::SharePreference::Auto)
+                .with_param("path", &params.path)
+        })?;
         let rows = reader.rows();
+        // Classify against all roles first: an unplanned centre must not
+        // become the first channel of a stereo project by file order.
+        let layout = lock(&self.session).require().ok().map(|open| {
+            let project = open.project();
+            (
+                plan_for(project, &Default::default()).roles,
+                measure::position_count(project),
+            )
+        });
         let result = MdatScanResult {
             suggestions: rows
                 .iter()
                 .enumerate()
                 .filter_map(|(index, row)| {
-                    row.role.as_ref().map(|role| MdatAssignment {
+                    let role = row.role.as_ref()?;
+                    if layout.as_ref().is_some_and(|(roles, count)| {
+                        !roles.contains(role) || !(1..=*count).contains(&row.position)
+                    }) {
+                        return None;
+                    }
+                    Some(MdatAssignment {
                         measurement: row.title.clone(),
                         role: role.clone(),
                         index: Some(index),
@@ -950,7 +1028,10 @@ impl Service {
             // is held only for the import below (TD-37).
             let path = Path::new(&params.path);
             let plan = plan_for(&project, &Default::default());
-            let path_error = |e| measure_error(e, "path", secs_audio::SharePreference::Auto);
+            let path_error = |e| {
+                measure_error(e, "path", secs_audio::SharePreference::Auto)
+                    .with_param("path", &params.path)
+            };
             let scanned = file_identity(path).and_then(|identity| {
                 lock(&scanned_file)
                     .as_ref()
@@ -996,11 +1077,15 @@ impl Service {
                     || assignments[index].role.is_some()
                     || !plan.roles.contains(&a.role)
                 {
-                    return Err(input("assignments", "invalid row or role"));
+                    return Err(input("assignments", "invalid row or role")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 let position = a.position.unwrap_or(params.position);
                 if !(1..=measure::position_count(&project)).contains(&position) {
-                    return Err(input("position", "position outside layout"));
+                    return Err(input("position", "position outside layout")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 assignments[index] = measurement_file::Assignment {
                     role: Some(a.role),
@@ -1073,6 +1158,16 @@ mod tests {
         use secs_audio::{AudioError as A, SharePreference as S};
         use secs_rew::RewError as R;
         let cases = [
+            (
+                MeasureError::File {
+                    reason: "file_format",
+                    detail: "bad file".into(),
+                },
+                S::Auto,
+                ErrorCode::MeasurementInput,
+                "reason",
+                "file_format",
+            ),
             (
                 MeasureError::Input("bad".into()),
                 S::Auto,

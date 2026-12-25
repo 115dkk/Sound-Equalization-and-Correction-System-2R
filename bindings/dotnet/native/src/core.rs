@@ -89,7 +89,13 @@ pub(crate) fn engine_new(path: &[u8]) -> u64 {
 }
 
 pub(crate) fn engine_free(handle: u64) {
-    remove(engines(), handle);
+    // Its own statement, so the table is open again while the engine ends.
+    let removed = lock(engines()).remove(&handle);
+    // Another thread's call can still hold the engine. Its jobs are cancelled
+    // now and not when that call returns, which may be waiting for one of them.
+    if let Some(Err(shared)) = removed.map(Arc::try_unwrap) {
+        shared.service().shutdown(Duration::from_secs(3));
+    }
 }
 
 pub(crate) fn engine_call(handle: u64, request: &[u8]) -> u64 {
@@ -475,6 +481,54 @@ mod tests {
                 .unwrap()
                 .contains("engine")
         );
+    }
+
+    /// Dispose promises to cancel the jobs, and another thread may be waiting
+    /// for one of them (contract-04).
+    #[test]
+    fn freeing_an_engine_cancels_a_job_another_thread_waits_for() {
+        let temp = TempDir::new();
+        let engine = new_engine(&temp);
+        let ask = |method: &str, params: Value| {
+            let request = json!({ "method": method, "params": params }).to_string();
+            let reply = take_json(engine_call(engine, request.as_bytes()));
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+            reply["data"]["data"].clone()
+        };
+        let path = temp.0.join("room.secs").to_string_lossy().into_owned();
+        ask(
+            "project_new",
+            json!({ "path": path, "preset": "2.1", "sub_count": 2, "sample": false, "tutorial": false }),
+        );
+        let load = ask("sample_load", json!({ "positions": 3 }));
+        let loaded = take_json(engine_wait_job(
+            engine,
+            load["job"].as_u64().unwrap(),
+            60_000,
+        ));
+        assert_eq!(loaded["data"]["status"], "succeeded", "{loaded}");
+        ask(
+            "calibration_settings_edit",
+            json!({ "edit": { "kind": "mimo_on", "on": true } }),
+        );
+        let job = ask(
+            "calibrate",
+            json!({ "settings": null, "subs_only": false, "mimo": true }),
+        )["job"]
+            .as_u64()
+            .unwrap();
+        let shared = get(engines(), engine).unwrap();
+        let waited = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| take_json(engine_wait_job(engine, job, 120_000)));
+            // The table, this test and the waiting call each hold the engine.
+            while Arc::strong_count(&shared) < 3 {
+                std::thread::yield_now();
+            }
+            drop(shared);
+            engine_free(engine);
+            waiting.join().unwrap()
+        });
+        assert_eq!(waited["data"]["status"], "cancelled", "{waited}");
     }
 
     #[test]

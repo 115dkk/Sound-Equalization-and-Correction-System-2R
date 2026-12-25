@@ -161,6 +161,18 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
   });
 
+  it("tells a file problem from an input setting and names the file (import-06)", () => {
+    for (const reason of ["file_format", "file_too_large", "file_unreadable", "no_measurements"]) {
+      const { cause } = errorText(t, ipcError("measurement_input", "", { reason, path: "room.mdat" }));
+      expect(cause).toContain("room.mdat");
+      expect(errorText(t, ipcError("measurement_input", "", { reason })).cause).toBe(t("error.measurement_input"));
+    }
+  });
+
+  it("asks for a shorter sweep when the sweep is too long (native_measure-04)", () => {
+    expect(errorText(t, ipcError("measurement_input", "", { reason: "sweep_too_long" })).cause).toBe(t("error.measurement_input.sweep_too_long"));
+  });
+
   it("says where the previous project is when a failed save could not put it back (TD-410)", () => {
     const text = errorText(t, ipcError("project_io", "private diagnostic", { reason: "save_rollback", path: "C:/rooms/a.secs", backup: "C:/rooms/.a.secs.old-7-0" }));
     expect(text.cause).toContain("C:/rooms/a.secs");

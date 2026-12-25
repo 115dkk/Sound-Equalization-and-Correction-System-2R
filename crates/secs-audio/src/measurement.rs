@@ -101,6 +101,26 @@ pub struct SweepSequence {
     pub baseline_frames: usize,
 }
 
+/// 512 MiB of interleaved f32 playback.
+pub const MAX_PLAYBACK_SAMPLES: usize = 134_217_728;
+
+/// Playback frames before interleaving, also used to check the budget before allocation.
+pub fn sequence_frames(
+    sample_rate: u32,
+    w: MeasurementWindow,
+    sweep_samples: usize,
+    roles: usize,
+) -> Option<usize> {
+    let rate = f64::from(sample_rate);
+    let baseline = (w.noise_seconds * rate).round() as usize;
+    let gap = (w
+        .gap_seconds
+        .max(w.post_onset_seconds + w.max_latency_seconds + 2.0 * w.pre_roll_seconds)
+        * rate)
+        .ceil() as usize;
+    baseline.checked_add(sweep_samples.checked_add(gap)?.checked_mul(roles)?)
+}
+
 /// Impulcifer's leading silence + ordered sweeps + silence, adapted to explicit
 /// channel routing. The gap is at least post-onset + latency + two pre-rolls,
 /// so the next role cannot leak into the retained long window.
@@ -150,18 +170,19 @@ pub fn sweep_sequence(
     }
     let channels = plan.roles.iter().map(|r| r.channel).max().unwrap();
     let baseline_frames = (w.noise_seconds * rate).round() as usize;
-    let gap = (w
-        .gap_seconds
-        .max(w.post_onset_seconds + w.max_latency_seconds + 2.0 * w.pre_roll_seconds)
-        * rate)
-        .ceil() as usize;
-    let stride = estimator.test_signal.len() + gap;
-    let frames = baseline_frames + stride * plan.roles.len();
+    let frames = sequence_frames(
+        plan.sample_rate,
+        w,
+        estimator.test_signal.len(),
+        plan.roles.len(),
+    )
+    .ok_or_else(|| invalid("sequence size overflow"))?;
+    let stride = (frames - baseline_frames) / plan.roles.len();
     let count = frames
         .checked_mul(usize::from(channels))
         .ok_or_else(|| invalid("sequence size overflow"))?;
     // Bounded up front, before opening hardware (512 MiB interleaved transport).
-    if count > 134_217_728 {
+    if count > MAX_PLAYBACK_SAMPLES {
         return Err(invalid("measurement sequence exceeds 512 MiB"));
     }
     let mut interleaved = vec![0.0; count];
