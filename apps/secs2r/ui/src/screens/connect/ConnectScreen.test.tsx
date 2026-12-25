@@ -495,6 +495,19 @@ describe("ConnectScreen", () => {
     expect(must("connect.mic.error").textContent).toContain(translate("en", "error.measurement_input"));
   });
 
+  it.each(["ko", "en"] as const)("says which channel's check sound did not play and why (%s, ui_flow-03)", (locale) => {
+    const playFailure = { role: "SW1", outcome: "failed", error_code: "device_unavailable", detail: "WASAPI: AUDCLNT_E_DEVICE_IN_USE" };
+    setup({ ...nativeView, level: { ...nativeView.level, playFailure } }, { locale });
+    const notice = must("connect.level.error");
+    expect(notice.querySelector(".ui-error__cause")?.textContent)
+      .toBe(translate(locale, "jobs.log.level_play_end.failed", { code: "SW1", cause: translate(locale, "error.device_unavailable") }));
+    expect(notice.querySelector(".ui-error__next")?.textContent).toBe(translate(locale, "error.device_unavailable.next"));
+    expect(notice.querySelector("details")?.textContent).toContain("AUDCLNT_E_DEVICE_IN_USE");
+    cleanupScreen();
+    setup(nativeView, { locale });
+    expect(ui("connect.level.error")).toBeNull();
+  });
+
   it("names an unknown monitor failure as the monitor stopping, and keeps the offline hints to their method", () => {
     const unknown = { ...levelMonitorFailedView.level, error: { code: "audio_gone", params: {}, retryable: true, detail: "new failure" } } as unknown as ConnectView["level"];
     setup({ ...levelMonitorFailedView, level: unknown });

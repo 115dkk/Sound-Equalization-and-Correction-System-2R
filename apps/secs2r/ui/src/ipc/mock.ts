@@ -104,9 +104,9 @@ export type MockService = {
   /** Causes the next FIR GPU MIMO run to fall back to CPU with this reason (defaults to `"device_failure"`). */
   failNextGpuFallback: (reason?: GpuFallbackReason) => void;
   /**
-   * The level monitor fails on its next tick while a burst plays, once: the
-   * native monitor opens its output only to play (#120). A monitor started
-   * again afterwards runs normally.
+   * The burst playing at the monitor's next tick fails, once: the native
+   * monitor opens its output only to play (#120), and goes on after a burst
+   * that could not play (P238).
    */
   failLevelPlay: (code: ErrorCode, detail?: string, params?: Record<string, string>) => void;
   /** A null answer simulates cancelling the next matching host dialog. */
@@ -600,9 +600,9 @@ export function createMockService(options: MockOptions = {}): MockService {
       const failure = jobFailures.get(job.kind);
       if (failure) { finish(job, "failed", failure); return; }
       if (job.kind === "level_monitor" && playing && playFailure) {
-        // No level_play_end: the burst never played.
-        const error = playFailure; playFailure = null; playing = null;
-        finish(job, "failed", error);
+        // The burst ends as failed and the monitor stays (monitor.rs PlayFinish::Failed, P238).
+        const error = playFailure; const { role } = playing; playFailure = null; playing = null;
+        events.emit({ event: "log", job: job.id, code: "level_play_end", params: { role, outcome: "failed", error_code: error.code, detail: error.detail } });
         return;
       }
       if (job.kind === "status_watch") events.emit({ event: "measure_status", job: job.id, status: methods() });

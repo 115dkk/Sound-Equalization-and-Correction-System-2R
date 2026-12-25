@@ -360,8 +360,8 @@ export const TOUR_SCENES: TourScene[] = [
   {
     id: "connect.monitor-failed",
     step: "connect",
-    title: { ko: "레벨 모니터 실패", en: "Level monitor failed" },
-    note: { ko: "L을 재생하려다 출력을 열지 못해 모니터가 멈췄습니다.", en: "The monitor stopped when L's output could not open." },
+    title: { ko: "점검 소리 재생 실패", en: "Check sound failed" },
+    note: { ko: "L을 재생하려다 출력을 열지 못했습니다. 모니터는 계속 돕니다.", en: "L's output could not open. The monitor keeps running." },
     setup: async (mock) => {
       await devices(mock);
       mock.failLevelPlay("measurement_input", "format not supported: native Output 48000 Hz / 16 channels unavailable", { field: "level" });

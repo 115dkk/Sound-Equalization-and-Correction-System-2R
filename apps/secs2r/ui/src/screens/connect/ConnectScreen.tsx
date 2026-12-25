@@ -8,10 +8,11 @@
 // 측정·가져오기 only (P58); REW's own appears here as a read-only fact.
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
-import { errorText } from "../../app/jobs/jobText";
+import { errorText, logText } from "../../app/jobs/jobText";
 import type { MessageKey } from "../../i18n";
 import type { Translate } from "../../i18n/react";
 import { useNumber, useT } from "../../i18n/react";
+import type { ErrorCode } from "../../ipc/bindings/ErrorCode";
 import type { MeasureDevice } from "../../ipc/bindings/MeasureDevice";
 import { Advanced, Button, Card, ErrorNotice, HelpTip, Icon, IconButton, LevelMeter, NumberField, Section, Segmented, Select, StatusPill, type Option, type PillTone } from "../../ui";
 import { Field, describedBy } from "../../ui/Field";
@@ -647,6 +648,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
             <MicMeterPanel view={meter} />
           </Section>
         </div>
+        {level.playFailure && <PlayFailure failure={level.playFailure} />}
         {missing > 0 && (
           <div className="connect-level__extras">
             <Section title={t("connect.level.skip.title")}>
@@ -659,5 +661,21 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
         )}
       </div>
     </Card>
+  );
+}
+
+/** Why the last check sound did not play (`level_play_end` with outcome `failed`), with its code's next step. */
+function PlayFailure({ failure }: { failure: Readonly<Record<string, string>> }) {
+  const t = useT();
+  const code = failure.error_code as ErrorCode;
+  const detail = failure.detail ?? "";
+  return (
+    <ErrorNotice
+      id="connect.level.error"
+      cause={logText(t, "level_play_end", { ...failure }).text}
+      next={errorText(t, { code, params: {}, retryable: false, detail }).next}
+      detail={detail}
+      code={code}
+    />
   );
 }

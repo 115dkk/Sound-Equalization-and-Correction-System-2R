@@ -101,6 +101,8 @@ export type ConnectView = {
     playing: string | null;
     /** Playing every channel in turn. */
     playingAll: boolean;
+    /** Why the last burst could not play: the params of its `level_play_end` with outcome `failed`; null until one fails, and from the next play on. */
+    playFailure: Readonly<Record<string, string>> | null;
     /** Master output for level_play, −40…0 dBFS (the level monitor store; −20 by default). */
     masterDbfs: number;
   };

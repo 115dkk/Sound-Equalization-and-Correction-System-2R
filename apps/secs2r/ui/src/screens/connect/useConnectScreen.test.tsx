@@ -382,12 +382,16 @@ describe("useConnectScreen", () => {
     await session.configure({ method: "native" });
     const plays = () => mock.calls.filter((call) => call.method === "level_play");
     const { result } = renderHook(() => useConnectView(false), { wrapper });
-    mock.failLevelPlay("measurement_input", "format not supported: native Output 48000 Hz / 16 channels unavailable", { field: "level" });
     act(result.current.actions.playAllLevels);
     await waitFor(() => expect(plays()).toHaveLength(1));
     expect(result.current.view?.level).toMatchObject({ playing: "L", playingAll: true, error: null });
-    // The output cannot open: the job fails without ending the burst.
-    await act(async () => { mock.tick(); });
+    // The input is gone: the job fails without ending the burst.
+    const monitor = session.jobs.getSnapshot().jobs.find((job) => job.kind === "level_monitor")!;
+    await act(async () => {
+      mock.events.emit({ event: "finished", job: monitor.job, status: "failed", result: null,
+        error: { code: "measurement_input", params: { field: "level" }, retryable: false, detail: "format not supported: native Output 48000 Hz / 16 channels unavailable" } });
+    });
+    await mock.request({ method: "level_monitor_stop" });
     await perform(() => {});
     expect(result.current.view?.level).toMatchObject({
       monitor: "offline", playing: null, playingAll: false, reading: null,
@@ -408,6 +412,32 @@ describe("useConnectScreen", () => {
     await act(async () => { ticks(5); });
     await perform(() => {});
     expect(result.current.view?.level).toMatchObject({ monitor: "receiving", playing: null, error: null });
+    expect(result.current.view?.levels.R).toBeTypeOf("number");
+  });
+
+  it("stops the queue at a burst that failed to play and says why, until the next play (ui_flow-03)", async () => {
+    await session.configure({ method: "native" });
+    const plays = () => mock.calls.filter((call) => call.method === "level_play");
+    const { result } = renderHook(() => useConnectView(false), { wrapper });
+    mock.failLevelPlay("device_unavailable", "WASAPI: AUDCLNT_E_DEVICE_IN_USE");
+    act(result.current.actions.playAllLevels);
+    await waitFor(() => expect(plays()).toHaveLength(1));
+    // The service ends the burst as failed and keeps the monitor (P238).
+    await act(async () => { mock.tick(); });
+    await perform(() => {});
+    expect(plays()).toHaveLength(1);
+    expect(result.current.view?.level).toMatchObject({
+      playing: null, playingAll: false, error: null,
+      playFailure: { role: "L", outcome: "failed", error_code: "device_unavailable", detail: "WASAPI: AUDCLNT_E_DEVICE_IN_USE" },
+    });
+    expect(result.current.view?.level.monitor).not.toBe("offline");
+    // The next play drops it before it ends, and plays through.
+    act(() => result.current.actions.playLevel("R"));
+    await waitFor(() => expect(plays()).toHaveLength(2));
+    expect(result.current.view?.level.playFailure).toBeNull();
+    await act(async () => { ticks(5); });
+    await perform(() => {});
+    expect(result.current.view?.level).toMatchObject({ playing: null, playFailure: null });
     expect(result.current.view?.levels.R).toBeTypeOf("number");
   });
 

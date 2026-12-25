@@ -18,6 +18,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   const host = useHost();
   const playing = useLevelMonitor((level) => level.playing);
   const playingAll = useLevelMonitor((level) => level.playingAll);
+  const playFailure = useLevelMonitor((level) => level.playFailure);
   const masterDbfs = useLevelMonitor((level) => level.masterDbfs);
   const config = useResource("config");
   const methods = useResource("methods");
@@ -67,7 +68,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
     const stop = async () => {
       queue.current++;
       cancelWait.current?.();
-      session.stores.monitor.set({ playing: null, playingAll: false });
+      session.stores.monitor.set({ playing: null, playingAll: false, playFailure: null });
       await session.call({ method: "level_stop" });
     };
     const play = (roles: string[], all: boolean) => {
@@ -77,7 +78,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       // failure stays on the mic panel until the monitor starts again.
       const ended = () => epoch !== queue.current || session.stores.monitor.getSnapshot().monitorError !== null;
       session.run(async () => {
-        session.stores.monitor.set({ playingAll: all });
+        session.stores.monitor.set({ playingAll: all, playFailure: null });
         try {
           await session.call({ method: "level_stop" });
           if (epoch !== queue.current) return;
@@ -91,25 +92,29 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
             // before asking, and give up after 8 s so a lost event cannot stall the queue.
             // A failed monitor sends no end: its failure ends the wait.
             let release = () => {};
-            const burst = new Promise<void>((resolve) => {
+            const burst = new Promise<Record<string, string> | null>((resolve) => {
               let timer: ReturnType<typeof setTimeout> | undefined;
               let off = () => {};
               let offFailure = () => {};
-              const finish = () => { off(); offFailure(); clearTimeout(timer); if (cancelWait.current === finish) cancelWait.current = null; resolve(); };
+              const end = (failure: Record<string, string> | null) => { off(); offFailure(); clearTimeout(timer); if (cancelWait.current === finish) cancelWait.current = null; resolve(failure); };
+              const finish = () => end(null);
               release = finish;
               off = session.ipc.events.subscribe((event) => {
-                if (event.event === "log" && event.code === "level_play_end" && event.params.role === role) finish();
+                if (event.event === "log" && event.code === "level_play_end" && event.params.role === role) end(event.params.outcome === "failed" ? event.params : null);
               });
               offFailure = session.stores.monitor.subscribe(() => { if (session.stores.monitor.getSnapshot().monitorError !== null) finish(); });
               timer = setTimeout(finish, 8000);
               cancelWait.current = finish;
             });
+            let failure: Record<string, string> | null;
             try {
               await session.call({ method: "level_play", params: { role, master_dbfs: session.stores.monitor.getSnapshot().masterDbfs } });
               if (ended()) break;
-              await burst;
+              failure = await burst;
             } finally { release(); }
             if (ended()) break;
+            // Every channel plays on the same output: the first failure ends the queue and is said once.
+            if (failure) { session.stores.monitor.set({ playFailure: failure }); break; }
             await Promise.all([session.stores.levels.load(), session.stores.project.load()]);
           }
         } finally {
@@ -205,7 +210,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
     rew: { launch: host.rewLaunch, problem: host.rewProblem, problemDetail: host.rewProblemDetail, readingSettings: host.readingRew, switchingDriver: host.switchingRewDriver, details, executableError: host.rewExecutableError },
     micCalibration: { status: micCalibration, busy: host.micCalBusy, error: host.micCalError },
     levels: levels?.levels ?? {},
-    level: { playing, playingAll, masterDbfs },
+    level: { playing, playingAll, playFailure, masterDbfs },
   } : null, actions };
 }
 
