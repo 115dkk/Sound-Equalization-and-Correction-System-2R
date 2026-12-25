@@ -1408,3 +1408,59 @@ fn room_volume_predicate_ignores_zero_and_nonfinite() {
     config.room_volume_m3 = Some(120.0);
     assert_eq!(crate::levels::room_volume(&config), Some(120.0));
 }
+
+/// A main with a crossover is corrected as if a position without every sub had
+/// not measured it. Averaging the bare main there raised the bass by several dB.
+#[test]
+fn rc_skips_positions_without_every_sub() {
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let ctx = Context::serial();
+    let run = |measurements: &crate::MeasurementSet, config: &crate::EngineConfig| {
+        crate::design(
+            &DesignRequest {
+                measurements,
+                config,
+                tuning: &case.tuning,
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &ctx,
+            &*design::production_fitters(&ctx),
+        )
+        .unwrap()
+    };
+    let others = || case.measurements.positions.iter().map(|(p, _)| *p).skip(1);
+    assert_eq!(case.measurements.positions[0].0, case.config.main_position);
+    // One position of several, then every one but the reference.
+    for incomplete in [vec![others().next().unwrap()], others().collect()] {
+        let without = |gone: &dyn Fn(&str) -> bool| {
+            let mut set = case.measurements.clone();
+            for (position, roles) in &mut set.positions {
+                roles.retain(|(role, _)| !incomplete.contains(position) || !gone(role));
+            }
+            set
+        };
+        let partial = run(&without(&|role| role == "SW2"), &case.config);
+        let is_main = |role: &str| case.config.mains.iter().any(|main| main == role);
+        let expected = run(
+            &without(&|role| role == "SW2" || is_main(role)),
+            &case.config,
+        );
+        assert_eq!(partial.ref_level.to_bits(), expected.ref_level.to_bits());
+        assert_eq!(
+            serde_json::to_value(partial.signal_chain()).unwrap(),
+            serde_json::to_value(expected.signal_chain()).unwrap(),
+            "{incomplete:?}"
+        );
+    }
+    // Without a crossover the main plays alone, so no sub is missing.
+    let mut config = case.config.clone();
+    config.xo.clear();
+    let mut set = case.measurements.clone();
+    set.positions[1].1.retain(|(role, _)| role != "SW2");
+    let (partial, full) = (run(&set, &config), run(&case.measurements, &config));
+    for (partial, full) in partial.mains.iter().zip(&full.mains) {
+        assert_eq!(partial.gain_db.to_bits(), full.gain_db.to_bits());
+        assert!(partial.response == full.response, "{}", partial.role);
+    }
+}

@@ -711,6 +711,17 @@ pub(crate) fn engine_error(error: secs_engine::EngineError) -> IpcError {
             .with_param("reason", "missing_sub_measurement")
             .with_param("position", position.to_string())
             .with_param("role", role),
+        EngineError::IncompletePositions {
+            usable,
+            required,
+            position,
+            role,
+        } => failure
+            .with_param("reason", "incomplete_positions")
+            .with_param("usable", usable.to_string())
+            .with_param("required", required.to_string())
+            .with_param("position", position.to_string())
+            .with_param("role", role),
         EngineError::Input(_) => failure,
     }
 }
@@ -893,6 +904,16 @@ mod tests {
                 },
                 json!({"reason":"missing_sub_measurement","position":"7","role":"SW2"}),
                 "invalid input: position 7: missing sub measurement SW2",
+            ),
+            (
+                EngineError::IncompletePositions {
+                    usable: 1,
+                    required: 3,
+                    position: 4,
+                    role: "SW2".into(),
+                },
+                json!({"reason":"incomplete_positions","usable":"1","required":"3","position":"4","role":"SW2"}),
+                "invalid input: 1 positions have every needed channel (need 3); position 4 has no SW2",
             ),
             (
                 EngineError::MissingMainMeasurement { position: 5 },

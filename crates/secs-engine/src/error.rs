@@ -45,6 +45,16 @@ pub enum EngineError {
     /// A configured sub has no measurement at the reference position.
     #[error("invalid input: position {position}: missing sub measurement {role}")]
     MissingSubMeasurement { position: u32, role: String },
+    /// Too few positions have every channel this calculation needs; the first gap is named.
+    #[error(
+        "invalid input: {usable} positions have every needed channel (need {required}); position {position} has no {role}"
+    )]
+    IncompletePositions {
+        usable: usize,
+        required: usize,
+        position: u32,
+        role: String,
+    },
     /// A DSP primitive rejected its arguments.
     #[error(transparent)]
     Dsp(#[from] secs_dsp::DspError),

@@ -59,6 +59,8 @@ const ENGINE_INPUT_TEXT = {
   missing_main_measurement: { cause: "error.engine_input.missing_main_measurement", next: "error.engine_input.missing_main_measurement.next", required: ["position"] },
   // The RC upper limit's agreement basis below its positions (secs-service `check_rc_agreement`, ADR 0021).
   rc_agreement_positions: { cause: "error.engine_input.rc_agreement_positions", next: "error.engine_input.rc_agreement_positions.next", required: ["measured", "required"] },
+  // Too few positions have every channel; the first gap is named (secs-engine `IncompletePositions`).
+  incomplete_positions: { cause: "error.engine_input.incomplete_positions", next: "error.engine_input.incomplete_positions.next", required: ["position", "role", "usable", "required"] },
 } as const satisfies Record<string, { cause: MessageKey; next: MessageKey; required: readonly string[] }>;
 
 /**

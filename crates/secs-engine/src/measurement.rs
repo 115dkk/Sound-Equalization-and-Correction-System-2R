@@ -185,6 +185,11 @@ impl Spectra {
             self.cells[p].push(role.to_owned(), value);
         }
     }
+    pub(crate) fn remove(&mut self, position: u32, role: &str) {
+        if let Ok(p) = self.positions.binary_search(&position) {
+            self.cells[p].remove(role);
+        }
+    }
     fn ensure_position(&mut self, position: u32) -> usize {
         match self.positions.binary_search(&position) {
             Ok(p) => p,

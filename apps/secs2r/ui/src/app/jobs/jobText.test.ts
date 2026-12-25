@@ -17,6 +17,7 @@ it("excludes calibration settings diagnostics without hiding unknown user notice
 const cases = [
   { reason: "measurement_sample_rate", params: { position: "3", role: "Tfl", actual_hz: "44100", expected_hz: "48000" }, required: ["position", "role", "actual_hz", "expected_hz"], shown: ["3", "Ltf", "44,100", "48,000"] },
   { reason: "unsupported_resampling_rate", params: { position: "3", role: "Tfl", actual_hz: "4000", min_hz: "8000", max_hz: "384000" }, required: ["position", "role", "actual_hz", "min_hz", "max_hz"], shown: ["3", "Ltf", "4,000", "8,000", "384,000"] },
+  { reason: "incomplete_positions", params: { position: "4", role: "SW2", usable: "1", required: "3" }, required: ["position", "role", "usable", "required"], shown: ["4", "SW2", "1", "3"] },
   { reason: "invalid_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "duplicate_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "missing_reference_position", params: { position: "3" }, required: ["position"], shown: ["3"] },
