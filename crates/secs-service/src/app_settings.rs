@@ -150,6 +150,14 @@ impl AppSettingsStore {
     }
 
     pub fn set(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
+        let revised = self.save(settings)?;
+        self.deliver(&revised);
+        Ok(revised)
+    }
+
+    /// The part of [`Self::set`] that stores and publishes. The caller passes the
+    /// result to [`Self::deliver`] once it holds no lock an effect could need.
+    pub(crate) fn save(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
         let (settings, bytes) = encoded(settings)?;
         let revision = {
             let mut state = lock(&self.state);
@@ -168,13 +176,20 @@ impl AppSettingsStore {
             revision
         };
 
+        Ok(RevisedAppSettings { revision, settings })
+    }
+
+    /// Runs the effects of a saved revision.
+    pub(crate) fn deliver(&self, revised: &RevisedAppSettings) {
         // One drainer delivers saved revisions in order. A re-entrant set only
         // queues its revision, so no store lock is held while an effect runs.
         let mut effects = lock(&self.effects);
-        effects.pending.insert(revision, settings.clone());
+        effects
+            .pending
+            .insert(revised.revision, revised.settings.clone());
         self.effects_changed.notify_all();
         if effects.delivering {
-            return Ok(RevisedAppSettings { revision, settings });
+            return;
         }
         effects.delivering = true;
         loop {
@@ -183,7 +198,7 @@ impl AppSettingsStore {
                 if effects.pending.is_empty() {
                     effects.delivering = false;
                     self.effects_changed.notify_all();
-                    return Ok(RevisedAppSettings { revision, settings });
+                    return;
                 }
                 effects = self
                     .effects_changed

@@ -116,16 +116,25 @@ impl Management {
             settings
         };
         let next = edited();
-        let lowered = lowered(&self.settings.apply(), &next.apply);
-        if lowered.is_empty() {
+        if lowered(&self.settings.apply(), &next.apply).is_empty() {
             return self.settings.set(next);
         }
-        let _turn = lock(&self.turn);
-        // Settings that would be refused end no management.
-        self.settings.check(&next)?;
-        self.release(&lowered)?;
-        // Edited again: another client can store its change while the service lets go.
-        self.settings.set(edited())
+        let revised = {
+            let _turn = lock(&self.turn);
+            // Another target may have been handed over while we waited.
+            let next = edited();
+            let targets = lowered(&self.settings.apply(), &next.apply);
+            if !targets.is_empty() {
+                // Settings that would be refused end no management.
+                self.settings.check(&next)?;
+                self.release(&targets)?;
+            }
+            // Keep changes made during release and publish before hand_over can run.
+            self.settings.save(edited())?
+        };
+        // An effect can itself lower another target.
+        self.settings.deliver(&revised);
+        Ok(revised)
     }
 }
 
@@ -186,6 +195,7 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         managed: Mutex<HostManaged>,
+        releases: Mutex<Vec<HostTarget>>,
         during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
@@ -219,7 +229,15 @@ mod tests {
                     *lock(&self.managed) = update.clone();
                     Ok(HostResponse::Ok)
                 }
-                HostRequest::StopManaging | HostRequest::ReleaseTarget { .. } => {
+                HostRequest::ReleaseTarget { target } => {
+                    lock(&self.releases).push(*target);
+                    match target {
+                        HostTarget::Camilla => lock(&self.managed).camilla = None,
+                        HostTarget::Eqapo => lock(&self.managed).eqapo = None,
+                    }
+                    Ok(HostResponse::Ok)
+                }
+                HostRequest::StopManaging => {
                     *lock(&self.managed) = HostManaged::default();
                     Ok(HostResponse::Ok)
                 }
@@ -273,6 +291,81 @@ mod tests {
             }),
             ..HostManaged::default()
         }
+    }
+
+    #[test]
+    fn a_level_raised_while_a_lowering_waits_is_let_go_too() {
+        let (management, host) = managing();
+        management
+            .store(|s| s.apply.eqapo.level = ApplyLevel::Apply)
+            .unwrap();
+        let turn = lock(&management.turn);
+        let (send, started) = std::sync::mpsc::channel();
+        let lowering = management.clone();
+        let worker = thread::spawn(move || {
+            lowering
+                .store(|s| {
+                    s.apply.camilla.level = ApplyLevel::Files;
+                    s.apply.eqapo.level = ApplyLevel::Files;
+                    send.send(()).unwrap();
+                })
+                .unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Give the first read time to finish before the new hand-over.
+        thread::sleep(Duration::from_millis(100));
+        set_levels(&management, ApplyLevel::Manage);
+        *lock(&host.managed) = HostManaged {
+            camilla: camilla().camilla,
+            ..eqapo()
+        };
+        drop(turn);
+        worker.join().unwrap();
+        assert_eq!(management.settings.apply().eqapo.level, ApplyLevel::Files);
+        assert_eq!(*lock(&host.managed), HostManaged::default());
+    }
+
+    #[test]
+    fn an_effect_that_lowers_the_other_target_does_not_deadlock() {
+        #[derive(Debug)]
+        struct LowerOther(std::sync::Weak<Management>);
+        impl crate::SettingsEffect for LowerOther {
+            fn changed(&self, previous: &AppSettings, next: &AppSettings) {
+                if previous.apply.camilla.level != next.apply.camilla.level {
+                    self.0
+                        .upgrade()
+                        .unwrap()
+                        .store(|s| s.apply.eqapo.level = ApplyLevel::Files)
+                        .unwrap();
+                }
+            }
+        }
+        let (management, host) = managing();
+        let management = Arc::new(management);
+        *lock(&host.managed) = HostManaged {
+            camilla: camilla().camilla,
+            ..eqapo()
+        };
+        management
+            .settings
+            .register(Arc::new(LowerOther(Arc::downgrade(&management))));
+        let (send, done) = std::sync::mpsc::channel();
+        let lowering = management.clone();
+        thread::spawn(move || {
+            lowering
+                .store(|s| s.apply.camilla.level = ApplyLevel::Files)
+                .unwrap();
+            send.send(()).unwrap();
+        });
+        done.recv_timeout(Duration::from_secs(5))
+            .expect("nested settings change blocked");
+        let levels = management.settings.apply();
+        assert_eq!(levels.camilla.level, ApplyLevel::Files);
+        assert_eq!(levels.eqapo.level, ApplyLevel::Files);
+        assert_eq!(
+            *lock(&host.releases),
+            [HostTarget::Camilla, HostTarget::Eqapo]
+        );
     }
 
     #[test]
