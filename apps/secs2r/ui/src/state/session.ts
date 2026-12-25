@@ -12,7 +12,7 @@ import { createBandTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, projectEdits, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -304,6 +304,8 @@ export function createSession(ipc: Ipc) {
       return false;
     } finally { projectReplacements.delete(replaced); }
   }
+  /** The project_open and project_new requests sent from here and not answered yet. */
+  const openings = new Set<Promise<void>>();
   const call: SessionCall = (request, context) => {
     const owner = jobs.epoch;
     const work = track(async () => {
@@ -324,9 +326,21 @@ export function createSession(ipc: Ipc) {
       const xoWasIncluded = stores.settings.getSnapshot()?.xo_rec_include !== false;
       const edit = request.method === "target_set_points" ? "targetEdit" : request.method === "calibration_settings_edit" && (request as Extract<Request, { method: "calibration_settings_edit" }>).params.edit.kind === "xo" ? "xoEdit" : null;
       if (edit) host.set({ [edit]: "saving" });
+      const opens = request.method === "project_new" || request.method === "project_open";
+      let opened = () => {};
       try {
+        if (opens) {
+          const opening = new Promise<void>((resolve) => { opened = resolve; });
+          openings.add(opening);
+          void opening.then(() => openings.delete(opening));
+        } else if (projectWrites.includes(request.method)) {
+          // The previous project's screens stay usable until the next one is there, and the service
+          // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
+          while (openings.size) await Promise.all(openings);
+          if (epoch !== jobs.epoch) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
+        }
         // A monitor that cannot be stopped must not keep the next project from opening.
-        if (request.method === "project_new" || request.method === "project_open") await monitor(false).catch(() => {});
+        if (opens) await monitor(false).catch(() => {});
         const data = await ipc.request(request);
         const source = requestSource(request, data);
         const started: unknown = data;
@@ -350,6 +364,7 @@ export function createSession(ipc: Ipc) {
           onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
+        opened();
         await reload(effects.reload);
         if (epoch !== jobs.epoch) return data;
         for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
@@ -379,6 +394,7 @@ export function createSession(ipc: Ipc) {
         }
         throw error;
       } finally {
+        opened();
         if (projectEdit) pendingProjectEdits--;
         if (saveDialog) saveDialogs--;
         jobs.settle(pendingStart);

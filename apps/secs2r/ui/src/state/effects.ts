@@ -56,6 +56,8 @@ const reloads = {
 export type ResourceKey = keyof typeof reloads;
 export const projectEdits: readonly Request["method"][] = reloads.project.mutations;
 export const refreshInputs: readonly Request["method"][] = [...inputs, "mic_calibration_attach"];
+/** What writes to the project the service holds: the edits, and the jobs whose result it stores. */
+export const projectWrites: readonly Request["method"][] = [...projectEdits.filter((method) => method !== "project_save"), "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
 export const refreshMeasurements: readonly JobKind[] = recorded;
 /** A request with its response, keyed by `method` so a rule that checks the method reads the response's own type. */
 export type RequestSource = { [M in Request["method"]]: { method: M; request: Extract<Request, { method: M }>; data: ResponseOf<M> } }[Request["method"]];
