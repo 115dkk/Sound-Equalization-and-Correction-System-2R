@@ -452,7 +452,17 @@ impl IrPaths {
             .strip_prefix(name)
             .and_then(|rest| rest.strip_prefix(['/', '\\']))
         {
-            return Some(PathBuf::from(rest.replace('\\', "/")));
+            // Only names inside the folder: joined to one, a rest that starts
+            // with a separator or a drive would replace it.
+            let mut inside = PathBuf::new();
+            for part in rest.split(['/', '\\']) {
+                match part {
+                    "" | "." => {}
+                    _ if part == ".." || part.contains(':') => return None,
+                    _ => inside.push(part),
+                }
+            }
+            return (!inside.as_os_str().is_empty()).then_some(inside);
         }
         resolve(&self.old.parent()?.join(path))
             .ok()?
@@ -801,7 +811,7 @@ mod tests {
     }
 
     /// Paths that name another computer, a device or a parent folder.
-    const OUTSIDE: [&str; 9] = [
+    const OUTSIDE: [&str; 11] = [
         r"\\server\share\x.wav",
         "//server/share/x.wav",
         r"\\?\UNC\server\share\x.wav",
@@ -811,6 +821,8 @@ mod tests {
         "../other.irs/x.wav",
         "room.irs/../x.wav",
         r"room.irs\..\x.wav",
+        "room.irs/C:/x.wav",
+        r"room.irs\sub\C:\x.wav",
     ];
 
     #[test]
@@ -830,6 +842,20 @@ mod tests {
         for path in ["room.irs/L_P1.wav", r"room.irs\L_P1.wav"] {
             let relative = paths.relative_using(path, true, |_| panic!("{path}"));
             assert_eq!(relative, Some("L_P1.wav".into()), "{path}");
+        }
+        // Joined to a folder, the rest must not replace it: `//server/share`
+        // after the folder's name is a folder in it, not another computer.
+        for path in [
+            "room.irs///server/share/x.wav",
+            r"room.irs/\\server\share\x.wav",
+            r"room.irs\.\server//share\x.wav",
+        ] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, Some("server/share/x.wav".into()), "{path}");
+        }
+        for path in ["room.irs/", "room.irs//./"] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, None, "{path}");
         }
         let relative = paths.relative_using("ROOM.irs/L_P1.wav", true, |_| {
             Ok("/p/room.irs/L_P1.wav".into())
