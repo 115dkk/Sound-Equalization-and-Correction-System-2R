@@ -15,6 +15,21 @@ describe("number field", () => {
     expect(checkNumber(" ", 0, 100)).toEqual({ ok: false, reason: "empty" });
   });
 
+  it("reads commas between groups of three as grouping in a whole-number field only (ui_flow-06)", () => {
+    expect(checkNumber("65,536", 0, 4194304, 0)).toEqual({ ok: true, value: 65536 });
+    expect(checkNumber("1,048,576", 0, 4194304, 0)).toEqual({ ok: true, value: 1048576 });
+    expect(checkNumber("−1,000", -5000, 0, 0)).toEqual({ ok: true, value: -1000 });
+    expect(checkNumber("12,5", 0, 100, 0)).toEqual({ ok: true, value: 12.5 });
+    expect(checkNumber("−12,5", -30, 30, 1)).toEqual({ ok: true, value: -12.5 });
+    expect(checkNumber("1,234", 0, 10, 3)).toEqual({ ok: true, value: 1.234 });
+    const onChange = vi.fn();
+    renderWith(<NumberField id="fir_budget" label="FIR 탭 예산" value={0} onChange={onChange} min={0} max={4194304} step={1024} />);
+    const input = screen.getByRole("spinbutton", { name: "FIR 탭 예산" });
+    fireEvent.change(input, { target: { value: "65,536" } });
+    fireEvent.blur(input);
+    expect(onChange.mock.calls).toEqual([[65536]]);
+  });
+
   it("steps inside the range and rounds to the shown decimals", () => {
     expect(stepNumber(195, 10, 10, 200, 0)).toBe(200);
     expect(stepNumber(10, -5, 10, 200, 0)).toBe(10);
