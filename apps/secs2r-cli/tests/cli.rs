@@ -764,3 +764,29 @@ fn import_mdat_position_applies_to_titles_without_a_position_tag() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn project_new_keeps_an_existing_project_unless_forced() {
+    let root = root("new-existing");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.1", "--subs", "1"]).0);
+    let before = fs::read(&project).unwrap();
+
+    let refused = run(&["project", "new", &path, "--preset", "4.0"]).0;
+    assert_eq!(refused.status.code(), Some(1));
+    let replies = lines(&refused);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"]["ok"], false);
+    let error = &replies[0]["reply"]["error"];
+    assert_eq!(error["code"], "confirm_required");
+    assert_eq!(error["params"]["path"], *path);
+    assert!(error["detail"].as_str().unwrap().contains("--force"));
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    let forced = run(&["project", "new", &path, "--preset", "4.0", "--force"]).0;
+    let forced = assert_success(&forced);
+    assert_eq!(forced[0]["reply"]["data"]["data"]["preset"], "4.0");
+    assert_ne!(fs::read(&project).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}

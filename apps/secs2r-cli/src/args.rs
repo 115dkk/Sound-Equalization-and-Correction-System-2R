@@ -179,6 +179,9 @@ pub(crate) enum ProjectAction {
         subs: u8,
         #[arg(long)]
         sample: bool,
+        /// Replace an existing project; its measurement list and settings are lost.
+        #[arg(long)]
+        force: bool,
     },
     /// Open a project and print its information.
     Info { path: PathBuf },

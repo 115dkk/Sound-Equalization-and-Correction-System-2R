@@ -23,7 +23,18 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 preset,
                 subs,
                 sample,
+                force,
             } => {
+                // The service replaces the file: only the app asks first, in its save dialog.
+                if !force && path.is_file() {
+                    let error = IpcError::new(
+                        ErrorCode::ConfirmRequired,
+                        "the project already exists; --force replaces it",
+                    )
+                    .with_param("path", path.to_string_lossy());
+                    runner.fail(error.into());
+                    return;
+                }
                 runner.call(Request::ProjectNew(ProjectNewParams {
                     path: path.to_string_lossy().into_owned(),
                     preset,
