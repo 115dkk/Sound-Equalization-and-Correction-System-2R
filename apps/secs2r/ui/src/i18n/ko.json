@@ -675,7 +675,7 @@
   "notice.role_duplicate": "두 스피커가 {role} 채널을 함께 씁니다.",
   "notice.role_duplicate.next": "한 스피커의 채널을 다른 채널로 바꾸십시오.",
   "notice.out_invalid": "{role} 스피커의 측정 출력 번호({out})가 잘못되었습니다.",
-  "notice.out_invalid.next": "1 이상의 출력 번호를 고르십시오.",
+  "notice.out_invalid.next": "1에서 256 사이의 출력 번호를 고르십시오.",
   "notice.out_duplicate": "두 스피커({first_role}, {role})가 같은 출력 {out}에 연결돼 있습니다.",
   "notice.out_duplicate.next": "한쪽의 출력을 바꾸거나 '출력 번호 다시 매기기'를 누르십시오.",
   "notice.band_unknown": "{role} 스피커의 대역 이름({band})을 알 수 없습니다.",

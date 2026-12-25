@@ -675,7 +675,7 @@
   "notice.role_duplicate": "Two speakers use the {role} channel.",
   "notice.role_duplicate.next": "Change one of them to another channel.",
   "notice.out_invalid": "{role} has an invalid measurement output ({out}).",
-  "notice.out_invalid.next": "Choose output 1 or higher.",
+  "notice.out_invalid.next": "Choose an output from 1 to 256.",
   "notice.out_duplicate": "Two speakers ({first_role}, {role}) share output {out}.",
   "notice.out_duplicate.next": "Change one of the outputs, or press 'Renumber outputs'.",
   "notice.band_unknown": "{role} has an unknown band ({band}).",

@@ -453,13 +453,18 @@ impl SpeakerConfig {
         let mut outs = BTreeMap::new();
         for speaker in &self.speakers {
             for band in &speaker.bands {
-                if band.out < 1 {
+                if !(1..=MAX_OUTPUT_NUMBER).contains(&band.out) {
+                    let range = if band.out < 1 {
+                        "1 이상 정수"
+                    } else {
+                        "1–256 정수"
+                    };
                     let out = band.out.to_string();
                     rows.push(validation_row(
                         "out_invalid",
                         [("role", speaker.role.as_str()), ("out", out.as_str())],
                         format!(
-                            "{}: 출력 채널 번호가 잘못되었습니다({}, 1 이상 정수)",
+                            "{}: 출력 채널 번호가 잘못되었습니다({}, {range})",
                             speaker.role, band.out
                         ),
                     ));

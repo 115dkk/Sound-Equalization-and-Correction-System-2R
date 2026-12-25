@@ -1558,6 +1558,15 @@ fn a_recording_without_an_spl_offset_drops_the_old_one() {
 }
 
 #[test]
+fn an_output_above_the_stored_range_is_reported_before_saving() {
+    let mut project = Project::from_preset("2.0").unwrap();
+    project.config.speakers[0].bands[0].out = 256;
+    assert!(project.config.validate().is_empty());
+    project.config.speakers[0].bands[0].out = 257;
+    assert_eq!(project.config.validate().len(), 1);
+}
+
+#[test]
 fn a_position_that_cannot_be_recorded_whole_stays_as_it_was() {
     let (_dir, path, mut store, roles) = setup();
     let mut first = result("L", 1, "one");
