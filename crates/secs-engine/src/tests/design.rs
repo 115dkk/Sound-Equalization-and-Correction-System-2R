@@ -1494,3 +1494,19 @@ fn active_manual_sub_values_must_be_finite() {
         Err(crate::EngineError::Input(_))
     ));
 }
+
+#[test]
+fn bundle_layout_rear_trim_must_be_finite() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_dba").config;
+    for trim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        config.bundle_layouts[0].1.rear_trim_ms = trim;
+        assert!(
+            matches!(
+                design::check_config(&config),
+                Err(crate::EngineError::Input(ref message))
+                    if message.contains("bundle_layouts.") && message.contains("rear_trim_ms")
+            ),
+            "{trim}"
+        );
+    }
+}

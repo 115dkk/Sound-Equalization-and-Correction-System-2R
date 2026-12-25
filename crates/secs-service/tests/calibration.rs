@@ -1847,3 +1847,134 @@ fn a_single_weak_sub_warns_in_calibration_results() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn calibrate_override_clamps_bundle_layout_rear_trim_and_stays_fresh() {
+    let root = temp_root("bundle-layout-rear-trim-clamp");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room_dba");
+    settings.bundle_layouts = vec![(
+        "A".into(),
+        secs_types::calibration::BundleLayoutEntry {
+            kind: "dba".into(),
+            rear_trim_ms: 50.0,
+        },
+    )];
+    let service = service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let Response::Calibrate(started) = call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!("expected calibrate response");
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+    assert!(!read_results(&service).calibration.unwrap().stale);
+    let Response::CalibrationSettingsGet(stored) = call_ok(
+        &service,
+        Request::CalibrationSettingsGet,
+        Arc::new(NoEvents),
+    ) else {
+        panic!("expected settings response");
+    };
+    assert_eq!(stored.bundle_layouts[0].1.rear_trim_ms, 20.0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mimo_override_normalizes_clamped_calibration_settings_without_stale_inputs() {
+    let root = temp_root("mimo-override-clamped-settings");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = false;
+    settings.mimo_max_supports = 1;
+    settings.room_volume_m3 = Some(3.0);
+    settings.subs_manual = vec![(
+        "SW1".into(),
+        secs_types::calibration::SubEntry {
+            mode: "fixed".into(),
+            gain_db: 30.0,
+            ..Default::default()
+        },
+    )];
+    let service = service();
+    open(&service, &path);
+
+    let events = Arc::new(Events::default());
+    let Response::Calibrate(started) = call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings.clone()),
+            mimo: false,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!("expected calibrate response");
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+
+    let events = Arc::new(Events::default());
+    let Response::Mimo(started) = call_ok(
+        &service,
+        Request::Mimo(MimoParams {
+            settings: Some(settings),
+        }),
+        events.clone(),
+    ) else {
+        panic!("expected mimo response");
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+    assert!(!read_results(&service).mimo.unwrap().stale);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mimo_override_clamps_out_of_range_fsiso_and_stays_fresh() {
+    let root = temp_root("mimo-override-clamped-fsiso");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = false;
+    settings.mimo_max_supports = 1;
+    settings.fsiso = 150.0;
+    let service = service();
+    open(&service, &path);
+
+    let events = Arc::new(Events::default());
+    let Response::Calibrate(started) = call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings.clone()),
+            mimo: false,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!("expected calibrate response");
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+
+    settings.fsiso = 200.0;
+    let events = Arc::new(Events::default());
+    let Response::Mimo(started) = call_ok(
+        &service,
+        Request::Mimo(MimoParams {
+            settings: Some(settings),
+        }),
+        events.clone(),
+    ) else {
+        panic!("expected mimo response");
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+    let mimo = read_results(&service).mimo.unwrap();
+    assert!(!mimo.stale);
+    assert_eq!(mimo.fsiso, 150.0);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -256,10 +256,8 @@ impl Service {
         let session_guard = lock(&self.session);
         let open = session_guard.require().map_err(IpcError::from)?;
         let ticket = session_guard.ticket()?;
-        let settings = params.settings.map_or_else(
-            || calibration_from_project(open.project()),
-            |settings| received_settings(open.project(), settings),
-        );
+        let project_settings = calibration_from_project(open.project());
+        let settings = resolve_run_settings(open.project(), &project_settings, params.settings)?;
         check_mimo_preconditions(open.project(), &settings)?;
         let calibration = open.results.live_calibration().ok_or_else(|| {
             IpcError::new(ErrorCode::EngineInput, "calibration must run before MIMO")
@@ -314,32 +312,43 @@ impl Service {
         let session = lock(&self.session);
         let project = session.snapshot().map_err(IpcError::from)?;
         let project_settings = calibration_from_project(&project.project);
-        let is_override = override_settings.is_some();
-        let mut settings = override_settings.map_or_else(
-            || project_settings.clone(),
-            |settings| received_settings(&project.project, settings),
-        );
-        // A request may carry settings the edit checks never saw; the run, its
-        // notes and its export use the bands the engine uses (ADR 0024).
-        settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
-        if is_override {
-            settings = settings.checked()?;
-            // The project stores these two within limits `checked` does not
-            // cover. Its own reader cuts them, so that the run uses what is
-            // read back and its result is not stale at once.
-            let mut stored = Project::default();
-            store_calibration(&mut stored, &settings);
-            let stored = calibration_from_project(&stored);
-            settings.subs_manual = stored.subs_manual;
-            settings.room_volume_m3 = stored.room_volume_m3;
-            settings.keep_sent_xo(&project_settings);
-        }
+        let settings =
+            resolve_run_settings(&project.project, &project_settings, override_settings)?;
         Ok(Snapshot {
             project,
             project_settings,
             settings,
         })
     }
+}
+
+fn resolve_run_settings(
+    project: &Project,
+    project_settings: &CalibrationSettings,
+    override_settings: Option<CalibrationSettings>,
+) -> Result<CalibrationSettings, IpcError> {
+    let is_override = override_settings.is_some();
+    let mut settings = override_settings.map_or_else(
+        || project_settings.clone(),
+        |settings| received_settings(project, settings),
+    );
+    // A request may carry settings the edit checks never saw; the run, its
+    // notes and its export use the bands the engine uses (ADR 0024).
+    settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
+    if is_override {
+        settings = settings.checked()?;
+        // The project stores these three within limits `checked` does not
+        // cover. Its own reader cuts them, so that the run uses what is
+        // read back and its result is not stale at once.
+        let mut stored = Project::default();
+        store_calibration(&mut stored, &settings);
+        let stored = calibration_from_project(&stored);
+        settings.subs_manual = stored.subs_manual;
+        settings.room_volume_m3 = stored.room_volume_m3;
+        settings.bundle_layouts = stored.bundle_layouts;
+        settings.keep_sent_xo(project_settings);
+    }
+    Ok(settings)
 }
 
 fn check_mimo_preconditions(

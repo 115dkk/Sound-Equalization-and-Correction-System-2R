@@ -430,6 +430,13 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
             });
         }
     }
+    for (bundle, layout) in &config.bundle_layouts {
+        if !layout.rear_trim_ms.is_finite() {
+            return Err(EngineError::Input(format!(
+                "bundle_layouts.{bundle}.rear_trim_ms must be finite"
+            )));
+        }
+    }
     if !TRANSITION_FACTORS.contains(&config.rc_hi_transition) {
         return Err(EngineError::Input(format!(
             "rc_hi_transition {} must be 1, 2 or 4",

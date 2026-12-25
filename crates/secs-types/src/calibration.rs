@@ -1206,6 +1206,15 @@ impl CalibrationSettings {
                 ));
             }
         }
+        for (bundle, layout) in &self.bundle_layouts {
+            if !layout.rear_trim_ms.is_finite() {
+                return Err(SettingsRefusal::new(
+                    format!("bundle_layouts.{bundle}.rear_trim_ms"),
+                    "not_finite",
+                    CALIBRATION_LIMITS.rear_trim,
+                ));
+            }
+        }
         for (_, hz) in &mut self.xo {
             *hz = clamp_value(*hz, CALIBRATION_LIMITS.xo, "xo")?.round_ties_even();
         }
@@ -1704,6 +1713,27 @@ mod tests {
             peq: vec![(50.0, 1.0, f64::NAN)],
             ..Default::default()
         });
+    }
+
+    #[test]
+    fn checked_refuses_bundle_layout_rear_trim_that_is_not_finite() {
+        for trim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let settings = CalibrationSettings {
+                bundle_layouts: vec![(
+                    "A".into(),
+                    BundleLayoutEntry {
+                        kind: "dba".into(),
+                        rear_trim_ms: trim,
+                    },
+                )],
+                ..Default::default()
+            };
+            let error = settings.checked().unwrap_err();
+            assert_eq!(
+                (error.field.as_str(), error.reason),
+                ("bundle_layouts.A.rear_trim_ms", "not_finite")
+            );
+        }
     }
 
     #[test]
