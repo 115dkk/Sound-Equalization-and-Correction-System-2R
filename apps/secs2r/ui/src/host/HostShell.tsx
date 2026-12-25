@@ -24,6 +24,7 @@ import {
   managedTargets,
   newestFirst,
   serviceView,
+  setupFailedNext,
   shortId,
   type Glyph,
   type HostState,
@@ -76,7 +77,7 @@ export function HostShellPage({ view, actions }: { view: HostShellView; actions:
       <div className="host-shell__body" data-ui="host.body">
         {view.readError && <ErrorNotice id="host.read_error" tone="warning" cause={t("host.shell.read_failed")} next={t("host.shell.read_failed.next")} detail={view.readError.detail} code={view.readError.code} />}
         {view.failure && (
-          <ErrorNotice id="host.failure" cause={t(FAILURE_TEXT[view.failure.action].cause)} next={t(FAILURE_TEXT[view.failure.action].next)} detail={view.failure.error.detail} code={view.failure.error.code} />
+          <ErrorNotice id="host.failure" cause={t(FAILURE_TEXT[view.failure.action].cause)} next={t(view.failure.action === "install" || view.failure.action === "uninstall" ? setupFailedNext(view.failure.action, view.failure.error) : FAILURE_TEXT[view.failure.action].next)} detail={view.failure.error.detail} code={view.failure.error.code} />
         )}
         {running ? (
           <Managed

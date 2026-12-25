@@ -1942,7 +1942,8 @@ pub struct VerdictSummary {
     pub low_band_time_spread_after_ms: f64,
     /// Delay added by correction, in milliseconds.
     pub added_delay_ms: f64,
-    /// Across-position level spread after correction, in dB.
+    /// Across-position level spread after correction, in dB. 0 when it was not
+    /// computed: it needs two subs, and two positions with all of them.
     pub position_spread_db: f64,
 }
 /// Before-and-after scorecard metrics for one speaker role.

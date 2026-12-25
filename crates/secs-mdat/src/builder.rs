@@ -428,6 +428,29 @@ fn source_allocation(info: &SourceInfo) -> Option<usize> {
     Some(bytes)
 }
 
+/// What one measurement keeps allocated in the built graph.
+fn retained_bytes(samples: usize, text: usize) -> Option<usize> {
+    // Only the IR grows with the samples. The curve arrays lie on a fixed
+    // 96-per-octave grid (at most 1,053 points) and are in the fixed part.
+    // FFT work and serialized bytes are transient and must not be charged as
+    // if they all remained allocated for every measurement.
+    samples
+        .checked_mul(size_of::<f32>())?
+        .checked_add(text)?
+        .checked_add(128 * 1024)
+}
+
+/// Whether the graph's template clones fit the budget beside `retained` bytes:
+/// two per measurement (its preview and itself), and two for the header.
+fn clones_fit(measurements: usize, template: usize, retained: usize, budget: usize) -> bool {
+    measurements
+        .checked_mul(2)
+        .and_then(|clones| clones.checked_add(2))
+        .and_then(|clones| clones.checked_mul(template))
+        .and_then(|bytes| bytes.checked_add(retained))
+        .is_some_and(|bytes| bytes <= budget)
+}
+
 /// Builds the upstream graph, with a separate deepcopy memo for each preview
 /// pair and each measurement. UUIDs are consumed exactly once per measurement.
 /// Non-empty work is reported as `export.prepare` through the compute context.
@@ -452,32 +475,15 @@ pub fn build(
     }
     let mut allocation = 0usize;
     for item in measurements {
-        // Retained output per sample is the IR float plus six float cache arrays.
-        // FFT work and serialized bytes are transient and must not be charged as
-        // if they all remained allocated for every measurement.
         allocation = item
-            .samples
-            .len()
-            .checked_mul(28)
-            .and_then(|n| {
-                item.title
-                    .len()
-                    .checked_mul(3)
-                    .and_then(|s| n.checked_add(s))
+            .source_info
+            .as_ref()
+            .map_or(Some(0), source_allocation)
+            .and_then(|mut text| {
+                add_text_allocation(&mut text, &item.title)?;
+                add_text_allocation(&mut text, &item.notes)?;
+                retained_bytes(item.samples.len(), text)
             })
-            .and_then(|n| {
-                item.notes
-                    .len()
-                    .checked_mul(3)
-                    .and_then(|s| n.checked_add(s))
-            })
-            .and_then(|n| {
-                item.source_info
-                    .as_ref()
-                    .map_or(Some(0), source_allocation)
-                    .and_then(|source| n.checked_add(source))
-            })
-            .and_then(|n| n.checked_add(128 * 1024))
             .and_then(|n| allocation.checked_add(n))
             .ok_or_else(|| MdatError::Input("measurement allocation overflow".into()))?;
         if item.samples.is_empty() {
@@ -533,11 +539,12 @@ pub fn build(
         .len()
         .checked_mul(clones)
         .is_none_or(|n| n > limits.max_handles)
-        || template
-            .len()
-            .checked_mul(clones)
-            .and_then(|n| n.checked_add(allocation))
-            .is_none_or(|n| n > limits.max_file_bytes)
+        || !clones_fit(
+            measurements.len(),
+            template.len(),
+            allocation,
+            limits.max_file_bytes,
+        )
     {
         return Err(MdatError::Input(
             "template clones exceed allocation limit".into(),
@@ -580,6 +587,23 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn largest_layout_fits_the_budget() {
+        let budget = Limits::default().max_file_bytes;
+        let fits = |measurements: usize| {
+            let retained = retained_bytes(131_072, 1024).unwrap() * measurements;
+            retained <= budget && clones_fit(measurements, crate::TEMPLATE.len(), retained, budget)
+        };
+        // 7.1.4 at 9 positions with its MIMO results, and the most channels
+        // at the most positions, all with REW's 131,072-sample responses.
+        assert!(fits(130));
+        assert!(fits(24 * 17));
+        assert!(!fits(2000));
+        assert!(retained_bytes(usize::MAX / 2, 0).is_none());
+        assert!(!clones_fit(usize::MAX / 2, 1, 0, budget));
+    }
+
     #[test]
     fn nonfinite_frequency_values_propagate_like_numpy() {
         let cache = frequency_data(&[f32::NAN, 1.0], 48000, 120.0).unwrap();

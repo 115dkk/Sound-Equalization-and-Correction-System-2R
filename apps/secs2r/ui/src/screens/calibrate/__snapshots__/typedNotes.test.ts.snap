@@ -96,7 +96,7 @@ exports[`typed note text parity (en) > keeps ba_manual text 1`] = `
 
 exports[`typed note text parity (en) > keeps bus_gain_anchored text 1`] = `
 [
-  "Sub bus level matched to the mains (−1.3 dB).",
+  "A sub gain is fixed, so the sub level was not matched to the mains. Difference from the mains: −1.3 dB",
 ]
 `;
 
@@ -348,7 +348,7 @@ exports[`typed note text parity (ko) > keeps ba_manual text 1`] = `
 
 exports[`typed note text parity (ko) > keeps bus_gain_anchored text 1`] = `
 [
-  "서브 버스 레벨을 메인 레벨에 맞췄습니다(−1.3 dB).",
+  "게인을 고정한 서브가 있어 서브 레벨을 메인에 맞추지 않았습니다. 메인과의 차이: −1.3 dB",
 ]
 `;
 
