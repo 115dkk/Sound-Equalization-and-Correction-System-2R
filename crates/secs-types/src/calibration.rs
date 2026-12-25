@@ -924,6 +924,10 @@ calibration_settings! {
     BoostMax {
         db: f64,
         } ["boost_max", boost_max_db] => |s| { s.boost_max_db = Self::boost_max_db(*db)?; Ok(Applied::Applied) };
+    /// Sets the crossover of one speaker group. `group` is `ConfigGroup::key`, not
+    /// its `id`. A group the project does not have, the sub group, and any group of
+    /// a project without subwoofers are ignored: the answer carries the unchanged
+    /// settings.
     Xo {
         group: String,
         hz: f64,
