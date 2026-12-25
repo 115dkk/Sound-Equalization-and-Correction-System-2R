@@ -191,6 +191,76 @@ describe("XO line", () => {
   });
 });
 
+/** SCALE with the frequency axis narrowed, as the axis popover does. */
+const narrowed = (x: [number, number], y: [number, number] = [-30, 15]): PlotScale => ({ ...SCALE, x, y });
+
+describe("editors outside the shown range", () => {
+  const POINTS: TargetPoint[] = [
+    { hz: 20, db: 6 },
+    { hz: 150, db: 2 },
+    { hz: 1000, db: 0 },
+  ];
+  const handles = () => [...document.querySelectorAll(".plot-handle")].map((handle) => handle.getAttribute("data-ui"));
+
+  it("draws only the target points inside both axes, under their own numbers", () => {
+    const view = renderWith(<TargetHandles id="t" points={POINTS} scale={narrowed([20, 300])} onChange={() => {}} />);
+    expect(handles()).toEqual(["t.point.1", "t.point.2"]);
+    view.unmount();
+    renderWith(<TargetHandles id="t" points={POINTS} scale={narrowed([5, 20000], [-5, 5])} onChange={() => {}} />);
+    expect(handles()).toEqual(["t.point.2", "t.point.3"]);
+  });
+
+  it("keeps a focused point that keys move past the edge until focus leaves, and commits it once", () => {
+    const onCommit = vi.fn();
+    function Held() {
+      const [points, setPoints] = useState(POINTS);
+      return <TargetHandles id="t" points={points} scale={narrowed([20, 160])} onChange={setPoints} onCommit={onCommit} />;
+    }
+    renderWith(<Held />);
+    const handle = ui("t.point.2");
+    fireEvent.focus(handle);
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+    expect(handles()).toEqual(["t.point.1", "t.point.2"]);
+    fireEvent.keyUp(handle, { key: "ArrowRight" });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect((onCommit.mock.calls[0] as [TargetPoint[]])[0][1]!.hz).toBeGreaterThan(160);
+    fireEvent.blur(handle);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(handles()).toEqual(["t.point.1"]);
+  });
+
+  it("ends a drag past the plot at its edge, so the point stays in reach", () => {
+    const onCommit = vi.fn();
+    renderWith(<HeldHandles onChange={() => {}} onCommit={onCommit} />);
+    const handle = ui("t.point.2");
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1 });
+    // The level axis of SCALE ends at 15 dB; a point may go to 30 dB.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 210, clientY: -40 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect((onCommit.mock.calls[0] as [TargetPoint[]])[0][1]).toEqual({ hz: 125.9, db: 15 });
+    expect(ui("t.point.2")).toBe(handle);
+  });
+
+  it("draws the XO line only while its frequency is on the axis, or it holds focus", () => {
+    const view = renderWith(<XoLine id="xo" hz={80} scale={narrowed([100, 1000])} onChange={() => {}} />);
+    expect(document.querySelector('[data-ui="xo"]')).toBeNull();
+    view.unmount();
+    const onCommit = vi.fn();
+    function Held() {
+      const [hz, setHz] = useState(100);
+      return <XoLine id="xo" hz={hz} scale={narrowed([100, 1000])} onChange={setHz} onCommit={onCommit} />;
+    }
+    renderWith(<Held />);
+    const handle = ui("xo.handle");
+    fireEvent.focus(handle);
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    fireEvent.keyUp(handle, { key: "ArrowLeft" });
+    expect(onCommit.mock.calls).toEqual([[95]]);
+    fireEvent.blur(handle);
+    expect(document.querySelector('[data-ui="xo"]')).toBeNull();
+  });
+});
+
 /* ── LogPlot and Graph on the real uPlot (fake canvas) ──────────────────── */
 
 const FREQS = [10, 100, 1000, 10000];

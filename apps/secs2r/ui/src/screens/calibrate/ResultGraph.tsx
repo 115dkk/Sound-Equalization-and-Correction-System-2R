@@ -42,6 +42,8 @@ function placeLabels(scale: PlotScale, labels: readonly BandLabel[]): PlacedLabe
   const taken: { row: "top" | "bottom"; from: number; to: number }[] = [];
   const placed: PlacedLabel[] = [];
   for (const label of labels) {
+    // An edge outside the shown range has no place in the plot.
+    if (label.hz < scale.x[0] || label.hz > scale.x[1]) continue;
     const x = scale.xToPx(label.hz);
     const width = labelWidth(label.text);
     const right = !(scale.width > 0 && scale.width - x < width + 4);

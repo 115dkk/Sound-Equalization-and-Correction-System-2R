@@ -2945,4 +2945,11 @@ describe("settings whose effect the card has to show (audit uiplot)", () => {
     expect(must("calibrate.ba.single_notice").textContent).toContain("서브가 1대이므로");
     for (const id of ["calibrate.ba.mode.SW1", "calibrate.ba.values", "calibrate.ba.main_delay"]) expect(ui(id), id).toBeNull();
   });
+
+  it("leaves out a band label whose edge is outside the shown axis", () => {
+    setup({ ...fx.splView, curves: { ...fx.splView.curves!, rc_bands_hz: [[3, 4]] } });
+    expect(ui("calibrate.plot.band.lower")).not.toBeNull();
+    // The plot starts at 5 Hz.
+    expect(ui("calibrate.plot.band.extra.1")).toBeNull();
+  });
 });
