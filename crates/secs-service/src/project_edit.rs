@@ -14,6 +14,7 @@ use secs_types::rules::{
 };
 
 use crate::measure::store_devices;
+use crate::settings_edit::{received_settings, shown_settings};
 use crate::{Service, lock, session};
 
 fn measurement_count(project: &Project) -> usize {
@@ -749,19 +750,21 @@ impl Service {
 
     pub(crate) fn calibration_settings_get(&self) -> Result<CalibrationSettings, IpcError> {
         let session = lock(&self.session);
-        Ok(calibration_from_project(session.require()?.project()))
+        Ok(shown_settings(session.require()?.project()))
     }
 
     pub(crate) fn calibration_settings_set(
         &self,
         params: CalibrationSettingsParams,
     ) -> Result<CalibrationSettings, IpcError> {
-        let mut settings = params.settings.checked()?;
+        let settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
-        settings.keep_sent_xo(&calibration_from_project(open.project()));
+        let open_project = open.project();
+        let mut settings = received_settings(open_project, settings);
+        settings.keep_sent_xo(&calibration_from_project(open_project));
         open.edit(|project| store_calibration(project, &settings));
-        Ok(calibration_from_project(open.project()))
+        Ok(shown_settings(open.project()))
     }
 
     pub(crate) fn mode_spec(&self, params: ModeSpecParams) -> ModeSpecResult {

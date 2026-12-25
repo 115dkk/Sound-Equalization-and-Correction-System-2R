@@ -1,9 +1,8 @@
-import { baseName } from "../measure/format";
 import { useEffect, useRef, useState } from "react";
 import { RECENT_PROJECTS_MAX } from "../../ipc/bindings/rules";
 import { IpcFailure, internalError } from "../../ipc/client";
 import { useResource, useSession } from "../../state/react";
-import type { ProjectDialog, ProjectDialogsActions, ProjectDialogsView, UnsavedReason } from "./types";
+import { splitProjectPath, type ProjectDialog, type ProjectDialogsActions, type ProjectDialogsView, type UnsavedReason } from "./types";
 
 export function useProjectScreen(close: () => Promise<void>) {
   const session = useSession();
@@ -14,28 +13,38 @@ export function useProjectScreen(close: () => Promise<void>) {
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
-  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234), unless it was cancelled before the answer. */
+  // Counts the changes of dialog: work started from one dialog touches it only while it is still the one on show.
+  const shown = useRef(0);
+  const onShow = () => { const at = shown.current; return () => at === shown.current; };
+  /** A request made while a dialog is open: that dialog shows its failure, not the global notice (TD-234), unless it was closed or replaced before the answer. */
   const ask: typeof session.call = (request) => {
     const asked = dialogOpen.current;
-    return session.call(request, { ownsFailure: () => asked && dialogOpen.current });
+    const still = onShow();
+    return session.call(request, { ownsFailure: () => asked && still() });
   };
   const show = (dialog: ProjectDialog | null) => {
+    shown.current++;
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
     setView({ dialog, busy: false, error: null });
   };
   const perform = (work: () => Promise<void>) => {
+    const still = onShow();
     setView((v) => ({ ...v, busy: true, error: null }));
-    void work().then(() => setView((v) => ({ ...v, busy: false }))).catch((error: unknown) => {
-      setView((v) => ({ ...v, busy: false, error: error instanceof IpcFailure ? error.error : internalError(String(error)) }));
+    void work().then(() => { if (still()) setView((v) => ({ ...v, busy: false })); }).catch((error: unknown) => {
+      if (still()) setView((v) => ({ ...v, busy: false, error: error instanceof IpcFailure ? error.error : internalError(String(error)) }));
     });
   };
-  const guard = (reason: UnsavedReason, work: () => Promise<void>) => {
-    if (session.hasPendingProjectEdits() || session.stores.project.getSnapshot()?.dirty) {
-      waiting.current = work;
-      show({ kind: "unsaved", reason, fileName: project?.path ? baseName(project.path).replace(/\.secs$/i, "") : null });
-    } else perform(work);
+  /** Asks about unsaved changes when there are any: the answer goes on with `work`. */
+  const asksFirst = (reason: UnsavedReason, work: () => Promise<void>): boolean => {
+    const current = session.stores.project.getSnapshot();
+    // A tutorial cannot be saved, so there is nothing to ask (upstream's `ask_before_close = not trial`).
+    if (current?.tutorial || (!session.hasPendingProjectEdits() && !current?.dirty)) return false;
+    waiting.current = work;
+    show({ kind: "unsaved", reason, fileName: project?.path ? splitProjectPath(project.path).name : null });
+    return true;
   };
+  const guard = (reason: UnsavedReason, work: () => Promise<void>) => { if (!asksFirst(reason, work)) perform(work); };
   async function remember(path: string) {
     if (!path) return;
     // Built on the latest settings when sent, so a pending edit is not undone (TD-68).
@@ -45,32 +54,44 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();
     if (!await session.projectEditsSettled()) return false;
-    const choose = as || !session.stores.project.getSnapshot()?.path;
-    const path = choose ? await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) : null;
-    if ((choose && !path) || !guard.alive()) return false;
-    const saved = await ask({ method: "project_save", params: { path } });
+    const current = session.stores.project.getSnapshot();
+    // The service refuses this and says why; no file is chosen for it first.
+    if (current?.tutorial) { await ask({ method: "project_save", params: { path: null } }); return false; }
+    const stored = current?.path;
+    let path = as ? "" : stored;
+    if (!path) path = await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) ?? "";
+    if (!path || !guard.alive()) return false;
+    // While another project opens the service may already hold that one, and this
+    // screen's path would put it over the previous project's file. Saved in place,
+    // the project the service holds goes to its own file.
+    const saved = await ask({ method: "project_save", params: { path: path === stored ? null : path } });
     await remember(saved.path); return true;
   }
   async function open(path: string) {
+    const still = onShow();
     await session.monitor(false);
     await ask({ method: "project_open", params: { path } });
-    await remember(path); session.navigate("system"); show(null);
+    await remember(path); session.navigate("system"); if (still()) show(null);
   }
   async function tutorial() {
+    const still = onShow();
     previous.current = session.stores.project.getSnapshot()?.path || null;
     await session.startTutorial();
-    session.navigate("system"); show(null);
+    session.navigate("system"); if (still()) show(null);
   }
   const actions: ProjectDialogsActions = {
     createProject: (input) => perform(async () => {
+      const still = onShow();
       const path = await ask({ method: "dialog_save_project", params: { suggested: "" } });
       if (!path) return;
       await session.monitor(false);
       await ask({ method: "project_new", params: { path, preset: input.preset, sub_count: input.subCount, sample: input.sample, tutorial: false } });
-      await remember(path); session.navigate("system"); show(null);
+      await remember(path); session.navigate("system"); if (still()) show(null);
     }),
     saveAndContinue: () => perform(async () => {
-      if (!await save()) return;
+      const still = onShow();
+      // Cancelled while the save ran: a question opened since is the user's to answer.
+      if (!await save() || !still()) return;
       const work = waiting.current; waiting.current = null;
       show(null); await work?.();
     }),
@@ -80,7 +101,7 @@ export function useProjectScreen(close: () => Promise<void>) {
     openRecent: (path) => guard("open", () => open(path)),
     browseProject: () => perform(async () => {
       const path = await ask({ method: "dialog_open_project" });
-      if (path) guard("open", () => open(path));
+      if (path && !asksFirst("open", () => open(path))) await open(path);
     }),
   };
   return {
@@ -92,7 +113,7 @@ export function useProjectScreen(close: () => Promise<void>) {
       onSaveAs: () => perform(async () => { await save(true); }),
     },
     requestClose: () => guard("close", close),
-    offerTutorial: () => show({ kind: "tutorial", dirty: project?.dirty ?? false }),
+    offerTutorial: () => show({ kind: "tutorial", dirty: !!project?.dirty && !project.tutorial }),
     finishTutorial: () => {
       const back = previous.current;
       // Without a project to go back to, the next one starts here: it needs a file, which the user names.

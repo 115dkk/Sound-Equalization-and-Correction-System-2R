@@ -2561,7 +2561,7 @@ fn replace_while_reading(side: bool) {
         let right = |file: &Path| {
             let file = secs_mdat::load(&fs::read(file).unwrap(), &Default::default()).unwrap();
             let right = file.measurements.into_iter().find(|m| m.name == "R_P1");
-            right.unwrap().impulse_response
+            right.unwrap().impulse_response.unwrap()
         };
         let (written, expected) = (right(&path.with_extension("mdat")), right(&replacement));
         assert_eq!(written.start_time_s, expected.start_time_s);

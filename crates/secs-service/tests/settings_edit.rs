@@ -133,6 +133,74 @@ fn settings_edits_and_sub_warnings_replay_upstream_oracle() {
 }
 
 #[test]
+fn an_old_project_crossover_is_shown_without_being_stored() {
+    use secs_types::settings_edit::SettingEdit;
+    let root = std::env::temp_dir().join(format!("secs-old-xo-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("old.secs");
+    // Older SECS 2 projects keep the crossover at the top level, not in `calibration.xo`.
+    let mut project = secs_project::Project::from_preset("5.1").unwrap();
+    let mains: Vec<String> = project
+        .config
+        .groups()
+        .into_iter()
+        .filter(|(group, _)| *group != "sub")
+        .map(|(group, _)| group.to_owned())
+        .collect();
+    let first = mains[0].clone();
+    project.xo = vec![
+        (first.clone(), 100.0),
+        (mains[1].clone(), 0.0),
+        ("sub".into(), 70.0),
+    ];
+    secs_project::MeasurementStore::new(&path, project)
+        .save()
+        .unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let Response::CalibrationSettingsGet(shown) = call(&service, Request::CalibrationSettingsGet)
+    else {
+        panic!()
+    };
+    assert_eq!(shown.xo, [(first.clone(), 100.0)]);
+
+    let edit = |edit| {
+        let Response::CalibrationSettingsEdit(settings) = call(
+            &service,
+            Request::CalibrationSettingsEdit(CalibrationSettingsEditParams { edit }),
+        ) else {
+            panic!()
+        };
+        settings
+    };
+    // An unrelated edit answers with it too, and the file still has none of its own.
+    assert_eq!(edit(SettingEdit::MimoOn { on: true }).xo, shown.xo);
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams { path: None }),
+    );
+    let saved = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(
+        secs_project::calibration_from_project(saved.project())
+            .xo
+            .is_empty()
+    );
+
+    // The project's own setting wins once there is one.
+    let edited = edit(SettingEdit::Xo {
+        group: first.clone(),
+        hz: 80.0,
+    });
+    assert_eq!(edited.xo, [(first, 80.0)]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn settings_edit_and_warnings_require_an_open_project() {
     let service = Service::new(Deps::default());
     for request in [

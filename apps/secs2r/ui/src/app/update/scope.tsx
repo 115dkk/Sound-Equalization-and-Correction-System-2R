@@ -9,7 +9,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import type { UpdatePolicy } from "../../ipc/bindings/UpdatePolicy";
 import type { UpdateStatus } from "../../ipc/bindings/UpdateStatus";
 import { activeJobs, trayJobs } from "../../state/jobLedger";
-import { useOptionalSession, useResource } from "../../state/react";
+import { useOptionalSession, useResource, useSession } from "../../state/react";
 import { useJobLedger } from "../../state/useJobLedger";
 import { useUpdate } from "../../state/update";
 
@@ -25,6 +25,8 @@ export type UpdateView = {
 };
 
 type UpdateActions = {
+  /** An edit is waiting for its answer, which `view.dirty` does not show yet. Asked when 지금 다시 시작 is pressed. */
+  editsPending: () => boolean;
   check: () => Promise<void>;
   download: () => Promise<void>;
   restart: () => Promise<void>;
@@ -76,6 +78,7 @@ type Mark = "none" | "sent" | "answered";
 const ANSWERS = new Set(["checking", "downloading", "installing", "failed"]);
 
 function LiveScope({ children, userAction }: { children: ReactNode; userAction: boolean }) {
+  const { hasPendingProjectEdits: editsPending } = useSession();
   const update = useUpdate();
   const ledger = useJobLedger();
   const project = useResource("project");
@@ -107,9 +110,9 @@ function LiveScope({ children, userAction }: { children: ReactNode; userAction: 
   const api = useMemo<UpdateApi>(
     () => ({
       view: { status, userAction: mark !== "none" && ANSWERS.has(kind), dirty, busy },
-      actions: { check, download, restart, dismiss, setPolicy, openRelease },
+      actions: { editsPending, check, download, restart, dismiss, setPolicy, openRelease },
     }),
-    [status, mark, kind, dirty, busy, check, download, restart, dismiss, setPolicy, openRelease],
+    [status, mark, kind, dirty, busy, editsPending, check, download, restart, dismiss, setPolicy, openRelease],
   );
   return <Context.Provider value={api}>{children}</Context.Provider>;
 }

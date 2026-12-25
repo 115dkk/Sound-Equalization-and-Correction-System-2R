@@ -313,6 +313,105 @@ fn measurement_curves_share_the_configured_reference() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn pulse(gain_db: f64) -> Vec<f32> {
+    let mut samples = vec![0.0; 16_384];
+    samples[0] = 10.0_f64.powf(gain_db / 20.0) as f32;
+    samples
+}
+
+/// A pulse through a low-pass, as a sub behind its own crossover measures.
+fn lowpassed(frequency: f64, gain_db: f64) -> Vec<f32> {
+    let lowpass =
+        secs_dsp::iir::butter(4, &[frequency], secs_dsp::iir::BType::Lowpass, 48_000.0).unwrap();
+    let impulse: Vec<_> = pulse(gain_db).into_iter().map(f64::from).collect();
+    secs_dsp::iir::sosfilt(&lowpass, &impulse)
+        .unwrap()
+        .iter()
+        .map(|&sample| sample as f32)
+        .collect()
+}
+
+#[test]
+fn a_sub_preview_is_levelled_in_its_own_band() {
+    let root = root("sub-preview");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let mut project = secs_project::Project::from_preset("2.1").unwrap();
+    project.config.set_sub_count(3);
+    let mut store = secs_project::MeasurementStore::new(&path, project);
+    record_ir(&mut store, "L", 1, pulse(0.0));
+    record_ir(&mut store, "SW1", 1, lowpassed(120.0, 0.0));
+    record_ir(&mut store, "SW2", 1, lowpassed(80.0, -20.0));
+    record_ir(&mut store, "SW3", 1, lowpassed(250.0, 10.0));
+    store.save().unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+
+    // (role, the band its level comes from)
+    for (role, lo, hi) in [
+        ("L", 200.0, 2000.0),
+        ("SW1", 40.0, 120.0),
+        ("SW2", 40.0, 120.0),
+        ("SW3", 40.0, 120.0),
+    ] {
+        let result = graph(&service, ResultTab::Spl, Some(role));
+        let mean = |kind: &str| {
+            let curve = result.curves.iter().find(|c| c.kind == kind).unwrap();
+            let band: Vec<_> = result
+                .grid
+                .iter()
+                .zip(&curve.values)
+                .filter(|(hz, _)| (lo..=hi).contains(*hz))
+                .map(|(_, value)| *value)
+                .collect();
+            secs_dsp::pairwise_sum(&band) / band.len() as f64
+        };
+        let (before, target) = (mean("before"), mean("target"));
+        assert!(
+            (before - target).abs() < 3.0,
+            "{role}: {before} dB against the target's {target} dB"
+        );
+        let [bottom, top] = result.axes.value;
+        assert!((bottom..=top).contains(&before), "{role}: {before} dB");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_measurement_axis_widens_to_loud_and_quiet_channels() {
+    let root = root("measurement-axis");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // (R's level against L, the sub's passband level, the axis)
+    for (index, (r_db, sub_db, axis)) in [
+        (0.0, 0.0, [-35.0, 20.0]),
+        (-24.0, 19.0, [-35.0, 20.0]),
+        (-43.0, 27.0, [-55.0, 30.0]),
+        (-150.0, 80.0, [-90.0, 50.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = root.join(format!("room{index}.secs"));
+        let project = secs_project::Project::from_preset("2.1").unwrap();
+        let mut store = secs_project::MeasurementStore::new(&path, project);
+        record_ir(&mut store, "L", 1, pulse(0.0));
+        record_ir(&mut store, "R", 1, pulse(r_db));
+        record_ir(&mut store, "SW1", 1, lowpassed(120.0, sub_db));
+        store.save().unwrap();
+        let service = Service::new(Deps::default());
+        open(&service, &path);
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        assert_eq!(result.axes.value, axis, "R {r_db} dB, SW1 {sub_db} dB");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_measurement_listed_twice_is_drawn_once_td411() {
     let root = root("measurement-listed-twice");
@@ -856,4 +955,97 @@ fn subs_only_run_feeds_the_ba_tab_until_the_next_full_run() {
     assert!(!graph(&service, ResultTab::Ba, None).subs_only);
     assert!(!ba_lines(&service).subs_only);
     std::fs::remove_dir_all(root).ok();
+}
+
+/// One measurement titled L, as REW saves it twice: the same row and time
+/// origin, other samples.
+fn mdat_with_second_arrival(delay: usize) -> Vec<u8> {
+    let mut samples = vec![0.0; 4096];
+    samples[100] = 1.0;
+    samples[100 + delay] = 0.5;
+    secs_mdat::build(
+        &[secs_mdat::MeasurementInput {
+            title: "L".into(),
+            notes: String::new(),
+            sample_rate_hz: 48_000,
+            samples,
+            start_time_s: -0.002,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        }],
+        secs_mdat::TEMPLATE,
+        None,
+        0,
+        &mut || 1,
+        &secs_compute::Context::serial(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_reimported_mdat_row_is_drawn_from_its_new_samples() {
+    let root = root("measurement-reimport");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let source = root.join("rew.mdat");
+    std::fs::write(
+        &path,
+        secs_project::Project::from_preset("2.1")
+            .unwrap()
+            .save_text(),
+    )
+    .unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+    let import = |bytes: &[u8]| {
+        std::fs::write(&source, bytes).unwrap();
+        let path = source.to_string_lossy().into_owned();
+        let Response::MdatScan(scan) = call(
+            &service,
+            Request::MdatScan(MdatScanParams { path: path.clone() }),
+        ) else {
+            panic!()
+        };
+        let events = Arc::new(Events::default());
+        let Envelope::Ok(response) = service.call(
+            Request::MdatImport(MdatImportParams {
+                path,
+                assignments: scan.suggestions,
+                position: 1,
+            }),
+            events.clone(),
+        ) else {
+            panic!("the import must start")
+        };
+        let Response::MdatImport(started) = *response else {
+            panic!()
+        };
+        finished_result(events.wait(started.job, Duration::from_secs(60)));
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        let uuid = secs_project::MeasurementStore::open(root.join("room.secs"))
+            .unwrap()
+            .entry_for(1)
+            .unwrap()
+            .uuid["L"]
+            .clone();
+        (curve_at(&result, "L", 1).values.clone(), uuid)
+    };
+
+    let first = import(&mdat_with_second_arrival(48));
+    // The same measurement again changes neither the graph nor the identity
+    // that decides whether a correction is out of date (D37).
+    assert_eq!(import(&mdat_with_second_arrival(48)), first);
+    let second = import(&mdat_with_second_arrival(96));
+    assert_eq!(
+        (second.0 != first.0, second.1 != first.1),
+        (true, true),
+        "the graph is drawn anew, and results of the first measurement go stale"
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }

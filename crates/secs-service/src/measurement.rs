@@ -70,6 +70,7 @@ pub(crate) fn measure_error(
         } => measure_error(MeasureError::Rew(source), field, share)
             .with_param("subscribe_error", subscribe_error),
         MeasureError::Input(_) => input(field, detail),
+        MeasureError::File { reason, .. } => input(field, detail).with_param("reason", reason),
         MeasureError::InputField { field, .. } => input(field, detail),
         MeasureError::InvalidSamples { row, reason } => input(field, detail)
             .with_param("row", row)
@@ -943,10 +944,7 @@ impl Service {
                     })
                 })
                 .collect(),
-            problems: mdat_import::problem_notices(
-                &rows.iter().map(|row| row.role.clone()).collect::<Vec<_>>(),
-                &rows.iter().map(|row| row.position).collect::<Vec<_>>(),
-            ),
+            problems: mdat_import::scan_notices(rows),
             measurements: rows
                 .iter()
                 .enumerate()

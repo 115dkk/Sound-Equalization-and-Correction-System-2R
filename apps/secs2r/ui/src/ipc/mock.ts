@@ -104,9 +104,9 @@ export type MockService = {
   /** Causes the next FIR GPU MIMO run to fall back to CPU with this reason (defaults to `"device_failure"`). */
   failNextGpuFallback: (reason?: GpuFallbackReason) => void;
   /**
-   * The level monitor fails on its next tick while a burst plays, once: the
-   * native monitor opens its output only to play (#120). A monitor started
-   * again afterwards runs normally.
+   * The burst playing at the monitor's next tick fails, once: the native
+   * monitor opens its output only to play (#120), and goes on after a burst
+   * that could not play (P238).
    */
   failLevelPlay: (code: ErrorCode, detail?: string, params?: Record<string, string>) => void;
   /** A null answer simulates cancelling the next matching host dialog. */
@@ -600,9 +600,9 @@ export function createMockService(options: MockOptions = {}): MockService {
       const failure = jobFailures.get(job.kind);
       if (failure) { finish(job, "failed", failure); return; }
       if (job.kind === "level_monitor" && playing && playFailure) {
-        // No level_play_end: the burst never played.
-        const error = playFailure; playFailure = null; playing = null;
-        finish(job, "failed", error);
+        // The burst ends as failed and the monitor stays (monitor.rs PlayFinish::Failed, P238).
+        const error = playFailure; const { role } = playing; playFailure = null; playing = null;
+        events.emit({ event: "log", job: job.id, code: "level_play_end", params: { role, outcome: "failed", error_code: error.code, detail: error.detail } });
         return;
       }
       if (job.kind === "status_watch") events.emit({ event: "measure_status", job: job.id, status: methods() });
@@ -818,16 +818,22 @@ export function createMockService(options: MockOptions = {}): MockService {
     const calibration = results.calibration;
     if (!calibration) return { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc_limit: null, rc: [], ba: null };
     const { lines } = recordedCalibration(resultKey);
-    return { ...lines, stale: calibration.stale, notes: calibration.notes, notices: calibration.notices,
-      ba: lines.ba && { ...lines.ba, stale: calibration.stale, subs_only: subsOnly } };
+    // A cached result has the scorecard and the filters; the ceiling and the BA lines need a design.
+    return { ...lines, stale: calibration.stale, notes: calibration.notes, notices: calibration.notices, ...(calibration.cached ? { rc_limit: null, rc: [] } : {}),
+      ba: calibration.cached && !subsOnly ? null : lines.ba && { ...lines.ba, stale: calibration.stale, subs_only: subsOnly } };
   };
   const resultCurves = (params: Extract<Request, { method: "result_curves" }>["params"]): ResultCurvesResult => {
     const role = params.channel ?? config.speakers.find((s) => !s.role.startsWith("SW"))?.role ?? "L";
+    // A result has curves for its mains only (`design.scores`).
+    const scored = !results.calibration || !role.startsWith("SW") || params.tab === "xo" || params.tab === "ba";
+    // A cached result has no design to draw: the measurement and the target on SPL, as before a run, and a later subs-only run on BA.
+    const cached = !!results.calibration?.cached;
+    const drawn = cached ? params.tab === "spl" || (params.tab === "ba" && subsOnly) : scored;
     const hasMeasurement = records.some((r) => r.roles.includes(role));
     const curves: ResultCurvesResult["curves"] = hasMeasurement ? [{ kind: "before", role: null, values: fx.curveValues(1) }] : [];
-    if (results.calibration) curves.push({ kind: "after", role: null, values: fx.curveValues(1, 0.2) });
+    if (results.calibration && !cached) curves.push({ kind: "after", role: null, values: fx.curveValues(1, 0.2) });
     if (params.tab !== "gd") curves.push({ kind: "target", role: null, values: fx.curveGrid.map(() => 0) });
-    if (params.tab === "spl" && results.mimo) curves.push({ kind: "mimo", role: null, values: fx.curveValues(1, 0.1) });
+    if (params.tab === "spl" && results.mimo && !cached) curves.push({ kind: "mimo", role: null, values: fx.curveValues(1, 0.1) });
     if (params.tab === "xo" && hasMeasurement) {
       curves.push({ kind: "main", role, values: fx.curveValues(2) }, { kind: "sub", role: null, values: fx.curveValues(3) }, { kind: "sum", role: null, values: fx.curveValues(2, 0.4) });
     }
@@ -840,9 +846,9 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       if (curves.length) curves.push({ kind: "sum_before", role: null, values: fx.curveValues(1) }, { kind: "sum_after", role: null, values: fx.curveValues(1, 0.2) });
     }
-    return { tab: params.tab, grid: [...fx.curveGrid], curves,
+    return { tab: params.tab, grid: drawn ? [...fx.curveGrid] : [], curves: drawn ? curves : [],
       axes: { frequency_hz: [5, params.tab === "ba" ? 300 : params.tab === "xo" ? 500 : 20000], value: params.tab === "gd" ? [-10, 90] : [-30, 15], unit: params.tab === "gd" ? "ms" : "db" },
-      stale: results.calibration?.stale ?? false, subs_only: subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
+      stale: results.calibration?.stale ?? false, subs_only: params.tab === "ba" && subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
       // The extra bands (ADR 0024) where the graph shows the RC band.
       rc_bands_hz: params.tab === "spl" || params.tab === "gd" ? settings.rc_bands.map((band) => [band.lo_hz, band.hi_hz] as [number, number]) : [],
       xo_hz: params.tab === "xo" ? params.xo_hz ?? settings.xo[params.group ?? fx.GROUP_KEYS[fx.groupOf(role)]!] ?? 80 : null };
@@ -867,7 +873,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (saved) {
           restore(saved);
           if (results.calibration) results.calibration.cached = true;
-          liveRun = null;
+          liveRun = null; subsOnly = false;
           decideMimo();
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
         return { method: req.method, data: needProject() };
@@ -988,7 +994,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       }
       case "rew_launch": return { method: req.method, data: fx.rewStatus };
-      case "rew_info": return { method: req.method, data: clone(rew) };
+      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: measureConfig.rew_executable || rew.executable_path } };
       case "rew_driver_set":
         if (!req.params.driver.trim()) invalid("driver must not be empty");
         rew.driver = req.params.driver;

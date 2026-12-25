@@ -1,4 +1,3 @@
-import { baseName } from "../screens/measure/format";
 import { STEPS, type FrameModel, type StepState } from "./model";
 import { useHost, useResource, useSession } from "../state/react";
 import { useJobLedger } from "../state/useJobLedger";
@@ -13,6 +12,7 @@ import { connectStepState, pathReady } from "../screens/connect/state";
 import { measureStepState } from "../screens/measure/types";
 import { calibrateStepState } from "../screens/calibrate/types";
 import { exportStepState } from "../screens/export/types";
+import { splitProjectPath } from "../screens/project/types";
 
 export function useFrameModel(views: { system: SystemView | null; connect: ConnectState | null; measure: MeasureView | null; calibrate: CalibrateView | null; export: ExportView | null }) {
   const session = useSession();
@@ -25,6 +25,8 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
   const result = useResource("results")?.calibration;
   const ready: StepState = { status: "ready" };
   const computing = useJobLedger().jobs.some((job) => job.kind === "calibrate" && isActiveJob(job.status));
+  // A failed recommendation leaves the result as it is; its reason stands at the XO card.
+  const failed = host.failure && !(host.failure.job === "recommend_xo" && result);
   const model: FrameModel = {
     current: host.current,
     steps: {
@@ -38,9 +40,9 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
       preset: config?.preset ?? project?.preset ?? null, subCount: config?.summary.sub_count ?? 0,
       outputs: config?.summary.outputs.length ?? 0, positionsDone: records?.records.filter((r) => r.done).length ?? 0,
       positionsTotal: layout?.count ?? 0,
-      calibration: computing ? "computing" : host.failure ? "failed" : result ? result.stale ? "stale" : "done" : "none",
+      calibration: computing ? "computing" : failed ? "failed" : result ? result.stale ? "stale" : "done" : "none",
       path: { kind: host.path ?? "none", state: pathReady({ path: host.path, methods: views.connect?.methods ?? null }) ? "ok" : "warning" },
-      fileName: project?.path ? baseName(project.path).replace(/\.secs$/i, "") : null, dirty: project?.dirty ?? false,
+      fileName: project?.path ? splitProjectPath(project.path).name : null, dirty: project?.dirty ?? false,
       warnings: project?.migration_warnings ?? [], opened: host.opened,
       // The app's settings notice from the bootstrap (ADR 0051), project or not.
       settingsNotice: bootstrap?.settings_notice ?? null,

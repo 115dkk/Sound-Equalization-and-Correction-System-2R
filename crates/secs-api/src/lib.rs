@@ -65,9 +65,11 @@
 //! };
 //! assert!(results.calibration.is_some());
 //!
+//! // The engine refuses a relative export folder.
+//! let folder = std::path::absolute("camilladsp").expect("a working folder");
 //! let Response::Export(started) = engine.call(Request::Export(ExportParams {
 //!     kind: ExportKind::CamillaDsp,
-//!     folder: "camilladsp".into(),
+//!     folder: folder.to_string_lossy().into_owned(),
 //!     mdat_scope: None,
 //!     design_name: Some("Living room".into()),
 //!     camilla_devices: None,

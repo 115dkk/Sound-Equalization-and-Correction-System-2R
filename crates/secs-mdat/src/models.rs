@@ -141,7 +141,8 @@ pub struct Measurement {
     pub rew_version: RewVersion,
     pub room_dimensions: RoomDimensions,
     pub frequency_response: FrequencyResponse,
-    pub impulse_response: ImpulseResponse,
+    /// `None` for a measurement that holds no impulse response.
+    pub impulse_response: Option<ImpulseResponse>,
     pub distortion: Option<DistortionDataset>,
     pub notes: String,
     pub unknown_fields: Vec<String>,
