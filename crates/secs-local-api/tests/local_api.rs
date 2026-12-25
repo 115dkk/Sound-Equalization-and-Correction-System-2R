@@ -795,3 +795,24 @@ fn calibration_summary_notes_are_typed_on_the_wire() {
     assert_eq!(value["role"], "L");
     assert_eq!(value["dips"][0]["hz"], 80.0);
 }
+
+#[test]
+fn other_request_shapes_are_refused() {
+    let host = Arc::new(CountingHost::default());
+    let (service, hub) = service_with(host.clone());
+    let server = running(service, hub);
+    let replies = [
+        serde_json::json!(["dialog_open_project", null]),
+        serde_json::json!({"method": {"dialog_open_project": null}}),
+    ]
+    .map(|request| {
+        let (status, body) = call(server.port(), request);
+        assert_eq!(status, 200);
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    });
+    assert_eq!(host.0.load(Ordering::SeqCst), 0);
+    for reply in replies {
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"]["code"], "invalid_request");
+    }
+}

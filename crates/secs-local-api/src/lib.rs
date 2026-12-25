@@ -456,11 +456,18 @@ async fn call(State(state): State<AppState>, body: Bytes) -> HttpResponse {
             .into_response();
         }
     };
-    let method = value
+    let Some(method) = value
         .get("method")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let access = method.as_deref().and_then(secs_types::local_api::access);
+        .map(str::to_owned)
+    else {
+        return Json(Envelope::Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            "method must be a string",
+        )))
+        .into_response();
+    };
+    let access = secs_types::local_api::access(&method);
     if access.is_some_and(|access| access.ui_only) {
         return Json(Envelope::Err(IpcError::new(
             ErrorCode::UiOnly,
@@ -476,10 +483,7 @@ async fn call(State(state): State<AppState>, body: Bytes) -> HttpResponse {
             Ok(envelope) => envelope,
             Err(error) => Envelope::Err(IpcError::new(ErrorCode::Internal, error.to_string())),
         };
-    if matches!(envelope, Envelope::Ok(_))
-        && access.is_some_and(|access| access.mutates)
-        && let Some(method) = method
-    {
+    if matches!(envelope, Envelope::Ok(_)) && access.is_some_and(|access| access.mutates) {
         (state.on_change)(&method);
         state.hub.changed(&method);
     }
