@@ -55,6 +55,12 @@ it("shows every step waiting for a project, even with stale path and views", asy
   for (const step of STEPS) expect(result.current.steps[step]).toEqual({ status: "blocked", reason: "no_project" });
 });
 
+it.each([["C:\\rooms\\new.secs", "old", "new"], ["/x/room.secs", "", "room"], ["", "", null]])("names the project after its file: %s stored as '%s'", async (path, name, shown) => {
+  const { result } = renderHook(useModel, { wrapper });
+  await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path, name }); });
+  expect(result.current.project.fileName).toBe(shown);
+});
+
 describe("the app settings notice (ADR 0051)", () => {
   const notices = {
     app_settings_unreadable: { code: "app_settings_unreadable", params: { path: "C:/Users/demo/AppData/Roaming/SECS2R/settings.json", error: "expected value at line 1 column 1" } },

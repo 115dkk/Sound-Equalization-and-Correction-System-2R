@@ -12,6 +12,7 @@ import { connectStepState, pathReady } from "../screens/connect/state";
 import { measureStepState } from "../screens/measure/types";
 import { calibrateStepState } from "../screens/calibrate/types";
 import { exportStepState } from "../screens/export/types";
+import { splitProjectPath } from "../screens/project/types";
 
 export function useFrameModel(views: { system: SystemView | null; connect: ConnectState | null; measure: MeasureView | null; calibrate: CalibrateView | null; export: ExportView | null }) {
   const session = useSession();
@@ -39,7 +40,7 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
       positionsTotal: layout?.count ?? 0,
       calibration: computing ? "computing" : host.failure ? "failed" : result ? result.stale ? "stale" : "done" : "none",
       path: { kind: host.path ?? "none", state: pathReady({ path: host.path, methods: views.connect?.methods ?? null }) ? "ok" : "warning" },
-      fileName: project?.path ? project.name : null, dirty: project?.dirty ?? false,
+      fileName: project?.path ? splitProjectPath(project.path).name : null, dirty: project?.dirty ?? false,
       warnings: project?.migration_warnings ?? [], opened: host.opened,
       // The app's settings notice from the bootstrap (ADR 0051), project or not.
       settingsNotice: bootstrap?.settings_notice ?? null,

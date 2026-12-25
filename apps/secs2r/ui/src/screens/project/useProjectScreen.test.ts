@@ -425,3 +425,12 @@ describe("a dialog that was cancelled while its request ran", () => {
     } finally { await end(); }
   });
 });
+
+it("names the file in the unsaved question, not the name stored in the project", async () => {
+  const { session, hook, end } = await lockedScreen();
+  try {
+    await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path: "C:/rooms/new.SECS", name: "old", dirty: true }); });
+    act(() => hook.result.current.requestClose());
+    expect(hook.result.current.view.dialog).toMatchObject({ kind: "unsaved", fileName: "new" });
+  } finally { await end(); }
+});

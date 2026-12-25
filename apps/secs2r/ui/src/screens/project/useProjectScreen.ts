@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { RECENT_PROJECTS_MAX } from "../../ipc/bindings/rules";
 import { IpcFailure, internalError } from "../../ipc/client";
 import { useResource, useSession } from "../../state/react";
-import type { ProjectDialog, ProjectDialogsActions, ProjectDialogsView, UnsavedReason } from "./types";
+import { splitProjectPath, type ProjectDialog, type ProjectDialogsActions, type ProjectDialogsView, type UnsavedReason } from "./types";
 
 export function useProjectScreen(close: () => Promise<void>) {
   const session = useSession();
@@ -41,7 +41,7 @@ export function useProjectScreen(close: () => Promise<void>) {
     // A tutorial cannot be saved, so there is nothing to ask (upstream's `ask_before_close = not trial`).
     if (current?.tutorial || (!session.hasPendingProjectEdits() && !current?.dirty)) return false;
     waiting.current = work;
-    show({ kind: "unsaved", reason, fileName: project?.name || null });
+    show({ kind: "unsaved", reason, fileName: project?.path ? splitProjectPath(project.path).name : null });
     return true;
   };
   const guard = (reason: UnsavedReason, work: () => Promise<void>) => { if (!asksFirst(reason, work)) perform(work); };
