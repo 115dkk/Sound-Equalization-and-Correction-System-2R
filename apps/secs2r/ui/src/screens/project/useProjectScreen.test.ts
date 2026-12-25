@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockService } from "../../ipc/mock";
 import { resultsSummary } from "../../ipc/fixtures";
 import { createSession } from "../../state/session";
@@ -391,4 +391,37 @@ it("asks nothing about a tutorial, which cannot be saved, and says so before a f
     expect(hook.result.current.view.dialog).toBeNull();
     expect(close).toHaveBeenCalledOnce();
   } finally { await end(); }
+});
+
+describe("a dialog that was cancelled while its request ran", () => {
+  it.each(["fails", "succeeds"] as const)("leaves the dialog opened since alone when the open %s", async (outcome) => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    try {
+      hold("project_open");
+      act(() => hook.result.current.menu.onOpen());
+      if (outcome === "fails") mock.failNext("project_open", "project_io", "missing file");
+      await act(async () => { hook.result.current.actions.openRecent("C:/rooms/B.secs"); });
+      act(() => hook.result.current.actions.cancel());
+      act(() => hook.result.current.menu.onNew());
+      await act(async () => { release(); await session.settled(); });
+      expect(hook.result.current.view).toEqual({ dialog: { kind: "new" }, busy: false, error: null });
+      expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "fails" ? "missing file" : undefined);
+      expect(session.stores.project.getSnapshot()?.path).toBe(outcome === "fails" ? "C:/rooms/A.secs" : "C:/rooms/B.secs");
+    } finally { await end(); }
+  });
+
+  it("does not answer the next unsaved question", async () => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    try {
+      await act(async () => { await session.configure({ method: "mock" }); });
+      hold("project_save");
+      act(() => hook.result.current.actions.openRecent("C:/rooms/B.secs"));
+      await act(async () => { hook.result.current.actions.saveAndContinue(); });
+      act(() => hook.result.current.actions.cancel());
+      act(() => hook.result.current.menu.onNew());
+      await act(async () => { release(); await session.settled(); });
+      expect(hook.result.current.view.dialog).toMatchObject({ kind: "unsaved", reason: "new" });
+      expect(mock.calls.some((r) => r.method === "project_open")).toBe(false);
+    } finally { await end(); }
+  });
 });

@@ -13,20 +13,26 @@ export function useProjectScreen(close: () => Promise<void>) {
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
-  /** A request made while a dialog is open: the dialog shows its failure, not the global notice (TD-234), unless it was cancelled before the answer. */
+  // Counts the changes of dialog: work started from one dialog touches it only while it is still the one on show.
+  const shown = useRef(0);
+  const onShow = () => { const at = shown.current; return () => at === shown.current; };
+  /** A request made while a dialog is open: that dialog shows its failure, not the global notice (TD-234), unless it was closed or replaced before the answer. */
   const ask: typeof session.call = (request) => {
     const asked = dialogOpen.current;
-    return session.call(request, { ownsFailure: () => asked && dialogOpen.current });
+    const still = onShow();
+    return session.call(request, { ownsFailure: () => asked && still() });
   };
   const show = (dialog: ProjectDialog | null) => {
+    shown.current++;
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
     setView({ dialog, busy: false, error: null });
   };
   const perform = (work: () => Promise<void>) => {
+    const still = onShow();
     setView((v) => ({ ...v, busy: true, error: null }));
-    void work().then(() => setView((v) => ({ ...v, busy: false }))).catch((error: unknown) => {
-      setView((v) => ({ ...v, busy: false, error: error instanceof IpcFailure ? error.error : internalError(String(error)) }));
+    void work().then(() => { if (still()) setView((v) => ({ ...v, busy: false })); }).catch((error: unknown) => {
+      if (still()) setView((v) => ({ ...v, busy: false, error: error instanceof IpcFailure ? error.error : internalError(String(error)) }));
     });
   };
   /** Asks about unsaved changes when there are any: the answer goes on with `work`. */
@@ -62,25 +68,30 @@ export function useProjectScreen(close: () => Promise<void>) {
     await remember(saved.path); return true;
   }
   async function open(path: string) {
+    const still = onShow();
     await session.monitor(false);
     await ask({ method: "project_open", params: { path } });
-    await remember(path); session.navigate("system"); show(null);
+    await remember(path); session.navigate("system"); if (still()) show(null);
   }
   async function tutorial() {
+    const still = onShow();
     previous.current = session.stores.project.getSnapshot()?.path || null;
     await session.startTutorial();
-    session.navigate("system"); show(null);
+    session.navigate("system"); if (still()) show(null);
   }
   const actions: ProjectDialogsActions = {
     createProject: (input) => perform(async () => {
+      const still = onShow();
       const path = await ask({ method: "dialog_save_project", params: { suggested: "" } });
       if (!path) return;
       await session.monitor(false);
       await ask({ method: "project_new", params: { path, preset: input.preset, sub_count: input.subCount, sample: input.sample, tutorial: false } });
-      await remember(path); session.navigate("system"); show(null);
+      await remember(path); session.navigate("system"); if (still()) show(null);
     }),
     saveAndContinue: () => perform(async () => {
-      if (!await save()) return;
+      const still = onShow();
+      // Cancelled while the save ran: a question opened since is the user's to answer.
+      if (!await save() || !still()) return;
       const work = waiting.current; waiting.current = null;
       show(null); await work?.();
     }),
