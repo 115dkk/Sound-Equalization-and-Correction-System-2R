@@ -592,6 +592,8 @@ pub(crate) enum ServiceError {
         #[source]
         source: std::io::Error,
     },
+    #[error("the measurement folder already exists: {0:?}")]
+    MeasurementFolderExists(PathBuf),
     /// Saving over an existing project failed after it was set aside, and it
     /// could not be put back.
     #[error(
@@ -657,6 +659,10 @@ impl From<ServiceError> for IpcError {
             // No `reason`: the reasons' sentences are about opening a file, and
             // the codes' own sentences about writing one.
             ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::MeasurementFolderExists(path) => {
+                fs::bad_file(&path, "the measurement folder already exists")
+                    .with_param("reason", "measurement_folder_exists")
+            }
             ServiceError::ProjectRead { path, source } => fs::read_failed(&path, source),
             ServiceError::SaveRollback {
                 ref path,

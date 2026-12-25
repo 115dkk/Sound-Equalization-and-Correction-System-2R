@@ -295,6 +295,8 @@
   "error.project_io.invalid.next": "Update the app or open a backup of the project file.",
   "error.project_io.wav": "Could not read a measurement WAV file of the project ({path}).",
   "error.project_io.wav.next": "Check that the measurement files in the project folder are intact.",
+  "error.project_io.measurement_folder_exists": "A measurement folder already exists at {path}.",
+  "error.project_io.measurement_folder_exists.next": "Save under another name or move the folder.",
   "error.project_io.ir_path": "The project names a measurement file path that is not valid, so it could not be opened ({path}).",
   "error.project_io.ir_path.next": "Keep the measurement files inside the project folder and open it again.",
   "error.project_io.save_rollback": "The project could not be saved, and the project that was there could not be put back ({path}).",

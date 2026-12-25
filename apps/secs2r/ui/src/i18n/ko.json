@@ -295,6 +295,8 @@
   "error.project_io.invalid.next": "앱을 새 판으로 업데이트하거나 백업한 프로젝트 파일을 여십시오.",
   "error.project_io.wav": "프로젝트의 측정 WAV 파일을 읽지 못했습니다({path}).",
   "error.project_io.wav.next": "프로젝트 폴더의 측정 파일이 그대로 있는지 확인하십시오.",
+  "error.project_io.measurement_folder_exists": "이 이름의 측정 폴더가 이미 있습니다({path}).",
+  "error.project_io.measurement_folder_exists.next": "다른 이름으로 저장하거나 그 폴더를 옮기십시오.",
   "error.project_io.ir_path": "프로젝트에 적힌 측정 파일 경로가 올바르지 않아 열지 못했습니다({path}).",
   "error.project_io.ir_path.next": "측정 파일을 프로젝트 폴더 안에 두고 다시 여십시오.",
   "error.project_io.save_rollback": "프로젝트를 저장하지 못했고, 그 자리에 있던 프로젝트를 되돌리지도 못했습니다({path}).",

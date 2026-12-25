@@ -55,6 +55,7 @@ impl SaveAs {
                 "project destination is not a file",
             )));
         }
+        check_destination(destination, &destination_irs)?;
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(failed)?;
         let staged_irs = unique_sibling(&destination_irs, "tmp").map_err(failed)?;
@@ -95,6 +96,7 @@ impl SaveAs {
         sync_tree(&source_irs, &self.staged_irs, &mut self.copied)
             .map_err(|error| error.of_save(&self.destination))?;
         let mut project = open.project().clone();
+        check_destination(&self.destination, &destination_irs)?;
         rewrite_ir_directory(&mut project, &self.source, &self.destination);
         MeasurementStore::new(&self.staged_project, project.clone())
             .save()
@@ -173,6 +175,19 @@ fn remove_replaced_using(
             );
         }
     }
+}
+
+/// A folder without a project beside it holds measurements that no question
+/// about replacing `project` was asked for.
+fn check_destination(project: &Path, folder: &Path) -> Result<(), ServiceError> {
+    let failed = |error| write_failed(folder, error);
+    if !project.try_exists().map_err(failed)?
+        && folder.try_exists().map_err(failed)?
+        && (!folder.is_dir() || fs::read_dir(folder).map_err(failed)?.next().is_some())
+    {
+        return Err(ServiceError::MeasurementFolderExists(folder.to_owned()));
+    }
+    Ok(())
 }
 
 fn write_failed(destination: &Path, error: io::Error) -> ServiceError {
@@ -612,5 +627,23 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].0, LogLevel::Warn);
         assert!(lines[0].1.contains("kept.old"));
+    }
+
+    #[test]
+    fn save_as_keeps_a_measurement_folder_without_a_project() {
+        let root = Root::new("unowned");
+        let session = root.project("room");
+        let folder = root.0.join("living.irs");
+        fs::create_dir(&folder).unwrap();
+        let wav = folder.join("L_P1.wav");
+        fs::write(&wav, b"original").unwrap();
+        let destination = root.0.join("living.secs");
+        let source = &session.require().unwrap().path;
+        let err = secs_types::ipc::IpcError::from(SaveAs::copy(source, &destination).unwrap_err());
+        assert_eq!(err.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(err.params["path"], folder.to_string_lossy());
+        assert_eq!(fs::read(wav).unwrap(), b"original");
+        fs::remove_file(folder.join("L_P1.wav")).unwrap();
+        SaveAs::copy(source, &destination).unwrap();
     }
 }
