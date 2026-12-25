@@ -552,3 +552,26 @@ fn real_umik1_file() {
     assert!(mic.usb_sens_factor_db().is_some());
     assert!(mic.points().len() > 100);
 }
+
+#[test]
+fn decimal_commas_are_refused() {
+    for text in ["20 -1,25\n1000 0,50", "20\t-1,25\n1000\t0,50"] {
+        assert_eq!(
+            MicCalibration::parse_checked(text).unwrap_err(),
+            CalibrationError {
+                issue: CalibrationIssue::Row,
+                line: Some(1)
+            }
+        );
+    }
+    for row in [
+        "20, -.5, 10",
+        "20,-.5,10",
+        "20 , -.5,10",
+        "20 -.5, 10",
+        "20 -.5 10",
+    ] {
+        let mic = MicCalibration::parse_checked(&format!("{row}\n1000 0")).unwrap();
+        assert_eq!(mic.points()[0], point(20.0, -0.5, Some(10.0)));
+    }
+}
