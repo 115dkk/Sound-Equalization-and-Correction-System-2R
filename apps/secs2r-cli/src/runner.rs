@@ -215,9 +215,11 @@ fn absolute_folder(folder: &Path) -> String {
 pub(crate) fn deps(deterministic: bool, compute: Option<ComputeChoice>) -> Deps {
     let mut deps = secs_sys::embed::native_deps(secs_sys::embed::NativeEmbedding {
         app_version: env!("CARGO_PKG_VERSION").into(),
-        app_data_path: std::env::current_dir()
-            .unwrap_or_else(|_| std::env::temp_dir())
-            .join(".secs2r"),
+        app_data_path: secs_sys::embed::app_data_folder().unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| std::env::temp_dir())
+                .join(".secs2r")
+        }),
         shell: None,
     });
     deps.acceleration = Arc::new(secs_gpu::select);
@@ -260,4 +262,23 @@ pub(crate) fn set_clock(
     deps.clock = clock;
     deps.clock_offset_seconds = clock_offset_seconds;
     deps.unix_ms = unix_ms;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applied_generations_do_not_depend_on_the_working_folder() {
+        let folder = deps(true, None).app_data_path;
+        assert!(folder.is_absolute(), "{}", folder.display());
+        assert!(
+            !folder.starts_with(std::env::current_dir().unwrap()),
+            "{}",
+            folder.display()
+        );
+        let app: serde_json::Value =
+            serde_json::from_str(include_str!("../../secs2r/tauri.conf.json")).unwrap();
+        assert!(folder.ends_with(app["identifier"].as_str().unwrap()));
+    }
 }
