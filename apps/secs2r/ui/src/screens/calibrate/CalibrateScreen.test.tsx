@@ -20,7 +20,7 @@ import { LOADING_DELAY_MS } from "./ResultGraph";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import * as fx from "./fixtures";
 import { SETTING_ROWS } from "./settingRows";
-import { LOW_LIMIT_MANUAL_START_HZ, rangeRejection, type RangeRejection } from "./settingsView";
+import { LOW_LIMIT_MANUAL_START_HZ, normalizeSub, rangeRejection, type RangeRejection } from "./settingsView";
 import { calibrateStepState, type CalibrateActions, type CalibrateView } from "./types";
 
 // uPlot needs a canvas; a stub draws the figure, its toolbar and the overlay
@@ -2915,5 +2915,82 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
       await session.settled();
       mock.dispose();
     }
+  });
+});
+
+describe("settings whose effect the card has to show (audit uiplot)", () => {
+  const withSettings = (view: CalibrateView, settings: Partial<CalibrateView["settings"]>): CalibrateView => ({ ...view, settings: { ...view.settings, ...settings } });
+
+  it("shows a lone sub's manual alignment, which still acts, and the way back to automatic", () => {
+    const sub = (mode: "auto" | "fixed" | "bundle") =>
+      withSettings(fx.planViews.oneSub, { subs_manual: { SW1: normalizeSub({ mode, gain_db: -20, delay_ms: 35, polarity: -1 }) }, sub_main_delay_ms: 12 });
+    const actions = setup(sub("fixed"));
+    expect((must("calibrate.ba.gain") as HTMLInputElement).value).toBe("−20.00");
+    expect((must("calibrate.ba.delay") as HTMLInputElement).value).toBe("35.00");
+    expect((must("calibrate.ba.main_delay") as HTMLInputElement).value).toBe("12.00");
+    expect(must("calibrate.ba.single_notice").textContent).toContain("직접 정한 정렬 값");
+    fireEvent.change(must("calibrate.ba.mode.SW1"), { target: { value: "auto" } });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub_mode", role: "SW1", mode: "auto" });
+    cleanupAll();
+
+    // The main delay acts only while a sub is fixed, as in the card for more subs.
+    setup(sub("bundle"));
+    expect(ui("calibrate.ba.mode.SW1")).not.toBeNull();
+    expect(ui("calibrate.ba.values")).not.toBeNull();
+    expect(ui("calibrate.ba.main_delay")).toBeNull();
+    cleanupAll();
+
+    // Values taken from a calculation stay automatic and do not act (서브 1대의 기존 카드).
+    setup(sub("auto"));
+    expect(must("calibrate.ba.single_notice").textContent).toContain("서브가 1대이므로");
+    for (const id of ["calibrate.ba.mode.SW1", "calibrate.ba.values", "calibrate.ba.main_delay"]) expect(ui(id), id).toBeNull();
+  });
+
+  it("leaves out a band label whose edge is outside the shown axis", () => {
+    setup({ ...fx.splView, curves: { ...fx.splView.curves!, rc_bands_hz: [[3, 4]] } });
+    expect(ui("calibrate.plot.band.lower")).not.toBeNull();
+    // The plot starts at 5 Hz.
+    expect(ui("calibrate.plot.band.extra.1")).toBeNull();
+  });
+
+  it("says which groups the crossover PEQ skips because its limits cross, also with 고급 folded", () => {
+    const xo = { ...fx.splView.settings.xo, 프론트: 80, 센터: 120 };
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(must("calibrate.xo.advanced").getAttribute("aria-expanded")).toBe("false");
+    const text = must("calibrate.xo.peq_empty").textContent;
+    expect(text).toContain("프론트");
+    // 120 Hz ends its band at 480 Hz, above the 400 Hz lower limit.
+    expect(text).not.toContain("센터");
+    expect(text).toContain("크로스오버 PEQ를 적용하지 않습니다");
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 0, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: false, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+  });
+
+  it("keeps the Q and gain typed into an empty filter row until its frequency sends them", async () => {
+    const actions = mockActions();
+    renderWith(<SettingsHarness initial={fx.planViews.oneSub} actions={actions} />);
+    const shown = (id: string) => (must(id) as HTMLInputElement).value;
+    commitNumber("calibrate.ba.peq.1.gain", "-6");
+    commitNumber("calibrate.ba.peq.1.q", "4");
+    expect([shown("calibrate.ba.peq.1.gain"), shown("calibrate.ba.peq.1.q")]).toEqual(["−6.0", "4.00"]);
+    // A row without a frequency is no filter: nothing to store yet.
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    await act(async () => commitNumber("calibrate.ba.peq.1.hz", "45"));
+    expect(actions.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW1", patch: { peq: [[45, 4, -6]] } }]);
+    cleanupAll();
+
+    const two = mockActions();
+    renderWith(<SettingsHarness initial={withSettings(fx.planViews.threeSubs, { subs_manual: { SW1: normalizeSub({ mode: "fixed" }), SW2: normalizeSub({ mode: "fixed" }) } })} actions={two} />);
+    commitNumber("calibrate.ba.allpass.1.q", "2");
+    // Another sub has rows of its own.
+    fireEvent.click(must("calibrate.ba.edit.SW2"));
+    expect(shown("calibrate.ba.allpass.1.q")).not.toBe("2.00");
+    commitNumber("calibrate.ba.allpass.1.q", "3");
+    await act(async () => commitNumber("calibrate.ba.allpass.1.hz", "60"));
+    expect(two.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW2", patch: { allpass: [[60, 3]] } }]);
   });
 });
