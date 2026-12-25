@@ -44,11 +44,15 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();
     if (!await session.projectEditsSettled()) return false;
-    let path = as ? "" : session.stores.project.getSnapshot()?.path;
+    const stored = session.stores.project.getSnapshot()?.path;
+    let path = as ? "" : stored;
     if (!path) path = await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) ?? "";
     if (!path || !guard.alive()) return false;
-    await ask({ method: "project_save", params: { path } });
-    await remember(path); return true;
+    // While another project opens the service may already hold that one, and this
+    // screen's path would put it over the previous project's file. Saved in place,
+    // the project the service holds goes to its own file.
+    const saved = await ask({ method: "project_save", params: { path: path === stored ? null : path } });
+    await remember(saved.path); return true;
   }
   async function open(path: string) {
     await session.monitor(false);
