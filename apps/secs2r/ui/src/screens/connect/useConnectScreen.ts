@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { IpcFailure } from "../../ipc/client";
+import { MEASURING_KINDS, isActiveJob, isMonitorJob } from "../../state/jobRetention";
 import { useHost, useLevelMonitor, useResource, useSession } from "../../state/react";
 import { isAsio, levelRoles, pathReady } from "./state";
 import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem } from "./types";
@@ -50,8 +51,12 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   useEffect(() => {
     if (active && host.path === "native") session.run(() => session.stores.micCalibration.load());
   }, [active, host.path, session]);
+  // A measurement or an import holds the device: the service would refuse the monitor, which starts when that job has ended.
+  // One boolean, so a progress event does not run the hook again (TD-176).
+  const deviceBusy = useSyncExternalStore(session.jobs.subscribe, () => session.jobs.getSnapshot().jobs
+    .some((job) => MEASURING_KINDS.includes(job.kind) && !isMonitorJob(job.kind) && isActiveJob(job.status)));
   useEffect(() => {
-    if (!active || !ready) return;
+    if (!active || !ready || deviceBusy) return;
     session.run(() => session.monitor(true));
     return () => {
       queue.current++;
@@ -63,7 +68,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         session.monitor(false),
       ]));
     };
-  }, [active, ready, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
+  }, [active, ready, deviceBusy, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
   useEffect(() => {
     if (methods?.rew.reachable && host.rewLaunch !== "idle") session.host.set({ rewLaunch: "idle", rewProblem: null, rewProblemDetail: null });
   }, [methods?.rew.reachable, host.rewLaunch, session]);

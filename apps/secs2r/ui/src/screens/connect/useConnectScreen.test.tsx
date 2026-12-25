@@ -284,6 +284,23 @@ describe("useConnectScreen", () => {
     expect(mock.calls).toContainEqual({ method: "level_monitor_start", params: { role: null } });
   });
 
+  it("waits for a running measurement before it starts the monitor, and starts it when that ends (ui_flow-05)", async () => {
+    await session.configure({ method: "native" });
+    await session.call({ method: "measure_position", params: { position: 4 } });
+    mock.calls.length = 0;
+    const starts = () => mock.calls.filter((call) => call.method === "level_monitor_start").length;
+    const { result } = renderHook(() => useConnectView(true), { wrapper });
+    await perform(() => {});
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.level.monitor).toBe("off");
+    expect(starts()).toBe(0);
+    await act(async () => { mock.drain(); });
+    await perform(() => {});
+    expect(starts()).toBe(1);
+    expect(result.current.view?.level.monitor).toBe("starting");
+    expect(session.errors.getSnapshot()).toBeNull();
+  });
+
   it("restarts monitoring on path and device changes", async () => {
     await session.configure({ method: "mock" });
     const { result } = renderHook(() => useConnectView(true), { wrapper });
