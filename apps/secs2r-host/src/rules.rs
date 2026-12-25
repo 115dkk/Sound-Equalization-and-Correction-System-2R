@@ -256,10 +256,13 @@ pub fn validate_managed_paths(
         .with_param("reason", "not_local_drive")
         .with_param("field", field))
     };
-    if let Some(camilla) = &update.camilla
-        && !local_drive_path(&camilla.exe_path)
-    {
-        return refuse(&camilla.exe_path, "apply.camilla.exe_path");
+    if let Some(camilla) = &update.camilla {
+        if !local_drive_path(&camilla.exe_path) {
+            return refuse(&camilla.exe_path, "apply.camilla.exe_path");
+        }
+        if !local_drive_path(&camilla.config_path) {
+            return refuse(&camilla.config_path, "apply.camilla.config_path");
+        }
     }
     if let Some(eqapo) = &update.eqapo
         && !local_drive_path(&eqapo.config_path)
@@ -670,39 +673,53 @@ mod tests {
     fn managed_paths_must_be_on_a_local_drive() {
         let refused = [
             r"\\server\share\x",
+            r"\\attacker\share\cfg.yml",
             "//server/share/x",
             r"\\?\UNC\s\x",
             r"\\.\pipe\x",
             "camilladsp.exe",
+            "room.yml",
             "C:camilladsp.exe",
+            "-v",
+            "-o",
             "",
         ];
-        let update = |exe_path: &str, config_path: &str| {
+        let update = |exe_path: &str, camilla_config_path: &str, eqapo_config_path: &str| {
             let mut update = managed();
-            update.camilla.as_mut().unwrap().exe_path = exe_path.into();
-            update.eqapo.as_mut().unwrap().config_path = config_path.into();
+            let camilla = update.camilla.as_mut().unwrap();
+            camilla.exe_path = exe_path.into();
+            camilla.config_path = camilla_config_path.into();
+            update.eqapo.as_mut().unwrap().config_path = eqapo_config_path.into();
             update
         };
         let local = r"D:\audio";
+        let local_cfg = r"C:\ProgramData\SECS2R\room.yml";
         for path in refused {
             assert!(!local_drive_path(path), "{path}");
             for (update, field) in [
-                (update(path, local), "apply.camilla.exe_path"),
-                (update(local, path), "eqapo.config_path"),
+                (update(path, local_cfg, local), "apply.camilla.exe_path"),
+                (update(local, path, local), "apply.camilla.config_path"),
+                (update(local, local_cfg, path), "eqapo.config_path"),
             ] {
                 let error = validate_managed_paths(&update, Some(r"C:\EqualizerAPO\config"))
                     .expect_err(path);
+                assert_eq!(error.code, ErrorCode::InvalidRequest);
                 assert_eq!(error.params["reason"], "not_local_drive");
                 assert_eq!(error.params["field"], field);
             }
         }
         for path in [r"C:\x\camilladsp.exe", "D:/x"] {
-            validate_managed_paths(&update(path, path), None).unwrap();
+            validate_managed_paths(&update(path, local_cfg, path), None).unwrap();
         }
         // An administrator registered this folder.
         let share = r"\\audio\eqapo\config";
-        validate_managed_paths(&update(local, r"\\audio\eqapo\config\"), Some(share)).unwrap();
-        assert!(validate_managed_paths(&update(share, share), Some(share)).is_err());
+        validate_managed_paths(
+            &update(local, local_cfg, r"\\audio\eqapo\config\"),
+            Some(share),
+        )
+        .unwrap();
+        assert!(validate_managed_paths(&update(share, local_cfg, share), Some(share)).is_err());
+        assert!(validate_managed_paths(&update(local, share, share), Some(share)).is_err());
     }
 
     #[test]
@@ -757,12 +774,44 @@ mod tests {
     fn a_saved_state_is_held_to_the_paths_a_request_may_name() {
         let mut saved = managed();
         saved.camilla.as_mut().unwrap().exe_path = r"C:\audio\camilladsp.exe".into();
+        saved.camilla.as_mut().unwrap().config_path = r"C:\ProgramData\SECS2R\room.yml".into();
         saved.eqapo.as_mut().unwrap().config_path = r"C:\apo".into();
         assert_eq!(accept_saved_state(saved.clone(), None).unwrap(), saved);
         saved.camilla.as_mut().unwrap().exe_path = r"\\server\share\x.exe".into();
         let error = accept_saved_state(saved, None).unwrap_err();
         assert_eq!(error.params["field"], "apply.camilla.exe_path");
         assert!(accept_saved_state(HostManaged::default(), None).is_ok());
+    }
+
+    #[test]
+    fn camilla_config_path_rejects_unc_device_relative_and_option_forms() {
+        let mut base = managed();
+        base.camilla.as_mut().unwrap().exe_path = r"C:\audio\camilladsp.exe".into();
+        base.camilla.as_mut().unwrap().config_path = r"C:\ProgramData\SECS2R\room.yml".into();
+        base.eqapo.as_mut().unwrap().config_path = r"C:\apo".into();
+        validate_managed_paths(&base, None).unwrap();
+        accept_saved_state(base.clone(), None).unwrap();
+
+        for bad_config in [
+            r"\\attacker\share\cfg.yml",
+            r"\\.\pipe\x",
+            "room.yml",
+            "-v",
+            "-o",
+        ] {
+            let mut invalid = base.clone();
+            invalid.camilla.as_mut().unwrap().config_path = bad_config.into();
+
+            let req_err = validate_managed_paths(&invalid, None).expect_err(bad_config);
+            assert_eq!(req_err.code, ErrorCode::InvalidRequest);
+            assert_eq!(req_err.params["reason"], "not_local_drive");
+            assert_eq!(req_err.params["field"], "apply.camilla.config_path");
+
+            let saved_err = accept_saved_state(invalid, None).expect_err(bad_config);
+            assert_eq!(saved_err.code, ErrorCode::InvalidRequest);
+            assert_eq!(saved_err.params["reason"], "not_local_drive");
+            assert_eq!(saved_err.params["field"], "apply.camilla.config_path");
+        }
     }
 
     #[test]
