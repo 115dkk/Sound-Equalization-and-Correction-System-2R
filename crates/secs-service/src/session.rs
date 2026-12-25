@@ -119,9 +119,7 @@ impl OpenProject {
 ///
 /// | Method | Changes project memory | Saves project file | Side file only |
 /// | --- | --- | --- | --- |
-/// | `start_position` | yes | no | no |
-/// | `clear_position` | when it returns `true` | no | no |
-/// | `record`, `record_position` | on `Ok` or `SaveFailed` | on `Ok` | no |
+/// | `record`, `record_position`, `replace_positions` | on `Ok` or `SaveFailed` | on `Ok` | no |
 /// | `remove_position` | when it returns `Some` | no | no |
 /// | `restore_position` | on `Ok` | no | no |
 /// | `replace_source` | no persisted state | no | yes |
@@ -151,18 +149,6 @@ impl StoreEdit<'_> {
         self.save_count = save_count;
     }
 
-    pub(crate) fn start_position(&mut self, pos: i64) -> secs_project::MeasurementRecord {
-        let record = self.store.start_position(pos);
-        self.finish_call(true);
-        record
-    }
-
-    pub(crate) fn clear_position(&mut self, pos: i64) -> bool {
-        let changed = self.store.clear_position(pos);
-        self.finish_call(changed);
-        changed
-    }
-
     pub(crate) fn record(
         &mut self,
         result: secs_project::MeasurementResult,
@@ -174,7 +160,7 @@ impl StoreEdit<'_> {
             &result,
             Ok(_) | Err(secs_project::RecordError::SaveFailed(_))
         );
-        self.finish_record(pos, changed);
+        self.finish_record(&[pos], changed);
         result
     }
 
@@ -186,19 +172,37 @@ impl StoreEdit<'_> {
     ) -> Result<(), secs_project::RecordError> {
         let result = self.store.record_position(pos, results, roles);
         self.finish_record(
-            pos,
+            &[pos],
             !matches!(result, Err(secs_project::RecordError::Invalid(_))),
         );
         result
     }
 
-    fn finish_record(&mut self, pos: i64, changed: bool) {
+    pub(crate) fn replace_positions(
+        &mut self,
+        positions: Vec<(i64, Vec<secs_project::MeasurementResult>)>,
+        roles: &[String],
+    ) -> Result<(), secs_project::RecordError> {
+        let recorded = positions
+            .iter()
+            .filter(|(_, results)| !results.is_empty())
+            .map(|(pos, _)| *pos)
+            .collect::<Vec<_>>();
+        let result = self.store.replace_positions(positions, roles);
+        self.finish_record(
+            &recorded,
+            !matches!(result, Err(secs_project::RecordError::Invalid(_))),
+        );
+        result
+    }
+
+    fn finish_record(&mut self, recorded: &[i64], changed: bool) {
         if changed {
             // The new WAV is under the name the removed entry points at, so
             // its time and level must not come back.
             self.undo.retain(|entry| match &entry.payload {
-                UndoPayload::Position(removed) => removed.position() != pos,
-                UndoPayload::Measurements { .. } => false,
+                UndoPayload::Position(removed) => !recorded.contains(&removed.position()),
+                UndoPayload::Measurements { .. } => recorded.is_empty(),
             });
         }
         self.finish_call(changed);
@@ -1463,22 +1467,48 @@ mod commit_tests {
     }
 
     #[test]
-    fn store_edit_start_position_marks_the_project_dirty() {
-        let mut fixture = StoreEditFixture::new("start-position");
-        fixture.open.store_mut().start_position(1);
-        assert!(fixture.open.is_dirty());
-    }
-
-    #[test]
-    fn store_edit_clear_position_marks_the_project_dirty_only_when_it_changes() {
-        let mut fixture = StoreEditFixture::new("clear-position");
-        fixture.record_direct("L", 1);
-
-        assert!(fixture.open.store_mut().clear_position(1));
-        assert!(fixture.open.is_dirty());
+    fn store_edit_replace_positions_changes_the_project_only_when_it_saves() {
+        let mut fixture = StoreEditFixture::new("replace-positions");
+        for pos in [1, 2, 3] {
+            fixture.record_direct("L", pos);
+        }
+        let mut tokens = Vec::new();
+        for pos in [1, 3] {
+            let removed = fixture.open.store.remove_position(pos).unwrap();
+            tokens.push(push_position_undo(&mut fixture.open, removed));
+        }
         fixture.open.mark_saved();
-        assert!(!fixture.open.store_mut().clear_position(99));
+        let samples = || vec![(1, vec![measurement("L", 1)])];
+        let path = fixture.open.path.clone();
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = fixture
+            .open
+            .store_mut()
+            .replace_positions(samples(), &["L".into()])
+            .unwrap_err();
+        assert!(matches!(error, secs_project::RecordError::Invalid(_)));
         assert!(!fixture.open.is_dirty());
+        assert!(
+            tokens
+                .iter()
+                .all(|token| fixture.open.undo_payload(token).is_some())
+        );
+
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        fixture.open.edit(|project| project.name = "pending".into());
+        fixture
+            .open
+            .store_mut()
+            .replace_positions(samples(), &["L".into()])
+            .unwrap();
+        assert!(!fixture.open.is_dirty());
+        assert_eq!(fixture.open.store.done_positions(None), [1]);
+        // The WAV of position 1 is another one now; that of 3 is still there.
+        assert!(fixture.open.undo_payload(&tokens[0]).is_none());
+        assert!(fixture.open.undo_payload(&tokens[1]).is_some());
     }
 
     #[test]
@@ -1514,6 +1544,9 @@ mod commit_tests {
 
         assert!(fixture.open.store_mut().remove_position(1).is_some());
         assert!(fixture.open.is_dirty());
+        fixture.open.mark_saved();
+        assert!(fixture.open.store_mut().remove_position(99).is_none());
+        assert!(!fixture.open.is_dirty());
     }
 
     #[test]
@@ -1569,9 +1602,11 @@ mod commit_tests {
     #[test]
     fn store_edit_save_clears_earlier_changes_but_not_later_ones() {
         let mut fixture = StoreEditFixture::new("save-order");
+        fixture.record_direct("L", 1);
+        fixture.record_direct("L", 2);
         {
             let mut store = fixture.open.store_mut();
-            store.start_position(1);
+            store.remove_position(1).unwrap();
             store.save().unwrap();
         }
         assert!(!fixture.open.is_dirty());
@@ -1579,7 +1614,7 @@ mod commit_tests {
         {
             let mut store = fixture.open.store_mut();
             store.save().unwrap();
-            store.start_position(2);
+            store.remove_position(2).unwrap();
         }
         assert!(fixture.open.is_dirty());
     }

@@ -253,6 +253,7 @@ impl RemovedPosition {
 /// What one role's WAV and sidecar held before a recording replaced them.
 struct PreviousRecording {
     role: String,
+    pos: i64,
     path: PathBuf,
     wav: Result<Vec<u8>, ProjectError>,
     source: Result<Vec<u8>, ProjectError>,
@@ -472,7 +473,7 @@ impl MeasurementStore {
         plan_roles: Option<&[String]>,
     ) -> Result<MeasurementRecord, RecordError> {
         let pos = result.pos;
-        self.record_batch(pos, vec![result], plan_roles, false)?;
+        self.record_batch(vec![result], plan_roles, true, |_| {})?;
         Ok(self
             .entry_for(pos)
             .expect("recorded entry has a valid position"))
@@ -492,17 +493,55 @@ impl MeasurementStore {
                 "expected one measurement position".into(),
             )));
         }
-        self.record_batch(pos, results, Some(plan_roles), true)
+        // Keeping the take would lose the roles it does not have yet.
+        let measured = crate::measured_positions(&self.project).contains(&pos);
+        self.record_batch(results, Some(plan_roles), !measured, |store| {
+            store.start_position(pos);
+        })
+    }
+
+    /// Records the takes of several positions in place of everything measured
+    /// so far, and saves the project once: a measured position that is not
+    /// among them is cleared. If anything fails, the save included, every
+    /// position keeps its previous measurement. A position without results is
+    /// left empty.
+    pub fn replace_positions(
+        &mut self,
+        positions: Vec<(i64, Vec<MeasurementResult>)>,
+        plan_roles: &[String],
+    ) -> Result<(), RecordError> {
+        if positions
+            .iter()
+            .any(|(pos, results)| results.iter().any(|result| result.pos != *pos))
+        {
+            return Err(RecordError::Invalid(ProjectError::Invalid(
+                "a result is not of its measurement position".into(),
+            )));
+        }
+        let (kept, results): (Vec<_>, Vec<_>) = positions.into_iter().unzip();
+        let results = results.into_iter().flatten().collect();
+        self.record_batch(results, Some(plan_roles), false, |store| {
+            for pos in crate::measured_positions(&store.project) {
+                if !kept.contains(&pos) {
+                    store.clear_position(pos);
+                }
+            }
+            for pos in kept {
+                store.start_position(pos);
+            }
+        })
     }
 
     /// Records `results` and saves the project once, or puts back what the
-    /// files and the project held before. `replace` empties the position first.
+    /// files and the project held before. `empty` makes room for them first.
+    /// With `keep_unsaved`, a first take stays in the project when only the
+    /// save fails.
     fn record_batch(
         &mut self,
-        pos: i64,
         results: Vec<MeasurementResult>,
         plan_roles: Option<&[String]>,
-        replace: bool,
+        keep_unsaved: bool,
+        empty: impl FnOnce(&mut Self),
     ) -> Result<(), RecordError> {
         let previous = self.project.clone();
         let sources = self.sources.clone();
@@ -510,21 +549,19 @@ impl MeasurementStore {
         let snr = self.snr_db.clone();
         let warnings = self.warnings.clone();
         let mut written = Vec::new();
-        if replace {
-            self.start_position(pos);
-        }
+        empty(self);
         let mut failure = None;
         for result in &results {
             match self.write_record(result, plan_roles) {
                 Ok(files) => written.push(files),
                 Err(error) => {
-                    failure = Some((error, result.role.as_str()));
+                    failure = Some((error, result));
                     break;
                 }
             }
         }
-        let (error, failed_role) = match failure {
-            Some((error, role)) => (error, Some(role)),
+        let (error, failed) = match failure {
+            Some((error, result)) => (error, Some(result)),
             None => match self.save() {
                 Ok(()) => {
                     for (files, result) in written.iter().zip(&results) {
@@ -536,7 +573,7 @@ impl MeasurementStore {
                     return Ok(());
                 }
                 // A first take must stay available for the user to save again.
-                Err(error) if written.iter().all(|files| files.wav.is_err()) => {
+                Err(error) if keep_unsaved && written.iter().all(|files| files.wav.is_err()) => {
                     return Err(RecordError::SaveFailed(error));
                 }
                 Err(error) => (RecordError::Invalid(error), None),
@@ -548,10 +585,10 @@ impl MeasurementStore {
         self.snr_db = snr;
         self.warnings = warnings;
         let mut lost = false;
-        if let Some(role) = failed_role
+        if let Some(result) = failed
             && matches!(error, RecordError::SaveFailed(_))
         {
-            self.forget(role, pos);
+            self.forget(&result.role, result.pos);
             lost = true;
         }
         for files in written.into_iter().rev() {
@@ -560,7 +597,7 @@ impl MeasurementStore {
             if source.is_err() || wav.is_err() {
                 // As in `write_record`: the old entry must not meet new samples.
                 let _ = fs::remove_file(&files.path);
-                self.forget(&files.role, pos);
+                self.forget(&files.role, files.pos);
                 lost = true;
             }
         }
@@ -694,6 +731,7 @@ impl MeasurementStore {
         });
         Ok(PreviousRecording {
             role: result.role.clone(),
+            pos: result.pos,
             path,
             wav: previous,
             source: old_source,

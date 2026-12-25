@@ -67,6 +67,17 @@ fn result(role: &str, pos: i64, uuid: &str) -> MeasurementResult {
     }
 }
 
+fn files_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
 fn oracle_result(role: &str, pos: i64, uuid: &str, offset: Option<f64>) -> MeasurementResult {
     MeasurementResult {
         role: role.into(),
@@ -1591,6 +1602,109 @@ fn a_position_that_cannot_be_recorded_whole_stays_as_it_was() {
     assert_eq!(files(), before);
     assert_eq!(store.entry_for(1).unwrap(), previous);
     assert!(store.source_of("L", 1).is_some());
+}
+
+#[test]
+fn a_take_that_cannot_be_saved_leaves_the_other_role_of_its_position() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut right = result("R", 1, "right");
+    right.source_info = Some(SourceInfo::default());
+    store.record(right, Some(&roles)).unwrap();
+    let irs = path.with_extension("irs");
+    let files = files_in(&irs);
+    let previous = store.entry_for(1).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let error = store
+        .record_position(1, vec![result("L", 1, "left")], &roles)
+        .unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    assert_eq!(store.entry_for(1).unwrap(), previous);
+    assert_eq!(files_in(&irs), files);
+    assert!(store.source_of("R", 1).is_some());
+
+    // A first take, on the other hand, waits for the user to save again.
+    let error = store
+        .record_position(2, vec![result("L", 2, "first")], &roles)
+        .unwrap_err();
+    assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
+    assert!(store.entry_for(2).unwrap().ir.contains_key("L"));
+}
+
+#[test]
+fn positions_are_replaced_together_or_not_at_all() {
+    let (_dir, path, mut store, roles) = setup();
+    for (role, pos) in [("L", 1), ("R", 1), ("L", 2), ("R", 3)] {
+        let mut measured = result(role, pos, &format!("old-{role}{pos}"));
+        measured.source_info = Some(SourceInfo {
+            notes: Some(format!("{role} at {pos}")),
+            ..SourceInfo::default()
+        });
+        store.record(measured, Some(&roles)).unwrap();
+    }
+    let irs = path.with_extension("irs");
+    // 1 is replaced, 4 is new, 2 and 3 are cleared.
+    let samples = || {
+        [1, 4]
+            .map(|pos| {
+                let results = ["L", "R", "SW1"].map(|role| MeasurementResult {
+                    ir: vec![0.125; 8],
+                    t0_s: 0.5,
+                    ..result(role, pos, "new")
+                });
+                (pos, results.to_vec())
+            })
+            .to_vec()
+    };
+    let project = fs::read(&path).unwrap();
+    let files = files_in(&irs);
+    let records = store.records();
+    let saves = store.save_count();
+    let unchanged = |store: &mut MeasurementStore| {
+        assert_eq!(store.records(), records);
+        assert_eq!(store.project().save_text().as_bytes(), project);
+        assert_eq!(files_in(&irs), files);
+        assert_eq!(store.save_count(), saves);
+        for (role, pos) in [("L", 1), ("R", 1), ("L", 2), ("R", 3)] {
+            let notes = store.source_of(role, pos).unwrap().notes.clone();
+            assert_eq!(notes, Some(format!("{role} at {pos}")));
+            assert_eq!(
+                &*store.ir_of(role, pos).unwrap().0,
+                &result(role, pos, "").ir
+            );
+        }
+    };
+
+    // The last file of the last position.
+    let blocked = source_path(&irs.join("SW1_P4.wav"));
+    fs::create_dir(&blocked).unwrap();
+    let error = store.replace_positions(samples(), &roles).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    fs::remove_dir(blocked).unwrap();
+    unchanged(&mut store);
+
+    // Only the save.
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let error = store.replace_positions(samples(), &roles).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    unchanged(&mut store);
+
+    let mut misplaced = samples();
+    misplaced[1].0 = 5;
+    assert!(store.replace_positions(misplaced, &roles).is_err());
+    unchanged(&mut store);
+
+    store.replace_positions(samples(), &roles).unwrap();
+    assert_eq!(store.save_count(), saves + 1);
+    let mut store = MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.done_positions(Some(&roles)), [1, 4]);
+    assert_eq!(store.records().len(), 2);
+    assert_eq!(&*store.ir_of("L", 1).unwrap().0, &[0.125; 8]);
+    assert!(store.source_of("L", 1).is_none());
 }
 
 #[test]

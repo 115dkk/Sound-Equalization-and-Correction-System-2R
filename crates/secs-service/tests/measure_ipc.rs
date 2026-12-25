@@ -2745,6 +2745,97 @@ fn a_sample_load_that_cannot_be_saved_keeps_the_measurements() {
 }
 
 #[test]
+fn a_rew_remeasurement_that_cannot_be_saved_keeps_the_other_role() {
+    let path = root("rew-save-failed-partial").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    // Only R is left, as after a measurement that stopped halfway.
+    let mut project =
+        secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
+    let secs_project::PyJson::Array(entries) = &mut project.measurements else {
+        panic!()
+    };
+    for (_, value) in entries[0].object_mut().unwrap() {
+        if let Some(roles) = value.object_mut() {
+            roles.retain(|(role, _)| role != "L");
+        }
+    }
+    fs::write(&path, project.save_text()).unwrap();
+    let left = path.with_extension("irs").join("L_P1.wav");
+    fs::remove_file(secs_project::source_path(&left)).unwrap();
+    fs::remove_file(left).unwrap();
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let (entry, source) = (store.entry_for(1), store.source_of("R", 1));
+    assert!(entry.as_ref().unwrap().ir.keys().eq(["R"]));
+    assert!(source.is_some());
+
+    fails_to_save(&path, &events, || measure(&service, 1, events.clone()));
+
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.entry_for(1), entry);
+    assert_eq!(store.source_of("R", 1), source);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_sample_load_that_fails_at_its_second_position_keeps_the_measurements() {
+    let path = root("sample-second-failed").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    for position in [1, 3] {
+        succeeded(&events, measure(&service, position, events.clone()));
+    }
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    // A folder where the source of its last role would be.
+    let blocked = path.with_extension("irs").join("R_P2.src.json");
+    fs::create_dir(&blocked).unwrap();
+
+    let Response::SampleLoad(job) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.wait(job.job, Duration::from_secs(180));
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Failed,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+
+    fs::remove_dir(blocked).unwrap();
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(store.source_of("L", 1).is_some() && store.source_of("R", 3).is_some());
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn native_measurement_logs_clipping_for_the_overloaded_role() {
     let dir = std::env::temp_dir().join(format!("secs-clip-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

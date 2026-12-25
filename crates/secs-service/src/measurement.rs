@@ -583,32 +583,17 @@ impl Service {
             }
             let (info, recorded) =
                 session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
-                    let failed = |error: secs_project::ProjectError| {
-                        measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
-                    };
-                    let mut others = secs_project::measured_positions(open.project());
-                    others.retain(|old| prepared.iter().all(|(position, _)| position != old));
-                    let mut store = open.store_mut();
-                    let mut recorded = Vec::new();
-                    for (position, results) in prepared {
-                        if results.is_empty() {
-                            // A configuration without speakers has nothing to record.
-                            store.start_position(position);
-                            continue;
-                        }
-                        recorded.extend(results.iter().map(|result| result.role.clone()));
-                        store
-                            .record_position(position, results, &roles)
-                            .map_err(|error| failed(error.into()))?;
-                    }
-                    // Last: a failure above must not have cost a measurement.
-                    if !others.is_empty() {
-                        for position in others {
-                            store.clear_position(position);
-                        }
-                        store.save().map_err(failed)?;
-                    }
-                    drop(store);
+                    let recorded = prepared
+                        .iter()
+                        .flat_map(|(_, results)| results)
+                        .map(|result| result.role.clone())
+                        .collect::<Vec<_>>();
+                    // All positions or none: a failure must not cost a measurement.
+                    open.store_mut()
+                        .replace_positions(prepared, &roles)
+                        .map_err(|error| {
+                            measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
+                        })?;
                     Ok(((session::info(open), recorded), false))
                 })?;
             // A sink may ask for project info, which takes the session lock.
