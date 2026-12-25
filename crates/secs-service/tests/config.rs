@@ -1216,3 +1216,66 @@ fn app_settings_writes_are_serialized_with_memory_and_bounded_by_the_read_cap() 
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+fn set_speaker(index: usize) -> ConfigSetSpeakerParams {
+    ConfigSetSpeakerParams {
+        index,
+        role: None,
+        size: None,
+        band_index: None,
+        out: None,
+        pol: None,
+    }
+}
+
+#[test]
+fn config_set_speaker_without_a_band_index_edits_the_first_band() {
+    let root = root("first-band");
+    let service = Service::new(Deps::default());
+    new_project(&service, &root.join("room.secs"), "2.1");
+    let edit = |params| {
+        let Response::ConfigSetSpeaker(config) = call(&service, Request::ConfigSetSpeaker(params))
+        else {
+            panic!()
+        };
+        config.speakers[0].bands[0].clone()
+    };
+    let flipped = edit(ConfigSetSpeakerParams {
+        pol: Some("-".into()),
+        ..set_speaker(0)
+    });
+    assert_eq!(flipped.pol, "-");
+    let moved = edit(ConfigSetSpeakerParams {
+        out: Some(9),
+        ..set_speaker(0)
+    });
+    assert_eq!((moved.out, moved.pol.as_str()), (9, "-"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_refused_speaker_edit_leaves_the_configuration_unchanged() {
+    let root = root("refused-speaker");
+    let service = Service::new(Deps::default());
+    new_project(&service, &root.join("room.secs"), "2.1");
+    let before = call(&service, Request::ConfigGet);
+    for params in [
+        ConfigSetSpeakerParams {
+            role: Some("C".into()),
+            size: Some("large".into()),
+            band_index: Some(3),
+            out: Some(7),
+            ..set_speaker(0)
+        },
+        ConfigSetSpeakerParams {
+            role: Some("SW2".into()),
+            band_index: Some(0),
+            ..set_speaker(1)
+        },
+    ] {
+        let refused = error(&service, Request::ConfigSetSpeaker(params));
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert_eq!(call(&service, Request::ConfigGet), before);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

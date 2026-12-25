@@ -347,9 +347,11 @@ impl SpeakerConfig {
         out: Option<i64>,
         pol: Option<String>,
     ) -> Result<(), ProjectError> {
-        let speaker = self
+        // Edited as a copy, so that a refused band leaves the role as it was.
+        let mut speaker = self
             .speakers
-            .get_mut(index)
+            .get(index)
+            .cloned()
             .ok_or_else(|| ProjectError::Invalid("speaker index out of range".into()))?;
         if let Some(role) = role {
             let was_sub = role_kind(&speaker.role) == RoleKind::Sub;
@@ -374,12 +376,9 @@ impl SpeakerConfig {
             speaker.size = size;
         }
         if out.is_some() || pol.is_some() {
-            let band_index = band_index.ok_or_else(|| {
-                ProjectError::Invalid("band index is required for band fields".into())
-            })?;
             let band = speaker
                 .bands
-                .get_mut(band_index)
+                .get_mut(band_index.unwrap_or(0))
                 .ok_or_else(|| ProjectError::Invalid("band index out of range".into()))?;
             if let Some(out) = out {
                 band.out = out;
@@ -392,6 +391,7 @@ impl SpeakerConfig {
                 "band index without a band field".into(),
             ));
         }
+        self.speakers[index] = speaker;
         self.preset = "custom".into();
         Ok(())
     }
