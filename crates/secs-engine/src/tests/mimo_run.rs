@@ -1348,3 +1348,45 @@ fn a_main_without_a_helper_does_not_stop_the_other_one() {
         assert_eq!(run.applied[0], run.final_resp[0]);
     }
 }
+
+#[test]
+fn iir_notes_state_only_the_reductions_in_the_result() {
+    let case = cases::load(&crate::tests::Oracle, "room_filters");
+    let design = design::replay("room_filters");
+    let ctx = Context::serial();
+    let run = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(false),
+        &case.tuning,
+        &ctx,
+    )
+    .unwrap();
+    let reductions = |notes: &[Note]| {
+        notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::Mimo {
+                    note: crate::MimoNote::GuardReduced { role, gain_db, .. },
+                } => Some((role.clone(), *gain_db)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ideal = reductions(&run.ideal.notes);
+    assert!(!ideal.is_empty(), "fixture needs an ideal reduction");
+    let prepared =
+        mimo::prepared::Prepared::new(&design, &case.measurements, &case.config, &ctx).unwrap();
+    let realized = mimo::iir::design_mimo_iir_prepared_with_options(
+        &design,
+        &prepared,
+        &run.ideal,
+        &mimo::MimoKey::from_settings(&settings(false)).request(),
+        &case.tuning,
+        &Default::default(),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(reductions(&run.notes), reductions(&realized.notes));
+}

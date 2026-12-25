@@ -381,6 +381,18 @@ fn compute_observed_accelerated(
     observe("realization", started.elapsed());
     let started = std::time::Instant::now();
     let mut run = assemble_prepared(design, &prepared, &ideal, supports, key, ctx)?;
+    if !settings.mimo_fir {
+        // The ideal FIR only seeds the IIR fit, which starts from the full
+        // level again and notes its own reductions.
+        run.notes.retain(|note| {
+            !matches!(
+                note,
+                Note::Mimo {
+                    note: crate::MimoNote::GuardReduced { .. }
+                }
+            )
+        });
+    }
     run.notes.extend(realization_notes);
     if let Some(acceleration) = acceleration {
         run.compute = acceleration.report();
