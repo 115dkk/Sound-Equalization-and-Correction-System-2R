@@ -2335,6 +2335,54 @@ fn retire_failure_reaches_the_log_sink_td151() {
 }
 
 #[test]
+fn applying_creates_a_missing_config_txt() {
+    let root = root("missing-config");
+    let folder = root.join("config");
+    fs::create_dir(&folder).unwrap();
+    let install = EqApoInstall {
+        config_path: folder.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    let service = calibrated_service_with_apply(
+        &root,
+        Deps {
+            eqapo_install: Arc::new(move || Some(install.clone())),
+            ..Deps::default()
+        },
+        Arc::new(BreakRetirement::default()),
+    );
+    set_apply(
+        &service,
+        CamillaApply::default(),
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
+        panic!()
+    };
+    assert_eq!(status.eqapo.include, IncludeState::Absent);
+    assert_eq!(status.eqapo.error, None);
+    let events = Arc::new(Events::default());
+    let job = started(&service, Request::ApplyEqapo, events.clone());
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
+    assert_eq!(
+        fs::read_to_string(folder.join("config.txt")).unwrap(),
+        format!(
+            "{}\n{}\n",
+            secs_apply::eqapo::MARKER,
+            secs_apply::eqapo::INCLUDE
+        )
+    );
+    assert!(!folder.join("config.txt.secs2r-backup").exists());
+    fs::remove_file(folder.join("config.txt")).unwrap();
+    ok(&service, Request::RevertEqapo);
+    assert!(!folder.join("config.txt").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files() {
     let root = root("eqapo-apply");
     let config_root = root.join("EqualizerAPO/config");

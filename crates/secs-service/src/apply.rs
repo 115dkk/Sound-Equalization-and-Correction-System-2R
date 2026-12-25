@@ -353,14 +353,16 @@ impl Service {
                 .with_param("target", "equalizer_apo")
         })?;
         let path = eqapo_config_root(&install.config_path)?.join("config.txt");
-        // A file that cannot be read ends no management.
+        // A file that cannot be read ends no management. A missing one has no
+        // lines to take out.
         read_eqapo_config(&path)?;
         // A service that watches config.txt puts the lines back within seconds.
         self.management.release(&[HostTarget::Eqapo])?;
         // Read again: until it let go, which can take seconds, the service
         // repaired the lines and other editors could save the file.
-        let text = read_eqapo_config(&path)?;
-        if let Some(updated) = self.deps.apply.eqapo_without_include(&text)? {
+        if let Some(text) = read_eqapo_config(&path)?
+            && let Some(updated) = self.deps.apply.eqapo_without_include(&text)?
+        {
             write_changed(&path, updated.as_bytes())?;
         }
         Ok(())
@@ -746,18 +748,23 @@ fn decode_eqapo_config(path: &Path, bytes: Vec<u8>) -> Result<String, IpcError> 
     })
 }
 
-fn read_eqapo_config(path: &Path) -> Result<String, IpcError> {
-    let bytes = fs::read(path).map_err(|error| io_error(path, &error))?;
-    decode_eqapo_config(path, bytes)
+/// `None` when there is no such file, which Equalizer APO reads as an empty one.
+fn read_eqapo_config(path: &Path) -> Result<Option<String>, IpcError> {
+    match fs::read(path) {
+        Ok(bytes) => decode_eqapo_config(path, bytes).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error(path, &error)),
+    }
 }
 
 fn ensure_eqapo_include(config: &Path, apply: &dyn ApplyAdapter) -> Result<(), IpcError> {
-    let text = read_eqapo_config(config)?;
-    let Some(updated) = apply.eqapo_with_include(&text)? else {
+    let current = read_eqapo_config(config)?;
+    let text = current.as_deref().unwrap_or_default();
+    let Some(updated) = apply.eqapo_with_include(text)? else {
         return Ok(());
     };
     let backup = config.with_file_name(EQAPO_BACKUP);
-    if !backup.exists() {
+    if current.is_some() && !backup.exists() {
         write_changed(&backup, text.as_bytes())?;
     }
     write_changed(config, updated.as_bytes())
