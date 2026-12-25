@@ -50,3 +50,6 @@ export function connectStepState(view: Pick<ConnectView, "path" | "methods" | "c
   if (missing > 0) return { status: "ready", reason: "no_levels", count: missing };
   return { status: "done" };
 }
+
+/** Whether REW runs on its ASIO driver, which opens one device for both directions. */
+export const isAsio = (driver: string | null | undefined): boolean => driver?.trim().toUpperCase() === "ASIO";

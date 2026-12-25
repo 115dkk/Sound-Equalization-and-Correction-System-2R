@@ -222,6 +222,24 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.details.current?.outputDevice).toBe("Speakers (Realtek)");
   });
 
+  it("gives an ASIO device chosen for one direction to both, and a Java device to its own (rew-04)", async () => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    await perform(() => result.current.actions.choosePath("rew"));
+    await perform(() => session.stores.rew.load());
+    const last = () => mock.calls.flatMap((call) => (call.method === "measure_configure" ? [call.params] : [])).at(-1);
+    await perform(() => result.current.actions.setInputDevice("Line In (Realtek)"));
+    expect(last()).toMatchObject({ input_device: "Line In (Realtek)", output_device: null });
+    await perform(() => result.current.actions.setRewDriver("ASIO"));
+    await perform(() => result.current.actions.setInputDevice("MOTU Gen 5"));
+    expect(last()).toMatchObject({ input_device: "MOTU Gen 5", output_device: "MOTU Gen 5" });
+    await perform(() => result.current.actions.setOutputDevice("ASIO4ALL v2"));
+    expect(last()).toMatchObject({ input_device: "ASIO4ALL v2", output_device: "ASIO4ALL v2" });
+    // The native path has two devices whatever REW's driver is.
+    await perform(() => result.current.actions.choosePath("native"));
+    await perform(() => result.current.actions.setInputDevice("mic"));
+    expect(last()).toMatchObject({ input_device: "mic", output_device: null });
+  });
+
   it("sends the REW executable with the stored method only when it changes, an empty path to clear it, and keeps a refusal at the field (TD-221)", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(() => result.current.actions.choosePath("rew"));

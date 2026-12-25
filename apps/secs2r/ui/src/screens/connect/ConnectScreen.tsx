@@ -21,7 +21,7 @@ import { TextBox } from "../export/fields";
 import { roleName } from "../system/text";
 import { MicCalibrationField } from "./MicCalibrationField";
 import { MicMeterPanel, type MicMeterView } from "./MicMeterPanel";
-import { levelRoles, levelsPassed, missingLevels, pathReady } from "./state";
+import { isAsio, levelRoles, levelsPassed, missingLevels, pathReady } from "./state";
 import type { ConnectActions, ConnectPath, ConnectState, ConnectView, RewProblem } from "./types";
 import "./connect.css";
 
@@ -31,12 +31,17 @@ const REW_DRIVERS = ["ASIO", "Java"] as const;
 /**
  * The REW device the screen shows for one direction: the stored name when REW
  * lists it (REW opens it before each sweep), else the device REW has open now (R7).
+ * ASIO has one device for both directions, and the stored output names it first.
  */
 function rewDevice(view: ConnectState, kind: "input" | "output"): string | null {
   const details = view.rew.details;
-  const devices = (kind === "input" ? details.inputs : details.outputs) ?? [];
-  const stored = kind === "input" ? view.settings?.input_device : view.settings?.output_device;
-  if (stored && devices.some((d) => d.name === stored)) return stored;
+  const stored = (of: "input" | "output"): string | null => {
+    const name = of === "input" ? view.settings?.input_device : view.settings?.output_device;
+    const devices = (of === "input" ? details.inputs : details.outputs) ?? [];
+    return name && devices.some((d) => d.name === name) ? name : null;
+  };
+  const opened = isAsio(details.driver) ? (stored("output") ?? stored("input")) : stored(kind);
+  if (opened !== null) return opened;
   return (kind === "input" ? details.current?.inputDevice : details.current?.outputDevice) ?? null;
 }
 

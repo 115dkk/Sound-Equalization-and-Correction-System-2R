@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { IpcFailure } from "../../ipc/client";
 import { useHost, useLevelMonitor, useResource, useSession } from "../../state/react";
-import { levelRoles, pathReady } from "./state";
+import { isAsio, levelRoles, pathReady } from "./state";
 import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem } from "./types";
 
 /** How long a started REW may take to answer before the card says so (upstream step1_devices.py LAUNCH_WAIT_S). */
@@ -135,6 +135,8 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         }
       });
     };
+    // REW opens one ASIO device for both directions, so a choice for one is stored for both: the last choice wins.
+    const rewAsio = () => session.host.getSnapshot().path === "rew" && isAsio(session.stores.rew.getSnapshot()?.driver);
     const micCal = (busy: NonNullable<ConnectView["micCalibration"]["busy"]>, work: (guard: ReturnType<typeof session.projectGuard>) => Promise<unknown>) => session.run(async () => {
       if (session.host.getSnapshot().micCalBusy !== null) return;
       const guard = session.projectGuard();
@@ -189,12 +191,12 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       setRewExecutable: (rew_executable) => session.run(() => session.writers.measurement.edit({ rew_executable })),
       // On the REW path measure_configure also opens the device in REW; read REW again for its channels.
       setInputDevice: (input_device) => session.run(async () => {
-        if (!await session.writers.measurement.edit({ input_device })) return;
+        if (!await session.writers.measurement.edit(rewAsio() ? { input_device, output_device: input_device } : { input_device })) return;
         if (session.host.getSnapshot().path === "rew") await session.stores.rew.load();
       }),
       setInputChannel: (input_channel) => session.run(() => session.writers.measurement.edit({ input_channel })),
       setOutputDevice: (output_device) => session.run(async () => {
-        if (!await session.writers.measurement.edit({ output_device })) return;
+        if (!await session.writers.measurement.edit(rewAsio() ? { input_device: output_device, output_device } : { output_device })) return;
         if (session.host.getSnapshot().path === "rew") await session.stores.rew.load();
       }),
       setShareMode: (share_mode) => session.run(() => session.writers.measurement.edit({ share_mode })),

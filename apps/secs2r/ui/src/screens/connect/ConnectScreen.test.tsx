@@ -221,6 +221,26 @@ describe("ConnectScreen", () => {
     expect(must("connect.input_channel").textContent).toContain("Mic/Line 1");
   });
 
+  it("shows the one device ASIO opens when a project stored two: the output's, else the input's (rew-04)", () => {
+    const device = (name: string) => ({ id: name, name, input_channels: 8, output_channels: 8 });
+    const asio = (stored: { input_device: string; output_device: string }): ConnectView => ({
+      ...rewUntestedView,
+      settings: { ...rewUntestedView.settings!, ...stored },
+      rew: { ...rewUntestedView.rew, details: { ...rewUntestedView.rew.details, inputs: [device("A"), device("B")], outputs: [device("A"), device("B")], current: { inputDevice: "A", outputDevice: "A", input: "1" } } },
+    });
+    const shown = () => ["connect.input_device", "connect.output_device"].map((id) => (must(id) as HTMLSelectElement).value);
+    setup(asio({ input_device: "A", output_device: "B" }));
+    expect(shown()).toEqual(["B", "B"]);
+    cleanupScreen();
+    setup(asio({ input_device: "B", output_device: "gone" }));
+    expect(shown()).toEqual(["B", "B"]);
+    cleanupScreen();
+    // Java opens one device for each direction.
+    const java = asio({ input_device: "A", output_device: "B" });
+    setup({ ...java, rew: { ...java.rew, details: { ...java.rew.details, driver: "Java" } } });
+    expect(shown()).toEqual(["A", "B"]);
+  });
+
   it("opens a chosen REW device by name and names Java devices REW has not opened without a channel count", () => {
     const actions = setup(rewJavaView);
     const output = must("connect.output_device") as HTMLSelectElement;
