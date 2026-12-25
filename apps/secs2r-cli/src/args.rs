@@ -1,6 +1,6 @@
 //! Command-line argument model.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use secs_types::ipc::*;
 use std::path::PathBuf;
 
@@ -86,30 +86,8 @@ pub(crate) enum Action {
         /// Stable design name; a matching kind and name is replaced.
         #[arg(long)]
         design_name: Option<String>,
-        /// CamillaDSP capture backend.
-        #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
-        camilla_capture: CamillaBackendChoice,
-        /// CamillaDSP playback backend.
-        #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
-        camilla_playback: CamillaBackendChoice,
-        /// Capture endpoint or ASIO driver name.
-        #[arg(long, requires = "camilla_capture")]
-        camilla_capture_device: Option<String>,
-        /// Playback endpoint or ASIO driver name.
-        #[arg(long, requires = "camilla_playback")]
-        camilla_playback_device: Option<String>,
-        /// Wasapi capture sample format; f32 when omitted.
-        #[arg(long, value_enum, requires = "camilla_capture")]
-        camilla_capture_format: Option<CamillaFormatChoice>,
-        /// Wasapi playback sample format; f32 when omitted.
-        #[arg(long, value_enum, requires = "camilla_playback")]
-        camilla_playback_format: Option<CamillaFormatChoice>,
-        #[arg(long, requires = "camilla_capture")]
-        camilla_capture_exclusive: bool,
-        #[arg(long, requires = "camilla_playback")]
-        camilla_playback_exclusive: bool,
-        #[arg(long, requires = "camilla_capture")]
-        camilla_capture_loopback: bool,
+        #[command(flatten)]
+        camilla: CamillaDeviceArgs,
     },
     /// Apply or inspect the current design through an external processor.
     Apply {
@@ -135,15 +113,47 @@ pub(crate) enum Action {
     },
 }
 
+/// The devices of a CamillaDSP configuration, for `export` and `apply camilla`.
+#[derive(Debug, Clone, Default, Args)]
+pub(crate) struct CamillaDeviceArgs {
+    /// CamillaDSP capture backend.
+    #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
+    pub(crate) camilla_capture: CamillaBackendChoice,
+    /// CamillaDSP playback backend.
+    #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
+    pub(crate) camilla_playback: CamillaBackendChoice,
+    /// Capture endpoint or ASIO driver name.
+    #[arg(long, requires = "camilla_capture")]
+    pub(crate) camilla_capture_device: Option<String>,
+    /// Playback endpoint or ASIO driver name.
+    #[arg(long, requires = "camilla_playback")]
+    pub(crate) camilla_playback_device: Option<String>,
+    /// Wasapi capture sample format; f32 when omitted.
+    #[arg(long, value_enum, requires = "camilla_capture")]
+    pub(crate) camilla_capture_format: Option<CamillaFormatChoice>,
+    /// Wasapi playback sample format; f32 when omitted.
+    #[arg(long, value_enum, requires = "camilla_playback")]
+    pub(crate) camilla_playback_format: Option<CamillaFormatChoice>,
+    #[arg(long, requires = "camilla_capture")]
+    pub(crate) camilla_capture_exclusive: bool,
+    #[arg(long, requires = "camilla_playback")]
+    pub(crate) camilla_playback_exclusive: bool,
+    #[arg(long, requires = "camilla_capture")]
+    pub(crate) camilla_capture_loopback: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum ApplyAction {
-    /// Export the current design and reload CamillaDSP.
+    /// Export the current design and reload CamillaDSP. Needs a capture and a
+    /// playback backend other than file.
     Camilla {
         /// Project whose current design is applied.
         project: PathBuf,
         /// Override the CamillaDSP websocket address for this process.
         #[arg(long)]
         address: Option<String>,
+        #[command(flatten)]
+        camilla: CamillaDeviceArgs,
     },
     /// Export the current design to Equalizer APO, or remove its include.
     Eqapo {
@@ -432,7 +442,8 @@ mod tests {
             Action::Apply {
                 action: ApplyAction::Camilla {
                     project,
-                    address: Some(_)
+                    address: Some(_),
+                    ..
                 }
             } if project == Path::new("room.secs")
         ));
@@ -532,6 +543,37 @@ mod tests {
             panic!("export command must parse")
         };
         assert_eq!(extra_rates, [44_100, 96_000]);
+    }
+
+    #[test]
+    fn applying_to_camilladsp_takes_the_devices_that_export_takes() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["cli", "apply", "camilla", "p"], args].concat()).map(|_| ())
+        };
+        for args in [
+            &[
+                "--camilla-capture",
+                "wasapi",
+                "--camilla-playback",
+                "wasapi",
+            ][..],
+            &[
+                "--address",
+                "127.0.0.1:1234",
+                "--camilla-capture",
+                "wasapi",
+                "--camilla-capture-device",
+                "CABLE Input",
+                "--camilla-capture-loopback",
+                "--camilla-playback",
+                "asio",
+                "--camilla-playback-device",
+                "DAC",
+            ],
+        ] {
+            parse(args).unwrap();
+        }
+        assert!(parse(&["--camilla-capture-device", "IN"]).is_err());
     }
 
     #[test]
