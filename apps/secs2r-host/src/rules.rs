@@ -27,6 +27,8 @@ pub const UPDATE_STAGED_EXECUTABLE: &str = "secs2r-host.new.exe";
 pub const UPDATE_OLD_EXECUTABLE: &str = "secs2r-host.old.exe";
 pub const MANIFEST_LIMIT: u64 = 64 * 1024;
 pub const HOST_EXECUTABLE_LIMIT: u64 = 64 * 1024 * 1024;
+/// Everything the service reads from its state folder.
+pub const STATE_FILES: [&str; 3] = ["host.json", "host.log", "host.log.1"];
 
 /// Base64 of the complete minisign public-key file used by release builds.
 pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCRThGOTI4NTc2RUYyRUUKUldUdThtNVhLUG5veTJ0eHM0dzZ4V1ArNlNRWjRJbzJrVE96NGpESXZIY1VtVHg2SWp1Qk85QloK";
@@ -270,6 +272,16 @@ pub fn validate_managed_paths(
     Ok(())
 }
 
+/// A saved state names programs and folders as a request does, and an older
+/// version saved it without this check.
+pub fn accept_saved_state(
+    saved: HostManaged,
+    registered: Option<&str>,
+) -> Result<HostManaged, IpcError> {
+    validate_managed_paths(&saved, registered)?;
+    Ok(saved)
+}
+
 pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
     fn normalized(path: &Path) -> String {
         path.to_string_lossy()
@@ -327,6 +339,17 @@ pub fn state_contents_trusted(dacl_is_protected: bool, other_access: Option<u32>
         | 0x1000_0000
         | 0x4000_0000;
     dacl_is_protected && other_access.is_some_and(|access| access & CHANGES == 0)
+}
+
+/// Whether the service may read a file in its state folder. The folder alone
+/// cannot tell: an attempt that locked it may have failed to remove what
+/// someone else had put there before.
+pub fn state_file_trusted(
+    is_file: bool,
+    is_reparse_point: bool,
+    owner_is_system_or_administrators: bool,
+) -> bool {
+    is_file && !is_reparse_point && owner_is_system_or_administrators
 }
 
 pub fn state_directory_allowed(
@@ -720,6 +743,26 @@ mod tests {
         }
         assert!(!state_contents_trusted(false, Some(0)));
         assert!(!state_contents_trusted(true, None));
+    }
+
+    #[test]
+    fn only_a_plain_file_of_the_service_is_a_trusted_state_file() {
+        assert!(state_file_trusted(true, false, true));
+        assert!(!state_file_trusted(true, false, false), "another owner");
+        assert!(!state_file_trusted(true, true, true), "a link");
+        assert!(!state_file_trusted(false, false, true), "a folder");
+    }
+
+    #[test]
+    fn a_saved_state_is_held_to_the_paths_a_request_may_name() {
+        let mut saved = managed();
+        saved.camilla.as_mut().unwrap().exe_path = r"C:\audio\camilladsp.exe".into();
+        saved.eqapo.as_mut().unwrap().config_path = r"C:\apo".into();
+        assert_eq!(accept_saved_state(saved.clone(), None).unwrap(), saved);
+        saved.camilla.as_mut().unwrap().exe_path = r"\\server\share\x.exe".into();
+        let error = accept_saved_state(saved, None).unwrap_err();
+        assert_eq!(error.params["field"], "apply.camilla.exe_path");
+        assert!(accept_saved_state(HostManaged::default(), None).is_ok());
     }
 
     #[test]

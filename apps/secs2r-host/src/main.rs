@@ -368,15 +368,41 @@ fn prepare_state_directory(path: &Path) -> Result<(), IpcError> {
     }
     // Secured first: otherwise the files could be planted again.
     secs_sys::host::secure_state_directory(path)?;
-    if rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) {
-        return Ok(());
-    }
-    files::discard_state_directory(path).map_err(|error| {
+    let discarded = if rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) {
+        discard_foreign_state_files(path, |file| {
+            secs_sys::host::inspect_state_file(file).is_ok_and(|facts| {
+                rules::state_file_trusted(
+                    facts.is_file,
+                    facts.is_reparse_point,
+                    facts.owner_is_system_or_administrators,
+                )
+            })
+        })
+    } else {
+        files::discard_state_directory(path)
+    };
+    discarded.map_err(|error| {
         IpcError::new(
             ErrorCode::PermissionDenied,
             format!("discard the old files in {}: {error}", path.display()),
         )
     })
+}
+
+/// Removes what the service would read but did not write. A locked folder can
+/// still hold it when an earlier attempt was stopped, or could not remove it.
+#[cfg(any(target_os = "windows", test))]
+fn discard_foreign_state_files(
+    directory: &std::path::Path,
+    trusted: impl Fn(&std::path::Path) -> bool,
+) -> std::io::Result<()> {
+    for name in rules::STATE_FILES {
+        let path = directory.join(name);
+        if !trusted(&path) {
+            files::remove_state(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Prepares the state folder again only when it is not as the service left it.
@@ -925,7 +951,10 @@ fn service_loop(
     service_events: &mpsc::Receiver<secs_sys::host::ServiceEvent>,
 ) -> Result<(), IpcError> {
     remove_old_host_copy(paths);
-    let managed = match files::load_state(&paths.state) {
+    let registered = secs_sys::eqapo_install().map(|install| install.config_path);
+    let managed = match files::load_state(&paths.state)
+        .and_then(|saved| rules::accept_saved_state(saved, registered.as_deref()))
+    {
         Ok(managed) => managed,
         Err(error) => {
             let line = rules::log_line(
@@ -1419,6 +1448,39 @@ mod tests {
         prepare_state_directory(&root).unwrap();
         keep_state_directory(&root).unwrap();
         assert_eq!(std::fs::read(&state).unwrap(), bytes);
+
+        // The folder is locked now. What is not the service's file and cannot
+        // be removed must fail every attempt, not only the first.
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        for _ in 0..2 {
+            assert!(prepare_state_directory(&root).is_err());
+        }
+        std::fs::remove_dir(&state).unwrap();
+        prepare_state_directory(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn foreign_state_files_are_removed_until_none_is_left() {
+        let root = std::env::temp_dir().join(format!("secs2r-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // Missing files are no error.
+        discard_foreign_state_files(&root, |_| false).unwrap();
+        for name in rules::STATE_FILES {
+            std::fs::write(root.join(name), b"state").unwrap();
+        }
+        let own = |path: &std::path::Path| path.ends_with("host.log");
+        discard_foreign_state_files(&root, own).unwrap();
+        for name in rules::STATE_FILES {
+            assert_eq!(root.join(name).exists(), name == "host.log", "{name}");
+        }
+        // What cannot be removed is an error at every attempt.
+        std::fs::create_dir(root.join("host.json")).unwrap();
+        for _ in 0..2 {
+            assert!(discard_foreign_state_files(&root, own).is_err());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

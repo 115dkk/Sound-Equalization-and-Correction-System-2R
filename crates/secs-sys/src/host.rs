@@ -704,6 +704,14 @@ pub struct StateDirectoryFacts {
     pub other_access: Option<u32>,
 }
 
+/// Facts used to accept a file the host reads from its state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateFileFacts {
+    pub is_file: bool,
+    pub is_reparse_point: bool,
+    pub owner_is_system_or_administrators: bool,
+}
+
 /// Facts used to accept an existing protected service executable directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServiceDirectoryFacts {
@@ -728,13 +736,35 @@ pub fn is_reparse_point(_path: &Path) -> Result<bool, IpcError> {
     Err(unsupported("reparse-point inspection"))
 }
 
+/// SYSTEM and Administrators, the owners of what the service writes.
+#[cfg(windows)]
+fn state_owners() -> Result<[win_custody::OwnedSid; 2], IpcError> {
+    let sid = |sddl, name| {
+        win_custody::OwnedSid::from_string(sddl)
+            .map_err(|error| ipc_error(format!("construct {name} SID: {error}")))
+    };
+    Ok([sid("SY", "SYSTEM")?, sid("BA", "Administrators")?])
+}
+
+#[cfg(windows)]
+fn owned_by_any(
+    descriptor: &win_custody::ObjectSecurityDescriptor,
+    owners: &[win_custody::OwnedSid],
+    path: &Path,
+) -> Result<bool, IpcError> {
+    let owner = descriptor
+        .owner()
+        .map_err(|error| ipc_error(format!("read {} owner: {error}", path.display())))?;
+    Ok(owners.iter().any(|allowed| owner.matches(allowed)))
+}
+
 /// Reads the kind, owner and access of an existing state directory without
 /// following a directory reparse point as an acceptable host root.
 #[cfg(windows)]
 pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcError> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use win_custody::{ObjectSecurityDescriptor, OwnedSid};
+    use win_custody::ObjectSecurityDescriptor;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     };
@@ -760,15 +790,8 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
             .map_err(|error| ipc_error(format!("open {}: {error}", path.display())))?;
         let descriptor = ObjectSecurityDescriptor::query_kernel_object(&directory)
             .map_err(|error| ipc_error(format!("query {} security: {error}", path.display())))?;
-        let owner = descriptor
-            .owner()
-            .map_err(|error| ipc_error(format!("read {} owner: {error}", path.display())))?;
-        let system = OwnedSid::from_string("SY")
-            .map_err(|error| ipc_error(format!("construct SYSTEM SID: {error}")))?;
-        let administrators = OwnedSid::from_string("BA")
-            .map_err(|error| ipc_error(format!("construct Administrators SID: {error}")))?;
-        facts.owner_is_system_or_administrators =
-            owner.matches(&system) || owner.matches(&administrators);
+        let owners = state_owners()?;
+        facts.owner_is_system_or_administrators = owned_by_any(&descriptor, &owners, path)?;
         facts.dacl_is_protected = descriptor
             .control()
             .map_err(|error| ipc_error(format!("read {} access: {error}", path.display())))?
@@ -776,9 +799,7 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
             != 0;
         facts.other_access = descriptor.dacl().ok().map(|dacl| {
             dacl.allowed_aces()
-                .filter(|ace| {
-                    !ace.trustee_matches(&system) && !ace.trustee_matches(&administrators)
-                })
+                .filter(|ace| !owners.iter().any(|owner| ace.trustee_matches(owner)))
                 .fold(0, |granted, ace| granted | ace.mask())
         });
     }
@@ -788,6 +809,42 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
 #[cfg(not(target_os = "windows"))]
 pub fn inspect_state_directory(_path: &Path) -> Result<StateDirectoryFacts, IpcError> {
     Err(unsupported("state directory inspection"))
+}
+
+/// Reads the kind and owner of a file in the state directory, not of what a
+/// link there leads to.
+#[cfg(windows)]
+pub fn inspect_state_file(path: &Path) -> Result<StateFileFacts, IpcError> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use win_custody::ObjectSecurityDescriptor;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, READ_CONTROL,
+    };
+
+    // No access to the data: a program that shares the file with nobody, such
+    // as a scanner, must not make the service's own file look foreign.
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| ipc_error(format!("open {}: {error}", path.display())))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| ipc_error(format!("inspect {}: {error}", path.display())))?;
+    let descriptor = ObjectSecurityDescriptor::query_kernel_object(&file)
+        .map_err(|error| ipc_error(format!("query {} security: {error}", path.display())))?;
+    Ok(StateFileFacts {
+        is_file: metadata.is_file(),
+        is_reparse_point: metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        owner_is_system_or_administrators: owned_by_any(&descriptor, &state_owners()?, path)?,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn inspect_state_file(_path: &Path) -> Result<StateFileFacts, IpcError> {
+    Err(unsupported("state file inspection"))
 }
 
 /// Reads the kind and owner of an existing Program Files service directory.
