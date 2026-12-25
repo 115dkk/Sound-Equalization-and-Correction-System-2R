@@ -159,6 +159,18 @@ impl Service {
         {
             return Err(input("role", "unknown measurement role"));
         }
+        if method(&project) == "rew" && !self.jobs.running_in_device_group() {
+            // Device changes can take longer than the screen's first-meter timeout.
+            let devices = secs_rew::MeasurementPlan {
+                output_device: plan.output_device.clone(),
+                input_device: plan.input_device.clone(),
+                ..Default::default()
+            };
+            self.rew
+                .client()
+                .open_plan_devices(&devices)
+                .map_err(|error| rew_error(error, &self.rew))?;
+        }
         let deps = self.deps.clone();
         let state = self.level.inner.clone();
         let session = self.session.clone();

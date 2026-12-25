@@ -871,6 +871,19 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
     for (i, role) in ["L", "R"].iter().enumerate() {
         if i == 0 {
             script.extend([
+                post("/application/blocking", json!(true)),
+                post("/audio/samplerate", json!({"value":48000.0,"unit":"Hz"})),
+                post(
+                    "/measure/sweep/configuration",
+                    json!({"startFrequency":20,"endFrequency":20000,"length":"64k"}),
+                ),
+                post("/measure/level", json!({"value":-20.0,"unit":"dBFS"})),
+                get("/measure/sweep/repetitions", json!(1), 5),
+                post("/measure/timing/reference", json!("None")),
+            ]);
+        }
+        if i == 0 {
+            script.extend([
                 get("/audio/driver", json!({"driver":"Java"}), 5),
                 get("/audio/java/input-device", json!("Demo USB Mic"), 5),
                 get("/audio/java/output-device", json!("Demo Speakers (2ch)"), 5),
@@ -885,19 +898,6 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
                 get("/audio/java/input-devices", json!(["Demo USB Mic"]), 5),
                 get("/audio/java/inputs", json!(["1: Demo In 1"]), 5),
                 get("/audio/java/input-device", json!("Demo USB Mic"), 5),
-            ]);
-        }
-        if i == 0 {
-            script.extend([
-                post("/application/blocking", json!(true)),
-                post("/audio/samplerate", json!({"value":48000.0,"unit":"Hz"})),
-                post(
-                    "/measure/sweep/configuration",
-                    json!({"startFrequency":20,"endFrequency":20000,"length":"64k"}),
-                ),
-                post("/measure/level", json!({"value":-20.0,"unit":"dBFS"})),
-                get("/measure/sweep/repetitions", json!(1), 5),
-                post("/measure/timing/reference", json!("None")),
             ]);
         }
         script.push(post(
@@ -943,6 +943,130 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
 
 fn rew_script() -> Vec<secs_rew::RecordedExchange> {
     rew_script_with_cal("")
+}
+
+#[derive(Clone, Default)]
+struct SwitchingRew {
+    output: Arc<Mutex<String>>,
+    calls: Arc<Mutex<Vec<secs_rew::Request>>>,
+    measured: Arc<Mutex<bool>>,
+}
+
+impl secs_rew::Transport for SwitchingRew {
+    fn request(
+        &self,
+        request: &secs_rew::Request,
+    ) -> Result<secs_rew::Response, secs_rew::RewError> {
+        self.calls.lock().unwrap().push(request.clone());
+        let mut output = self.output.lock().unwrap();
+        let body = match request.path.as_str() {
+            "/audio/driver" => json!({"driver":"Java"}),
+            "/audio/java/output-devices" => json!(["X", "Y"]),
+            "/audio/java/output-channels" => json!(["L", "R"]),
+            "/audio/java/output-device" => {
+                if let Some(body) = &request.body {
+                    *output = body["device"].as_str().unwrap().into();
+                }
+                json!(*output)
+            }
+            "/measure/command" => {
+                *self.measured.lock().unwrap() = true;
+                json!({})
+            }
+            "/measurements" if std::mem::take(&mut *self.measured.lock().unwrap()) => {
+                json!({"1":{"uuid":"last"}})
+            }
+            "/measurements/last/impulse-response" => {
+                json!({"data":"P4AAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.125})
+            }
+            _ => json!({}),
+        };
+        Ok(secs_rew::Response::ok(body))
+    }
+}
+
+fn restarted_rew(path: &std::path::Path) -> (Service, SwitchingRew) {
+    let rew = SwitchingRew::default();
+    let copy = rew.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(copy.clone())),
+        ..Default::default()
+    });
+    new(&service, path);
+    call(
+        &service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            output_device: Some("X".into()),
+            timing: Some("none".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(*rew.output.lock().unwrap(), "X");
+    *rew.output.lock().unwrap() = "Y".into();
+    rew.calls.lock().unwrap().clear();
+    (service, rew)
+}
+
+#[test]
+fn rew_level_monitor_opens_the_project_devices() {
+    let root = root("rew-level-device");
+    let (service, rew) = restarted_rew(&root.join("room.secs"));
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = ok(
+        &service,
+        Request::LevelMonitorStart(Default::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !rew
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.path == "/generator/command")
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    call(&service, Request::LevelMonitorStop);
+    events.wait(started.job, Duration::from_secs(2));
+    let calls = rew.calls.lock().unwrap();
+    let play = calls
+        .iter()
+        .position(|r| r.path == "/generator/command" && r.body == Some(json!({"command":"Play"})))
+        .unwrap();
+    assert!(calls[..play].iter().any(|r| r.path == "/audio/java/output-device" && r.body == Some(json!({"device":"X"}))), "missing device switch before Play");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_source_names_the_device_the_sweep_used() {
+    let root = root("rew-source-device");
+    let path = root.join("room.secs");
+    let (service, rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    succeeded(&events, job);
+    assert_eq!(*rew.output.lock().unwrap(), "X");
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let source = store.source_of("L", 1).unwrap();
+    let output = source
+        .strings
+        .iter()
+        .find(|(key, _)| key == "outputName")
+        .unwrap();
+    assert_eq!(output.1, "X, out 1");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

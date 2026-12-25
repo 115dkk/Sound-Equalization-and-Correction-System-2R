@@ -408,11 +408,11 @@ where
         record: &mut dyn FnMut(MeasurementResult) -> Result<(), MeasureError>,
     ) -> Result<(), MeasureError> {
         let measured = (|| {
-            let (output_device, input_device) = self.measurement_devices(plan);
             let progress = rew_progress(progress);
             let rew_plan = to_rew_plan(plan)?;
             let position = positive(pos, "position")?;
             self.client.configure_position(&rew_plan)?;
+            let (output_device, input_device) = self.measurement_devices(plan);
             let mut calibration_loaded = false;
             let mut calibration = None;
             let current_role = SyncArc::new(Mutex::new(None));
@@ -467,7 +467,6 @@ where
         cancel: &CancelToken,
     ) -> Result<Vec<MeasurementResult>, MeasureError> {
         let result = (|| {
-            let (output_device, input_device) = self.measurement_devices(plan);
             let progress = rew_progress(progress);
             // This result-only path ignores progress subscription failures and
             // a Cancel that REW did not take.
@@ -477,6 +476,7 @@ where
                 progress,
                 &cancel.rew,
             )?;
+            let (output_device, input_device) = self.measurement_devices(plan);
             let cal = self.input_calibration();
             Ok(results
                 .into_iter()
