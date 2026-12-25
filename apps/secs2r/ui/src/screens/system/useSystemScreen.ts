@@ -56,7 +56,10 @@ export function useSystemScreen(configureMeasurement?: () => void): { view: Syst
   }, [session, dsp, configureMeasurement, settings, host.path, methods]);
   // An empty native ID means the system's default output. config.device may
   // still contain a previously selected ID, so it cannot fill this empty value.
-  const output = host.path === "rew" ? (rew?.reachable ? rew.output_device : null) : settings?.output_device;
+  // REW opens the stored device before each sweep when it lists it, else the one it has open plays (R7), as 연결·점검 shows it.
+  const stored = settings?.output_device;
+  const listed = !!stored && !!rew?.output_devices?.some((device) => device.id === stored || device.name === stored);
+  const output = host.path === "rew" ? (rew?.reachable ? (listed ? stored : rew.output_device) : null) : stored;
   const nativeDevice = methods?.native_devices.find((device) => device.id === output || device.name === output);
   const rewDevice = rew?.output_devices?.find((device) => device.id === output || device.name === output);
   const state: SystemView["outputDeviceState"] = host.path === "mock" || host.path === "mdat" ? "not_required"
@@ -66,7 +69,8 @@ export function useSystemScreen(configureMeasurement?: () => void): { view: Syst
     : methods === null ? "checking"
     : methods.native_error || !methods.methods.includes("native") || !methods.native_devices.some((device) => device.output_channels > 0) || (output && (!nativeDevice || nativeDevice.output_channels <= 0)) ? "unavailable"
     : output ? "selected" : "default";
-  const outputChannels = state !== "selected" ? null : host.path === "rew" ? rewDevice?.channels : nativeDevice?.output_channels;
+  // REW reports 0 channels for a Java device it has not opened: the count is not known.
+  const outputChannels = state !== "selected" ? null : host.path === "rew" ? rewDevice?.channels || null : nativeDevice?.output_channels;
   return {
     view: config && dsp && layout && project ? {
       config, dsp, layout, notices: notices ?? [], estimate, outputDeviceState: state, rew: host.path === "rew",
