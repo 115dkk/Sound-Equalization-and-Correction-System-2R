@@ -155,6 +155,12 @@ describe("calculation notes", () => {
     expect(lines("en", [n("compute_fallback", { count: "1" })])).toEqual(["Inputs recomputed on the CPU after a GPU calculation problem: 1"]);
   });
 
+  it("names the channels each position lacks", () => {
+    const notice = n("calibration_positions_incomplete", { missing: "2:Tfl,SW2;4:SW1" });
+    expect(lines("ko", [notice])).toEqual(["측정이 빠진 채널이 있습니다: 위치 2의 Ltf·SW2, 위치 4의 SW1. 서브가 빠진 위치는 크로스오버가 있는 채널의 방 보정에서, 채널이 하나라도 빠진 위치는 MIMO에서 제외합니다."]);
+    expect(lines("en", [notice])[0]).toContain("position 2 Ltf·SW2, position 4 SW1");
+  });
+
   it("names the configured speakers calibrated without a measurement at the reference position", () => {
     expect(lines("ko", [n("calibration_roles_unmeasured", { roles: "SW1,SW2" })])).toEqual(["기준 위치에 SW1·SW2 측정이 없어 이 스피커들을 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다."]);
     expect(lines("en", [n("calibration_roles_unmeasured", { roles: "Tfl" })])).toEqual(["Ltf has no measurement at the reference position, so the calibration and the exported filters leave it out."]);

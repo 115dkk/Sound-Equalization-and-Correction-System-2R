@@ -1376,6 +1376,8 @@
   "notice.rc_limit.lenient_strict": "RC upper limit {hz} Hz (lenient Schroeder, strict value {schroeder_hz} Hz)",
   "notice.rc_limit.lenient_strict.factor": "RC upper limit {hz} Hz (lenient Schroeder, strict value {schroeder_hz} Hz × {factor})",
   "notice.rc_limit.agreement": "RC upper limit {hz} Hz (agreement of {positions} positions)",
+  "notice.calibration_positions_incomplete": "Some channels were not measured: {missing}. Room correction leaves out a position without a subwoofer for channels with a crossover, and MIMO leaves out a position missing any channel.",
+  "notice.calibration_positions_incomplete.item": "position {position} {roles}",
   "notice.rc_room_volume": "The automatic upper limit is the Schroeder frequency of a {volume_m3} m³ room.",
   "notice.rc_no_room_volume": "Without a room volume, the automatic upper limit is {hz} Hz. Enter the room size to use the Schroeder frequency.",
   "notice.rc_auto_cap": "The automatic upper limit is at most {hz} Hz.",

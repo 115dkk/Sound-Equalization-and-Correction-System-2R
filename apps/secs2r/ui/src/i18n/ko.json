@@ -1376,6 +1376,8 @@
   "notice.rc_limit.lenient_strict": "RC 상한 {hz} Hz(너그러운 슈뢰더, 엄격한 값 {schroeder_hz} Hz)",
   "notice.rc_limit.lenient_strict.factor": "RC 상한 {hz} Hz(너그러운 슈뢰더, 엄격한 값 {schroeder_hz} Hz × {factor})",
   "notice.rc_limit.agreement": "RC 상한 {hz} Hz(위치 {positions}곳 일치도)",
+  "notice.calibration_positions_incomplete": "측정이 빠진 채널이 있습니다: {missing}. 서브가 빠진 위치는 크로스오버가 있는 채널의 방 보정에서, 채널이 하나라도 빠진 위치는 MIMO에서 제외합니다.",
+  "notice.calibration_positions_incomplete.item": "위치 {position}의 {roles}",
   "notice.rc_room_volume": "자동 상한은 방 부피 {volume_m3} m³에서 구한 슈뢰더 주파수입니다.",
   "notice.rc_no_room_volume": "방 부피가 없어 자동 상한은 {hz} Hz입니다. 방 크기를 넣으면 슈뢰더 주파수로 정해집니다.",
   "notice.rc_auto_cap": "자동 상한은 최대 {hz} Hz입니다.",

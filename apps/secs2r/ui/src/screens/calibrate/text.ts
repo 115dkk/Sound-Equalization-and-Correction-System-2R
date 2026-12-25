@@ -421,6 +421,14 @@ function serviceNoticeText(t: Translate, number: FormatNumber, { code, params: p
       const roles = (p.roles ?? "").split(",").filter(Boolean);
       return t(roles.length === 1 ? "notice.calibration_roles_unmeasured.one" : "notice.calibration_roles_unmeasured", { roles: roles.map(roleCode).join("·") });
     }
+    case "calibration_positions_incomplete": {
+      // "2:L,SW1;4:SW2": the channels each position lacks (secs-service `incomplete_positions`).
+      const missing = (p.missing ?? "").split(";").filter(Boolean).map((entry) => {
+        const [position = "", roles = ""] = entry.split(":");
+        return t("notice.calibration_positions_incomplete.item", { position, roles: roles.split(",").map(roleCode).join("·") });
+      });
+      return t("notice.calibration_positions_incomplete", { missing: missing.join(", ") });
+    }
     case "rc_room_volume":
       return t("notice.rc_room_volume", { volume_m3: f("volume_m3") });
     case "rc_no_room_volume":
