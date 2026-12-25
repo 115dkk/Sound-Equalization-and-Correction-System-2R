@@ -900,19 +900,55 @@ pub fn uninstall_service_elevated(_executable: &Path) -> Result<(), IpcError> {
     Err(unsupported("service removal"))
 }
 
+/// The steps of the elevated `secs2r-host install` and `uninstall`, by the exit
+/// code that each leaves when it fails (`SetupStep` in `apps/secs2r-host`).
+#[cfg(any(target_os = "windows", test))]
+const SETUP_STEPS: [(i32, &str); 7] = [
+    (10, "prepare the state folder"),
+    (11, "prepare the service folder"),
+    (12, "stop the service"),
+    (13, "replace the program file"),
+    (14, "register the service"),
+    (15, "start the service"),
+    (16, "remove the service"),
+];
+
+/// What the exit code of the elevated program says. `runas` reports a program
+/// that never ran (a declined prompt, a blocked file) as -1.
+#[cfg(any(target_os = "windows", test))]
+fn setup_failure(argument: &str, exit_code: i32) -> IpcError {
+    if exit_code == -1 {
+        return ipc_error(format!(
+            "elevated {argument} was not started: declined, or blocked by Windows"
+        ))
+        .with_param("reason", "not_started");
+    }
+    let step = SETUP_STEPS.iter().find(|(code, _)| *code == exit_code);
+    ipc_error(match step {
+        Some((_, step)) => {
+            format!("elevated {argument} failed to {step} (exit code {exit_code})")
+        }
+        None => {
+            format!("elevated {argument} failed with exit code {exit_code} (0x{exit_code:08X})")
+        }
+    })
+    .with_param("reason", "failed")
+    .with_param("exit_code", exit_code.to_string())
+}
+
 #[cfg(windows)]
 fn elevated(executable: &Path, argument: &str) -> Result<(), IpcError> {
     let status = runas::Command::new(executable)
         .arg(argument)
         .gui(true)
+        // The host is a console program; its window would only flash.
+        .show(false)
         .status()
         .map_err(|error| ipc_error(format!("elevated {argument}: {error}")))?;
     if status.success() {
         Ok(())
     } else {
-        Err(ipc_error(format!(
-            "elevated {argument} exited with {status}"
-        )))
+        Err(setup_failure(argument, status.code().unwrap_or(1)))
     }
 }
 
@@ -1449,6 +1485,26 @@ mod tests {
             service_dispatch::session_event(SessionChangeReason::ConsoleDisconnect, 8),
             Some(ServiceEvent::ConsoleDisconnect(8))
         );
+    }
+
+    #[test]
+    fn setup_failure_tells_a_declined_prompt_from_a_failed_step() {
+        let reason = |code| setup_failure("install", code).params.get("reason").cloned();
+        assert_eq!(reason(-1).as_deref(), Some("not_started"));
+        for (code, step) in [
+            (10, "state folder"),
+            (11, "service folder"),
+            (12, "stop"),
+            (13, "replace"),
+            (14, "register"),
+            (15, "start"),
+        ] {
+            let error = setup_failure("install", code);
+            assert_eq!(error.params["reason"], "failed");
+            assert_eq!(error.params["exit_code"], code.to_string());
+            assert!(error.detail.contains(step));
+        }
+        assert_eq!(reason(1).as_deref(), Some("failed"));
     }
 
     #[test]

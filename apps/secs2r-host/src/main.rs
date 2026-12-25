@@ -36,6 +36,8 @@ use secs_types::ipc::{
 #[cfg(windows)]
 use secs_types::rules::HostLogEvent;
 #[cfg(windows)]
+use setup::SetupStep;
+#[cfg(windows)]
 use transitions::{
     ConsoleEvent as TransitionConsoleEvent, Input as TransitionInput,
     Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent, SessionUser,
@@ -127,7 +129,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("secs2r-host: {}", error.detail);
-            ExitCode::FAILURE
+            ExitCode::from(setup::exit_code(&error))
         }
     }
 }
@@ -136,7 +138,8 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), IpcError> {
     match cli.action {
         Action::Install => {
-            prepare_state_directory(&program_data_root())?;
+            prepare_state_directory(&program_data_root())
+                .map_err(setup::failed_at(SetupStep::StateFolder))?;
             let source = std::env::current_exe().map_err(|error| {
                 IpcError::new(
                     ErrorCode::ApplyFailed,
@@ -144,7 +147,8 @@ fn run(cli: Cli) -> Result<(), IpcError> {
                 )
             })?;
             let paths = rules::host_install_paths(&program_files_root()?);
-            prepare_service_directory(&paths.directory)?;
+            prepare_service_directory(&paths.directory)
+                .map_err(setup::failed_at(SetupStep::ServiceFolder))?;
             setup::install(&mut OsSetup {
                 stopping: None,
                 replace: &|| {
@@ -156,8 +160,9 @@ fn run(cli: Cli) -> Result<(), IpcError> {
         }
         Action::Uninstall => {
             let paths = rules::host_install_paths(&program_files_root()?);
-            validate_service_directory_if_present(&paths.directory)?;
-            secs_sys::host::unregister_service()?;
+            validate_service_directory_if_present(&paths.directory)
+                .map_err(setup::failed_at(SetupStep::ServiceFolder))?;
+            secs_sys::host::unregister_service().map_err(setup::failed_at(SetupStep::Stop))?;
             // The service is gone either way; an old state only matters to a
             // later installation.
             if let Err(error) = forget_managed_state(&program_data_root()) {
@@ -175,10 +180,10 @@ fn run(cli: Cli) -> Result<(), IpcError> {
                         std::thread::sleep(Duration::from_millis(250));
                     }
                     Err(error) => {
-                        return Err(IpcError::new(
+                        return Err(setup::failed_at(SetupStep::Remove)(IpcError::new(
                             ErrorCode::ApplyFailed,
                             format!("remove {}: {error}", paths.executable.display()),
-                        ));
+                        )));
                     }
                 }
             }
