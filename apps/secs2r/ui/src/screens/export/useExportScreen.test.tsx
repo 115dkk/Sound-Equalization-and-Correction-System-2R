@@ -517,6 +517,27 @@ describe("useExportScreen 적용", () => {
     await perform(mock.drain);
   });
 
+  it.each(["camilla", "eqapo"] as const)("holds the export group from the press of %s's 적용, before the service has answered", async (target) => {
+    await withResult();
+    mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel(target, "apply"));
+    const request = mock.request.bind(mock);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.spyOn(mock, "request").mockImplementation(async (call) => {
+      if (call.method === "apply_camilla" || call.method === "apply_eqapo") await held;
+      return request(call);
+    });
+    await act(async () => { (target === "camilla" ? result.current.actions.applyCamilla : result.current.actions.applyEqapo)(); });
+    expect(result.current.view?.apply.applying).toBe(target);
+    expect(canExport(result.current.view!, "camilla_dsp")).toBe(false);
+    await perform(release);
+    expect(result.current.view?.apply.applying).toBe(target);
+    await perform(mock.drain);
+    expect(result.current.view?.apply.applying).toBeNull();
+  });
+
   it("records a refusal before any job in its row, and applies once Equalizer APO is there", async () => {
     await withResult();
     const { result } = renderHook(useExportScreen, { wrapper });

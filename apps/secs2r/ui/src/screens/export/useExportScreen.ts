@@ -213,7 +213,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   }, [session]);
   const jobs = ledger.jobs.filter((job) => isActiveJob(job.status));
   const recalibrating = jobs.some((job) => ["calibrate", "recommend_xo", "mimo"].includes(job.kind));
-  const applyRequest = jobs.find((job) => job.kind === "apply")?.request;
+  const applyRequest = ledger.starting.find((start) => start.method === "apply_camilla" || start.method === "apply_eqapo") ?? jobs.find((job) => job.kind === "apply")?.request;
   return { view: results && settings && project ? {
     tab: host.exportTab ?? defaultExportTab({ tutorial, apply: { settings: applySettings, windows } }),
     results, settings: { mode: results.calibration?.mode ?? settings.mode, ultra_ms: results.calibration?.ultra_ms ?? settings.ultra_ms, mimo_on: settings.mimo_on },

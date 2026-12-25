@@ -37,6 +37,32 @@ it.each([false, true])("stores the files before refreshing the default folder an
   } finally { release(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("counts an export as running from the press, before the service has answered its start", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    if (request.method === "export") await held;
+    return mock.request(request);
+  } });
+  const running = () => activeExport(session.jobs.getSnapshot());
+  try {
+    await session.start(); await session.settled();
+    startExport(session, "before_after_mdat");
+    expect(running()).toBe("before_after_mdat");
+    release(); await session.settled();
+    expect(running()).toBe("before_after_mdat");
+    mock.drain(); await session.settled();
+    expect(running()).toBeNull();
+    // A refused start ends it too.
+    mock.failNext("export", "export_failed", "no space");
+    startExport(session, "before_after_mdat");
+    expect(running()).toBe("before_after_mdat");
+    await session.settled();
+    expect(running()).toBeNull();
+  } finally { release(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("handles an export that finishes before its start reply only once", async () => {
   const mock = createMockService({ tickMs: 0 });
   let finished: FinishedJob | undefined;
