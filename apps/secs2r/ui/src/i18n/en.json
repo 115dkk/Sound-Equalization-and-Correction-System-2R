@@ -251,6 +251,8 @@
   "jobs.log.unknown": "Unknown notice",
   "error.invalid_request": "The app could not handle the request.",
   "error.invalid_request.next": "Restart the app. If it happens again, report it with the text under Details.",
+  "error.invalid_request.other_copy_running": "Another copy of SECS 2R may be running, so the update was postponed.",
+  "error.invalid_request.other_copy_running.next": "Close the other SECS 2R window and try again.",
   "error.invalid_request.relative_folder": "The export folder is not a full path.",
   "error.invalid_request.relative_folder.next": "Choose the export folder again with the folder picker.",
   "error.internal": "An internal error occurred.",

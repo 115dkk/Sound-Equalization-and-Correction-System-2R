@@ -9,7 +9,7 @@ use secs_service::update_machine::{
 };
 use secs_service::{LogLevel, Service, UpdateAdapter};
 use secs_types::ipc::{
-    IpcError, PendingUpdate, UpdateInstall, UpdatePhase, UpdatePolicy, UpdateStatus,
+    ErrorCode, IpcError, PendingUpdate, UpdateInstall, UpdatePhase, UpdatePolicy, UpdateStatus,
 };
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -35,6 +35,7 @@ pub(crate) struct TauriUpdates<R: Runtime = tauri::Wry> {
     path: PathBuf,
     endpoint: Option<String>,
     log: UpdateLog,
+    other_copy: Arc<dyn Fn() -> bool + Send + Sync>,
     shared: Arc<Shared>,
 }
 
@@ -45,6 +46,7 @@ impl<R: Runtime> Clone for TauriUpdates<R> {
             path: self.path.clone(),
             endpoint: self.endpoint.clone(),
             log: self.log.clone(),
+            other_copy: self.other_copy.clone(),
             shared: self.shared.clone(),
         }
     }
@@ -67,6 +69,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn endpoint_override(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
+}
+
+/// The Windows installer ends every running copy of the app without asking,
+/// with whatever that copy has not saved or is measuring. When the processes
+/// cannot be read, assume there is one.
+fn other_copy_running() -> bool {
+    secs_sys::host::processes_in_current_session(&secs_sys::host::MAIN_APP_NAMES)
+        .map_or(true, |count| count > 1)
 }
 
 fn install_mode(deb: bool) -> UpdateInstall {
@@ -147,6 +157,7 @@ impl<R: Runtime> TauriUpdates<R> {
             endpoint: endpoint_override(std::env::var("SECS2R_UPDATE_ENDPOINT").ok().as_deref())
                 .map(str::to_owned),
             log,
+            other_copy: Arc::new(other_copy_running),
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     machine,
@@ -458,6 +469,11 @@ impl<R: Runtime> TauriUpdates<R> {
         if restart {
             let this = self.clone();
             tauri::async_runtime::spawn_blocking(move || this.install(true));
+        } else if (self.other_copy)() {
+            (self.log)(
+                LogLevel::Warn,
+                "update not installed: another copy of the app is running",
+            );
         } else {
             self.install(false);
         }
@@ -495,7 +511,8 @@ impl<R: Runtime> TauriUpdates<R> {
         });
     }
 
-    /// Called only after Destroyed has shut jobs down and the save flow finished.
+    /// Called once jobs are shut down. The save flow has finished too, except
+    /// where macOS ends the app itself (Dock, logout).
     pub(crate) fn on_exit(&self) {
         {
             let mut inner = lock(&self.shared.inner);
@@ -520,6 +537,13 @@ impl<R: Runtime> UpdateAdapter for TauriUpdates<R> {
     }
 
     fn restart(&self) -> Result<(), IpcError> {
+        if matches!(self.status().phase, UpdatePhase::Ready { .. }) && (self.other_copy)() {
+            return Err(IpcError::new(
+                ErrorCode::InvalidRequest,
+                "Another copy of the app is running",
+            )
+            .with_param("reason", "other_copy_running"));
+        }
         self.dispatch(UpdateEvent::Restart).map(|_| ())
     }
 
@@ -638,6 +662,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn exit_leaves_the_install_to_the_last_copy() {
+        let mut fixture = Fixture::new("other-exit");
+        fixture.make_ready();
+        fixture.updates.other_copy = Arc::new(|| true);
+        fixture.updates.on_exit();
+        let lines = lock(&fixture.lines);
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with("update install failed: ")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("another copy")));
+    }
+
+    #[test]
+    fn restart_is_refused_while_another_copy_runs() {
+        let mut fixture = Fixture::new("other-restart");
+        fixture.make_ready();
+        fixture.updates.other_copy = Arc::new(|| true);
+        let error = fixture.updates.restart().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["reason"], "other_copy_running");
+        assert!(matches!(
+            fixture.updates.status().phase,
+            UpdatePhase::Ready { .. }
+        ));
     }
 
     /// The real updater, a mock app and a closed port: the connection error

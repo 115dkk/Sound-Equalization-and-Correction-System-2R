@@ -582,26 +582,38 @@ pub fn launch_eqapo_repair(
     Err(unsupported("Equalizer APO repair launch"))
 }
 
-/// Whether one of the named executables runs in the caller's interactive session.
+/// The executable names of the desktop app: the portable copy and the installed one.
+pub const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
+
+/// How many processes with one of these executable names run in the caller's
+/// interactive session, the caller included.
 #[cfg(windows)]
-pub fn process_running_in_current_session(names: &[&str]) -> Result<bool, IpcError> {
+pub fn processes_in_current_session(names: &[&str]) -> Result<usize, IpcError> {
     let session = win_custody::current_session_id()
         .map_err(|error| ipc_error(format!("read current session: {error}")))?;
     let processes = win_custody::session_processes()
         .map_err(|error| ipc_error(format!("enumerate session processes: {error}")))?;
-    Ok(processes.iter().any(|process| {
-        process.session_id == session
-            && process.name.as_deref().is_some_and(|name| {
-                names
-                    .iter()
-                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
-            })
-    }))
+    Ok(processes
+        .iter()
+        .filter(|process| {
+            process.session_id == session
+                && process.name.as_deref().is_some_and(|name| {
+                    names
+                        .iter()
+                        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                })
+        })
+        .count())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn process_running_in_current_session(_names: &[&str]) -> Result<bool, IpcError> {
-    Ok(false)
+pub fn processes_in_current_session(_names: &[&str]) -> Result<usize, IpcError> {
+    Ok(0)
+}
+
+/// Whether one of the named executables runs in the caller's interactive session.
+pub fn process_running_in_current_session(names: &[&str]) -> Result<bool, IpcError> {
+    processes_in_current_session(names).map(|count| count > 0)
 }
 
 #[must_use]
@@ -1426,6 +1438,18 @@ mod tests {
         assert_eq!(
             service_dispatch::session_event(SessionChangeReason::ConsoleDisconnect, 8),
             Some(ServiceEvent::ConsoleDisconnect(8))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_counts_itself_in_its_session() {
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_str().unwrap();
+        assert!(processes_in_current_session(&[own]).unwrap() >= 1);
+        assert_eq!(
+            processes_in_current_session(&["no such program.exe"]).unwrap(),
+            0
         );
     }
 

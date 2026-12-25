@@ -87,6 +87,7 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "apply_failed.host_release": { cause: "error.apply_failed.host_release", next: "error.apply_failed.host_release.next", required: [] },
   "apply_failed.host_outdated": { cause: "error.apply_failed.host_outdated", next: "error.apply_failed.host_outdated.next", required: [] },
   "apply_failed.host_unreachable": { cause: "error.apply_failed.host_unreachable", next: "error.apply_failed.host_unreachable.next", required: [] },
+  "invalid_request.other_copy_running": { cause: "error.invalid_request.other_copy_running", next: "error.invalid_request.other_copy_running.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
   // A measurement's samples (secs-service `validate_samples`).
