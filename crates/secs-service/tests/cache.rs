@@ -1169,7 +1169,8 @@ fn cached_resample_replay_releases_read_memory_before_calibrating_td130() {
     let calibration = start_calibration(&running, calibration_events.clone(), settings);
     finished_result(calibration_events.wait(calibration, Duration::from_secs(120)));
 
-    let large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
+    let mut large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
+    large_samples[100] = 1.0;
     fs::write(
         secs_project::ir_file(&path, "L", 1),
         secs_project::try_write_wav_float32(&large_samples, 44_100).unwrap(),

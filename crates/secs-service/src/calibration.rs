@@ -887,7 +887,7 @@ mod tests {
                     role: "SW1".into(),
                 },
                 json!({"reason":"invalid_measurement","position":"2","role":"SW1"}),
-                "invalid input: position 2 SW1: empty or nonfinite IR",
+                "invalid input: position 2 SW1: empty, silent or nonfinite IR",
             ),
             (
                 EngineError::DuplicateMeasurement {

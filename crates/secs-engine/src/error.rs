@@ -30,8 +30,8 @@ pub enum EngineError {
         actual_hz: u32,
         expected_hz: u32,
     },
-    /// An IR is empty, or its samples/time origin contain a nonfinite value.
-    #[error("invalid input: position {position} {role}: empty or nonfinite IR")]
+    /// An IR is empty or silent, or its samples/time origin contain a nonfinite value.
+    #[error("invalid input: position {position} {role}: empty, silent or nonfinite IR")]
     InvalidMeasurement { position: u32, role: String },
     /// A position contains two measurements assigned to the same role.
     #[error("invalid input: position {position}: duplicate role {role}")]

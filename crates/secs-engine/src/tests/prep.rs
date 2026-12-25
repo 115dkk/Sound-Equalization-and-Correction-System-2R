@@ -394,7 +394,7 @@ fn rejects_invalid_measurements_at_every_position_d2() {
         EngineError::MissingMainMeasurement { position } if position == config.main_position
     ));
     assert_eq!(error.to_string(), "invalid input: no measured main");
-    for samples in [vec![], vec![f64::NAN], vec![f64::INFINITY]] {
+    for samples in [vec![], vec![f64::NAN], vec![f64::INFINITY], vec![0.0; 4096]] {
         set = case.measurements.clone();
         set.positions[0].1[0].1.samples = Samples::F64(samples.into());
         let position = set.positions[0].0;
@@ -406,7 +406,7 @@ fn rejects_invalid_measurements_at_every_position_d2() {
         ));
         assert_eq!(
             error.to_string(),
-            format!("invalid input: position {position} {role}: empty or nonfinite IR")
+            format!("invalid input: position {position} {role}: empty, silent or nonfinite IR")
         );
     }
     for t0 in [f64::NAN, f64::INFINITY] {

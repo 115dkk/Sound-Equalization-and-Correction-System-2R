@@ -44,16 +44,24 @@ pub fn normalize_measurements(
                     role: role.clone(),
                 });
             }
+            let mut silent = true;
             for n in 0..measurement.samples.len() {
                 if n % 4096 == 0 {
                     ctx.cancel().check()?;
                 }
+                silent &= measurement.samples.at(n) == 0.0;
                 if !measurement.samples.at(n).is_finite() {
                     return Err(EngineError::InvalidMeasurement {
                         position: *position,
                         role: role.clone(),
                     });
                 }
+            }
+            if silent {
+                return Err(EngineError::InvalidMeasurement {
+                    position: *position,
+                    role: role.clone(),
+                });
             }
             let plan = IrResamplePlan::new(measurement.samples.len(), measurement.sample_rate, SR)?;
             let bytes = (plan.output_len() * size_of::<f64>()) as u64;

@@ -311,7 +311,7 @@
   "error.engine_input.measurement_sample_rate.next": "측정을 {expected_hz} Hz로 변환하거나 같은 샘플레이트로 다시 측정하십시오.",
   "error.engine_input.unsupported_resampling_rate": "위치 {position}의 {role} 측정은 {actual_hz} Hz입니다. 리샘플링 지원 범위는 {min_hz}–{max_hz} Hz입니다.",
   "error.engine_input.unsupported_resampling_rate.next": "지원 범위의 샘플레이트로 다시 측정하거나 해당 범위의 측정 파일을 가져오십시오.",
-  "error.engine_input.invalid_measurement": "위치 {position}의 {role} 측정 데이터가 비어 있거나 잘못된 값이 들어 있습니다.",
+  "error.engine_input.invalid_measurement": "위치 {position}의 {role} 측정 데이터가 비어 있거나 무음이거나 잘못된 값이 들어 있습니다.",
   "error.engine_input.invalid_measurement.next": "위치 {position}의 {role}을 다시 측정하거나 다른 측정 파일을 가져오십시오.",
   "error.engine_input.duplicate_measurement": "위치 {position}의 {role}에 측정이 둘 이상 배정되어 있습니다.",
   "error.engine_input.duplicate_measurement.next": "위치 {position}의 {role}에 측정 하나만 배정해 다시 가져오거나 해당 위치를 다시 측정하십시오.",

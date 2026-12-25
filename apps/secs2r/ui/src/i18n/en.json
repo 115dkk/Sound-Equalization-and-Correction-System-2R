@@ -311,7 +311,7 @@
   "error.engine_input.measurement_sample_rate.next": "Convert the measurements to {expected_hz} Hz, or measure again at that sample rate.",
   "error.engine_input.unsupported_resampling_rate": "The {role} measurement at position {position} is {actual_hz} Hz. Resampling supports {min_hz}–{max_hz} Hz.",
   "error.engine_input.unsupported_resampling_rate.next": "Measure again at a supported sample rate, or import a measurement file within the supported range.",
-  "error.engine_input.invalid_measurement": "The measurement data for {role} at position {position} is empty or contains invalid values.",
+  "error.engine_input.invalid_measurement": "The measurement data for {role} at position {position} is empty, silent or contains invalid values.",
   "error.engine_input.invalid_measurement.next": "Measure {role} again at position {position}, or import a replacement measurement file.",
   "error.engine_input.duplicate_measurement": "More than one measurement is assigned to {role} at position {position}.",
   "error.engine_input.duplicate_measurement.next": "Import again with only one measurement assigned to {role} at position {position}, or remeasure that position.",

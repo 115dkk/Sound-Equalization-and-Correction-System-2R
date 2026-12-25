@@ -234,6 +234,7 @@ fn validate(set: &MeasurementSet, ctx: &secs_compute::Context) -> Result<(), Eng
             if m.samples.is_empty()
                 || !m.t0.is_finite()
                 || (0..m.samples.len()).any(|i| !m.samples.at(i).is_finite())
+                || (0..m.samples.len()).all(|i| m.samples.at(i) == 0.0)
             {
                 return Err(EngineError::InvalidMeasurement {
                     position: *pos,
