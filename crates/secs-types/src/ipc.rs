@@ -2642,7 +2642,7 @@ pub struct MeasureConfigResult {
     pub repetitions: u8,
     /// Sweep sample rate in Hz.
     pub sample_rate: u32,
-    /// Supported sweep lengths in samples.
+    /// Supported sweep lengths in samples, including the stored choice even if it exceeds the native playback budget.
     pub sweep_lengths: Vec<usize>,
     /// Timing-reference mode.
     pub timing: String,

@@ -1994,3 +1994,46 @@ fn rew_driver_and_devices_stay_while_a_measurement_runs() {
     monitor_events.wait(monitor.job, Duration::from_secs(5));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn native_sweep_lengths_fit_the_session_budget() {
+    let root = root("native-budget");
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "7.1.4".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+    );
+    let native = configure(&service, "native");
+    assert!(native.sweep_lengths.contains(&262144));
+    assert!(!native.sweep_lengths.contains(&1048576));
+    assert_eq!(configure(&service, "rew").sweep_lengths.len(), 7);
+    for share in ["auto", "exclusive"] {
+        let Response::MeasureConfigure(selected) = call(
+            &service,
+            Request::MeasureConfigure(MeasureConfigureParams {
+                method: "native".into(),
+                sweep_length: Some(1048576),
+                share_mode: Some(share.into()),
+                ..Default::default()
+            }),
+        ) else {
+            panic!()
+        };
+        assert!(selected.sweep_lengths.contains(&1048576));
+        let Envelope::Err(error) = service.call(
+            Request::MeasurePosition(MeasurePositionParams { position: 1 }),
+            Arc::new(NoEvents),
+        ) else {
+            panic!("oversized sweep accepted")
+        };
+        assert_eq!(error.code, ErrorCode::MeasurementInput);
+        assert_eq!(error.params["reason"], "sweep_too_long");
+    }
+    fs::remove_dir_all(root).unwrap();
+}

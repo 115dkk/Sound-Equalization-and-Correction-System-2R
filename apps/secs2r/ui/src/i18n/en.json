@@ -347,6 +347,8 @@
   "error.rew.subscribe_error": "Progress updates from REW did not arrive either.",
   "error.measurement_input": "The measurement input settings do not match.",
   "error.measurement_input.next": "Check the mic input channel and the output channel settings.",
+  "error.measurement_input.sweep_too_long": "The sweep is too long for the selected output channels.",
+  "error.measurement_input.sweep_too_long.next": "Choose a shorter sweep or lower output channel numbers.",
   "error.measurement_input.empty": "The measurement data for {row} is empty.",
   "error.measurement_input.empty.next": "Measure that channel again or choose another measurement file.",
   "error.measurement_input.non_finite": "The measurement data for {row} contains values that are not numbers.",

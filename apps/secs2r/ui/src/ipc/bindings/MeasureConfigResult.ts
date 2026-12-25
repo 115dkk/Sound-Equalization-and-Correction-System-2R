@@ -45,7 +45,7 @@ repetitions: number,
  */
 sample_rate: number, 
 /**
- * Supported sweep lengths in samples.
+ * Supported sweep lengths in samples, including the stored choice even if it exceeds the native playback budget.
  */
 sweep_lengths: Array<number>, 
 /**

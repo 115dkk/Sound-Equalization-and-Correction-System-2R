@@ -156,6 +156,25 @@ const LENGTHS: [(usize, &str); 7] = [
     (2097152, "2M"),
     (4194304, "4M"),
 ];
+fn native_sweep_fits(
+    plan: &secs_project::MeasurementPlan,
+    window: secs_audio::MeasurementWindow,
+    samples: usize,
+) -> bool {
+    let Ok(rate) = u32::try_from(plan.sample_rate) else {
+        return false;
+    };
+    let highest = plan
+        .roles
+        .iter()
+        .map(|role| plan.output_for(role))
+        .max()
+        .unwrap_or(0);
+    secs_audio::measurement::sequence_frames(rate, window, samples, plan.roles.len())
+        .and_then(|frames| frames.checked_mul(usize::try_from(highest).ok()?))
+        .is_some_and(|count| count <= secs_audio::measurement::MAX_PLAYBACK_SAMPLES)
+}
+
 fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
     let s = MeasurementSettings::from_project(project)
         .map_err(|e| measure_error(e, "settings", secs_audio::SharePreference::Auto))?;
@@ -187,7 +206,15 @@ fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
             .map_err(|_| input("repetitions", "invalid repetition count"))?,
         sample_rate: u32::try_from(p.sample_rate)
             .map_err(|_| input("sample_rate", "invalid sample rate"))?,
-        sweep_lengths: LENGTHS.iter().map(|(n, _)| *n).collect(),
+        sweep_lengths: LENGTHS
+            .iter()
+            .filter(|(n, name)| {
+                method(project) != "native"
+                    || *name == p.sweep_length
+                    || native_sweep_fits(&p, s.window, *n)
+            })
+            .map(|(n, _)| *n)
+            .collect(),
         timing: p.timing_reference.as_disk_str().into(),
         loopback_input_channel: s.loopback_input_channel,
         timing_ref_output: p.timing_ref_output.map(channel).transpose()?,
@@ -582,6 +609,15 @@ impl Service {
         let p = plan_for(&project, &s);
         if let Some(error) = p.validate().first() {
             return Err(input("plan", format!("{error:?}")));
+        }
+        if active_method == "native"
+            && let Some((samples, _)) = LENGTHS.iter().find(|(_, name)| *name == p.sweep_length)
+            && !native_sweep_fits(&p, s.window, *samples)
+        {
+            return Err(
+                input("sweep_length", "measurement sequence exceeds 512 MiB")
+                    .with_param("reason", "sweep_too_long"),
+            );
         }
         let share = s.share;
         let delay = start_delay(&project);

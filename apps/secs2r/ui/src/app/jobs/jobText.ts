@@ -89,6 +89,7 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "apply_failed.host_unreachable": { cause: "error.apply_failed.host_unreachable", next: "error.apply_failed.host_unreachable.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
+  "measurement_input.sweep_too_long": { cause: "error.measurement_input.sweep_too_long", next: "error.measurement_input.sweep_too_long.next", required: [] },
   // A measurement's samples (secs-service `validate_samples`).
   "measurement_input.empty": { cause: "error.measurement_input.empty", next: "error.measurement_input.empty.next", required: ["row"] },
   "measurement_input.non_finite": { cause: "error.measurement_input.non_finite", next: "error.measurement_input.non_finite.next", required: ["row"] },
