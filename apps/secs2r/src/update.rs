@@ -543,7 +543,7 @@ impl<R: Runtime> TauriUpdates<R> {
                     let _ = self
                         .app
                         .state::<Arc<Service>>()
-                        .shutdown(Duration::from_secs(3));
+                        .stop_work(Duration::from_secs(3));
                 }
                 update
                     .restart_after_install(restart)

@@ -434,9 +434,19 @@ impl JobRegistry {
     }
 
     pub fn cancel_all(&self) {
+        self.cancel_where(|_| true);
+    }
+
+    /// [`Self::cancel_all`], but the status watch goes on.
+    pub fn cancel_work(&self) {
+        self.cancel_where(|kind| kind != JobKind::StatusWatch);
+    }
+
+    fn cancel_where(&self, wanted: impl Fn(JobKind) -> bool) {
         let mut inner = lock(&self.inner);
         for job in &mut inner.jobs {
             if job.group != JobGroup::SideMdat
+                && wanted(job.snapshot.kind)
                 && !job.snapshot.status.is_terminal()
                 && job.snapshot.cancellable
             {
