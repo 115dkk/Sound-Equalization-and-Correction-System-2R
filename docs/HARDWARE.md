@@ -71,4 +71,4 @@ Remove-Item Env:SECS_PA05_SHARED_PERIODS, Env:SECS_PA05_TRACE_PREFIX
 
 ## 기록
 
-아직 실제 장치에서 실행한 기록이 없습니다. `sys.hardware_probe`와 `measure.native`는 유지보수자 실측이 끝날 때까지 부분 구현으로 둡니다.
+프로브를 실행한 기록은 아직 없습니다. 1.0.0은 이 기록 없이 출시했습니다. 그때까지 실제 장비에서 확인한 것은 사용자가 이슈로 보낸 화면과 측정 파일뿐입니다. #236과 #260의 화면은 UMIK-1 마이크를 쓴 자체 측정의 레벨 점검입니다. `sys.hardware_probe`와 `measure.native`는 유지보수자 실측이 끝날 때까지 부분 구현으로 둡니다.
