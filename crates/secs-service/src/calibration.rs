@@ -319,6 +319,14 @@ impl Service {
         settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
         if is_override {
             settings = settings.checked()?;
+            // The project stores these two within limits `checked` does not
+            // cover. Its own reader cuts them, so that the run uses what is
+            // read back and its result is not stale at once.
+            let mut stored = Project::default();
+            store_calibration(&mut stored, &settings);
+            let stored = calibration_from_project(&stored);
+            settings.subs_manual = stored.subs_manual;
+            settings.room_volume_m3 = stored.room_volume_m3;
         }
         Ok(Snapshot {
             project,
@@ -773,6 +781,38 @@ mod tests {
                 .settings
                 .boost_max_db,
             10.0
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn calibration_snapshot_clamps_manual_subs_like_the_project_reader() {
+        let (service, root) = snapshot_service();
+        let settings = CalibrationSettings {
+            room_volume_m3: Some(3.0),
+            subs_manual: vec![(
+                "SW1".into(),
+                secs_types::calibration::SubEntry {
+                    mode: "fixed".into(),
+                    gain_db: 30.0,
+                    delay_ms: 600.0,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let mut project = Project::default();
+        store_calibration(&mut project, &settings);
+        let actual = service.snapshot(Some(settings)).unwrap().settings;
+        let sub = &actual.subs_manual[0].1;
+        assert_eq!(
+            (sub.gain_db, sub.delay_ms, actual.room_volume_m3),
+            (20.0, 500.0, Some(5.0))
+        );
+        assert_eq!(
+            actual.engine_key(),
+            calibration_from_project(&project).engine_key()
         );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
