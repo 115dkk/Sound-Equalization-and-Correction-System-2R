@@ -651,8 +651,10 @@ fn controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema() {
         .filter_map(|line| line.strip_prefix("  - "))
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(pipeline[0]["description"], "secs:headroom");
-    assert_eq!(pipeline[0]["names"][0], "secs_headroom");
+    // Capture channels can be remapped from outside the logical input range.
+    assert_eq!(pipeline[0]["name"], "route_in");
+    assert_eq!(pipeline[1]["description"], "secs:headroom");
+    assert_eq!(pipeline[1]["names"][0], "secs_headroom");
     let correction = pipeline
         .iter()
         .filter(|step| step["description"] == "secs:correction")

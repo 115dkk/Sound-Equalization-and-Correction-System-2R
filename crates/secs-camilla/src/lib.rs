@@ -113,7 +113,7 @@ pub struct Options {
     pub mode: String,
     /// Design identity and controller-facing names. Absent preserves upstream bytes.
     pub design: Option<DesignLabels>,
-    /// Add a stable rounded headroom gain as the first pipeline step.
+    /// Add a stable rounded headroom gain after input routing.
     pub headroom: bool,
     /// Add capture-channel role labels.
     pub labels: bool,
@@ -1090,6 +1090,7 @@ fn make_config_with_boundary(
         ));
         pipeline.push(pipeline_all_filter("secs_headroom", "secs:headroom", n_in));
     }
+    // route_in can draw from any capture channel, even beyond n_in.
     pipeline.push(pipeline_mixer("route_in"));
     let fork = if paths.is_empty() {
         None
