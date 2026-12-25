@@ -143,6 +143,7 @@ impl ExportGraph {
     /// 0 and below 24,000 Hz, where 0 instead turns off a sub's high-pass or
     /// low-pass and a MIMO path's protective high-pass; every Q above 0; every
     /// role and MIMO identifier non-empty ASCII letters, digits, `_` and `-`;
+    /// a main FIR is [1.0] or has more than one tap;
     /// no duplicate role and no role named `LFE`; a sub mode in ASCII without
     /// line breaks; polarities `1` or `-1`; delays not negative after rounding
     /// to whole samples ([`is_negative_delay`]), nor the sum of an IIR path's
@@ -160,20 +161,20 @@ impl ExportGraph {
         emit::guard::distinct_outputs(&plan.outputs)?;
         let support_groups = support_groups(&plan.outputs, mimo);
         Ok(Self {
-            chain: chain.clone(),
             lfe,
+            chain: chain.clone(),
             mimo: mimo.cloned(),
             plan,
             support_groups,
         })
     }
 
-    /// The validated chain.
     /// The LFE choice used to construct the plan.
     pub fn lfe(&self) -> LfeChoice {
         self.lfe
     }
 
+    /// The validated chain.
     pub fn chain(&self) -> &SignalChain {
         &self.chain
     }

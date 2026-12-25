@@ -195,6 +195,24 @@ fn every_rule_rejects_its_input_and_names_the_field() {
     ExportGraph::build(&chain(), Some(&disabled_mimo_edge), LfeChoice::Omit).unwrap();
 
     let rows: &[(&str, Edit, Kind, &str)] = &[
+        (
+            "empty FIR",
+            |c, _, _| c.mains[0].fir.clear(),
+            INVALID,
+            "main.L.fir",
+        ),
+        (
+            "muting FIR",
+            |c, _, _| c.mains[0].fir = vec![0.],
+            INVALID,
+            "main.L.fir",
+        ),
+        (
+            "negative FIR",
+            |c, _, _| c.mains[0].fir = vec![-0.5],
+            INVALID,
+            "main.L.fir",
+        ),
         // 48 kHz.
         (
             "rate",
