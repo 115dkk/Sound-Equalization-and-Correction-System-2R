@@ -16,7 +16,10 @@ const projectValues = {
   targetEdit: "saving", xoEdit: "failed",
   gpuFallbackEventId: 7, sideMdatKept: "/rooms/living.mdat",
 } as const;
-const appValues = { current: "export", tab: "gd", camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000] } as const;
+const appValues = {
+  current: "export", tab: "gd", camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000],
+  rewStopFailure: { id: 3, reason: "stop", error: { code: "rew_failed", params: { reason: "stop", role: "L" }, retryable: false, detail: "timeout" } },
+} as const;
 
 it.each(["request", "external"] as const)("a %s replacement empties every project store and host field and keeps the window's", async (source) => {
   const mock = createMockService({ tickMs: 0 });

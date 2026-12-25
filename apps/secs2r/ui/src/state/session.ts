@@ -139,6 +139,7 @@ export function createSession(ipc: Ipc) {
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
     rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
+    rewStopFailure: null,
   });
   const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null, playFailure: null });
   const errors = createStore<Failure | null>(null);
@@ -146,6 +147,7 @@ export function createSession(ipc: Ipc) {
   const tutorialReady = createStore(false);
   let tutorialStart: Promise<void> | null = null;
   let errorId = 0;
+  let rewStopFailureId = 0;
   const report = (error: unknown) => {
     const value = error instanceof IpcFailure ? error.error : internalError(String(error));
     if (value.code !== "project_not_open") errors.set({ id: ++errorId, error: value });
@@ -667,7 +669,7 @@ export function createSession(ipc: Ipc) {
     if (held === meterHeld) return;
     meterHeld = held;
     if (held) clearMeterTimer();
-    else if (monitoring) armMeterTimer();
+    else if (monitoring) armMeterTimer(firstMeterMs);
   });
   async function startMonitor() {
     const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
@@ -749,9 +751,17 @@ export function createSession(ipc: Ipc) {
     jobs.event(event);
     if (event.event !== "log") return;
     // REW may still be playing. Said for the whole app: a stop has already ended the screen's wait for the play.
+    // Kept outside `errors` so a following request or project switch does not wipe the warning away.
     const stopFailed = event.code === "level_play_end" && event.params.outcome === "failed" && event.params.reason === "stop";
     if (stopFailed || event.code === "measurement_cancel_failed") {
-      report(new IpcFailure({ code: "rew_failed", params: { ...event.params, reason: stopFailed ? "stop" : "cancel" }, detail: event.params.detail ?? "", retryable: false }));
+      const reason = stopFailed ? "stop" : "cancel";
+      host.set({
+        rewStopFailure: {
+          id: ++rewStopFailureId,
+          reason,
+          error: { code: "rew_failed", params: { ...event.params, reason }, detail: event.params.detail ?? "", retryable: false },
+        },
+      });
     }
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
     if (!job || !isActiveJob(job.status)) return;

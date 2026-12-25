@@ -526,7 +526,11 @@ describe("useConnectScreen", () => {
     await perform(() => {});
     expect(plays()).toHaveLength(1);
     expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false, playFailure: null });
-    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "stop", role: "L" } });
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(session.host.getSnapshot().rewStopFailure).toMatchObject({
+      reason: "stop",
+      error: { code: "rew_failed", params: { reason: "stop", role: "L" } },
+    });
   });
 
   it("awaits each blocking burst and a stop cancels the remaining local queue", async () => {

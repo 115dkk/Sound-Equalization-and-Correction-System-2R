@@ -61,8 +61,12 @@ it("reports a rejected REW sweep cancellation", async () => {
     mock.events.emit({ event: "log", job, code: "measurement_cancel_failed", params: { role: "L", detail: "timeout" } });
     mock.events.emit({ event: "finished", job, status: "cancelled", result: null, error: null });
     await session.settled();
-    // The end of the cancelled job must not take the notice away.
-    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "cancel", role: "L" } });
+    // The end of the cancelled job must not take the notice away, and it lives outside `errors`.
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(session.host.getSnapshot().rewStopFailure).toMatchObject({
+      reason: "cancel",
+      error: { code: "rew_failed", params: { reason: "cancel", role: "L" } },
+    });
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
@@ -75,7 +79,64 @@ it("reports a failed REW stop even after the play listener has gone", async () =
     const job = session.jobs.getSnapshot().jobs.find((j) => j.kind === "level_monitor")!.job;
     await session.monitor(false);
     mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
-    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "stop", role: "L" } });
+    const first = session.host.getSnapshot().rewStopFailure;
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(first).toMatchObject({
+      reason: "stop",
+      error: { code: "rew_failed", params: { reason: "stop", role: "L" } },
+    });
+    // A second identical failure advances the sequence id so the UI can show it again.
+    mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
+    const second = session.host.getSnapshot().rewStopFailure;
+    expect(second?.id).toBeGreaterThan(first!.id);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps a failed REW stop notice across project_open", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.monitor(true);
+    const job = session.jobs.getSnapshot().jobs.find((j) => j.kind === "level_monitor")!.job;
+    mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
+    const before = session.host.getSnapshot().rewStopFailure;
+    expect(before).not.toBeNull();
+    await session.call({ method: "project_open", params: { path: "/rooms/other.secs" } });
+    await session.settled();
+    expect(session.host.getSnapshot().rewStopFailure).toEqual(before);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps a failed REW stop notice across startTutorial", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.monitor(true);
+    const job = session.jobs.getSnapshot().jobs.find((j) => j.kind === "level_monitor")!.job;
+    mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
+    const before = session.host.getSnapshot().rewStopFailure;
+    expect(before).not.toBeNull();
+    await session.startTutorial();
+    await session.settled();
+    expect(session.host.getSnapshot().rewStopFailure).toEqual(before);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("keeps a failed REW stop notice across a measurement method change", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.monitor(true);
+    const job = session.jobs.getSnapshot().jobs.find((j) => j.kind === "level_monitor")!.job;
+    mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
+    const before = session.host.getSnapshot().rewStopFailure;
+    expect(before).not.toBeNull();
+    await session.configure({ method: "native" });
+    await session.settled();
+    expect(session.host.getSnapshot().rewStopFailure).toEqual(before);
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
@@ -399,7 +460,7 @@ describe("level monitor silence", () => {
       await vi.advanceTimersByTimeAsync(2000);
       expect(requests()).toEqual(["level_monitor_start"]);
       session.stores.monitor.set({ playing: null });
-      await vi.advanceTimersByTimeAsync(999);
+      await vi.advanceTimersByTimeAsync(4999);
       expect(requests()).toEqual(["level_monitor_start"]);
       await vi.advanceTimersByTimeAsync(1);
       expect(requests()).toEqual(["level_monitor_start", "level_monitor_stop", "level_monitor_start"]);

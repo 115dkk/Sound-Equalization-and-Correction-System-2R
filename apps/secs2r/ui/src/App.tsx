@@ -74,6 +74,21 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
     shownKeptMdat.current = host.sideMdatKept;
     if (host.sideMdatKept !== null) toast.show({ id: "project.side_mdat_kept", tone: "warning", duration: 0, message: t("jobs.log.side_mdat_kept", { path: host.sideMdatKept }) });
   }, [host.sideMdatKept, toast, t]);
+  const shownRewStopFailure = useRef<number | null>(null);
+  const rewStopFailureToastId = useRef<number | null>(null);
+  useEffect(() => {
+    const failure = host.rewStopFailure;
+    if (failure === null || shownRewStopFailure.current === failure.id) return;
+    shownRewStopFailure.current = failure.id;
+    if (rewStopFailureToastId.current !== null) toast.dismiss(rewStopFailureToastId.current);
+    const text = errorText(t, failure.error);
+    rewStopFailureToastId.current = toast.show({
+      id: `rew.failed.${failure.reason}`,
+      tone: "danger",
+      duration: 0,
+      message: `${text.cause} ${text.next}`,
+    });
+  }, [host.rewStopFailure, toast, t]);
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);

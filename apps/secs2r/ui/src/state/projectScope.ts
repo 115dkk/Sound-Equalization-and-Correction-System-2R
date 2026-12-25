@@ -33,6 +33,12 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   opened: number;
 };
 
+export type RewStopFailure = {
+  id: number;
+  reason: "stop" | "cancel";
+  error: IpcError;
+};
+
 /** Host fields the window owns: a replacement keeps them. */
 export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
   computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null;
@@ -49,6 +55,8 @@ export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
   rewLaunch: "idle" | "checking" | "launching";
   rewProblem: RewProblem | null; rewProblemDetail: string | null; readingRew: boolean;
   switchingRewDriver: boolean;
+  /** REW failed to confirm that a level burst or sweep stopped; kept across projects and subsequent requests. */
+  rewStopFailure: RewStopFailure | null;
 };
 
 export type HostState = ProjectHostState & AppHostState;
