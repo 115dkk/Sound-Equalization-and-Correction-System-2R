@@ -125,7 +125,7 @@
 | [파일 관리] | `measure.files.open` | — | P31a |
 | [데모 데이터] (튜토리얼만) | `measure.sample.load` | — | P31a |
 | 바쁨 물방울과 경과 시간 | `measure.status`, `measure.run` | U8: 경과·예상 시간은 트레이의 `jobs.job.measure` | P31a |
-| 로그 패널: 대기, 역할·위치 진행, 카운트다운, 낮은 S/N 경고, 오류, 새 프로젝트 경로, mdat 줄 | `measure.run`, `measure.warning` | U8: 줄마다의 기록은 트레이의 `jobs.history`, 화면에는 지금 진행과 이 위치의 마지막 경고만. U6: 경고 문턱은 알림이 실어 오는 20 dB(툴팁의 40 dB 없음) | P31a |
+| 로그 패널: 대기, 역할·위치 진행, 카운트다운, 낮은 S/N 경고, 오류, 새 프로젝트 경로, mdat 줄 | `measure.run`, `measure.warning` | U8: 줄마다의 기록은 트레이의 `jobs.history`, 화면에는 지금 진행과 이 위치의 마지막 경고만(이 위치에 경고가 없으면 마지막으로 경고가 나온 위치의 경고를 위치 이름과 함께). U6: 경고 문턱은 알림이 실어 오는 20 dB(툴팁의 40 dB 없음) | P31a |
 | MdatAssignDialog: 측정마다 제목, 내용(읽을 수 없음 / 저역만 · 서브로 보임 / 전대역), 채널(건너뜀 또는 "코드 · 이름"), 여러 위치면 위치; 스캔으로 미리 채움; 문제가 있으면 가져오기 끔 | `measure.mdat.dialog`, `measure.mdat.row.<n>.position`, `measure.mdat.row.<n>.role`, `measure.mdat.problem`, `measure.mdat.import` | — | P31a |
 | MdatFilesDialog: 위치, 파일(또는 측정함 / 없음), 채널 있음/전체, [가져오기…], [지우기] | `measure.files`, `measure.files.<n>.load`, `measure.files.<n>.clear` | U5: 지우기는 `measure.clear` 확인과 되돌리기 | P31a |
 | load_mdat: 파일 대화상자, 덮개 아래에서 해석, 파일의 위치·채널만 바꿈 | `measure.mdat.load`, `measure.mdat.dialog` | U8: 덮개 대신 트레이의 `jobs.job.mdat_import` | P31a |

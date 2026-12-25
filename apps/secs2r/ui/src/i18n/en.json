@@ -622,6 +622,8 @@
   "notice.mdat_nothing_selected": "There is nothing to import. Assign at least one measurement to a channel.",
   "measure.warning.low_snr": "Channels below the {threshold_db} dB signal-to-noise threshold: {list}",
   "measure.warning.low_snr.item": "{role} {snr_db} dB",
+  "measure.warning.position": "Position {n}: {cause}",
+  "measure.warning.position.next": "Reduce the background noise, or raise the amplifier volume or the mic gain, then measure position {n} again.",
   "measure.status.sample": "Loading demo data",
   "frame.blocked.path_not_ready": "The measurement method is not ready yet. Check it in Connect & check.",
   "frame.blocked.path_not_ready.short": "Method not ready",
