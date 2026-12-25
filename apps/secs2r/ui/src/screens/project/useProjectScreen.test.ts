@@ -398,6 +398,37 @@ describe("an edit made while another project opens", () => {
   });
 });
 
+describe("a second project opened before the first one is there (uirest-02)", () => {
+  it.each(["opens", "fails"] as const)("ends on the project the service holds when the second %s", async (outcome) => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    const { actions, menu } = hook.result.current;
+    const opened = session.host.getSnapshot().opened;
+    try {
+      hold("project_open");
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/B.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      act(() => actions.cancel());
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/C.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      act(() => actions.cancel());
+      if (outcome === "fails") {
+        const request = mock.request;
+        vi.spyOn(mock, "request").mockImplementation((sent) => {
+          if (sent.method === "project_open" && sent.params.path.endsWith("C.secs")) mock.failNext("project_open", "project_io", "missing file");
+          return request(sent);
+        });
+      }
+      await act(async () => { release(); await session.settled(); });
+      const held = await mock.request({ method: "project_info" });
+      expect(held.path).toBe(outcome === "opens" ? "C:/rooms/C.secs" : "C:/rooms/B.secs");
+      expect(session.stores.project.getSnapshot()?.path).toBe(held.path);
+      expect(session.stores.config.getSnapshot()).not.toBeNull();
+      expect(session.host.getSnapshot().opened).toBe(opened + (outcome === "opens" ? 2 : 1));
+      expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "opens" ? undefined : "missing file");
+    } finally { vi.restoreAllMocks(); await end(); }
+  });
+});
+
 it("goes back to the project before the tutorial when the tutorial was started again inside it (uistate-x02)", async () => {
   const { session, hook, end } = await lockedScreen();
   try {

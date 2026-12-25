@@ -328,6 +328,7 @@ export function createSession(ipc: Ipc) {
       if (edit) host.set({ [edit]: "saving" });
       const opens = request.method === "project_new" || request.method === "project_open";
       let opened = () => {};
+      let answered = false;
       try {
         if (opens) {
           const opening = new Promise<void>((resolve) => { opened = resolve; });
@@ -342,10 +343,12 @@ export function createSession(ipc: Ipc) {
         // A monitor that cannot be stopped must not keep the next project from opening.
         if (opens) await monitor(false).catch(() => {});
         const data = await ipc.request(request);
+        answered = true;
         const source = requestSource(request, data);
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
-        if (epoch !== jobs.epoch) return data;
+        // Of two projects opened in a row the last answer is the one the service holds, whatever was replaced meanwhile.
+        if (epoch !== jobs.epoch && !opens) return data;
         if (keepsErrors) automaticNotices.get(request.method)?.withdraw();
         else errors.set(null);
         if (source.method === "calibration_settings_edit" || source.method === "calibration_settings_set") {
@@ -371,7 +374,7 @@ export function createSession(ipc: Ipc) {
         if (edit && epoch === jobs.epoch) host.set({ [edit]: "idle" });
         return data;
       } catch (error) {
-        if (epoch === jobs.epoch) {
+        if (epoch === jobs.epoch || (opens && !answered)) {
           if (edit) host.set({ [edit]: "failed" });
           // The mic calibration field owns typed action failures, including its
           // file dialog. Do not publish a second copy as a global notice.
