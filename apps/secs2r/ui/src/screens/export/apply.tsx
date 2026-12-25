@@ -796,6 +796,8 @@ export function failureText(t: Translate, target: ApplyTarget, error: IpcError):
       : { cause: t("export.apply.camilla.permission"), next: t("export.apply.camilla.permission.next") };
   }
   if (target === "eqapo" && error.code === "unsupported" && !error.params.reason) return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
+  // The service (SYSTEM) opens no network path for a request.
+  if (error.params.reason === "not_local_drive" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.not_local.cause"), next: t("export.manage.camilla.exe.not_local.next") };
   // 관리 without camilladsp.exe (the service checks before any job starts).
   if (error.code === "invalid_request" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.missing.cause"), next: t("export.manage.camilla.exe.missing.next") };
   const text = errorText(t, error);

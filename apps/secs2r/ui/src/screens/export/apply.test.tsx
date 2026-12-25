@@ -421,6 +421,12 @@ describe("적용", () => {
     expect(refused({ target: "equalizer_apo" }).cause).toBe(t("export.apply.eqapo.not_installed.cause"));
   });
 
+  it("says that camilladsp.exe on a network location cannot be managed (sec_host-03)", () => {
+    const text = failureText(t, "camilla", { code: "invalid_request", params: { reason: "not_local_drive", field: "apply.camilla.exe_path" }, retryable: false, detail: "raw" });
+    expect(text.cause).toBe("camilladsp.exe가 이 PC의 드라이브에 없어 관리를 시작하지 못했습니다.");
+    expect(text.next).toContain("이 PC의 드라이브에 복사");
+  });
+
   it("asks once in one sentence before taking SECS 2R's line out of config.txt", () => {
     const act = actions();
     renderWith(<Mounted view={applyEqapoPresent} act={act} />);

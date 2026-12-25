@@ -1677,6 +1677,8 @@
   "export.manage.camilla.exe.missing": "To manage CamillaDSP, choose its program file (camilladsp.exe).",
   "export.manage.camilla.exe.missing.cause": "Could not start managing because no CamillaDSP program is chosen.",
   "export.manage.camilla.exe.missing.next": "Choose the CamillaDSP program, then choose 'Start managing CamillaDSP' again.",
+  "export.manage.camilla.exe.not_local.cause": "Could not start managing because camilladsp.exe is not on a drive of this PC.",
+  "export.manage.camilla.exe.not_local.next": "Copy camilladsp.exe to a drive of this PC, choose that file, then choose 'Start managing CamillaDSP' again.",
   "export.manage.remote_session": "Managing cannot be started from a Remote Desktop session.",
   "export.manage.camilla.remote_session.next": "If CamillaDSP was running, it now runs this design. To manage it, sign in at this PC's own screen, then press 'Start managing CamillaDSP' again.",
   "export.manage.eqapo.remote_session.next": "This design was applied to Equalizer APO. To manage it, sign in at this PC's own screen, then press 'Start managing Equalizer APO' again.",
