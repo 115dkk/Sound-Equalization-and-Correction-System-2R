@@ -48,6 +48,7 @@ pub(crate) enum Action {
         method: Option<MeasureMethod>,
     },
     /// Import suggested assignments from a REW mdat or a Dirac Live project.
+    /// Rows of a channel or position the project lacks are skipped and named.
     ImportMdat {
         project: PathBuf,
         file: PathBuf,

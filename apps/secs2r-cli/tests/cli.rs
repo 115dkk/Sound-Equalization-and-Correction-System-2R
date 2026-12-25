@@ -70,6 +70,28 @@ fn assert_success(output: &Output) -> Vec<Value> {
     values
 }
 
+/// The positions a saved project has recordings for, with their roles.
+fn recorded(project: &Path) -> Vec<(i64, Vec<String>)> {
+    let saved: Value = serde_json::from_slice(&fs::read(project).unwrap()).unwrap();
+    saved["measurements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| {
+            let pos = entry["pos"]
+                .as_i64()
+                .or_else(|| entry["pos"].as_str()?.parse().ok())?;
+            let roles: Vec<String> = entry["ir"]
+                .as_object()?
+                .iter()
+                .filter(|(_, path)| path.as_str().is_some_and(|path| !path.is_empty()))
+                .map(|(role, _)| role.clone())
+                .collect();
+            (!roles.is_empty()).then_some((pos, roles))
+        })
+        .collect()
+}
+
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn visit(base: &Path, path: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         let mut entries: Vec<_> = fs::read_dir(path).unwrap().map(Result::unwrap).collect();
@@ -740,28 +762,9 @@ fn import_mdat_position_applies_to_titles_without_a_position_tag() {
         ])
         .0,
     );
-    let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
-    let recorded: Vec<(i64, Vec<String>)> = saved["measurements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| {
-            let pos = entry["pos"]
-                .as_i64()
-                .or_else(|| entry["pos"].as_str()?.parse().ok())?;
-            let roles: Vec<String> = entry["ir"]
-                .as_object()?
-                .iter()
-                .filter(|(_, path)| path.as_str().is_some_and(|path| !path.is_empty()))
-                .map(|(role, _)| role.clone())
-                .collect();
-            (!roles.is_empty()).then_some((pos, roles))
-        })
-        .collect();
     assert_eq!(
-        recorded,
-        [(3, vec!["L".into(), "Tfl".into(), "SW1".into()])],
-        "{saved}"
+        recorded(&project),
+        [(3, vec!["L".into(), "Tfl".into(), "SW1".into()])]
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -859,5 +862,36 @@ fn project_new_keeps_the_presets_subwoofers_unless_told() {
     .0;
     assert_eq!(refused.status.code(), Some(1));
     assert!(!unknown.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn import_mdat_takes_the_rows_the_project_has_and_names_the_rest() {
+    let root = root("import-mdat-rest");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.0"]).0);
+    // Titles "L", "Tfl", "SW1": no position tag.
+    let mdat = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin");
+    let mdat = mdat.to_string_lossy();
+    let imported = assert_success(&run(&["--quiet", "import-mdat", &path, &mdat]).0);
+    let skipped: Vec<_> = imported
+        .iter()
+        .map(|line| &line["reply"]["data"])
+        .filter(|data| data.get("skipped").is_some())
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            &serde_json::json!({"skipped": "Tfl", "role": "Tfl", "position": 1}),
+            &serde_json::json!({"skipped": "SW1", "role": "SW1", "position": 1}),
+        ]
+    );
+    assert_eq!(recorded(&project), [(1, vec!["L".into()])]);
+
+    let outside = run(&["import-mdat", &path, &mdat, "--position", "12"]).0;
+    assert_eq!(outside.status.code(), Some(1));
+    assert_eq!(recorded(&project), [(1, vec!["L".into()])]);
     fs::remove_dir_all(root).unwrap();
 }

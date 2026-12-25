@@ -185,7 +185,7 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             let path = file.to_string_lossy().into_owned();
             let scan = runner.call(Request::MdatScan(MdatScanParams { path: path.clone() }));
             let assignments = match scan {
-                Some(Response::MdatScan(result)) => untagged_rows_use_position(result),
+                Some(Response::MdatScan(result)) => rows_of_project(runner, result, position),
                 _ => Vec::new(),
             };
             runner.call(Request::MdatImport(MdatImportParams {
@@ -334,23 +334,92 @@ fn preset_subs(preset: &str) -> u8 {
         .sum()
 }
 
-/// Rows whose title names no position keep `--position` (TD-36): the scan's
-/// suggested position for them is only the current position guess.
-fn untagged_rows_use_position(scan: MdatScanResult) -> Vec<MdatAssignment> {
-    scan.suggestions
+/// The suggested rows the open project has a channel and a position for; the others are
+/// named, one reply each, because a wrong layout would otherwise lose them unseen.
+fn rows_of_project(
+    runner: &mut Runner,
+    scan: MdatScanResult,
+    position: i64,
+) -> Vec<MdatAssignment> {
+    let (roles, positions) = match measured_layout(runner) {
+        Ok(layout) => layout,
+        Err(error) => {
+            runner.fail(error);
+            return Vec::new();
+        }
+    };
+    let (assignments, skipped) = split_rows(scan, &roles, positions, position);
+    for row in skipped {
+        print_json(&serde_json::json!({"reply": {
+            "ok": true,
+            "data": {
+                "skipped": row.title,
+                "role": row.role,
+                "position": row.position,
+            },
+        }}));
+    }
+    assignments
+}
+
+/// The roles the open project measures (each band of a multi-way speaker is its own, as in
+/// the measurement plan) and the number of its positions.
+fn measured_layout(runner: &Runner) -> Result<(Vec<String>, usize), secs_api::Error> {
+    let Response::ConfigGet(config) = runner.engine.call(Request::ConfigGet)? else {
+        unreachable!("config_get has one response variant")
+    };
+    let Response::LayoutGet(layout) = runner.engine.call(Request::LayoutGet)? else {
+        unreachable!("layout_get has one response variant")
+    };
+    let roles = config
+        .speakers
         .into_iter()
-        .map(|mut assignment| {
-            let untagged = assignment.index.is_some_and(|index| {
-                scan.measurements
-                    .iter()
-                    .any(|row| row.index == index && !row.position_tagged)
-            });
-            if untagged {
-                assignment.position = None;
+        .flat_map(|speaker| {
+            if speaker.bands.len() <= 1 {
+                vec![speaker.role]
+            } else {
+                let band = |band: ConfigBand| format!("{}:{}", speaker.role, band.band);
+                speaker.bands.into_iter().map(band).collect()
             }
-            assignment
         })
-        .collect()
+        .collect();
+    Ok((roles, layout.count))
+}
+
+/// Rows whose title names no position keep `--position` (TD-36): the scan's
+/// suggested position for them is only the current position guess. The service
+/// judges that position, because the caller chose it.
+fn split_rows(
+    scan: MdatScanResult,
+    roles: &[String],
+    positions: usize,
+    position: i64,
+) -> (Vec<MdatAssignment>, Vec<MdatScanMeasurement>) {
+    let mut suggestions = scan.suggestions;
+    let mut assignments = Vec::new();
+    let mut skipped = Vec::new();
+    for mut row in scan.measurements {
+        let has_position = !row.position_tagged
+            || usize::try_from(row.position).is_ok_and(|at| (1..=positions).contains(&at));
+        let suggested = suggestions
+            .iter()
+            .position(|suggestion| suggestion.index == Some(row.index))
+            .map(|at| suggestions.remove(at))
+            .filter(|suggestion| has_position && roles.contains(&suggestion.role));
+        if !row.position_tagged {
+            row.position = position;
+        }
+        match suggested {
+            Some(mut assignment) => {
+                if !row.position_tagged {
+                    assignment.position = None;
+                }
+                assignments.push(assignment);
+            }
+            None => skipped.push(row),
+        }
+    }
+    (assignments, skipped)
 }
 
 fn check(runner: &mut Runner) {
@@ -610,5 +679,58 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         assert_eq!(created, "2024-01-02T03:04:05.000Z");
         assert_eq!(last_export, "2024-01-02T03:04:05Z");
+    }
+
+    /// The service may already leave out of its suggestions what the project lacks.
+    #[test]
+    fn rows_outside_the_project_are_split_off_whoever_filters_them() {
+        let row = |index, title: &str, role: Option<&str>, position, position_tagged| {
+            MdatScanMeasurement {
+                index,
+                title: title.into(),
+                role: role.map(Into::into),
+                position,
+                position_tagged,
+                looks_like_sub: Some(false),
+            }
+        };
+        let measurements = vec![
+            row(0, "L", Some("L"), 1, false),
+            row(1, "L_P9", Some("L"), 9, true),
+            row(2, "L_P10", Some("L"), 10, true),
+            row(3, "C", Some("C"), 1, false),
+            row(4, "room", None, 1, false),
+        ];
+        let suggest = |kept: &[usize]| {
+            let suggestions = measurements
+                .iter()
+                .filter(|row| kept.contains(&row.index))
+                .map(|row| MdatAssignment {
+                    measurement: row.title.clone(),
+                    role: row.role.clone().unwrap(),
+                    index: Some(row.index),
+                    position: Some(row.position),
+                })
+                .collect();
+            MdatScanResult {
+                measurements: measurements.clone(),
+                suggestions,
+                problems: Vec::new(),
+            }
+        };
+        let roles = ["L".to_owned(), "R".to_owned()];
+        for scan in [suggest(&[0, 1, 2, 3]), suggest(&[0, 1])] {
+            let (assignments, skipped) = split_rows(scan, &roles, 9, 3);
+            let assignments: Vec<_> = assignments
+                .iter()
+                .map(|row| (row.index, row.position))
+                .collect();
+            assert_eq!(assignments, [(Some(0), None), (Some(1), Some(9))]);
+            let skipped: Vec<_> = skipped
+                .iter()
+                .map(|row| (row.title.as_str(), row.position))
+                .collect();
+            assert_eq!(skipped, [("L_P10", 10), ("C", 3), ("room", 3)]);
+        }
     }
 }
