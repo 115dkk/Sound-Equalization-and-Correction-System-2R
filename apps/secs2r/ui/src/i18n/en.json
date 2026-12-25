@@ -872,6 +872,8 @@
   "connect.device.option": "{name} · {count} ch",
   "connect.device.default": "Default device",
   "connect.device.none": "No device",
+  "connect.device.missing": "Selected device not connected",
+  "connect.device.missing.named": "{name} · not connected",
   "connect.device.after_rew": "Shown once REW is connected",
   "connect.device.unreadable": "Device list unreadable",
   "connect.device.rew_owned": "The driver and devices you choose open in REW right away. Choose the input channel in REW's Preferences > Soundcard, then press 'Read REW settings'.",

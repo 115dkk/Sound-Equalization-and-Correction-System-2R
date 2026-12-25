@@ -872,6 +872,8 @@
   "connect.device.option": "{name} · {count}채널",
   "connect.device.default": "기본 장치",
   "connect.device.none": "장치 없음",
+  "connect.device.missing": "고른 장치가 연결되어 있지 않음",
+  "connect.device.missing.named": "{name} · 연결되어 있지 않음",
   "connect.device.after_rew": "REW 연결 후 표시됨",
   "connect.device.unreadable": "장치 목록을 읽을 수 없음",
   "connect.device.rew_owned": "고른 드라이버와 장치는 REW에서 바로 열립니다. 입력 채널은 REW의 Preferences > Soundcard에서 고른 뒤 'REW 설정 읽기'를 누르십시오.",

@@ -370,6 +370,26 @@ describe("ConnectScreen", () => {
     expect(must("connect.sample_rate").textContent).toContain("48,000 Hz");
   });
 
+  it("says that a chosen device is not connected instead of showing its Windows id, and keeps the choice (journeys-05)", () => {
+    const settings = { ...nativeView.settings!, input_device: "{0.0.1.00000000}.{abc}", output_device: "{0.0.0.00000000}.{def}" };
+    setup({ ...nativeView, settings });
+    expect(document.body.textContent).not.toContain("{0.0.");
+    for (const [id, stored] of [["connect.input_device", settings.input_device], ["connect.output_device", settings.output_device]] as const) {
+      const select = must(id) as HTMLSelectElement;
+      expect(select.value).toBe(stored);
+      expect(select.selectedOptions[0]?.textContent).toBe(ko("connect.device.missing"));
+    }
+    // The mic panel does not call a missing device the default one.
+    expect(must("connect.mic.input").textContent).toContain(ko("connect.device.missing"));
+    cleanupScreen();
+    // On macOS and Linux the id is the device's name, which says which one to connect.
+    setup({ ...nativeView, settings: { ...settings, input_device: "UMIK-2" } });
+    expect((must("connect.input_device") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe(ko("connect.device.missing.named", { name: "UMIK-2" }));
+    cleanupScreen();
+    setup({ ...nativeView, settings: { ...settings, input_device: "" } });
+    expect(must("connect.mic.input").textContent).toContain(ko("connect.device.default"));
+  });
+
   it("keeps automatic device sharing folded until requested", () => {
     setup(nativeView);
     expect(ui("connect.share_mode")).toBeNull();

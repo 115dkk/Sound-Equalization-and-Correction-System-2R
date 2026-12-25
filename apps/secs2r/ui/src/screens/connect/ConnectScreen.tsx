@@ -295,6 +295,11 @@ function deviceOption(t: Translate, device: MeasureDevice, channels: number): Op
   return { value: device.id, label: t("connect.device.option", { name: device.name, count: channels }) };
 }
 
+/** A stored native device that is not listed now. Its id is its name on macOS and Linux, and a code on Windows ("{0.0.1.00000000}.{…}"). */
+function missingDevice(t: Translate, id: string): string {
+  return id.includes("{") ? t("connect.device.missing") : t("connect.device.missing.named", { name: id });
+}
+
 /** A REW device by name; REW knows a Java device's channel count only once it has opened it (0 = name only). */
 function rewOption(t: Translate, device: MeasureDevice, channels: number): Option<string> {
   return { value: device.name, label: channels > 0 ? t("connect.device.option", { name: device.name, count: channels }) : device.name };
@@ -316,7 +321,7 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
     if (devices.length === 0) return [{ value: current, label: empty }];
     const options = devices.map((d) => deviceOption(t, d, kind === "input" ? d.input_channels : d.output_channels));
     const withDefault = rew ? options : [{ value: "", label: t("connect.device.default") }, ...options];
-    return withDefault.some((o) => o.value === current) ? withDefault : [...withDefault, { value: current, label: current }];
+    return withDefault.some((o) => o.value === current) ? withDefault : [...withDefault, { value: current, label: missingDevice(t, current) }];
   };
   const inputDevice = inputs.find((d) => d.id === inputId) ?? (inputId === "" ? inputs[0] : undefined);
   const names = rew ? (view.rew.details.inputChannelNames ?? []) : [];
@@ -563,7 +568,7 @@ export function micInput(t: Translate, view: ConnectState): string | null {
     return t("connect.mic.input", { channel: input ?? inputLabel(t, settings.input_channel, names), device: device ?? t("connect.rew.unknown") });
   }
   const device = (view.methods?.native_devices ?? []).find((d) => d.id === settings.input_device);
-  const deviceName = view.path === "mock" ? t("connect.mock.device") : device ? device.name : t("connect.device.default");
+  const deviceName = view.path === "mock" ? t("connect.mock.device") : device ? device.name : settings.input_device && view.methods ? missingDevice(t, settings.input_device) : t("connect.device.default");
   return t("connect.mic.input", { channel: inputLabel(t, settings.input_channel, []), device: deviceName });
 }
 
