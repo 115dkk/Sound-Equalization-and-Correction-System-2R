@@ -72,6 +72,29 @@ it("resolves every named quest message in both catalogs with matching placeholde
   }
 });
 
+it("places the crossover PEQ under the crossover card's 고급, for all groups, and not on the XO tab", () => {
+  for (const text of [ko, en]) {
+    for (const key of ["tutorial.q.calibrate.xo_open.why", "help.calibrate.steps.6.see"] as const) {
+      for (const label of ["calibrate.xo.peq", "ui.advanced", "calibrate.xo.title"] as const) expect(text[key], key).toContain(`'${text[label]}'`);
+    }
+    expect(text["help.calibrate.steps.6.see"]).toContain(`'${text["calibrate.xo.peq_hi"]}'`);
+    expect(text["help.calibrate.steps.6.do"]).not.toContain("PEQ");
+  }
+});
+
+it("describes the screens as they are: the export DSP, the filter counts, the BA tab, the calibration file and the measuring time", () => {
+  for (const text of [ko, en]) {
+    // U2 took the IIR band limit off the card.
+    expect(text["tutorial.q.system.dsp.text"]).not.toContain("IIR");
+    expect(quests.find((q) => q.id === "system.dsp")?.terms).not.toContain("iir");
+    expect(text["tutorial.q.calibrate.metrics.text"]).not.toMatch(/성적표|scorecard/);
+    expect(text["tutorial.q.calibrate.tabs.text"]).toContain("BA");
+    expect(text["tutorial.glossary.calibration"]).toContain(".txt");
+    // 12 sweeps of 256k at 48 kHz, each with its gap of about 2.5 s (secs-audio measurement.rs), take 96 s.
+    expect(text["help.measure.real.1"]).toMatch(/1분 40초|1 min 40 s/);
+  }
+});
+
 for (const route of ["action", "auto"] as const) it(`finishes every act through ${route} on the screen hooks and explains blocked states`, async () => {
   const mock = createMockService({ project: null, tickMs: 0 });
   const session = createSession(mock);

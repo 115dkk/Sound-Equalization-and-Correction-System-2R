@@ -20,6 +20,7 @@ import type { AppSettings } from "../ipc/bindings/AppSettings";
 import type { ApplySettings } from "../ipc/bindings/ApplySettings";
 import type { DspFields } from "../ipc/bindings/DspFields";
 import type { LayoutSetParams } from "../ipc/bindings/LayoutSetParams";
+import { runsAfterStatus } from "../screens/export/types";
 import { wrongOutput } from "../screens/tutorial/questHost";
 import { CURVE_SOURCES, curveSelection, type CurveSources } from "./curveSelection";
 import { coalesceExternalChanges, externalRefresh } from "./externalChanges";
@@ -209,8 +210,11 @@ export function createSession(ipc: Ipc) {
     applyStatus: createResource(async () => {
       const ticket = ++applyVersion;
       host.set({ applyChecking: true });
-      try { return await ipc.request({ method: "apply_status" }); }
-      finally { if (ticket === applyVersion) host.set({ applyChecking: false }); }
+      try {
+        const status = await ipc.request({ method: "apply_status" });
+        if (ticket === applyVersion) host.set({ applyRuns: runsAfterStatus(host.getSnapshot().applyRuns, status) });
+        return status;
+      } finally { if (ticket === applyVersion) host.set({ applyChecking: false }); }
     }, ...noticed()),
     appSettings: read({ method: "app_settings_get" }),
   };

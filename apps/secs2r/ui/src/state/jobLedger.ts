@@ -32,9 +32,11 @@ export type HistoryEntry =
   | { id: string; at: number; job: JobId; kind: JobKind; type: "log"; code: string; params: Record<string, string> }
   | { id: string; at: number; job: JobId; kind: JobKind; type: "finished"; status: JobStatus; error: IpcError | null }
   | { id: string; at: number; job: JobId | null; kind: JobKind | null; type: "request_failed"; error: IpcError };
-export type LedgerState = { jobs: LedgerJob[]; history: HistoryEntry[]; seq: number; observedOrder: number; retention: JobRetention };
+/** `starting` holds the start requests the service has not answered yet: a screen counts them as begun, so a second press sends nothing. */
+export type LedgerState = { starting: readonly JobRequestContext[]; jobs: LedgerJob[]; history: HistoryEntry[]; seq: number; observedOrder: number; retention: JobRetention };
 type SnapshotFinish = { event: FinishedJob; at: number; order: number };
 export type LedgerAction =
+  | { type: "starting"; starting: readonly JobRequestContext[] }
   | { type: "snapshots"; jobs: readonly JobSnapshot[]; at: number; epoch: number; fence: SnapshotFence; finished: readonly SnapshotFinish[] }
   | { type: "event"; event: JobEvent; at: number; epoch?: number; order?: number }
   | { type: "reply"; value: JobStarted; context: JobRequestContext; at: number }
@@ -44,7 +46,7 @@ export type LedgerAction =
   | { type: "cancel_requested"; job: JobId }
   | { type: "cancel_reply"; snapshot: JobSnapshot; at: number }
   | { type: "request_failed"; job: JobId | null; error: IpcError; at: number };
-export const initialLedger: LedgerState = { jobs: [], history: [], seq: 0, observedOrder: 0, retention: initialRetention };
+export const initialLedger: LedgerState = { starting: [], jobs: [], history: [], seq: 0, observedOrder: 0, retention: initialRetention };
 const blank = (job: JobId, kind: JobKind, at: number, epoch: number): LedgerJob => ({
   job, kind, status: "running", cancellable: true, progress: null, error: null,
   epoch, request: null, completionHandled: false, completionOrder: null,
@@ -62,6 +64,7 @@ function push(state: LedgerState, entry: WithoutId<HistoryEntry>): LedgerState {
 
 /** Pure lifecycle and retention rules, also used to replay gallery specimens. */
 export function ledgerReducer(state: LedgerState, action: LedgerAction): LedgerState {
+  if (action.type === "starting") return { ...state, starting: action.starting };
   if (action.type === "clear_history") return { ...state, history: [] };
   if (action.type === "missing") return { ...state, jobs: state.jobs.filter((job) => job.job !== action.job) };
   if (action.type === "cancel_requested") return { ...state, jobs: state.jobs.map((job) =>
@@ -195,13 +198,16 @@ export function createJobLedger(deps: {
     state = next;
     listeners.forEach((listener) => listener());
   }
+  const announceStarts = () => dispatch({ type: "starting", starting: [...pending].map((item) => item.context) });
   function begin(request: Request): PendingStart | null {
     const context = contextFor(request, epoch);
     const kind = kindFor(request);
     if (!context || !kind) return null;
     if (isBackgroundRequest(request)) context.background = true;
     const item: PendingStart = { context, kind, observation: null, replied: false, afterId: highestSeenId };
-    pending.add(item); return item;
+    pending.add(item);
+    announceStarts();
+    return item;
   }
   function reply(item: PendingStart, value: JobStarted) {
     if (item.replied) return;
@@ -314,6 +320,7 @@ export function createJobLedger(deps: {
   function settle(item: PendingStart | null) {
     if (!item) return;
     pending.delete(item);
+    announceStarts();
     if (!item.replied && item.observation) {
       const next = [...pending].find((candidate) => candidate.kind === item.kind && candidate.observation === null && item.observation!.job > candidate.afterId);
       if (next) next.observation = item.observation;

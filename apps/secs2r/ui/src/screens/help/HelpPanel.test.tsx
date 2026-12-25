@@ -84,6 +84,105 @@ describe("도움말", () => {
     expect(tabs("export")).toEqual(["steps", "checks", "trouble", "real", "camilla"]);
   });
 
+  it("gives the route_in moves that SECS 2R's input order needs for Windows 5.1, 7.1 and 7.1.4", () => {
+    // The rows are SECS 2R's inputs at 1:1 (secs-camilla `routing_mixer`), the columns the player's channels in
+    // Windows's order (secs-filters eqapo.rs), written with the same names.
+    const moves = (secs: string, windows: string) => {
+      const played = windows.split(" ");
+      return secs.split(" ").flatMap((role, row) => (played.indexOf(role) === row ? [] : [[row, played.indexOf(role)]]));
+    };
+    const wide = moves("L R C Ls Rs Lb Rb LFE", "L R C LFE Lb Rb Ls Rs");
+    const tops = moves("L R C Ls Rs Lb Rb Tfl Tfr Tbl Tbr LFE", "L R C LFE Lb Rb Ls Rs Tfl Tfr Tbl Tbr");
+    expect(moves("L R C Ls Rs LFE", "L R C LFE Ls Rs")).toEqual([[3, 4], [4, 5], [5, 3]]);
+    expect(wide).toEqual([[3, 6], [4, 7], [5, 4], [6, 5], [7, 3]]);
+    expect(tops).toEqual([[3, 6], [4, 7], [5, 4], [6, 5], [7, 8], [8, 9], [9, 10], [10, 11], [11, 3]]);
+    const { ko, en } = catalogs;
+    expect(ko["help.export.camilla.s9.2"]).toContain("5.1에서는 3번 줄(Ls)의 칸을 4번 열로, 4번 줄(Rs)의 칸을 5번 열로, 5번 줄(LFE)의 칸을 3번 열로");
+    expect(en["help.export.camilla.s9.2"]).toContain("For 5.1, move the cell of row 3 (Ls) to column 4, row 4 (Rs) to column 5 and row 5 (LFE) to column 3.");
+    // The GUI draws the player's channels as columns, one row per input of SECS 2R.
+    expect(ko["help.export.camilla.s9.2"]).not.toContain("가로줄");
+    const columns = wide.map(([, column]) => column);
+    expect(ko["help.export.camilla.s9.4"]).toContain(`3번 줄(Ls)부터 7번 줄(LFE)까지의 칸을 차례로 ${columns.join(", ")}번 열로`);
+    expect(en["help.export.camilla.s9.4"]).toContain(`rows 3 (Ls) to 7 (LFE) to columns ${columns.slice(0, -1).join(", ")} and ${columns.at(-1)} in turn`);
+    expect(ko["help.export.camilla.s9.4"]).toContain("7번부터 10번 줄(탑)은 8번부터 11번 열로, 11번 줄(LFE)은 3번 열로");
+    expect(en["help.export.camilla.s9.4"]).toContain("rows 7 to 10 (tops) go to columns 8 to 11, and row 11 (LFE) goes to column 3");
+  });
+
+  it("does not promise that every measurement with an unrecognized name is skipped (F26)", () => {
+    const { ko, en } = catalogs;
+    expect(ko["help.measure.mdat.s2.4"]).toContain("짐작한 채널");
+    expect(en["help.measure.mdat.s2.4"]).toContain("a channel guessed");
+    expect(ko["help.measure.mdat.s5.4"]).toContain("채널을 확인하고");
+    expect(en["help.measure.mdat.s5.4"]).toContain("Check the channel");
+  });
+
+  it("says which outputs the output patch numbers, and that CamillaDSP's output order can differ", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const goal = catalogs[locale]["help.system.steps.goal"];
+      expect(goal, locale).toContain("Equalizer APO");
+      expect(goal, locale).toContain(`'${catalogs[locale]["help.tab.camilla"]}'`);
+    }
+    expect(catalogs.ko["help.system.steps.goal"]).not.toContain("내보내기 채널은 출력 패치를 따릅니다");
+    expect(catalogs.en["help.system.steps.goal"]).not.toContain("the export channels follow the output patch");
+  });
+
+  it("ties the timing reference to REW, the only method that shows it (U15), and names its place", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      for (const key of ["help.system.steps.9.do", "help.system.steps.9.see", "help.system.checks.6", "help.system.trouble.4.symptom", "help.system.trouble.5.symptom"] as const) expect(text[key], `${locale} ${key}`).toContain("REW");
+      for (const label of ["ui.advanced", "system.timing.label", "system.timing.role"] as const) expect(text["help.system.steps.9.do"], `${locale} ${label}`).toContain(`'${text[label]}'`);
+      expect(text["help.system.steps.9.do"], locale).toContain(text["system.layout.title"]);
+      expect(text["help.system.trouble.5.fix"], locale).toContain(`'${text["system.timing.output"]}'`);
+    }
+  });
+
+  it("names the folder of an unnamed and a named CamillaDSP export, and the bypass configuration beside it", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      expect(text["help.export.steps.2.see"], locale).toContain("SECS_camilla_RC_BA(_MIMO)_");
+      expect(text["help.export.steps.2.see"], locale).toContain("SECS_camilla_dsp_<");
+      expect(text["help.export.steps.4.see"], locale).toContain("SECS_camilla_RC_BA(_MIMO)_");
+      for (const key of ["help.export.steps.2.see", "help.export.camilla.s4.2"] as const) expect(text[key], `${locale} ${key}`).toContain("_bypass.yml");
+      // The placeholders are there only when they were chosen.
+      expect(text["help.export.steps.6.see"], locale).toContain(`'${text["export.devices.backend.file"]}'`);
+    }
+  });
+
+  it("sends the reader of the latency to where it is, not to the Title tab", () => {
+    for (const locale of ["ko", "en"] as const) {
+      expect(catalogs[locale]["help.export.camilla.s12.1"], locale).not.toContain("Title");
+      expect(catalogs[locale]["help.export.camilla.s12.1"], locale).toContain(`'${catalogs[locale]["export.result.title"]}'`);
+    }
+  });
+
+  it("says that a device chosen here opens in REW, as the note under the devices does (R7)", () => {
+    for (const [locale, words] of [["ko", "REW에서 바로 열립니다"], ["en", "open in REW right away"]] as const) {
+      expect(catalogs[locale]["connect.device.rew_owned"]).toContain(words);
+      expect(catalogs[locale]["help.connect.real.3"]).toContain(words);
+    }
+    expect(catalogs.ko["tutorial.q.connect.audio.text"]).toContain("여기서 고른 장치가 REW에서 열리고");
+    expect(catalogs.en["tutorial.q.connect.audio.text"]).toContain("the devices you choose here open in REW");
+  });
+
+  it("says where a wrong output number is marked: in its cell, and a duplicate also above the table", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      for (const label of ["system.output.duplicate", "system.output.range"] as const) expect(text["help.system.steps.4.see"], `${locale} ${label}`).toContain(`'${text[label]}'`);
+      expect(text["help.system.steps.4.see"], locale).not.toMatch(/출력 패치 아래|below the output patch/);
+    }
+  });
+
+  it("confirms a correction with REW or in a project of its own, since measuring again here replaces the measurement", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      expect(text["help.calibrate.real.3"], locale).toContain("REW");
+      expect(text["help.calibrate.real.3"], locale).toContain(`'${text["frame.project.save_as"]}'`);
+      expect(text["help.export.real.2"], locale).toContain("REW");
+    }
+    expect(catalogs.ko["help.export.real.2"]).toContain("먼저 DSP의 보정을 끄십시오");
+    expect(catalogs.en["help.export.real.2"]).toContain("turn off the correction in the DSP first");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");

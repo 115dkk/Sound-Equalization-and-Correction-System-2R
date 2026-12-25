@@ -240,7 +240,7 @@
 | 필터 형식별 출력 레이트: 48 kHz 이외의 고정값 또는 자동 선택 안내 | `export.kind.<kind>.rate` | ADR 0017 | P116, P117 |
 | 컨볼루션 IR의 추가 레이트: 접힌 요약, 펼친 목록, 레이트별 선택 | `export.extra_rates`, `export.extra_rates.summary`, `export.extra_rates.list`, `export.extra_rates.<rate>` | ADR 0017 | P116, P117 |
 | 자동으로 정한 출력 레이트, 48 kHz로 대신 저장한 이유와 시스템으로 이동 | `export.outcome.<kind>.rate`, `export.outcome.<kind>.rate_fallback`, `export.outcome.<kind>.go_system` | ADR 0017 | P116, P117 |
-| 결과 줄: 모드 · 총 지연 · 채널 N개 전후 · 서브 N개 측정 그대로 · MIMO 적용 N | `export.result.summary`, `export.result.mimo` | — | P32 |
+| 결과 줄: 모드 · 총 지연 · 채널 N개 전후 · 서브 N개 · MIMO 적용 N | `export.result.summary`, `export.result.mimo` | — | P32 |
 | 낡은 결과 알림(업스트림처럼 그래도 내보냄) | `export.result.stale`, `export.status.stale` | — | P32, P38 |
 | 내보낼 것이 없는 이유(보정으로 가는 길) | `export.result.empty`, `export.go_calibrate`, `frame.header.blocked` | — | P32 |
 | 역할 코드 | `export.result.roles` | — | P32 |
