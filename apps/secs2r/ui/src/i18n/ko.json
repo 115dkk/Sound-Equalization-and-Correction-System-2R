@@ -1453,7 +1453,7 @@
   "export.result.channels": "채널",
   "export.result.channels.value": "{count}개 보정 전후",
   "export.result.subs": "서브",
-  "export.result.subs.value": "{count}개 측정 그대로",
+  "export.result.subs.value": "{count}개",
   "export.result.subs.none": "없음",
   "export.result.mimo": "MIMO",
   "export.result.mimo.included": "채널 {channels}개에 적용 · {kind} 서포트 {supports}개",

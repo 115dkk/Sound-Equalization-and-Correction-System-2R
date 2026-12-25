@@ -733,6 +733,17 @@ describe("내보내기", () => {
     }
   });
 
+  it("counts the subs without saying they stay as measured, which holds for the REW mdat alone", () => {
+    for (const [locale, subs, measured] of [["ko", "서브3개", "측정 그대로"], ["en", "Subs3", "as measured"]] as const) {
+      const result = { ...exportReady.results.calibration!, sub_roles: ["SW1", "SW2", "SW3"] };
+      const { unmount } = renderWith(<Mounted view={{ ...exportReady, results: { ...exportReady.results, calibration: result } }} act={actions()} />, { locale });
+      const facts = [...ui("export.result.summary")!.querySelectorAll(".export-fact")].map((fact) => fact.textContent);
+      expect(facts).toContain(subs);
+      expect(facts.join()).not.toContain(measured);
+      unmount();
+    }
+  });
+
   it("writes the RC notices as phrases with whole numbers", () => {
     const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("ko", key, params);
     const n = (value: number) => String(Math.round(value));

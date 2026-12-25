@@ -1453,7 +1453,7 @@
   "export.result.channels": "Channels",
   "export.result.channels.value": "{count}, before and after",
   "export.result.subs": "Subs",
-  "export.result.subs.value": "{count}, as measured",
+  "export.result.subs.value": "{count}",
   "export.result.subs.none": "None",
   "export.result.mimo": "MIMO",
   "export.result.mimo.included": "Channels: {channels} · {kind} supports: {supports}",
