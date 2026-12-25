@@ -11,6 +11,8 @@ import type { RcCeiling } from "../../ipc/bindings/RcCeiling";
 import * as fx from "../../ipc/fixtures";
 import { measureMethods } from "../../ipc/fixtures";
 import { IpcFailure } from "../../ipc/client";
+import { renderWith } from "../../test/render";
+import { ApplyOutcome } from "./apply";
 import { useExportScreen } from "./useExportScreen";
 
 let mock: ReturnType<typeof createMockService>;
@@ -843,6 +845,58 @@ describe("useExportScreen 관리", () => {
     await perform(() => result.current.actions.stopManaging("eqapo"));
     expect(result.current.view?.apply.host.failure).toMatchObject({ action: "stop", target: "eqapo" });
     expect(session.errors.getSnapshot()).toBeNull();
+  });
+
+  /** The sentence under a target's button after its last apply, or null when there is none. */
+  function outcome({ current: { view, actions } }: { current: ReturnType<typeof useExportScreen> }, target: "camilla" | "eqapo"): string | null {
+    const run = view!.apply.runs[target];
+    if (!run) return null;
+    const { container, unmount } = renderWith(<ApplyOutcome target={target} run={run} view={view!} actions={actions} />);
+    const text = container.querySelector(".export-outcome__text")?.textContent ?? "";
+    unmount();
+    return text;
+  }
+
+  it.each([["camilla", "CamillaDSP 적용 완료"], ["eqapo", "Equalizer APO 적용 완료"]] as const)("does not say that the service keeps %s when only the level went up to 관리 after the apply", async (target, applied) => {
+    await withResult();
+    mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt, host: "running", host_status: fx.hostIdle });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel(target, "apply"));
+    await perform(target === "camilla" ? result.current.actions.applyCamilla : result.current.actions.applyEqapo);
+    await perform(mock.drain);
+    expect(outcome(result, target)).toBe(applied);
+    await perform(() => result.current.actions.setApplyLevel(target, "manage"));
+    expect(result.current.view?.apply.host.status?.managed).toEqual({});
+    expect(outcome(result, target)).toBe(applied);
+  });
+
+  it("ends the claim that the service keeps the design once it lets go: CamillaDSP's run goes, Equalizer APO's line stays applied", async () => {
+    await withResult();
+    mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt, host: "running", host_status: fx.hostIdle });
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
+    await perform(() => result.current.actions.setApplyLevel("eqapo", "manage"));
+    await perform(() => result.current.actions.setCamillaExe(fx.CAMILLA_EXE));
+    const manage = async () => {
+      await perform(result.current.actions.applyCamilla); await perform(mock.drain);
+      await perform(result.current.actions.applyEqapo); await perform(mock.drain);
+      expect(outcome(result, "camilla")).toContain("서비스가 이 설계로 CamillaDSP를 시작합니다.");
+      expect(outcome(result, "eqapo")).toContain("서비스가 다시 넣습니다.");
+    };
+    await manage();
+    // A service that does not answer says nothing about its targets.
+    mock.failNext("apply_status", "internal", "no answer");
+    await perform(result.current.actions.refreshApplyStatus);
+    expect(outcome(result, "camilla")).toContain("서비스가");
+    // 관리 끄기 lets go of both.
+    await perform(() => result.current.actions.stopManaging("camilla"));
+    expect(outcome(result, "camilla")).toBeNull();
+    expect(outcome(result, "eqapo")).toBe("Equalizer APO 적용 완료");
+    // So does a level below 관리, for its target only.
+    await manage();
+    await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    expect(outcome(result, "camilla")).toBeNull();
+    expect(outcome(result, "eqapo")).toContain("서비스가 다시 넣습니다.");
   });
 
   it("reads the status again once a target left 관리, so the row stops showing it managed (TD-291)", async () => {

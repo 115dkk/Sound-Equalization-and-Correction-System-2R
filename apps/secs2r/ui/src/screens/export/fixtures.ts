@@ -591,12 +591,12 @@ export const manageCamillaOtherUser: ExportView = camillaManage(hostView("runnin
 
 /** 관리 started from this row: applied and handed to the service. */
 export const manageCamillaApplied: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
+  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", managed: true } },
 });
 
 /** 관리 started while no CamillaDSP ran: the design was handed to the service, which starts CamillaDSP with it. */
 export const manageCamillaHandedOver: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true } },
+  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true, managed: true } },
 }, camillaUnreachable);
 
 /** Equalizer APO set to 관리 on the XT install with this design; the service put SECS 2R's line back two minutes ago. */

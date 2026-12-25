@@ -2,7 +2,7 @@
 // src/secs/wizard/step8_mdat.py (the export step) and the hidden export card
 // of step_calibration.py (staged mdat, U3).
 import type { StepState } from "../../app/model";
-import { serviceView, type HostState } from "../../host/model";
+import { managedTargets, serviceView, type HostState } from "../../host/model";
 import type { ApplyLevel } from "../../ipc/bindings/ApplyLevel";
 import type { ApplySettings } from "../../ipc/bindings/ApplySettings";
 import type { ApplyStatus } from "../../ipc/bindings/ApplyStatus";
@@ -183,14 +183,35 @@ export type ApplyRun =
    * `ApplyResult` with `outcome: applied`: the design now runs there, its
    * files in `folder`. `handedOver`: 관리 found no CamillaDSP running
    * (`outcome: handed_over`), so the service starts one with the design.
+   * `managed`: the service keeps it, until a status says it let go.
    */
-  | { status: "applied"; designId: string; folder: string; handedOver?: true }
+  | { status: "applied"; designId: string; folder: string; handedOver?: true; managed?: true }
   /** CamillaDSP refused the new configuration and went back to the previous one (`outcome: rolled_back`). */
   | { status: "rolled_back"; error: IpcError }
   /** The job failed, or the service refused the call before a job started (`permission_denied`, `apply_failed`, `unsupported`, …). */
   | { status: "failed"; error: IpcError }
   /** `revert_eqapo` took SECS 2R's lines out of `config.txt`. */
   | { status: "reverted" };
+
+/**
+ * The runs after a status read. Once the service has let a target go it no
+ * longer keeps the run: it ended CamillaDSP, so that run is over; Equalizer
+ * APO's line stays in config.txt, so that one is a plain 적용.
+ */
+export function runsAfterStatus(runs: ApplyView["runs"], status: ApplyStatus): ApplyView["runs"] {
+  // A service that is stopped or does not answer says nothing about its targets.
+  if (!status.host_status && status.host !== "not_installed") return runs;
+  const managed = managedTargets(status.host_status ?? null);
+  const { camilla, eqapo, ...rest } = runs;
+  const camillaOver = camilla?.status === "applied" && camilla.managed && !managed.camilla;
+  const eqapoPlain = eqapo?.status === "applied" && eqapo.managed && !managed.eqapo;
+  if (!camillaOver && !eqapoPlain) return runs;
+  return {
+    ...rest,
+    ...(camilla && !camillaOver ? { camilla } : {}),
+    ...(eqapo ? { eqapo: eqapoPlain ? { status: "applied", designId: eqapo.designId, folder: eqapo.folder } : eqapo } : {}),
+  };
+}
 
 export type ApplyView = {
   /** `AppSettings.apply`: each target's level, CamillaDSP's websocket address and, for 관리, its executable. */

@@ -718,7 +718,7 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
     return (
       <div className="export-apply__full export-outcome" data-ui={id} data-outcome={run.handedOver ? "handed_over" : "applied"} role="status">
         <Icon name="check" size={18} weight="semibold" className="export-outcome__icon" />
-        <p className="export-outcome__text">{t(run.handedOver ? "export.manage.camilla.handed_over" : applyLevel(view, target) === "manage" ? MANAGED_TEXT[target] : APPLIED_TEXT[target])}</p>
+        <p className="export-outcome__text">{t(run.handedOver ? "export.manage.camilla.handed_over" : run.managed ? MANAGED_TEXT[target] : APPLIED_TEXT[target])}</p>
         <Button size="sm" variant="quiet" icon="folder" data-ui={`${id}.open`} onClick={() => actions.openFolder(run.folder)}>
           {t("export.folder.open")}
         </Button>
