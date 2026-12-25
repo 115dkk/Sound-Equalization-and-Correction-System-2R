@@ -682,6 +682,65 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.curves).not.toBeNull();
   });
 
+  it("asks for a channel the result has after a run that followed a sub's preview (numbers-02)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    const a = result.current.actions;
+    await perform(() => a.selectChannel("SW1", null));
+    expect(result.current.view).toMatchObject({ channel: "SW1", results: { calibration: null } });
+    mock.calls.length = 0;
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const asked = mock.calls.flatMap((call) => (call.method === "result_curves" ? [call.params.channel] : []));
+    expect(asked).toEqual([null]);
+    expect(result.current.view?.channel).toBeNull();
+    expect(result.current.view?.curves?.curves.map((curve) => curve.kind)).toEqual(["before", "after", "target"]);
+  });
+
+  it("asks for the SPL tab while the project has no BA tab (numbers-04)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    await perform(() => result.current.actions.selectTab("ba"));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+    await perform(() => session.call({ method: "project_new", params: { path: "/stereo.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    expect(result.current.view).toMatchObject({ tab: "spl", curves: { tab: "spl" }, curvesLoading: false });
+    // The window keeps the tab for the next project that has it.
+    await perform(() => session.call({ method: "project_open", params: { path: "/subs.secs" } }));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+  });
+
+  it("shows a reopened result's scorecard, and says what brings its graphs and MIMO back (ui_calibrate-01, mimo-03)", async () => {
+    installFakeCanvas();
+    let actions!: ReturnType<typeof useCalibrateScreen>["actions"];
+    function Live() {
+      const screen = useCalibrateScreen();
+      actions = screen.actions;
+      return screen.view ? <CalibrateScreen view={screen.view} actions={actions} /> : null;
+    }
+    renderWith(<Live />, { session });
+    const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
+    await perform(() => session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } }));
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const rows = at("calibrate.scorecard")!.querySelectorAll("tbody tr").length;
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+    await perform(() => session.call({ method: "project_save", params: { path: "/projects/reopened.secs" } }));
+    await perform(() => session.call({ method: "project_open", params: { path: "/projects/reopened.secs" } }));
+    expect(session.stores.results.getSnapshot()?.calibration).toMatchObject({ cached: true, stale: false });
+    expect(at("calibrate.scorecard")!.querySelectorAll("tbody tr")).toHaveLength(rows);
+    const hint = "저장된 결과에는 보정 후 그래프가 들어 있지 않습니다. '다시 보정하기'를 누르면 다시 나옵니다.";
+    for (const tab of ["spl", "gd", "xo", "ba"] as const) {
+      await perform(() => actions.selectTab(tab));
+      expect(at("calibrate.plot.preview")?.textContent, tab).toBe(hint);
+    }
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(at("calibrate.mimo.state")?.textContent).toContain("'다시 보정하기'를 누르면 MIMO도 함께 계산합니다.");
+    // A new run brings all of it back.
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
@@ -768,7 +827,7 @@ describe("useCalibrateScreen", () => {
     mock.queueDialog("dialog_save_file", null); mock.queueDialog("dialog_open_file", null);
     await perform(a.saveTarget); await perform(a.loadTarget);
     expect(mock.calls.some((call) => call.method === "target_save" || call.method === "target_load")).toBe(false);
-    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "타겟.json" } });
+    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "target.json" } });
     expect(mock.calls).toContainEqual({ method: "dialog_open_file", params: { kind: "target" } });
     mock.queueDialog("dialog_save_file", "/target.json"); mock.queueDialog("dialog_open_file", "/target.json");
     await perform(a.saveTarget); await perform(a.loadTarget);

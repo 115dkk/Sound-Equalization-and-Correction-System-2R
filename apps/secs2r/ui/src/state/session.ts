@@ -21,6 +21,7 @@ import type { ApplySettings } from "../ipc/bindings/ApplySettings";
 import type { DspFields } from "../ipc/bindings/DspFields";
 import type { LayoutSetParams } from "../ipc/bindings/LayoutSetParams";
 import { wrongOutput } from "../screens/tutorial/questHost";
+import { CURVE_SOURCES, curveSelection, type CurveSources } from "./curveSelection";
 import { coalesceExternalChanges, externalRefresh } from "./externalChanges";
 import { PROJECT_RESOURCES, projectHostDefaults, replaceProject, type HostState } from "./projectScope";
 import type { IpcError } from "../ipc/bindings/IpcError";
@@ -230,15 +231,19 @@ export function createSession(ipc: Ipc) {
     tutorialReady.set(false);
   }
   const scope = { host, stores, resetProjectRuntime };
+  const curveSources = (): CurveSources => ({
+    results: stores.results.getSnapshot(), lines: stores.lines.getSnapshot(), config: stores.config.getSnapshot(), records: stores.records.getSnapshot(),
+  });
   function curveParams(): ResultCurvesParams {
     const h = host.getSnapshot();
-    return { tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
+    return { ...curveSelection(h, curveSources()), group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
   }
   async function reload(keys: (keyof typeof stores)[]) {
-    // mode_spec depends on the settings read, not a potentially stale snapshot.
-    await Promise.all(keys.filter((key) => key !== "modeSpec" && key !== "measurementSettings").map((key) => {
-      const store = stores[key]; return "load" in store ? store.load() : Promise.resolve();
-    }));
+    // mode_spec depends on the settings read, not a potentially stale snapshot, and the curves on the channels read.
+    const load = (key: keyof typeof stores) => { const store = stores[key]; return "load" in store ? store.load() : Promise.resolve(); };
+    const reads = new Map<keyof typeof stores, Promise<unknown>>(keys.filter((key) => key !== "modeSpec" && key !== "measurementSettings" && key !== "resultCurves").map((key) => [key, load(key)]));
+    if (keys.includes("resultCurves")) reads.set("resultCurves", Promise.all(CURVE_SOURCES.map((key) => reads.get(key))).then(() => load("resultCurves")));
+    await Promise.all(reads.values());
     if (keys.includes("modeSpec") && stores.settings.getSnapshot()) await stores.modeSpec.load();
   }
   const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
@@ -832,7 +837,7 @@ export function createSession(ipc: Ipc) {
       startPromise = null;
     });
   }
-  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
+  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, curveParams, curveSources, ensureSaved, monitor, start, dispose, resetProjectRuntime,
     canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
     setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,

@@ -105,6 +105,46 @@ fn validate_against_settings(
     }
 }
 
+fn crossover(xo: &[(String, f64)], group: &str) -> Option<f64> {
+    xo.iter()
+        .find(|(name, hz)| name == group && *hz != 0.0)
+        .map(|(_, hz)| *hz)
+}
+
+/// The older top-level crossovers the engine uses because the group has none
+/// of its own in `calibration.xo` (`resolve_xo`).
+fn older_crossovers(project: &Project) -> Vec<(String, f64)> {
+    let own = calibration_from_project(project).xo;
+    let groups = project.config.groups().into_iter();
+    groups
+        .filter(|(group, _)| *group != "sub" && crossover(&own, group).is_none())
+        .filter_map(|(group, _)| Some((group.to_owned(), crossover(&project.xo, group)?)))
+        .collect()
+}
+
+/// The settings a request answers with: the stored ones, with the older
+/// crossovers the engine uses. They are not stored, because that would change
+/// `engine_key` and make the results stale.
+pub(crate) fn shown_settings(project: &Project) -> CalibrationSettings {
+    let mut settings = calibration_from_project(project);
+    for (group, hz) in older_crossovers(project) {
+        put(&mut settings.xo, group, hz);
+    }
+    settings
+}
+
+/// Settings a client sends, without the older crossovers `shown_settings`
+/// added: sent back unchanged, they are the project's own again.
+pub(crate) fn received_settings(
+    project: &Project,
+    mut settings: CalibrationSettings,
+) -> CalibrationSettings {
+    for older in older_crossovers(project) {
+        settings.xo.retain(|entry| *entry != older);
+    }
+    settings
+}
+
 impl Service {
     pub(crate) fn calibration_settings_edit(
         &self,
@@ -117,7 +157,7 @@ impl Service {
         validate_against_settings(&settings, &edit)?;
         apply(&mut settings, edit, open.project());
         open.edit(|project| store_calibration(project, &settings));
-        Ok(calibration_from_project(open.project()))
+        Ok(shown_settings(open.project()))
     }
 }
 

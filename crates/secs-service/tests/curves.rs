@@ -313,6 +313,105 @@ fn measurement_curves_share_the_configured_reference() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn pulse(gain_db: f64) -> Vec<f32> {
+    let mut samples = vec![0.0; 16_384];
+    samples[0] = 10.0_f64.powf(gain_db / 20.0) as f32;
+    samples
+}
+
+/// A pulse through a low-pass, as a sub behind its own crossover measures.
+fn lowpassed(frequency: f64, gain_db: f64) -> Vec<f32> {
+    let lowpass =
+        secs_dsp::iir::butter(4, &[frequency], secs_dsp::iir::BType::Lowpass, 48_000.0).unwrap();
+    let impulse: Vec<_> = pulse(gain_db).into_iter().map(f64::from).collect();
+    secs_dsp::iir::sosfilt(&lowpass, &impulse)
+        .unwrap()
+        .iter()
+        .map(|&sample| sample as f32)
+        .collect()
+}
+
+#[test]
+fn a_sub_preview_is_levelled_in_its_own_band() {
+    let root = root("sub-preview");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let mut project = secs_project::Project::from_preset("2.1").unwrap();
+    project.config.set_sub_count(3);
+    let mut store = secs_project::MeasurementStore::new(&path, project);
+    record_ir(&mut store, "L", 1, pulse(0.0));
+    record_ir(&mut store, "SW1", 1, lowpassed(120.0, 0.0));
+    record_ir(&mut store, "SW2", 1, lowpassed(80.0, -20.0));
+    record_ir(&mut store, "SW3", 1, lowpassed(250.0, 10.0));
+    store.save().unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+
+    // (role, the band its level comes from)
+    for (role, lo, hi) in [
+        ("L", 200.0, 2000.0),
+        ("SW1", 40.0, 120.0),
+        ("SW2", 40.0, 120.0),
+        ("SW3", 40.0, 120.0),
+    ] {
+        let result = graph(&service, ResultTab::Spl, Some(role));
+        let mean = |kind: &str| {
+            let curve = result.curves.iter().find(|c| c.kind == kind).unwrap();
+            let band: Vec<_> = result
+                .grid
+                .iter()
+                .zip(&curve.values)
+                .filter(|(hz, _)| (lo..=hi).contains(*hz))
+                .map(|(_, value)| *value)
+                .collect();
+            secs_dsp::pairwise_sum(&band) / band.len() as f64
+        };
+        let (before, target) = (mean("before"), mean("target"));
+        assert!(
+            (before - target).abs() < 3.0,
+            "{role}: {before} dB against the target's {target} dB"
+        );
+        let [bottom, top] = result.axes.value;
+        assert!((bottom..=top).contains(&before), "{role}: {before} dB");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_measurement_axis_widens_to_loud_and_quiet_channels() {
+    let root = root("measurement-axis");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // (R's level against L, the sub's passband level, the axis)
+    for (index, (r_db, sub_db, axis)) in [
+        (0.0, 0.0, [-35.0, 20.0]),
+        (-24.0, 19.0, [-35.0, 20.0]),
+        (-43.0, 27.0, [-55.0, 30.0]),
+        (-150.0, 80.0, [-90.0, 50.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = root.join(format!("room{index}.secs"));
+        let project = secs_project::Project::from_preset("2.1").unwrap();
+        let mut store = secs_project::MeasurementStore::new(&path, project);
+        record_ir(&mut store, "L", 1, pulse(0.0));
+        record_ir(&mut store, "R", 1, pulse(r_db));
+        record_ir(&mut store, "SW1", 1, lowpassed(120.0, sub_db));
+        store.save().unwrap();
+        let service = Service::new(Deps::default());
+        open(&service, &path);
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        assert_eq!(result.axes.value, axis, "R {r_db} dB, SW1 {sub_db} dB");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_measurement_listed_twice_is_drawn_once_td411() {
     let root = root("measurement-listed-twice");

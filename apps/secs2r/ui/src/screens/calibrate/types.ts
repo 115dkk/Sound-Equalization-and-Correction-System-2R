@@ -96,9 +96,9 @@ export type CalibrateView = {
   staleReason: StaleReason | null;
   /** `results.calibration.mode` and `ultra_ms`; null without a calibration result. */
   resultMode: { mode: Mode; ultra_ms: number } | null;
-  /** Selection kept across visits; it decides what `result_curves` asks for. */
+  /** Selection kept across visits, SPL while the project has no BA tab; it decides what `result_curves` asks for. */
   tab: ResultTab;
-  /** Selected channel (role); null lets the service pick the first. */
+  /** Selected channel (role), one the graph can draw; null lets the service pick the first. */
   channel: string | null;
   /** Resolved XO group (configuration group key, `프론트` …); follows the selected channel on XO entry/channel changes, null without an eligible group. */
   xoGroup: string | null;
@@ -180,7 +180,7 @@ export type CalibrateActions = {
   setTargetPoints: (points: [number, number][]) => Promise<boolean>;
   /** target_apply_preset { preset } */
   applyTargetPreset: (preset: string) => void;
-  /** dialog_save_file { kind: "target", suggested: "타겟.json" }, then target_save { path } */
+  /** dialog_save_file { kind: "target", suggested: "target.json" }, then target_save { path } */
   saveTarget: () => void;
   /** dialog_open_file { kind: "target" }, then target_load { path } */
   loadTarget: () => void;

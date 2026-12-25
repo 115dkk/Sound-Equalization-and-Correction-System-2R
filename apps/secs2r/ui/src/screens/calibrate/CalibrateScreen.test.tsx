@@ -238,6 +238,38 @@ describe("보정 screen", () => {
     expect(must("calibrate.plot.preview").textContent).not.toBe("위치 1의 측정이 없어 미리 볼 곡선이 없습니다.");
   });
 
+  it("does not say the BA curves are pending while a subs-only run draws them (numbers-08)", () => {
+    setup({ ...fx.emptyView, tab: "ba", curves: fx.subsOnlyView.curves, lines: { ...fx.emptyView.lines, ba: fx.subsOnlyView.lines.ba } });
+    expect(must("calibrate.ba.subs_only").textContent).toBe("서브만 계산한 결과");
+    expect(ui("calibrate.plot.preview")).toBeNull();
+  });
+
+  it("does not print a seat spread that was not computed (engine_rc-01, engine_ba_xo-02)", () => {
+    const withSpread = (sub_roles: string[], position_spread_db: number): CalibrateView => {
+      const calibration = fx.splView.results.calibration!;
+      return { ...fx.splView, results: { ...fx.splView.results, calibration: { ...calibration, sub_roles, verdict: { ...calibration.verdict, position_spread_db } } } };
+    };
+    const spread = (view: CalibrateView, locale: "ko" | "en" = "ko") => {
+      cleanupAll();
+      setup(view, { locale });
+      return must("calibrate.verdict.spread").textContent;
+    };
+    expect(fx.splView.positions.length).toBeGreaterThan(2);
+    expect(spread(withSpread([], 0))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], 0))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], 0), "en")).toBe("Seat spreadNeeds two subs");
+    // Two subs, but only one position has both.
+    expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
+    expect(spread({ ...withSpread(["SW1", "SW2"], 0), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
+    expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
+  });
+
+  it("says one position has every sub when the BA seat spread is missing (numbers-09)", () => {
+    const lines = { ...fx.baTwoSubsView.lines, ba: { ...fx.baTwoSubsView.lines.ba!, seat_spread_db: null, positions: 1 } };
+    setup({ ...fx.baTwoSubsView, tab: "ba", positions: [1, 2, 3], lines });
+    expect(must("calibrate.ba.metrics").textContent).toContain("좌석 편차 없음(서브를 모두 측정한 위치 1곳)");
+  });
+
   it("keeps the last curves while new ones load: busy at once, dimmed with a status only after the delay", () => {
     vi.useFakeTimers();
     try {
@@ -1024,6 +1056,34 @@ describe("MIMO 함께 계산", () => {
     setup(fx.mimoBehindCorrectionView);
     expect((must("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
     expect(must("calibrate.mimo.state").textContent).toBe("보정 결과부터 다시 계산해야 합니다. '다시 보정하기'를 누르면 MIMO도 함께 계산합니다.");
+  });
+});
+
+describe("MIMO on a reopened result (mimo-03)", () => {
+  const reopened = (view: CalibrateView, results: Partial<CalibrateView["results"]> = {}): CalibrateView => ({
+    ...view, results: { ...view.results, ...results, calibration: { ...view.results.calibration!, cached: true } },
+  });
+  const recalculate = "보정 결과부터 다시 계산해야 합니다. '다시 보정하기'를 누르면 MIMO도 함께 계산합니다.";
+
+  it.each([
+    ["stale", reopened(fx.mimoStaleView)],
+    ["missing", reopened(fx.mimoStaleView, { mimo: null, mimo_export: "none" })],
+  ] as const)("asks for 다시 보정하기 instead of MIMO만 계산 while MIMO is %s", (_, view) => {
+    const actions = setup(view);
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    fireEvent.click(alone);
+    expect(actions.computeMimo).not.toHaveBeenCalled();
+    expect(must("calibrate.mimo.state").textContent).toBe(recalculate);
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe(recalculate);
+  });
+
+  it("keeps the figures of a current MIMO result and says why MIMO만 계산 is off", () => {
+    setup(reopened(fx.mimoView));
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    expect(must("calibrate.mimo.state").textContent).toContain("IIR 서포트 24개");
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe("'MIMO만 계산'은 프로젝트를 연 뒤 보정을 계산해야 쓸 수 있습니다. '다시 보정하기'는 MIMO도 함께 계산합니다.");
   });
 });
 
