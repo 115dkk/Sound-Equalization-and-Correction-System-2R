@@ -988,7 +988,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       }
       case "rew_launch": return { method: req.method, data: fx.rewStatus };
-      case "rew_info": return { method: req.method, data: clone(rew) };
+      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: measureConfig.rew_executable || rew.executable_path } };
       case "rew_driver_set":
         if (!req.params.driver.trim()) invalid("driver must not be empty");
         rew.driver = req.params.driver;

@@ -253,6 +253,8 @@ describe("useConnectScreen", () => {
     await perform(() => result.current.actions.setRewExecutable("D:/Tools/REW/roomeqwizard.exe"));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "D:/Tools/REW/roomeqwizard.exe", input_device: null, output_device: null })]);
     expect(result.current.view?.settings?.rew_executable).toBe("D:/Tools/REW/roomeqwizard.exe");
+    // The card's executable line follows the project's path at once (rew-08).
+    expect(result.current.view?.rew.details.executable).toBe("D:/Tools/REW/roomeqwizard.exe");
     mock.calls.length = 0;
     await perform(() => result.current.actions.setRewExecutable(""));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "" })]);

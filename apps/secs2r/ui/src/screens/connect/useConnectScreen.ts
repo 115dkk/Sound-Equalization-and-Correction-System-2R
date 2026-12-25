@@ -193,7 +193,10 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         finally { session.host.set({ switchingRewDriver: false }); }
       }),
       // The method the service holds, with the path ("" for the installed REW); a refusal stays at the field.
-      setRewExecutable: (rew_executable) => session.run(() => session.writers.measurement.edit({ rew_executable })),
+      // REW's details name the executable that would start, so they are read again.
+      setRewExecutable: (rew_executable) => session.run(async () => {
+        if (await session.writers.measurement.edit({ rew_executable })) await session.stores.rew.load();
+      }),
       // On the REW path measure_configure also opens the device in REW; read REW again for its channels.
       setInputDevice: (input_device) => session.run(async () => {
         if (!await session.writers.measurement.edit(rewAsio() ? { input_device, output_device: input_device } : { input_device })) return;
