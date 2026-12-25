@@ -2081,7 +2081,7 @@
   "help.export.camilla.s11.4": "Clipped samples가 늘면 플레이어 볼륨이나 GUI의 Volume을 내리십시오.",
   "help.export.camilla.s11.5": "잘 되면 Save to file을 누르십시오. 다음부터는 CamillaDSP 창만 켜면 마지막 설정으로 소리가 납니다.",
   "help.export.camilla.s12.head": "지연: 영상 싱크",
-  "help.export.camilla.s12.1": "보정 모드마다 소리가 늦게 나옵니다. 전체 지연 값은 설정 파일 맨 위와 Title 탭에 있습니다.",
+  "help.export.camilla.s12.1": "보정 모드마다 소리가 늦게 나옵니다. 전체 지연은 내보내기 화면의 '보정 결과'와 설정 파일 맨 위 주석에 있습니다.",
   "help.export.camilla.s12.2": "영상은 플레이어의 오디오 싱크를 그만큼 당기십시오. 초고지연 200 ms면 −200 ms입니다.",
   "help.export.camilla.s13.head": "자주 나는 문제",
   "help.export.camilla.s13.1": "GUI가 바로 꺼짐: camilladsp 안에 configs와 coeffs 폴더를 만드십시오.",

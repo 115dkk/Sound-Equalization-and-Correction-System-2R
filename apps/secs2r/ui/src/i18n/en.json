@@ -2081,7 +2081,7 @@
   "help.export.camilla.s11.4": "If Clipped samples grows, lower the player's volume or the GUI's Volume.",
   "help.export.camilla.s11.5": "When it works, press Save to file. From then on, starting the CamillaDSP window plays with the last configuration.",
   "help.export.camilla.s12.head": "Latency: video sync",
-  "help.export.camilla.s12.1": "Every correction mode delays the sound. The total latency is at the top of the configuration file and on the Title tab.",
+  "help.export.camilla.s12.1": "Every correction mode delays the sound. The total latency is under 'Correction results' on the Export screen and in the comment at the top of the configuration file.",
   "help.export.camilla.s12.2": "For video, move the player's audio sync earlier by that much: −200 ms for 200 ms ultra latency.",
   "help.export.camilla.s13.head": "Common problems",
   "help.export.camilla.s13.1": "The GUI closes at once: create the configs and coeffs folders inside camilladsp.",

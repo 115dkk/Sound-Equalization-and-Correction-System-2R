@@ -135,6 +135,13 @@ describe("도움말", () => {
     }
   });
 
+  it("sends the reader of the latency to where it is, not to the Title tab", () => {
+    for (const locale of ["ko", "en"] as const) {
+      expect(catalogs[locale]["help.export.camilla.s12.1"], locale).not.toContain("Title");
+      expect(catalogs[locale]["help.export.camilla.s12.1"], locale).toContain(`'${catalogs[locale]["export.result.title"]}'`);
+    }
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
