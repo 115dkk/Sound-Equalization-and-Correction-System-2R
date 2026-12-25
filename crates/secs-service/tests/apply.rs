@@ -913,6 +913,22 @@ fn yaml_string(text: &str, key: &str) -> String {
     serde_json::from_str(value).unwrap()
 }
 
+fn apply_devices() -> CamillaDevices {
+    CamillaDevices {
+        capture: CamillaCaptureDevice::Wasapi {
+            device: None,
+            format: CamillaWasapiFormat::F32,
+            exclusive: false,
+            loopback: false,
+        },
+        playback: CamillaPlaybackDevice::Wasapi {
+            device: None,
+            format: CamillaWasapiFormat::F32,
+            exclusive: false,
+        },
+    }
+}
+
 #[test]
 fn a_device_that_does_not_open_is_reported_as_rolled_back() {
     let root = root("device-busy");
@@ -956,8 +972,56 @@ fn a_device_that_does_not_open_is_reported_as_rolled_back() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn apply_rejects_placeholder_devices_before_starting_a_job() {
+    let root = root("no-placeholder");
+    let service = calibrated_service_with_apply(
+        &root,
+        Deps::default(),
+        Arc::new(MainConfigApply {
+            paths: Arc::default(),
+        }),
+    );
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address: "localhost:9000".into(),
+            exe_path: None,
+        },
+        EqApoApply::default(),
+    );
+    for (devices, field) in [
+        (None, "apply.camilla.capture"),
+        (
+            Some(CamillaDevices {
+                capture: CamillaCaptureDevice::File,
+                ..apply_devices()
+            }),
+            "apply.camilla.capture",
+        ),
+        (
+            Some(CamillaDevices {
+                playback: CamillaPlaybackDevice::File,
+                ..apply_devices()
+            }),
+            "apply.camilla.playback",
+        ),
+    ] {
+        let error = refused(
+            &service,
+            Request::ApplyCamilla(ApplyCamillaParams {
+                camilla_devices: devices,
+            }),
+        );
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], field);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn apply_camilla(service: &Service, events: Arc<Events>) -> JobStarted {
-    apply_camilla_with(service, None, events)
+    apply_camilla_with(service, Some(apply_devices()), events)
 }
 
 fn apply_camilla_with(
@@ -2852,7 +2916,7 @@ fn an_apply_that_cannot_install_leaves_no_staging_folder_td311() {
         (Request::ApplyEqapo, &config_root, "SECS2R"),
         (
             Request::ApplyCamilla(ApplyCamillaParams {
-                camilla_devices: None,
+                camilla_devices: Some(apply_devices()),
             }),
             &applied,
             "camilladsp",

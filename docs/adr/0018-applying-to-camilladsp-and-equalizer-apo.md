@@ -28,6 +28,7 @@
 
 - 주소는 설정에 두고 기본은 `127.0.0.1:1234`입니다. 루프백이 아닌 주소를 고르면 화면이 그 뜻을 한 줄로 알립니다.
 - 올리는 순서는 내보내기(새 세대 폴더에 yml과 FIR 저장, 아래 '세대'), `ValidateConfig`(내용), `SetConfigFilePath`, `Reload`입니다. `Reload`가 실패하면 앞서 `GetConfigFilePath`로 읽어 둔 경로로 되돌리고 실패를 보고합니다. CamillaDSP는 장치를 열기 전에 `Reload`에 답하므로, 그 뒤 최대 3초 동안 `GetState`와 `GetStopReason`을 읽어 새 설정의 장치가 열리지 않은 것이 확실할 때도 되돌립니다. 전부터 남아 있던 같은 이유만으로는 되돌리지 않고, 3초가 지나도 멈춰 있을 때만 실패로 봅니다(2026-12-25에 추가함, apply_host-02).
+- 입력과 출력에 실제 장치를 골라야 적용합니다. 내보내기의 파일 자리표시는 CamillaDSP가 열 수 없으므로 작업을 시작하기 전에 거절합니다(2026-12-25에 추가함, apply_host-04).
 - 상태는 `GetVersion`, `GetState`, `GetStopReason`, `GetConfigTitle`, `GetConfigFilePath`, `GetCaptureRate`, `GetClippedSamples`, `GetProcessingLoad`, `GetSignalLevels`로 읽습니다. 올라간 설정이 이 프로젝트의 어느 설계인지는 설정의 title과 `secs-design.json`(B-2)으로 판단해 '이 설계', '다른 설계', '알 수 없음'으로 보여 줍니다.
 - 지원하는 CamillaDSP는 3.0 이상이고, CI의 재생 검사는 4.1.3입니다.
 

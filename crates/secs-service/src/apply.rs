@@ -88,6 +88,7 @@ impl Service {
         };
         check_level(settings.level, "camilladsp")?;
         let managed_port = port_from_address(&settings.address)?;
+        refuse_placeholder_devices(params.camilla_devices.as_ref())?;
         let final_folder = self.app_data_path().join("applied/camilladsp");
         let stage = crate::design_export::staging_folder(&final_folder);
         let address = settings.address;
@@ -480,6 +481,22 @@ fn check_level(level: ApplyLevel, target: &str) -> Result<(), IpcError> {
         .with_param("target", target));
     }
     Ok(())
+}
+
+/// Without real devices the export writes file placeholders. CamillaDSP cannot
+/// open those, so applying them would always fail at the end of the job.
+fn refuse_placeholder_devices(devices: Option<&CamillaDevices>) -> Result<(), IpcError> {
+    let side = match devices {
+        None => "capture",
+        Some(devices) if devices.capture == CamillaCaptureDevice::File => "capture",
+        Some(devices) if devices.playback == CamillaPlaybackDevice::File => "playback",
+        Some(_) => return Ok(()),
+    };
+    Err(IpcError::new(
+        ErrorCode::InvalidRequest,
+        format!("applying to CamillaDSP needs a real {side} device"),
+    )
+    .with_param("field", format!("apply.camilla.{side}")))
 }
 
 fn port_from_address(address: &str) -> Result<u16, IpcError> {
