@@ -895,7 +895,7 @@ fn test_play_pink_uses_sine_for_subs() {
     let (mut c, t) = client(s);
     c.play_pink("L", 1, -20.0).unwrap();
     c.play_pink("SW1", 3, -24.0).unwrap();
-    c.stop_generator();
+    c.stop_generator().unwrap();
     t.assert_finished();
 }
 #[test]

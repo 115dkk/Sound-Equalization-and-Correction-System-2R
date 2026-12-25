@@ -822,6 +822,10 @@ impl<T: Transport> RewClient<T> {
         }
     }
     pub fn play_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
+        self.prepare_pink(role, output, level_db)?;
+        self.start_generator()
+    }
+    pub fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
         self.set_output_channel(output)?;
         let sub = split_role(role).0.to_uppercase().starts_with("SW");
         self.post(
@@ -835,11 +839,15 @@ impl<T: Transport> RewClient<T> {
             )?;
         }
         self.post("/generator/level", json!({"value":level_db,"unit":"dBFS"}))?;
+        Ok(())
+    }
+    pub fn start_generator(&mut self) -> Result<(), RewError> {
         self.post("/generator/command", json!({"command":"Play"}))?;
         Ok(())
     }
-    pub fn stop_generator(&mut self) {
-        let _ = self.post("/generator/command", json!({"command":"Stop"}));
+    pub fn stop_generator(&mut self) -> Result<(), RewError> {
+        self.post("/generator/command", json!({"command":"Stop"}))?;
+        Ok(())
     }
     pub fn subscribe_progress(
         &mut self,
@@ -860,7 +868,7 @@ impl<T: Transport> RewClient<T> {
     }
     /// Explicit close only: never send generator Stop from Drop during a sweep.
     pub fn close(&mut self) {
-        self.stop_generator();
+        let _ = self.stop_generator();
         self.unsubscribe_progress();
         self.stop();
         self.callback.take();

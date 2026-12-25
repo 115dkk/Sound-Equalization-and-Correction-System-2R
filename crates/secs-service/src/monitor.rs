@@ -42,10 +42,10 @@ struct SettledLevel {
     spl_db: Option<f64>,
 }
 
-enum PlayFinish<'a> {
+enum PlayFinish {
     Done(Option<SettledLevel>),
     Stopped,
-    Failed(&'a IpcError),
+    Failed(IpcError),
 }
 
 struct Monitor<'a> {
@@ -102,7 +102,7 @@ impl<'a> Monitor<'a> {
         });
     }
 
-    fn finish_play(&mut self, play: PlayRequest, finish: PlayFinish<'_>) -> Result<(), IpcError> {
+    fn finish_play(&mut self, play: PlayRequest, finish: PlayFinish) -> Result<(), IpcError> {
         match finish {
             PlayFinish::Done(settled) => {
                 if let Some(settled) = settled {
@@ -119,7 +119,7 @@ impl<'a> Monitor<'a> {
             }
             PlayFinish::Stopped => send_play_end(self.job, &play.role, "stopped", None),
             PlayFinish::Failed(error) => {
-                send_play_end(self.job, &play.role, "failed", Some(error));
+                send_play_end(self.job, &play.role, "failed", Some(&error));
             }
         }
         self.handled_generation = play.generation;
@@ -332,7 +332,7 @@ fn sampled_loop(
             }
             Err(error) => {
                 let error = level_error(error, "level", share);
-                monitor.finish_play(play, PlayFinish::Failed(&error))?;
+                monitor.finish_play(play, PlayFinish::Failed(error))?;
             }
         }
     }
@@ -385,12 +385,64 @@ fn send_play_end(
     if let Some(error) = error {
         params.insert("error_code".into(), wire_name(error.code));
         params.insert("detail".into(), error.detail.clone());
+        if let Some(reason) = error.params.get("reason") {
+            params.insert("reason".into(), reason.clone());
+        }
     }
     job.send(JobEvent::Log {
         job: job.id(),
         code: "level_play_end".into(),
         params,
     });
+}
+
+/// How long a Stop that REW does not take is repeated before the play fails.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+const MONITOR_TICK: Duration = Duration::from_millis(100);
+
+/// A play whose Stop REW has not taken yet. The sound may still be on, so its
+/// end is told only once REW took the Stop, or as `failed` after [`STOP_LIMIT`].
+/// The Stop is repeated after that too, and no other play starts meanwhile.
+struct PendingStop {
+    since: std::time::Instant,
+    /// How the play ends; `None` once that was told.
+    finish: Option<(PlayRequest, PlayFinish)>,
+}
+
+impl PendingStop {
+    fn new(play: PlayRequest, finish: PlayFinish) -> Self {
+        Self {
+            since: std::time::Instant::now(),
+            finish: Some((play, finish)),
+        }
+    }
+
+    /// Sends Stop once. `true` once REW took it.
+    fn attempt(
+        &mut self,
+        rew: &mut impl secs_rew::LevelMonitor,
+        link: &crate::measure::RewLink,
+        monitor: &mut Monitor<'_>,
+    ) -> Result<bool, IpcError> {
+        let Err(error) = rew.stop_generator() else {
+            if let Some((play, finish)) = self.finish.take() {
+                monitor.finish_play(play, finish)?;
+            }
+            return Ok(true);
+        };
+        if self.since.elapsed() >= STOP_LIMIT {
+            // A play asked for since then cannot start either.
+            let play = match self.finish.take() {
+                Some((play, _)) => Some(play),
+                None => monitor.next_play(None),
+            };
+            if let Some(play) = play {
+                let error = rew_error(error, link).with_param("reason", "stop");
+                monitor.finish_play(play, PlayFinish::Failed(error))?;
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn rew_loop(
@@ -407,21 +459,44 @@ fn rew_loop(
     )
     .map_err(|error| rew_error(error, link))?;
     let mut active: Option<(PlayRequest, std::time::Instant, Option<secs_rew::Level>)> = None;
+    let mut stopping: Option<PendingStop> = None;
     let result = (|| {
         while !monitor.job.cancel().is_cancelled() {
+            for level in std::mem::take(&mut *lock(&pending)) {
+                monitor.send_meter(level.input_dbfs, level.peak_dbfs, level.spl_db, level.clip);
+                if let Some((_, _, settled)) = active.as_mut() {
+                    *settled = Some(level);
+                }
+            }
             let requested = monitor.requested_play();
             if active.as_ref().is_some_and(|(play, _, _)| {
                 requested
                     .as_ref()
                     .is_none_or(|requested| requested.generation != play.generation)
-            }) {
-                secs_rew::LevelMonitor::stop_generator(&mut rew);
-                if let Some((play, _, _)) = active.take() {
-                    monitor.finish_play(play, PlayFinish::Stopped)?;
-                }
+            }) && let Some((play, _, _)) = active.take()
+            {
+                stopping = Some(PendingStop::new(play, PlayFinish::Stopped));
+            }
+            if active
+                .as_ref()
+                .is_some_and(|(_, started, _)| started.elapsed() >= PLAY_DURATION)
+                && let Some((play, _, settled)) = active.take()
+            {
+                let settled = settled.map(|level| SettledLevel {
+                    input_dbfs: level.input_dbfs,
+                    spl_db: level.spl_db,
+                });
+                stopping = Some(PendingStop::new(play, PlayFinish::Done(settled)));
+            }
+            if let Some(stop) = &mut stopping
+                && stop.attempt(&mut rew, link, monitor)?
+            {
+                stopping = None;
             }
             let active_generation = active.as_ref().map(|(play, _, _)| play.generation);
-            if let Some(play) = monitor.next_play(active_generation) {
+            if stopping.is_none()
+                && let Some(play) = monitor.next_play(active_generation)
+            {
                 let output = if monitor.plan.roles.iter().any(|role| role == &play.role) {
                     u32::try_from(monitor.plan.output_for(&play.role))
                         .ok()
@@ -431,51 +506,58 @@ fn rew_loop(
                     Err(input("role", "unknown measurement role"))
                 };
                 match output {
-                    Err(error) => monitor.finish_play(play, PlayFinish::Failed(&error))?,
-                    Ok(output) => match secs_rew::LevelMonitor::play_pink(
-                        &mut rew,
-                        &play.role,
-                        output,
-                        play.master_dbfs,
-                    ) {
-                        Ok(()) => active = Some((play, std::time::Instant::now(), None)),
-                        Err(error) => {
-                            // REW may have started the generator before the reply
-                            // was lost, so stop it as the other paths do.
-                            secs_rew::LevelMonitor::stop_generator(&mut rew);
-                            let error = rew_error(error, link);
-                            monitor.finish_play(play, PlayFinish::Failed(&error))?;
+                    Err(error) => monitor.finish_play(play, PlayFinish::Failed(error))?,
+                    Ok(output) => {
+                        let started = secs_rew::LevelMonitor::prepare_pink(
+                            &mut rew,
+                            &play.role,
+                            output,
+                            play.master_dbfs,
+                        )
+                        .and_then(|()| {
+                            // The set-up is several requests long; a stop asked
+                            // for meanwhile must not be followed by the sound.
+                            if play.cancel.is_cancelled() {
+                                return Ok(false);
+                            }
+                            secs_rew::LevelMonitor::start_generator(&mut rew).map(|()| true)
+                        });
+                        match started {
+                            Ok(true) => active = Some((play, std::time::Instant::now(), None)),
+                            Ok(false) => monitor.finish_play(play, PlayFinish::Stopped)?,
+                            Err(error) => {
+                                // REW may have started the generator before the reply
+                                // was lost, so stop it as the other paths do.
+                                let error = rew_error(error, link);
+                                stopping = Some(PendingStop::new(play, PlayFinish::Failed(error)));
+                                continue;
+                            }
                         }
-                    },
+                    }
                 }
             }
-            for level in std::mem::take(&mut *lock(&pending)) {
-                monitor.send_meter(level.input_dbfs, level.peak_dbfs, level.spl_db, level.clip);
-                if let Some((_, _, settled)) = active.as_mut() {
-                    *settled = Some(level);
-                }
-            }
-            if active
-                .as_ref()
-                .is_some_and(|(_, started, _)| started.elapsed() >= PLAY_DURATION)
-            {
-                secs_rew::LevelMonitor::stop_generator(&mut rew);
-                if let Some((play, _, settled)) = active.take() {
-                    let settled = settled.map(|level| SettledLevel {
-                        input_dbfs: level.input_dbfs,
-                        spl_db: level.spl_db,
-                    });
-                    monitor.finish_play(play, PlayFinish::Done(settled))?;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(MONITOR_TICK);
         }
         Ok(JobResult::Stopped)
     })();
-    secs_rew::LevelMonitor::stop_generator(&mut rew);
-    let cleanup = if let Some((play, _, _)) = active.take() {
-        monitor.finish_play(play, PlayFinish::Stopped)
+    let owed = match (active, stopping) {
+        (Some((play, _, _)), _) => Some(PendingStop::new(play, PlayFinish::Stopped)),
+        (None, owed) => owed,
+    };
+    let cleanup = if let Some(mut stop) = owed {
+        // The monitor was closed before the play could end by itself.
+        if let Some((_, finish @ PlayFinish::Done(_))) = &mut stop.finish {
+            *finish = PlayFinish::Stopped;
+        }
+        loop {
+            match stop.attempt(&mut rew, link, monitor) {
+                Ok(false) if stop.finish.is_some() => std::thread::sleep(MONITOR_TICK),
+                outcome => break outcome.map(|_| ()),
+            }
+        }
     } else {
+        // Nothing the monitor started is left to stop, so one request is enough.
+        let _ = secs_rew::LevelMonitor::stop_generator(&mut rew);
         Ok(())
     };
     secs_rew::LevelMonitor::stop(&mut rew);
