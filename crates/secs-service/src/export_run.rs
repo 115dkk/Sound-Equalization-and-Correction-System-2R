@@ -101,11 +101,12 @@ pub(crate) fn describe(
                 rc_pieces: {
                     // The run's optional correction switches come from the cache labels:
                     // the stored settings may have changed since the run.
-                    let mut pieces = secs_export::rc_pieces_from_values(
+                    let mut pieces = secs_export::rc_pieces_with_evidence(
                         rc_hi_hz,
                         rc_auto,
                         schroeder_hz,
                         settings.room_volume_m3,
+                        &cache.calibration.notes,
                         legacy_fallback,
                         &cache.labels.rc_bands,
                     );

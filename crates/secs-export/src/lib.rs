@@ -222,13 +222,14 @@ pub fn sub_values_text(run: &ExportRun<'_>) -> String {
 }
 
 pub fn rc_pieces(run: &ExportRun<'_>) -> Vec<String> {
-    let mut pieces = rc_pieces_from_values(
+    let mut pieces = rc_pieces_with_evidence(
         run.design.rc_hi(),
         run.design.rc_auto,
         run.design.schroeder_hz,
         run.settings.room_volume_m3,
         false,
         &run.settings.rc_bands,
+        &run.design.notes,
     );
     pieces.extend(lf_correction_pieces(run.settings));
     pieces
@@ -244,30 +245,85 @@ pub fn rc_pieces_from_values(
     legacy_fallback: bool,
     rc_bands: &[RcBand],
 ) -> Vec<String> {
+    rc_pieces_with_evidence(
+        rc_hi,
+        rc_auto,
+        schroeder_hz,
+        room_volume_m3,
+        legacy_fallback,
+        rc_bands,
+        &[],
+    )
+}
+
+/// [`rc_pieces_from_values`] with the basis, factor and evidence of the run's
+/// own `RcLimit` note (ADR 0021). Without one, or with the strict basis at
+/// factor 1, the text is the upstream one.
+pub fn rc_pieces_with_evidence(
+    rc_hi: f64,
+    rc_auto: bool,
+    schroeder_hz: Option<f64>,
+    room_volume_m3: Option<f64>,
+    legacy_fallback: bool,
+    rc_bands: &[RcBand],
+    notes: &[secs_types::notes::Note],
+) -> Vec<String> {
+    use secs_types::{calibration::RcHiBasis, notes::Note};
+    let (basis, factor, band_hz, positions) = notes
+        .iter()
+        .find_map(|note| match note {
+            Note::RcLimit {
+                basis,
+                factor,
+                band_hz,
+                positions,
+                ..
+            } => Some((*basis, *factor, *band_hz, *positions)),
+            _ => None,
+        })
+        .unwrap_or((RcHiBasis::Strict, 1, None, None));
+    let agreement = basis == RcHiBasis::Agreement;
+    // The value the engine took the limit from, before the factor and the cap.
+    let value = match (schroeder_hz, band_hz) {
+        (Some(strict), Some(band)) => Some(strict.max(band)),
+        (strict, band) => strict.or(band),
+    };
     let hz = format_fixed(rc_hi, 0, false);
-    let head = if rc_auto {
-        if let Some(schroeder) = schroeder_hz {
-            format!(
-                "RC 상한 {hz} Hz (슈뢰더 {} Hz)",
-                format_fixed(schroeder, 0, false)
-            )
-        } else if legacy_fallback {
-            format!("RC 상한 {hz} Hz (자동)")
-        } else {
-            format!("RC 상한 {hz} Hz (기본값)")
-        }
-    } else {
+    let head = if !rc_auto {
         format!("RC 상한 {hz} Hz (수동)")
+    } else if agreement {
+        let positions = positions.map_or_else(|| "위치".into(), |n| format!("위치 {n}곳"));
+        format!("RC 상한 {hz} Hz ({positions} 일치도)")
+    } else if let Some(value) = value {
+        let source = match (basis, band_hz) {
+            (RcHiBasis::Lenient, Some(band)) if band >= value => "너그러운 슈뢰더, 대역",
+            (RcHiBasis::Lenient, _) => "너그러운 슈뢰더, 엄격한 값",
+            _ => "슈뢰더",
+        };
+        let times = if factor > 1 {
+            format!(" × {factor}")
+        } else {
+            String::new()
+        };
+        format!(
+            "RC 상한 {hz} Hz ({source} {} Hz{times})",
+            format_fixed(value, 0, false)
+        )
+    } else if legacy_fallback {
+        format!("RC 상한 {hz} Hz (자동)")
+    } else {
+        format!("RC 상한 {hz} Hz (기본값)")
     };
     let mut out = vec![head];
-    if rc_auto {
+    // The room volume decides only the two Schroeder bases.
+    if rc_auto && !agreement {
         match room_volume_m3.filter(|v| *v != 0.0) {
             Some(volume) => {
                 out.push(format!(
                     "자동: 룸 볼륨 {} m³",
                     format_fixed(volume, 0, false)
                 ));
-                if schroeder_hz.is_some_and(|v| v > rc_hi + 0.5) {
+                if value.is_some_and(|v| v * f64::from(factor) > rc_hi + 0.5) {
                     out.push(format!("자동 상한 최대 {hz} Hz"));
                 }
             }
@@ -823,6 +879,54 @@ pub fn mdat_items_to_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rc_pieces_use_agreement_and_lenient_evidence() {
+        use secs_types::{calibration::RcHiBasis, notes::Note};
+        let pieces = |basis, factor, hz, schroeder_hz, band_hz| {
+            let note = Note::RcLimit {
+                hz,
+                auto: true,
+                schroeder_hz,
+                basis,
+                factor,
+                band_hz,
+                band_t60_s: None,
+                positions: (basis == RcHiBasis::Agreement).then_some(3),
+            };
+            rc_pieces_with_evidence(hz, true, schroeder_hz, Some(60.), false, &[], &[note])
+        };
+        assert_eq!(
+            pieces(RcHiBasis::Agreement, 2, 210., None, None),
+            ["RC 상한 210 Hz (위치 3곳 일치도)"]
+        );
+        // The band decides, and the factor takes it over the cap.
+        assert_eq!(
+            pieces(RcHiBasis::Lenient, 2, 500., Some(200.), Some(315.)),
+            [
+                "RC 상한 500 Hz (너그러운 슈뢰더, 대역 315 Hz × 2)",
+                "자동: 룸 볼륨 60 m³",
+                "자동 상한 최대 500 Hz",
+            ]
+        );
+        assert_eq!(
+            pieces(RcHiBasis::Lenient, 2, 400., Some(154.), Some(200.)),
+            [
+                "RC 상한 400 Hz (너그러운 슈뢰더, 대역 200 Hz × 2)",
+                "자동: 룸 볼륨 60 m³",
+            ]
+        );
+        // The strict value is the higher one, so the band is not its reason.
+        assert_eq!(
+            pieces(RcHiBasis::Lenient, 1, 240., Some(240.), Some(125.))[0],
+            "RC 상한 240 Hz (너그러운 슈뢰더, 엄격한 값 240 Hz)"
+        );
+        // The default basis at factor 1 keeps the upstream text.
+        assert_eq!(
+            pieces(RcHiBasis::Strict, 1, 240., Some(240.), None),
+            rc_pieces_from_values(240., true, Some(240.), Some(60.), false, &[])
+        );
+    }
 
     #[test]
     fn rc_pieces_from_values_preserves_live_and_legacy_wording() {
