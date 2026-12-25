@@ -942,8 +942,10 @@ impl Service {
     pub(crate) fn mdat_scan(&self, params: MdatScanParams) -> Result<MdatScanResult, IpcError> {
         let roles = ROLES.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let path = Path::new(&params.path);
-        let reader = read_file(path, &roles, None, 1)
-            .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?;
+        let reader = read_file(path, &roles, None, 1).map_err(|e| {
+            measure_error(e, "path", secs_audio::SharePreference::Auto)
+                .with_param("path", &params.path)
+        })?;
         let rows = reader.rows();
         // Classify against all roles first: an unplanned centre must not
         // become the first channel of a stereo project by file order.
@@ -1009,7 +1011,10 @@ impl Service {
             // is held only for the import below (TD-37).
             let path = Path::new(&params.path);
             let plan = plan_for(&project, &Default::default());
-            let path_error = |e| measure_error(e, "path", secs_audio::SharePreference::Auto);
+            let path_error = |e| {
+                measure_error(e, "path", secs_audio::SharePreference::Auto)
+                    .with_param("path", &params.path)
+            };
             let scanned = file_identity(path).and_then(|identity| {
                 lock(&scanned_file)
                     .as_ref()
@@ -1136,6 +1141,16 @@ mod tests {
         use secs_audio::{AudioError as A, SharePreference as S};
         use secs_rew::RewError as R;
         let cases = [
+            (
+                MeasureError::File {
+                    reason: "file_format",
+                    detail: "bad file".into(),
+                },
+                S::Auto,
+                ErrorCode::MeasurementInput,
+                "reason",
+                "file_format",
+            ),
             (
                 MeasureError::Input("bad".into()),
                 S::Auto,
