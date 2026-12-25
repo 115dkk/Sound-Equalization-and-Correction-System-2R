@@ -2334,7 +2334,7 @@
   "tutorial.q.calibrate.spl.title": "SPL response",
   "tutorial.q.calibrate.spl.text": "The SPL tab draws the before and after curves over the dashed target. The shaded area outside is the band RC leaves alone. Inside it, a good correction has the after curve following the target evenly. Narrow, deep dips are deliberately not filled all the way.",
   "tutorial.q.calibrate.metrics.title": "Result figures",
-  "tutorial.q.calibrate.metrics.text": "In the correction results, a higher 'Within ±1 dB' is better. A smaller 'GD spread' means a more even arrival across frequencies. 'Total latency' is the time the filters add. See the filter counts in the channel scorecard and below the graph.",
+  "tutorial.q.calibrate.metrics.text": "In the correction results, a higher 'Within ±1 dB' is better. A smaller 'GD spread' means a more even arrival across frequencies. 'Total latency' is the time the filters add. See each channel's filter counts below the graph.",
   "tutorial.q.calibrate.gd.title": "GD graph",
   "tutorial.q.calibrate.gd.text": "The GD tab shows how late each frequency arrives, in ms. Bass peaks are room modes that keep ringing. Within the RC frequency range, the lower the peaks and the flatter the curve after correction, the better.",
   "tutorial.q.calibrate.xo_open.title": "Open the XO tab",

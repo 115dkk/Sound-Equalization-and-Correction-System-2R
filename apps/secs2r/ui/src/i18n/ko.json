@@ -2334,7 +2334,7 @@
   "tutorial.q.calibrate.spl.title": "SPL 응답",
   "tutorial.q.calibrate.spl.text": "SPL 탭에는 보정 전후 곡선과 타겟 점선이 겹쳐 그려집니다. 옅게 가린 바깥은 RC가 손대지 않는 대역입니다. 그 안에서 보정 후 곡선이 타겟을 고르게 따라가면 잘된 보정입니다. 좁고 깊은 딥은 일부러 다 채우지 않습니다.",
   "tutorial.q.calibrate.metrics.title": "보정 결과 지표",
-  "tutorial.q.calibrate.metrics.text": "보정 결과의 '±1 dB 안'은 높을수록 좋습니다. 'GD 폭'은 작을수록 주파수마다 도착이 고릅니다. '전체 지연'은 필터가 더하는 시간입니다. 필터 수는 채널별 성적표와 그래프 아래에서 확인하십시오.",
+  "tutorial.q.calibrate.metrics.text": "보정 결과의 '±1 dB 안'은 높을수록 좋습니다. 'GD 폭'은 작을수록 주파수마다 도착이 고릅니다. '전체 지연'은 필터가 더하는 시간입니다. 필터 수는 그래프 아래에서 채널마다 확인하십시오.",
   "tutorial.q.calibrate.gd.title": "GD 그래프",
   "tutorial.q.calibrate.gd.text": "GD 탭에는 주파수마다 소리가 늦게 도착하는 정도가 ms로 나옵니다. 저역에서 솟은 봉우리는 룸 모드의 울림이 오래 남는 자리입니다. RC 주파수 범위 안에서 보정 후 봉우리가 낮아지고 곡선이 평평해질수록 좋습니다.",
   "tutorial.q.calibrate.xo_open.title": "XO 탭 열기",
