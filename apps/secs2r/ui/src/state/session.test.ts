@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import type { JobSnapshot } from "../ipc/bindings/JobSnapshot";
+import type { Request } from "../ipc/bindings/Request";
+import { resultsSummary } from "../ipc/fixtures";
 import { createMockService } from "../ipc/mock";
 import { IpcFailure } from "../ipc/client";
 import { RECORDED_XO } from "../ipc/recorded";
@@ -616,4 +619,55 @@ it("counts each project opened or created, so a screen can forget what it hid fo
     expect(session.host.getSnapshot().opened).toBe(2);
     expect(session.host.getSnapshot().mdatScope).toBe("all");
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+describe("a window loaded again over the monitors of the page before it", () => {
+  it("ends them and starts its own", async () => {
+    const mock = createMockService({ tickMs: 0, results: resultsSummary });
+    const watch = await mock.request({ method: "status_watch_start" });
+    await mock.request({ method: "level_monitor_start", params: { role: null } });
+    const calculation = await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      expect(session.errors.getSnapshot()).toBeNull();
+      const running = (await mock.request({ method: "jobs" })).filter((job) => job.status === "running");
+      expect(running.map((job) => job.kind).sort()).toEqual(["calibrate", "status_watch"]);
+      expect(running.find((job) => job.kind === "status_watch")?.job).not.toBe(watch.job);
+      expect(running.find((job) => job.kind === "calibrate")?.job).toBe(calculation.job);
+      await session.configure({ method: "mock" });
+      await expect(session.call({ method: "measure_position", params: { position: 1 } })).resolves.toMatchObject({ kind: "measure" });
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it("waits until both have ended, as the service only asks them to stop", async () => {
+    vi.useFakeTimers();
+    const mock = createMockService({ tickMs: 0 });
+    // The service's jobs: a stop answers `cancel_requested`, and the end goes to the old page's channel.
+    const left = { status_watch: { job: 9001, polls: -1 }, level_monitor: { job: 9002, polls: -1 } };
+    const snapshot = (kind: keyof typeof left): JobSnapshot => ({ job: left[kind].job, kind, progress: null, error: null,
+      status: left[kind].polls < 0 ? "running" : left[kind].polls > 0 ? "cancel_requested" : "cancelled", cancellable: left[kind].polls < 0 });
+    const order: string[] = [];
+    const session = createSession({ ...mock, request: (async (request: Request) => {
+      order.push(request.method);
+      const [, kind, action] = /^(status_watch|level_monitor)_(start|stop)$/.exec(request.method) as [string, keyof typeof left, string] | null ?? [];
+      if (kind && action === "stop" && left[kind].polls !== 0) { left[kind].polls = 3; return snapshot(kind); }
+      if (kind && action === "start" && left[kind].polls !== 0) throw new IpcFailure({ code: "job_busy", params: {}, retryable: true, detail: kind });
+      const answer = await mock.request(request);
+      if (request.method !== "jobs") return answer;
+      const jobs = [snapshot("status_watch"), snapshot("level_monitor"), ...answer as JobSnapshot[]];
+      for (const held of Object.values(left)) if (held.polls > 0) held.polls--;
+      return jobs;
+    }) as typeof mock.request });
+    try {
+      const started = session.start().then(() => session.settled());
+      await vi.advanceTimersByTimeAsync(2000); await started;
+      expect(session.errors.getSnapshot()).toBeNull();
+      expect(order.filter((method) => method === "status_watch_start")).toHaveLength(1);
+      await session.configure({ method: "native" });
+      await session.monitor(true);
+      expect(session.errors.getSnapshot()).toBeNull();
+      expect(order.filter((method) => method === "level_monitor_start")).toHaveLength(1);
+    } finally { session.dispose(); await vi.advanceTimersByTimeAsync(0); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+  });
 });

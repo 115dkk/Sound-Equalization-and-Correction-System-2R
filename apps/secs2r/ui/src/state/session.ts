@@ -653,6 +653,21 @@ export function createSession(ipc: Ipc) {
     monitoring = false;
     monitorJob = null;
   }
+  /**
+   * A window loaded again finds the monitors of the page before it: they hold
+   * their job groups and send their events to a channel nobody reads. They end
+   * before this page starts its own, and their end is polled for that reason.
+   */
+  async function endLeftMonitors(left: readonly LedgerJob[]) {
+    for (const { job, kind } of left) {
+      await call({ method: kind === "level_monitor" ? "level_monitor_stop" : "status_watch_stop" }, AUTOMATIC);
+      for (let waited = 0; waited < 5000; waited += 100) {
+        await jobs.readSnapshots({ reconcile: job });
+        if (!jobs.getSnapshot().jobs.some((known) => known.job === job && isActiveJob(known.status))) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
   function monitor(active: boolean) {
     if (active !== monitorWanted) { monitorEpoch++; monitorWanted = active; }
     if (!active) clearMeterTimer();
@@ -773,6 +788,8 @@ export function createSession(ipc: Ipc) {
       await Promise.all([stores.bootstrap.load(), stores.appSettings.load(), stores.computeStatus.load(), stores.methods.load(),
         jobs.readSnapshots().catch(report),
       ]);
+      const left = jobs.getSnapshot().jobs.filter((job) => isMonitorJob(job.kind) && isActiveJob(job.status) && job.job !== monitorJob);
+      if (left.length) monitorQueue = monitorQueue.catch(() => {}).then(() => endLeftMonitors(left)).catch(report);
       try { stores.project.set(await ipc.request({ method: "project_info" })); }
       catch (error) { report(error); }
       if (stores.project.getSnapshot()) {
@@ -784,7 +801,7 @@ export function createSession(ipc: Ipc) {
       }
       ready.set(true);
       if (hasExternalJobs()) externalBatch?.push("jobs");
-      run(() => call({ method: "status_watch_start" }, AUTOMATIC));
+      run(async () => { await monitorQueue.catch(() => {}); await call({ method: "status_watch_start" }, AUTOMATIC); });
     });
     return startPromise;
   }
