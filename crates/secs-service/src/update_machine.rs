@@ -183,6 +183,8 @@ impl UpdateMachine {
             UpdateEvent::Check => {
                 if self.stopped || matches!(self.status.phase, UpdatePhase::Installing { .. }) {
                     Err(invalid("The app is closing"))
+                } else if matches!(self.status.phase, UpdatePhase::Ready { .. }) {
+                    Ok(Vec::new())
                 } else {
                     Ok(self.begin_check())
                 }
@@ -662,6 +664,17 @@ mod tests {
             machine.status().phase,
             UpdatePhase::Downloading { .. }
         ));
+    }
+
+    #[test]
+    fn a_check_keeps_a_downloaded_release() {
+        for install in [UpdateInstall::OnExit, UpdateInstall::OnRequest] {
+            let (mut machine, _) = ready(install);
+            let phase = machine.status().phase.clone();
+            let commands = machine.step(UpdateEvent::Check).unwrap();
+            assert!(commands.is_empty(), "{commands:?}");
+            assert_eq!(machine.status().phase, phase);
+        }
     }
 
     #[test]
