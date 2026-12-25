@@ -482,7 +482,8 @@ export function ResultGraph({ view, actions, menuOpen = false }: { view: Calibra
   );
 
   const hint = (): string | null => {
-    if (computed || !curves) return null;
+    // 서브만 계산 draws the BA curves without a full result.
+    if (computed || !curves || curves.subs_only) return null;
     // The target comes with the curves; only a measured curve makes a preview.
     if (tab === "spl") return curves.curves.some((c) => c.kind !== "target") ? t("calibrate.plot.preview") : t("calibrate.plot.preview.none");
     return t(tab === "gd" ? "calibrate.plot.pending.gd" : tab === "xo" ? "calibrate.plot.pending.xo" : "calibrate.plot.pending.ba");

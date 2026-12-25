@@ -238,6 +238,12 @@ describe("보정 screen", () => {
     expect(must("calibrate.plot.preview").textContent).not.toBe("위치 1의 측정이 없어 미리 볼 곡선이 없습니다.");
   });
 
+  it("does not say the BA curves are pending while a subs-only run draws them (numbers-08)", () => {
+    setup({ ...fx.emptyView, tab: "ba", curves: fx.subsOnlyView.curves, lines: { ...fx.emptyView.lines, ba: fx.subsOnlyView.lines.ba } });
+    expect(must("calibrate.ba.subs_only").textContent).toBe("서브만 계산한 결과");
+    expect(ui("calibrate.plot.preview")).toBeNull();
+  });
+
   it("keeps the last curves while new ones load: busy at once, dimmed with a status only after the delay", () => {
     vi.useFakeTimers();
     try {
