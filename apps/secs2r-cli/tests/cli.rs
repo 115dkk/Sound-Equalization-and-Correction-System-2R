@@ -830,3 +830,34 @@ fn a_closed_output_pipe_ends_the_command() {
     fs::remove_dir_all(root).unwrap();
     assert!(ended, "the command still runs 30 s after its reader left");
 }
+
+#[test]
+fn project_new_keeps_the_presets_subwoofers_unless_told() {
+    let root = root("preset-subs");
+    for (name, args, preset, subs) in [
+        ("a", &["--preset", "2.1"][..], "2.1", 1),
+        ("b", &["--preset", "4.2"], "4.2", 2),
+        ("c", &[], "2.0", 0),
+        ("d", &["--preset", "2.1", "--subs", "0"], "custom", 0),
+        ("e", &["--preset", "2.1", "--subs", "2"], "custom", 2),
+    ] {
+        let project = root.join(name).with_extension("secs");
+        let path = project.to_string_lossy();
+        let created = assert_success(&run(&[&["project", "new", &path], args].concat()).0);
+        let info = &created[0]["reply"]["data"]["data"];
+        assert_eq!(info["sub_count"], subs, "{args:?}");
+        assert_eq!(info["preset"], preset, "{args:?}");
+    }
+    let unknown = root.join("unknown.secs");
+    let refused = run(&[
+        "project",
+        "new",
+        &unknown.to_string_lossy(),
+        "--preset",
+        "3.3",
+    ])
+    .0;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!unknown.exists());
+    fs::remove_dir_all(root).unwrap();
+}

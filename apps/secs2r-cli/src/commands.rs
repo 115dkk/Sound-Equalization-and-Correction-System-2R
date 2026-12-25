@@ -4,6 +4,7 @@ use crate::args::*;
 use crate::runner::Runner;
 use secs_api::Secs;
 use secs_types::ipc::*;
+use secs_types::role::{PRESETS, RoleKind, role_info};
 use serde::Serialize;
 use std::io::Write;
 use std::path::Path;
@@ -38,8 +39,8 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 }
                 runner.call(Request::ProjectNew(ProjectNewParams {
                     path: path.to_string_lossy().into_owned(),
+                    sub_count: subs.unwrap_or_else(|| preset_subs(&preset)),
                     preset,
-                    sub_count: subs,
                     sample,
                     tutorial: false,
                 }));
@@ -321,6 +322,16 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             mimo,
         } => full_run(runner, &out, project.as_deref(), fill, mimo),
     }
+}
+
+/// The subwoofers a layout preset brings. The service refuses a name it does not know.
+fn preset_subs(preset: &str) -> u8 {
+    PRESETS
+        .iter()
+        .filter(|(name, _)| *name == preset)
+        .flat_map(|(_, roles)| *roles)
+        .map(|role| u8::from(role_info(role).kind == RoleKind::Sub))
+        .sum()
 }
 
 /// Rows whose title names no position keep `--position` (TD-36): the scan's

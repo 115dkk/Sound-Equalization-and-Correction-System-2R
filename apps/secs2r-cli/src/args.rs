@@ -175,8 +175,9 @@ pub(crate) enum ProjectAction {
         path: PathBuf,
         #[arg(long, default_value = "2.0")]
         preset: String,
-        #[arg(long, default_value_t = 0)]
-        subs: u8,
+        /// Number of subwoofers; the preset's own number when omitted.
+        #[arg(long)]
+        subs: Option<u8>,
         #[arg(long)]
         sample: bool,
         /// Replace an existing project; its measurement list and settings are lost.
