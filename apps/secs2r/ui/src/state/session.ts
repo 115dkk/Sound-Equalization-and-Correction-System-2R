@@ -245,6 +245,7 @@ export function createSession(ipc: Ipc) {
   } });
   let pendingProjectEdits = 0;
   const projectWork = new Map<Promise<boolean>, number>();
+  /** An edit refused while the save question is open stops that save; an earlier refusal was already shown. */
   const projectFailures = new Set<number>();
   const projectReplacements = new Set<() => void>();
   function trackProjectEdit<T>(work: Promise<T>, epoch: number): Promise<T> {
@@ -252,7 +253,7 @@ export function createSession(ipc: Ipc) {
     projectWork.set(done, epoch);
     void done.then((ok) => {
       projectWork.delete(done);
-      if (!ok && epoch === jobs.epoch) projectFailures.add(epoch);
+      if (!ok && savePromptOpen && epoch === jobs.epoch) projectFailures.add(epoch);
     });
     return work;
   }
@@ -807,7 +808,7 @@ export function createSession(ipc: Ipc) {
   }
   return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
     canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
-    setSavePromptOpen: (open: boolean) => { savePromptOpen = open; autoRefresh?.check(); },
+    setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,
     navigate: (current: StepId) => host.set({ current }) };
 }

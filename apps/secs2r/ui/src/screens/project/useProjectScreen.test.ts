@@ -340,3 +340,20 @@ it.each(["saveAndContinue", "discardAndContinue", "cancel", "saveAs"] as const)(
     expect(await mock.request({ method: "project_open", params: { path: "C:/rooms/A.secs" } })).toMatchObject({ preset: "2.0" });
   } finally { await end(); }
 });
+
+it.each(["seen", "cancelled"] as const)("a refused edit from before does not cancel the next save (%s)", async (when) => {
+  const { mock, session, hook, end } = await lockedScreen();
+  try {
+    if (when === "cancelled") {
+      await act(async () => { await session.configure({ method: "mock" }); });
+      act(() => hook.result.current.requestClose());
+      expect(hook.result.current.view.dialog?.kind).toBe("unsaved");
+    }
+    mock.failNext("dsp_set", "invalid_request");
+    await act(async () => { expect(await session.writers.dsp.edit({ fir_taps: 4096 })).toBe(false); });
+    if (when === "cancelled") act(() => hook.result.current.actions.cancel());
+    mock.calls.length = 0;
+    await act(async () => { hook.result.current.menu.onSave(); await session.settled(); });
+    expect(mock.calls.filter((r) => r.method === "project_save")).toHaveLength(1);
+  } finally { await end(); }
+});
