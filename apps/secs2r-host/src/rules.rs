@@ -239,6 +239,25 @@ pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
     normalized(requested) == normalized(detected)
 }
 
+/// Only the active console session may change anything. `reason` tells the
+/// caller that this is not a matter of file access.
+pub fn authorize_mutation(
+    active_session: Option<u32>,
+    client_session: u32,
+    client_pid: u32,
+) -> Result<(), IpcError> {
+    if client_session_allowed(active_session, client_session) {
+        return Ok(());
+    }
+    Err(IpcError::new(
+        ErrorCode::PermissionDenied,
+        "managed-host mutation requires the active console session",
+    )
+    .with_param("reason", "console_session")
+    .with_param("client_pid", client_pid.to_string())
+    .with_param("client_session", client_session.to_string()))
+}
+
 pub fn client_session_allowed(active_session: Option<u32>, client_session: u32) -> bool {
     active_session == Some(client_session)
 }
@@ -561,6 +580,21 @@ mod tests {
         assert!(repair_text(&repaired).is_none());
         let damaged = format!("{}\nwrong\n", secs_apply::eqapo::MARKER);
         assert!(repair_text(&damaged).is_some());
+    }
+
+    #[test]
+    fn remote_session_denial_identifies_the_console_requirement() {
+        assert!(authorize_mutation(Some(7), 7, 42).is_ok());
+        for active in [None, Some(9)] {
+            let error = authorize_mutation(active, 7, 42).unwrap_err();
+            assert_eq!(error.code, ErrorCode::PermissionDenied);
+            assert_eq!(
+                error.params.get("reason").map(String::as_str),
+                Some("console_session")
+            );
+            assert_eq!(error.params["client_session"], "7");
+            assert_eq!(error.params["client_pid"], "42");
+        }
     }
 
     #[test]

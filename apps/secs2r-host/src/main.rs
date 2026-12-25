@@ -1020,19 +1020,11 @@ fn update_rejection_error(rejection: &rules::UpdateReject) -> IpcError {
 
 #[cfg(windows)]
 fn authorize_mutation(identity: secs_sys::host::PipeClientIdentity) -> Result<(), IpcError> {
-    if rules::client_session_allowed(
+    rules::authorize_mutation(
         secs_sys::host::active_console_session(),
         identity.session_id,
-    ) {
-        Ok(())
-    } else {
-        Err(IpcError::new(
-            ErrorCode::PermissionDenied,
-            "managed-host mutation requires the active console session",
-        )
-        .with_param("client_pid", identity.process_id.to_string())
-        .with_param("client_session", identity.session_id.to_string()))
-    }
+        identity.process_id,
+    )
 }
 
 #[cfg(windows)]
