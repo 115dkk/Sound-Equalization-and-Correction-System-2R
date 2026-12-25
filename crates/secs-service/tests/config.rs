@@ -1279,3 +1279,53 @@ fn a_refused_speaker_edit_leaves_the_configuration_unchanged() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn target_load_names_a_file_that_is_no_target() {
+    let root = root("not-a-target");
+    let service = Service::new(Deps::default());
+    new_project(&service, &root.join("room.secs"), "2.0");
+    let before = call(&service, Request::TargetGet);
+    let file = root.join("other.json");
+    let path = file.to_string_lossy().into_owned();
+    for text in [
+        "{".to_owned(),
+        "{\"a\":1}".into(),
+        "[[20,0]]".into(),
+        " ".repeat(1024 * 1024 + 1),
+    ] {
+        fs::write(&file, &text).unwrap();
+        let refused = error(
+            &service,
+            Request::TargetLoad(PathParams { path: path.clone() }),
+        );
+        let start = &text[..text.len().min(9)];
+        assert_eq!(refused.code, ErrorCode::ProjectIo, "{start}");
+        assert_eq!(
+            refused.params.get("reason").map(String::as_str),
+            Some("target_file"),
+            "{start}"
+        );
+        assert_eq!(refused.params["path"], path, "{start}");
+        assert_eq!(call(&service, Request::TargetGet), before, "{start}");
+    }
+
+    // Below a file there is no folder to save into.
+    let below = file.join("saved").to_string_lossy().into_owned();
+    for request in [
+        Request::TargetSave(PathParams {
+            path: below.clone(),
+        }),
+        Request::PatchSheetCsv(PathParams {
+            path: below.clone(),
+        }),
+    ] {
+        let refused = error(&service, request);
+        assert_eq!(
+            refused.params.get("reason").map(String::as_str),
+            Some("file_write")
+        );
+        assert_eq!(refused.params["path"], below);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

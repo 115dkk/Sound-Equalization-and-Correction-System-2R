@@ -74,6 +74,10 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "project_io.invalid": { cause: "error.project_io.invalid", next: "error.project_io.invalid.next", required: ["path"] },
   "project_io.wav": { cause: "error.project_io.wav", next: "error.project_io.wav.next", required: ["path"] },
   "project_io.measurement_folder_exists": { cause: "error.project_io.measurement_folder_exists", next: "error.project_io.measurement_folder_exists.next", required: ["path"] },
+  // A file the user chose beside the project (secs-service `project_edit.rs`).
+  "project_io.target_file": { cause: "error.project_io.target_file", next: "error.project_io.target_file.next", required: ["path"] },
+  "project_io.file_write": { cause: "error.project_io.file_write", next: "error.project_io.file_write.next", required: ["path"] },
+  "permission_denied.file_write": { cause: "error.project_io.file_write", next: "error.project_io.file_write.next", required: ["path"] },
   "project_io.ir_path": { cause: "error.project_io.ir_path", next: "error.project_io.ir_path.next", required: ["path"] },
   // Saving over a project (secs-service `save_as.rs`): `backup` names what was set aside and could not be put back.
   "project_io.save_rollback": { cause: "error.project_io.save_rollback", next: "error.project_io.save_rollback.next", required: ["path", "backup"] },

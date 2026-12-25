@@ -321,6 +321,33 @@ fn checked_target(points: Vec<(f64, f64)>) -> Result<TargetCurve, IpcError> {
     ))
 }
 
+/// Reads a target curve file. An error of the code `project_io` alone would
+/// speak of the project's own file, so its `reason` names what this one is.
+fn read_target(path: &Path) -> Result<TargetCurve, IpcError> {
+    let bad_file = |error: &dyn std::fmt::Display| crate::fs::bad_file(path, error);
+    let read = || {
+        let bytes = crate::fs::read_small(path)?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| bad_file(&error))?;
+        let raw = loads(text).map_err(|error| bad_file(&error))?;
+        let parsed = TargetCurve::from_json(raw).map_err(|error| bad_file(&error))?;
+        checked_target(parsed.points).map_err(|error| bad_file(&error.detail))
+    };
+    read().map_err(|error| match error.code {
+        // Says already which file may not be read.
+        ErrorCode::PermissionDenied => error,
+        _ => error.with_param("reason", "target_file"),
+    })
+}
+
+/// Writes a file the user chose a path for; see [`read_target`] on `reason`.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), IpcError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| crate::fs::io_failure(path, &error, ErrorCode::ProjectIo))
+        .and_then(|()| crate::fs::write_atomic(path, bytes, ErrorCode::ProjectIo))
+        .map_err(|error| error.with_param("reason", "file_write"))
+}
+
 impl Service {
     pub(crate) fn config_get(&self) -> Result<ConfigResult, IpcError> {
         let session = lock(&self.session);
@@ -464,10 +491,7 @@ impl Service {
         let path = PathBuf::from(params.path);
         let mut bytes = vec![0xef, 0xbb, 0xbf];
         bytes.extend_from_slice(text.as_bytes());
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| crate::fs::io_failure(&path, &error, ErrorCode::ProjectIo))?;
-        crate::fs::write_atomic(&path, &bytes, ErrorCode::ProjectIo)?;
+        write_file(&path, &bytes)?;
         Ok(PathResult {
             path: path.to_string_lossy().into_owned(),
         })
@@ -680,10 +704,7 @@ impl Service {
         let project = session.require()?.project();
         let path = PathBuf::from(params.path);
         let text = dumps(&project.target.to_json());
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| crate::fs::io_failure(&path, &error, ErrorCode::ProjectIo))?;
-        crate::fs::write_atomic(&path, text.as_bytes(), ErrorCode::ProjectIo)?;
+        write_file(&path, text.as_bytes())?;
         Ok(PathResult {
             path: path.to_string_lossy().into_owned(),
         })
@@ -691,13 +712,7 @@ impl Service {
 
     pub(crate) fn target_load(&self, params: PathParams) -> Result<TargetResult, IpcError> {
         let path = PathBuf::from(params.path);
-        let bytes = crate::fs::read_small(&path)?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let raw = loads(text).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let parsed =
-            TargetCurve::from_json(raw).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let target = checked_target(parsed.points)?;
+        let target = read_target(&path)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| {
