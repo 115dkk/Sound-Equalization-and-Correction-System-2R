@@ -87,7 +87,7 @@ impl Service {
             None
         };
         check_level(settings.level, "camilladsp")?;
-        let managed_port = port_from_address(&settings.address)?;
+        let managed_port = port_from_address(&settings.address, settings.level)?;
         refuse_placeholder_devices(params.camilla_devices.as_ref())?;
         let final_folder = self.app_data_path().join("applied/camilladsp");
         let stage = crate::design_export::staging_folder(&final_folder);
@@ -499,8 +499,17 @@ fn refuse_placeholder_devices(devices: Option<&CamillaDevices>) -> Result<(), Ip
     .with_param("field", format!("apply.camilla.{side}")))
 }
 
-fn port_from_address(address: &str) -> Result<u16, IpcError> {
+/// The port that a managed CamillaDSP listens on. The service starts it on this
+/// computer, so `manage` takes no address of another one.
+fn port_from_address(address: &str, level: ApplyLevel) -> Result<u16, IpcError> {
     validate_address(address)?;
+    if level == ApplyLevel::Manage && !is_loopback(address) {
+        return Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            "only a CamillaDSP on this computer can be managed",
+        )
+        .with_param("field", "apply.camilla.address"));
+    }
     address
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse().ok())
@@ -511,6 +520,20 @@ fn port_from_address(address: &str) -> Result<u16, IpcError> {
             )
             .with_param("field", "camilla.address")
         })
+}
+
+fn is_loopback(address: &str) -> bool {
+    let Some((host, _port)) = address.rsplit_once(':') else {
+        return false;
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn validate_address(address: &str) -> Result<(), IpcError> {
@@ -800,6 +823,27 @@ fn write_changed(path: &Path, bytes: &[u8]) -> Result<(), IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manage_requires_a_loopback_address() {
+        for address in [
+            "127.0.0.1:9000",
+            "127.2.3.4:9000",
+            "localhost:9000",
+            "LOCALHOST:9000",
+            "[::1]:9000",
+        ] {
+            assert_eq!(
+                port_from_address(address, ApplyLevel::Manage).unwrap(),
+                9000
+            );
+        }
+        for address in ["192.0.2.1:9000", "127.example:9000", "[::2]:9000"] {
+            assert_eq!(port_from_address(address, ApplyLevel::Apply).unwrap(), 9000);
+            let error = port_from_address(address, ApplyLevel::Manage).unwrap_err();
+            assert_eq!(error.params["field"], "apply.camilla.address");
+        }
+    }
 
     #[test]
     fn addresses_require_a_nonzero_port() {
