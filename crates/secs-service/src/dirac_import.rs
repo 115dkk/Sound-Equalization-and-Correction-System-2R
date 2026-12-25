@@ -249,6 +249,7 @@ impl MeasurementReader for DiracReader {
             samples,
             sample_rate,
             t0_s,
+            spl_offset_db: None,
             source_info: Some(secs_mdat::SourceInfo {
                 strings: vec![("outputName".into(), title)],
                 notes: Some(self.file_name.clone()),

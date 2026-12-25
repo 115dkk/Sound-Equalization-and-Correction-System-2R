@@ -349,6 +349,8 @@ pub(crate) struct MdatReader {
     /// As the file and the project keep them, in half the memory of
     /// [`MdatIr`]: a scanned reader outlives its scan.
     irs: Vec<Option<(Vec<f32>, i64)>>,
+    /// The `IRData.splOffset` of each row that has an IR.
+    spl_offsets: Vec<Option<f64>>,
 }
 
 impl MdatReader {
@@ -393,7 +395,18 @@ impl MdatReader {
             .into_iter()
             .map(|ir| ir.map(|(ir, rate)| (ir.into_iter().map(|v| v as f32).collect(), rate)))
             .collect();
-        Ok(Self { scan, rows, irs })
+        let spl_offsets = loaded
+            .mdat
+            .measurements
+            .iter()
+            .map(|m| m.impulse_response.as_ref().map(|ir| ir.spl_offset_db))
+            .collect();
+        Ok(Self {
+            scan,
+            rows,
+            irs,
+            spl_offsets,
+        })
     }
 }
 
@@ -419,6 +432,8 @@ impl MeasurementReader for MdatReader {
             samples: ir.clone(),
             sample_rate,
             t0_s: info.start_time_s,
+            // A project file cannot hold a value that is not a number.
+            spl_offset_db: self.spl_offsets[row].filter(|offset| offset.is_finite()),
             uuid: measurement_file::content_uuid(ir, sample_rate, info.start_time_s),
             source_info: Some(info.source_info.clone()),
         })

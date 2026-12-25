@@ -62,6 +62,9 @@ pub struct ImportedIr {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
     pub t0_s: f64,
+    /// Decibels from the samples to the level REW draws; `None` when the
+    /// format has none.
+    pub spl_offset_db: Option<f64>,
     pub uuid: String,
     pub source_info: Option<SourceInfo>,
 }
@@ -184,7 +187,7 @@ pub(crate) fn prepare(
                 sample_rate: ir.sample_rate,
                 t0_s: ir.t0_s,
                 spl_db: None,
-                spl_offset_db: None,
+                spl_offset_db: ir.spl_offset_db,
                 snr_db: None,
                 uuid: Some(ir.uuid),
                 source: Some(file_name.to_owned()),
@@ -331,6 +334,7 @@ mod tests {
                 samples: self.samples[row].clone(),
                 sample_rate: 48_000,
                 t0_s: -(row as f64) / 1000.0,
+                spl_offset_db: None,
                 uuid: format!("row-{row}"),
                 source_info: None,
             })

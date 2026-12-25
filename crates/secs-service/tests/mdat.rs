@@ -94,6 +94,19 @@ fn without_uuids(text: &str) -> String {
         })
         .collect()
 }
+/// Upstream drops the SPL offset a file gives its measurements. The
+/// comparisons with it are about everything else.
+fn forget_spl_offsets(store: &mut MeasurementStore) {
+    let PyJson::Array(entries) = &mut store.project_mut().measurements else {
+        return;
+    };
+    for entry in entries {
+        if let PyJson::Object(fields) = entry {
+            fields.retain(|(name, _)| name != "spl_offset");
+        }
+    }
+    store.save().unwrap();
+}
 /// The sentence upstream's dialog shows for what `problem_notices` reports.
 fn problem_sentence(assignment: &[Option<String>], positions: &[i64]) -> String {
     let notices = problem_notices(assignment, positions);
@@ -329,6 +342,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                 out["import_count"].as_u64().unwrap()
             );
             if let Some(text) = out["secs"].as_str() {
+                forget_spl_offsets(&mut store);
                 let saved = std::fs::read_to_string(&target).unwrap();
                 let legacy = saved
                     .lines()
@@ -367,6 +381,7 @@ fn side_mdat_bytes_match_upstream_for_every_import_case() {
             load_mdat(&mut store, &source, None).unwrap() as u64,
             fixture.outputs()["import_count"].as_u64().unwrap()
         );
+        forget_spl_offsets(&mut store);
         let mut next = 1_u128;
         let deps = secs_service::Deps {
             uuid: std::sync::Arc::new(std::sync::Mutex::new(Box::new(move || {
@@ -759,6 +774,40 @@ fn channels_picked_without_a_name_are_reported_as_guessed() {
     assert_eq!(scan.problems[0].params["rows"], "[2]");
     std::fs::write(&path, full_range_rows(&["L", "Right"], None)).unwrap();
     assert!(scan_ipc(&path).problems.is_empty());
+}
+
+/// The offset between the stored samples and the level REW draws belongs to
+/// the measurement: the side mdat must show it at the level it had in REW.
+#[test]
+fn an_imported_measurement_keeps_its_spl_offset() {
+    let dir = TempDir::new("mdat-spl-offset");
+    let source = dir.0.join("rew.mdat");
+    let target = dir.0.join("room.secs");
+    std::fs::write(&source, full_range_rows(&["L"], Some(125.0))).unwrap();
+    let mut store = MeasurementStore::new(&target, Project::from_preset("2.1").unwrap());
+    assert_eq!(load_mdat(&mut store, &source, None).unwrap(), 1);
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    assert!(matches!(
+        service.call(
+            secs_types::ipc::Request::ProjectOpen(secs_types::ipc::ProjectPathParams {
+                path: target.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ),
+        secs_types::ipc::Envelope::Ok(_)
+    ));
+    save_and_wait(&service);
+    let side = secs_mdat::load(
+        &std::fs::read(target.with_extension("mdat")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let ir = side.measurements[0].impulse_response.as_ref().unwrap();
+    assert_eq!(ir.spl_offset_db, 125.0);
+    assert_eq!(
+        store.entry_for(1).unwrap().spl_offset.get("L"),
+        Some(&125.0)
+    );
 }
 
 /// The reason tells a damaged file from a missing one and from one that holds
