@@ -1490,6 +1490,33 @@ fn an_output_rate_the_writer_leaves_out_does_not_come_back_from_the_file_f16() {
 }
 
 #[test]
+fn a_failed_project_save_puts_the_previous_measurement_back() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.source_info = Some(SourceInfo::default());
+    store.record(first, Some(&roles)).unwrap();
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let source = source_path(&wav);
+    let bytes = fs::read(&wav).unwrap();
+    let meta = fs::read(&source).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let mut next = result("L", 1, "two");
+    next.ir = vec![0.125; 8];
+    next.t0_s = 0.5;
+    let error = store.record(next, Some(&roles)).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    assert_eq!(fs::read(wav).unwrap(), bytes);
+    assert_eq!(fs::read(source).unwrap(), meta);
+    assert_eq!(store.t0_of("L", 1), -0.25);
+    assert_eq!(
+        store.entry_for(1).unwrap().uuid["L"].as_deref(),
+        Some("one")
+    );
+    assert_eq!(&*store.ir_of("L", 1).unwrap().0, &result("L", 1, "one").ir);
+}
+
+#[test]
 fn a_recording_without_an_spl_offset_drops_the_old_one() {
     let (_dir, path, mut store, roles) = setup();
     let mut first = result("L", 1, "one");
@@ -1512,4 +1539,31 @@ fn a_recording_without_an_spl_offset_drops_the_old_one() {
             .spl_offset
             .contains_key("L")
     );
+}
+
+#[test]
+fn a_position_that_cannot_be_recorded_whole_stays_as_it_was() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.source_info = Some(SourceInfo::default());
+    store.record(first, Some(&roles)).unwrap();
+    store.record(result("R", 1, "two"), Some(&roles)).unwrap();
+    let irs = path.with_extension("irs");
+    let l = irs.join("L_P1.wav");
+    let r = irs.join("R_P1.wav");
+    let files = || [&path, &l, &r, &source_path(&l)].map(|file| fs::read(file).unwrap());
+    let before = files();
+    let previous = store.entry_for(1).unwrap();
+    fs::create_dir(source_path(&r)).unwrap();
+    let mut left = result("L", 1, "third");
+    left.ir = vec![0.125; 8];
+    left.t0_s = 0.5;
+    assert!(
+        store
+            .record_position(1, vec![left, result("R", 1, "fourth")], &roles)
+            .is_err()
+    );
+    assert_eq!(files(), before);
+    assert_eq!(store.entry_for(1).unwrap(), previous);
+    assert!(store.source_of("L", 1).is_some());
 }

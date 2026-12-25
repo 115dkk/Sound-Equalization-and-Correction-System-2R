@@ -613,6 +613,23 @@ impl Service {
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let mut count = 0;
+            let mut first_role = true;
+            let mut batch = Vec::new();
+            let mut report = |role: String, snr: Option<f64>| {
+                count += 1;
+                ctx.report_progress(&role, count, p.roles.len() as u64);
+                if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
+                    ctx.log(Notice {
+                        code: "measurement_low_snr".into(),
+                        params: [
+                            ("role".into(), role),
+                            ("snr_db".into(), snr.to_string()),
+                            ("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string()),
+                        ]
+                        .into(),
+                    });
+                }
+            };
             let mut failure = None;
             let measured = m.measure_recording(
                 &p,
@@ -635,9 +652,14 @@ impl Service {
                                 ))?
                             ));
                         }
+                        if commit_boundary == measure::CommitBoundary::Position {
+                            // Recorded below, all roles or none.
+                            batch.push(result);
+                            return Ok(());
+                        }
                         let role = result.role.clone();
                         let snr = result.snr_db;
-                        let first = count == 0;
+                        let first = std::mem::take(&mut first_role);
                         let record = |open: &mut session::OpenProject| -> Result<_, IpcError> {
                             let outcome = {
                                 let mut store = open.store_mut();
@@ -651,38 +673,14 @@ impl Service {
                             outcome?;
                             Ok(((), false))
                         };
-                        // An atomic method's position becomes non-cancellable
-                        // with its first record; REW keeps every role it recorded.
-                        if first && commit_boundary == measure::CommitBoundary::Position {
-                            session::commit(
-                                &session,
-                                ticket,
-                                &ctx,
-                                session::Finality::Final,
-                                record,
-                            )?;
-                        } else {
-                            session::commit(
-                                &session,
-                                ticket,
-                                &ctx,
-                                session::Finality::Streaming,
-                                record,
-                            )?;
-                        }
-                        count += 1;
-                        ctx.report_progress(&role, count, p.roles.len() as u64);
-                        if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
-                            ctx.log(Notice {
-                                code: "measurement_low_snr".into(),
-                                params: [
-                                    ("role".into(), role),
-                                    ("snr_db".into(), snr.to_string()),
-                                    ("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string()),
-                                ]
-                                .into(),
-                            });
-                        }
+                        session::commit(
+                            &session,
+                            ticket,
+                            &ctx,
+                            session::Finality::Streaming,
+                            record,
+                        )?;
+                        report(role, snr);
                         Ok(())
                     })();
                     if let Err(error) = recorded {
@@ -696,6 +694,21 @@ impl Service {
                 ctx.log(notice);
             }
             measured.map_err(|e| failure.unwrap_or_else(|| measure_error(e, "plan", share)))?;
+            if !batch.is_empty() {
+                let reports = batch
+                    .iter()
+                    .map(|r| (r.role.clone(), r.snr_db))
+                    .collect::<Vec<_>>();
+                session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
+                    open.store_mut()
+                        .record_position(params.position, batch, &p.roles)
+                        .map_err(|e| measure_error(e.into(), "record", share))?;
+                    Ok(((), false))
+                })?;
+                for (role, snr) in reports {
+                    report(role, snr);
+                }
+            }
             if rew {
                 rew_link.confirm_license();
             }

@@ -121,7 +121,7 @@ impl OpenProject {
 /// | --- | --- | --- | --- |
 /// | `start_position` | yes | no | no |
 /// | `clear_position` | when it returns `true` | no | no |
-/// | `record` | on `Ok` or `SaveFailed` | on `Ok` | no |
+/// | `record`, `record_position` | on `Ok` or `SaveFailed` | on `Ok` | no |
 /// | `remove_position` | when it returns `Some` | no | no |
 /// | `restore_position` | on `Ok` | no | no |
 /// | `replace_source` | no persisted state | no | yes |
@@ -175,6 +175,20 @@ impl StoreEdit<'_> {
             Ok(_) | Err(secs_project::RecordError::SaveFailed(_))
         );
         self.finish_record(pos, changed);
+        result
+    }
+
+    pub(crate) fn record_position(
+        &mut self,
+        pos: i64,
+        results: Vec<secs_project::MeasurementResult>,
+        roles: &[String],
+    ) -> Result<(), secs_project::RecordError> {
+        let result = self.store.record_position(pos, results, roles);
+        self.finish_record(
+            pos,
+            !matches!(result, Err(secs_project::RecordError::Invalid(_))),
+        );
         result
     }
 

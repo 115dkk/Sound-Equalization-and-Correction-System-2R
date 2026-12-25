@@ -2170,3 +2170,27 @@ fn configuration_changes_that_clear_measurements_wait_for_a_running_measurement(
     assert_eq!(info.positions, [1]);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_failed_role_keeps_the_previous_position() {
+    let (path, service) = recorded_room("failed-role");
+    let previous = fs::read(&path).unwrap();
+    let folder = path.with_extension("irs");
+    let wav = fs::read(folder.join("L_P1.wav")).unwrap();
+    fs::create_dir(folder.join("R_P1.src.json")).unwrap();
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    assert!(matches!(
+        events.wait(job, Duration::from_secs(20)),
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            ..
+        }
+    ));
+    assert!(
+        fs::read(&path).unwrap() == previous,
+        "position was partially overwritten"
+    );
+    assert_eq!(fs::read(folder.join("L_P1.wav")).unwrap(), wav);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
