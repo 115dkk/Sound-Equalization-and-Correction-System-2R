@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use secs_project::{Project, PyJson};
 use secs_types::ipc::{
-    ErrorCode, IpcError, JobEvent, JobKind, JobResult, JobSnapshot, JobStarted,
+    ErrorCode, IpcError, JobEvent, JobId, JobKind, JobResult, JobSnapshot, JobStarted,
     LevelMonitorStartParams, LevelPlayParams, LevelsResult,
 };
 use secs_types::rules::METER_FLOOR_DBFS;
@@ -28,6 +28,9 @@ struct LevelInner {
 
 #[derive(Debug, Clone)]
 struct PlayRequest {
+    /// The monitor that was asked. A request that lands while it ends must not
+    /// sound in the next one.
+    job: JobId,
     role: String,
     master_dbfs: f64,
     generation: u64,
@@ -76,7 +79,10 @@ impl<'a> Monitor<'a> {
     }
 
     fn requested_play(&self) -> Option<PlayRequest> {
-        lock(self.state).play.clone()
+        lock(self.state)
+            .play
+            .clone()
+            .filter(|play| play.job == self.job.id())
     }
 
     fn next_play(&self, active_generation: Option<u64>) -> Option<PlayRequest> {
@@ -226,12 +232,12 @@ impl Service {
         if !params.master_dbfs.is_finite() || !(-120.0..=0.0).contains(&params.master_dbfs) {
             return Err(input("master_dbfs", "level outside -120..0 dBFS"));
         }
-        if self.jobs.running(JobKind::LevelMonitor).is_none() {
+        let Some(job) = self.jobs.running(JobKind::LevelMonitor) else {
             return Err(IpcError::new(
                 ErrorCode::JobNotFound,
                 "level monitor is not running",
             ));
-        }
+        };
         let mut state = lock(&self.level.inner);
         state.next_generation = state.next_generation.wrapping_add(1);
         let generation = state.next_generation;
@@ -239,6 +245,7 @@ impl Service {
             play.cancel.cancel();
         }
         state.play = Some(PlayRequest {
+            job,
             role: params.role,
             master_dbfs: params.master_dbfs,
             generation,
@@ -651,5 +658,84 @@ fn put_extra_map(project: &mut Project, key: &str, role: &str, value: f64) {
         *stored = PyJson::Float(rounded);
     } else {
         values.push((role.to_owned(), PyJson::Float(rounded)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use secs_types::ipc::MeasureConfigureParams;
+
+    #[test]
+    fn a_play_asked_of_an_ended_monitor_is_not_played_by_the_next() {
+        #[derive(Debug)]
+        struct Ends(std::sync::mpsc::Sender<String>);
+        impl EventSink for Ends {
+            fn send(&self, event: JobEvent) {
+                if matches!(event, JobEvent::Meter { .. }) {
+                    self.0.send("meter".into()).unwrap();
+                } else if let JobEvent::Log { code, params, .. } = event
+                    && code == "level_play_end"
+                {
+                    self.0.send(params["role"].clone()).unwrap();
+                }
+            }
+        }
+        let service = Service::new(Default::default());
+        let dir = std::env::temp_dir().join(format!("secs-ended-monitor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        lock(&service.session)
+            .create(dir.join("room.secs"), "2.0", 0, false, false, &dir)
+            .unwrap();
+        service
+            .measure_configure(MeasureConfigureParams {
+                method: "mock".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // The old caller stored its request after the previous monitor cleared the slot.
+        {
+            let mut state = lock(&service.level.inner);
+            state.next_generation = 1;
+            state.play = Some(PlayRequest {
+                job: JobId(u64::MAX),
+                role: "L".into(),
+                master_dbfs: -30.0,
+                generation: 1,
+                cancel: Default::default(),
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        service
+            .start_level_monitor(Default::default(), Arc::new(Ends(tx)))
+            .unwrap();
+        let stale = rx.recv_timeout(Duration::from_millis(500));
+        service
+            .level_play(LevelPlayParams {
+                role: "R".into(),
+                master_dbfs: -30.0,
+            })
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let fresh = loop {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            if event != "meter" {
+                break event;
+            }
+        };
+        service.stop_level_monitor().unwrap();
+        assert!(
+            service
+                .jobs
+                .wait_for_device_and_side_mdat(Duration::from_secs(2))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            stale.is_err(),
+            "unexpected play from previous monitor: {stale:?}"
+        );
+        assert_eq!(fresh, "R");
     }
 }
