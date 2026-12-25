@@ -22,6 +22,7 @@ use secs_types::{
 use crate::compute::ComputeIdentity;
 use crate::results::RunView;
 use crate::session::{OpenProject, ProjectSnapshot, ProjectTicket};
+use crate::settings_edit::shown_settings;
 use crate::{Service, lock};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -818,7 +819,7 @@ impl Service {
         let mut settings = calibration_from_project(open.project());
         take_values(&mut settings, signal_chain(run));
         open.edit(|project| store_calibration(project, &settings));
-        Ok(settings)
+        Ok(shown_settings(open.project()))
     }
 }
 
