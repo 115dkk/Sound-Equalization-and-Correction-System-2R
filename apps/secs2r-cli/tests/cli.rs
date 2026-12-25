@@ -928,3 +928,49 @@ fn mimo_names_the_missing_condition_before_calibrating() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn export_refuses_camilla_options_that_would_have_no_effect() {
+    let root = root("camilla-options");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path]).0);
+    let out = root.join("out");
+    let out = out.to_string_lossy();
+    for (kind, options) in [
+        ("staged-mdat", &["--camilla-playback", "wasapi"][..]),
+        (
+            "camilla-dsp",
+            &[
+                "--camilla-playback",
+                "file",
+                "--camilla-playback-device",
+                "DAC",
+            ],
+        ),
+        (
+            "camilla-dsp",
+            &["--camilla-capture", "file", "--camilla-capture-loopback"],
+        ),
+        (
+            "camilla-dsp",
+            &[
+                "--camilla-playback",
+                "asio",
+                "--camilla-playback-device",
+                "DAC",
+                "--camilla-playback-format",
+                "s16",
+            ],
+        ),
+    ] {
+        let args = [&["export", &path, "--kind", kind, "--out", &out], options].concat();
+        let refused = run(&args).0;
+        assert_eq!(refused.status.code(), Some(1), "{options:?}");
+        let printed = lines(&refused);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert_eq!(error["code"], "invalid_request", "{options:?}: {error}");
+        assert_eq!(error["params"]["reason"], "camilla_devices", "{options:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
