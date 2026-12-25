@@ -376,6 +376,19 @@ pub(crate) enum UndoPayload {
     },
 }
 
+impl UndoEntry {
+    /// The measurement entries the undo would bring back.
+    fn entries_mut(&mut self) -> Box<dyn Iterator<Item = &mut PyJson> + '_> {
+        match &mut self.payload {
+            UndoPayload::Position(removed) => Box::new(removed.entries_mut()),
+            UndoPayload::Measurements { measurements, .. } => match measurements {
+                PyJson::Array(entries) => Box::new(entries.iter_mut()),
+                _ => Box::new(std::iter::empty()),
+            },
+        }
+    }
+}
+
 impl Session {
     pub fn create(
         &mut self,

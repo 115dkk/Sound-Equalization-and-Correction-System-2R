@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use secs_project::{MeasurementStore, Project, PyJson};
+use secs_project::{MeasurementStore, PyJson};
 
 use super::OpenProject;
 use crate::{LogLevel, LogSink, ServiceError};
@@ -97,7 +97,21 @@ impl SaveAs {
             .map_err(|error| error.of_save(&self.destination))?;
         let mut project = open.project().clone();
         check_destination(&self.destination, &destination_irs)?;
-        rewrite_ir_directory(&mut project, &self.source, &self.destination);
+        let paths = IrPaths::new(&self.source, &self.destination);
+        if let PyJson::Array(records) = &mut project.measurements {
+            for entry in records {
+                for file in paths.rewrite(entry) {
+                    // Without it the copy would replace a project that has its
+                    // measurements by one that does not.
+                    if !self.staged_irs.join(&file).is_file() {
+                        return Err(ServiceError::ProjectRead {
+                            path: source_irs.join(file),
+                            source: io::ErrorKind::NotFound.into(),
+                        });
+                    }
+                }
+            }
+        }
         MeasurementStore::new(&self.staged_project, project.clone())
             .save()
             .map_err(|source| ServiceError::ProjectWrite {
@@ -137,6 +151,9 @@ impl SaveAs {
             });
         }
         let replaced = moved.into_iter().filter_map(|(_, aside)| aside).collect();
+        for entry in open.undo.iter_mut().flat_map(|undo| undo.entries_mut()) {
+            paths.rewrite(entry);
+        }
         open.store = open.store().relocated(self.destination.clone(), project);
         open.path = self.destination.clone();
         open.mark_saved();
@@ -375,34 +392,73 @@ fn copy_changed(
     }
 }
 
-fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
-    let old_irs = old.with_extension("irs");
-    let new_irs = new.with_extension("irs");
-    let Some(old_name) = old_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let Some(new_name) = new_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let PyJson::Array(records) = &mut project.measurements else {
-        return;
-    };
-    for record in records {
-        let PyJson::Object(fields) = record else {
-            continue;
-        };
-        let Some((_, PyJson::Object(irs))) = fields.iter_mut().find(|(key, _)| key == "ir") else {
-            continue;
-        };
-        for (_, value) in irs {
-            let PyJson::Str(path) = value else { continue };
-            if let Some(rest) = path
-                .strip_prefix(old_name)
-                .and_then(|value| value.strip_prefix(['/', '\\']))
-            {
-                *path = format!("{new_name}/{rest}");
-            }
+/// Finds the WAV paths of measurement entries that lead into the source's
+/// folder and gives them the destination's.
+struct IrPaths {
+    old: PathBuf,
+    /// The folder as the reader sees it: on a disk that ignores case or
+    /// Unicode form, an entry may name it another way.
+    resolved: Option<PathBuf>,
+    new_name: String,
+}
+
+impl IrPaths {
+    fn new(source: &Path, destination: &Path) -> Self {
+        let old = source.with_extension("irs");
+        let resolved = normalised_path(&old).ok();
+        let new_name = destination
+            .with_extension("irs")
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            old,
+            resolved,
+            new_name,
         }
+    }
+
+    fn relative(&self, path: &str) -> Option<PathBuf> {
+        if path.is_empty() {
+            return None;
+        }
+        let name = self.old.file_name()?.to_str()?;
+        if let Some(rest) = path
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(['/', '\\']))
+        {
+            return Some(PathBuf::from(rest.replace('\\', "/")));
+        }
+        normalised_path(&self.old.parent()?.join(path))
+            .ok()?
+            .strip_prefix(self.resolved.as_ref()?)
+            .ok()
+            .map(Path::to_owned)
+    }
+
+    /// Points the WAV paths of a measurement entry at the new folder. Returns
+    /// the files they name, relative to it; a path outside the old folder
+    /// stays as it is and is not among them.
+    fn rewrite(&self, record: &mut PyJson) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let irs = record.object_mut().and_then(|fields| {
+            let (_, irs) = fields.iter_mut().find(|(key, _)| key == "ir")?;
+            irs.object_mut()
+        });
+        for (_, value) in irs.into_iter().flatten() {
+            let PyJson::Str(path) = value else { continue };
+            let Some(rest) = self.relative(path) else {
+                continue;
+            };
+            *path = format!(
+                "{}/{}",
+                self.new_name,
+                rest.to_string_lossy().replace('\\', "/")
+            );
+            files.push(rest);
+        }
+        files
     }
 }
 
@@ -645,5 +701,78 @@ mod tests {
         assert_eq!(fs::read(wav).unwrap(), b"original");
         fs::remove_file(folder.join("L_P1.wav")).unwrap();
         SaveAs::copy(source, &destination).unwrap();
+    }
+
+    #[test]
+    fn a_missing_measurement_keeps_the_project_it_would_replace() {
+        for whole in [false, true] {
+            let root = Root::new("missing");
+            drop(root.project("taken"));
+            let mut session = root.project("room");
+            let open = session.require_mut().unwrap();
+            let source = open.path.clone();
+            let target = root.0.join("taken.secs");
+            let old = fs::read(&target).unwrap();
+            let before = files(&target.with_extension("irs"));
+            let wav = source.with_extension("irs").join("L_P1.wav");
+            if whole {
+                fs::remove_dir_all(source.with_extension("irs")).unwrap();
+            } else {
+                fs::remove_file(&wav).unwrap();
+            }
+            let original = files(&root.0);
+            let result = SaveAs::copy(&source, &target).unwrap().install(open);
+            let error = secs_types::ipc::IpcError::from(result.unwrap_err());
+            assert_eq!(error.params["path"], wav.to_string_lossy());
+            assert_eq!(open.path, source);
+            assert_eq!(fs::read(&target).unwrap(), old);
+            assert_eq!(files(&target.with_extension("irs")), before);
+            assert_eq!(files(&root.0), original);
+        }
+    }
+
+    #[test]
+    fn an_undo_after_save_as_reads_from_the_new_folder() {
+        let root = Root::new("undo-copy");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let removed = open.store_mut().remove_position(1).unwrap();
+        let token = crate::session::push_position_undo(open, removed);
+        SaveAs::copy(&open.path, &root.0.join("copy.secs"))
+            .unwrap()
+            .install(open)
+            .unwrap();
+        let crate::session::UndoPayload::Position(removed) = open.take_undo(&token).unwrap() else {
+            panic!()
+        };
+        open.store_mut().restore_position(removed).unwrap();
+        assert_eq!(
+            open.store.entry_for(1).unwrap().ir["L"],
+            "copy.irs/L_P1.wav"
+        );
+        open.store.ir_of("L", 1).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_follows_an_entry_that_names_the_folder_another_way() {
+        let root = Root::new("alias");
+        let mut session = root.project("Room");
+        let open = session.require_mut().unwrap();
+        let alias = root.0.join("room.irs");
+        if !alias.exists() {
+            std::os::unix::fs::symlink(root.0.join("Room.irs"), alias).unwrap();
+        }
+        let text = open.project().save_text().replace("Room.irs/", "room.irs/");
+        open.edit(|p| *p = secs_project::Project::load_text(&text).unwrap());
+        SaveAs::copy(&open.path, &root.0.join("copy.secs"))
+            .unwrap()
+            .install(open)
+            .unwrap();
+        assert_eq!(
+            open.store.entry_for(1).unwrap().ir["L"],
+            "copy.irs/L_P1.wav"
+        );
+        open.store.ir_of("L", 1).unwrap();
     }
 }

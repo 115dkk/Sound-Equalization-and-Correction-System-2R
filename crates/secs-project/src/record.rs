@@ -239,6 +239,11 @@ pub struct RemovedPosition {
 }
 
 impl RemovedPosition {
+    /// The removed entries. Save As points their WAV paths at the new folder.
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut PyJson> {
+        self.entries.iter_mut().map(|(_, entry)| entry)
+    }
+
     /// The measurement position that was removed.
     pub fn position(&self) -> i64 {
         self.pos
