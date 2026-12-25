@@ -159,6 +159,17 @@ describe("도움말", () => {
     }
   });
 
+  it("confirms a correction with REW or in a project of its own, since measuring again here replaces the measurement", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      expect(text["help.calibrate.real.3"], locale).toContain("REW");
+      expect(text["help.calibrate.real.3"], locale).toContain(`'${text["frame.project.save_as"]}'`);
+      expect(text["help.export.real.2"], locale).toContain("REW");
+    }
+    expect(catalogs.ko["help.export.real.2"]).toContain("먼저 DSP의 보정을 끄십시오");
+    expect(catalogs.en["help.export.real.2"]).toContain("turn off the correction in the DSP first");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
