@@ -1408,6 +1408,8 @@
   "notice.mimo_fir_budget": "FIR supports: {support_count}, {taps_total} taps in total at {sample_rate_hz} Hz",
   "notice.mimo_iir_seed_fallback": "IIR support fitting for input {code} did not converge, so the starting filters were kept.",
   "notice.calibration_curve_invalid": "Calculated without a calibration curve attached to {code} at position {position} that could not be read.",
+  "notice.calibration_position_levels": "Levels at positions {positions} differ from the others by up to {difference_db} dB. This can change their weight in the correction. Measure all positions again using the same method and microphone gain.",
+  "notice.calibration_mixed_sources": "Position {position} mixes imported channels ({roles}) with built-in measurements. Their levels may differ. Measure all channels again using the same method.",
   "notice.calibration_roles_unmeasured": "{roles} have no measurement at the reference position, so the calibration and the exported filters leave them out.",
   "notice.calibration_roles_unmeasured.one": "{roles} has no measurement at the reference position, so the calibration and the exported filters leave it out.",
   "notice.mode_decay": "Shorten room ringing ({role}): {hz} Hz room mode measured T60 {t60_s} s, target {target_s} s, {depth_db} dB cut",

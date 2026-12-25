@@ -168,7 +168,86 @@ fn load_measurements_progress(
     let mut read = read_measurements(store, sources, EVERY, cancel, progress)?;
     read.notices
         .extend(unmeasured_roles(store.project(), &read.measurements));
+    read.notices.extend(position_levels(&read.measurements));
+    read.notices
+        .extend(store.records().into_iter().filter_map(|record| {
+            let (imported, others): (Vec<_>, Vec<_>) = record
+                .ir
+                .iter()
+                .filter(|(_, path)| !path.is_empty())
+                .map(|(role, _)| role)
+                .partition(|role| record.source.contains_key(*role));
+            let native = others
+                .iter()
+                .any(|role| !record.spl_offset.contains_key(*role));
+            (record.pos >= 0 && native && !imported.is_empty()).then(|| Notice {
+                code: "calibration_mixed_sources".into(),
+                params: [
+                    ("position".into(), record.pos.to_string()),
+                    (
+                        "roles".into(),
+                        imported
+                            .into_iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ),
+                ]
+                .into(),
+            })
+        }));
     Ok(read)
+}
+
+// Compare each speaker with itself so a subwoofer or a missing role cannot
+// change a seat's reference. A pair has no majority: name both positions.
+fn position_levels(measurements: &MeasurementSet) -> Option<Notice> {
+    use secs_dsp::stats::median;
+    if measurements.positions.len() < 2 {
+        return None;
+    }
+    let mut levels = BTreeMap::<_, Vec<_>>::new();
+    for (position, roles) in &measurements.positions {
+        for (role, measurement) in roles {
+            let ir = &measurement.samples;
+            let energy = (0..ir.len()).map(|i| ir.at(i).powi(2)).sum::<f64>();
+            if energy > 0.0 && energy.is_finite() {
+                levels
+                    .entry(role)
+                    .or_default()
+                    .push((*position, 10.0 * energy.log10()));
+            }
+        }
+    }
+    let mut offsets = BTreeMap::<_, Vec<_>>::new();
+    for readings in levels.values().filter(|v| v.len() >= 2) {
+        let reference = median(&readings.iter().map(|&(_, db)| db).collect::<Vec<_>>());
+        for &(position, db) in readings {
+            let offset = if readings.len() == 2 {
+                2.0 * (db - reference)
+            } else {
+                db - reference
+            };
+            offsets.entry(position).or_default().push(offset);
+        }
+    }
+    let mut positions = Vec::new();
+    let mut largest = 0.0_f64;
+    for (position, differences) in offsets {
+        let difference = median(&differences).abs();
+        if difference > 10.0 {
+            positions.push(position.to_string());
+            largest = largest.max(difference);
+        }
+    }
+    (!positions.is_empty()).then(|| Notice {
+        code: "calibration_position_levels".into(),
+        params: [
+            ("positions".into(), positions.join(",")),
+            ("difference_db".into(), largest.round().to_string()),
+        ]
+        .into(),
+    })
 }
 
 /// Whether to read the measurement of a role at a position.
@@ -476,6 +555,72 @@ mod tests {
             result.is_err(),
             "read metadata outside other.irs: {result:?}"
         );
+    }
+
+    fn level_notices(name: &str, results: Vec<MeasurementResult>) -> Vec<Notice> {
+        let root = std::env::temp_dir().join(format!("secs-level-{name}-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut store =
+            MeasurementStore::new(root.join("room.secs"), Project::from_preset("2.0").unwrap());
+        for result in results {
+            store.record(result, None).unwrap();
+        }
+        let read = load_measurements_progress(
+            &mut store,
+            &BTreeMap::new(),
+            &secs_compute::CancelToken::new(),
+            None,
+        )
+        .unwrap();
+        fs::remove_dir_all(root).unwrap();
+        read.notices
+    }
+
+    #[test]
+    fn calibration_names_positions_measured_at_another_level() {
+        let compare = |levels: &[f32]| {
+            let results = levels
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &level)| {
+                    ["L", "R"].map(|role| stored_result(role, i as i64 + 1, vec![level, 0.0], None))
+                })
+                .collect();
+            level_notices("positions", results)
+        };
+        let mut levels = [1.0; 9];
+        levels[0] = 0.1;
+        let notes = compare(&levels);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code, "calibration_position_levels");
+        assert_eq!(notes[0].params["positions"], "1");
+        assert_eq!(notes[0].params["difference_db"], "20");
+        levels[0] = 0.5;
+        assert!(compare(&levels).is_empty());
+        assert!(compare(&[0.1; 9]).is_empty());
+        let pair = compare(&[0.2, 1.0]);
+        assert_eq!(pair[0].params["positions"], "1,2");
+        assert_eq!(pair[0].params["difference_db"], "14");
+    }
+
+    #[test]
+    fn calibration_names_imported_roles_mixed_with_native_measurements() {
+        let mut left = stored_result("L", 1, vec![1.0], None);
+        let mut right = stored_result("R", 1, vec![1.0], None);
+        right.source = Some("a.mdat".into());
+        let check = |left: &MeasurementResult, right: &MeasurementResult| {
+            level_notices("sources", vec![left.clone(), right.clone()])
+        };
+        let notes = check(&left, &right);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code, "calibration_mixed_sources");
+        assert_eq!(notes[0].params["position"], "1");
+        assert_eq!(notes[0].params["roles"], "R");
+        left.source = Some("b.mdat".into());
+        assert!(check(&left, &right).is_empty());
+        left.source = None;
+        left.spl_offset_db = Some(100.0);
+        assert!(check(&left, &right).is_empty());
     }
 
     fn response_source(frequencies: Vec<f32>, gains: Vec<f32>) -> SourceInfo {

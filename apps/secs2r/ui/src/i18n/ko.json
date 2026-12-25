@@ -1408,6 +1408,8 @@
   "notice.mimo_fir_budget": "FIR 서포트 {support_count}개, 모두 {taps_total}탭({sample_rate_hz} Hz 기준)",
   "notice.mimo_iir_seed_fallback": "{code} 입력의 IIR 서포트 맞춤이 수렴하지 않아 초기값 필터를 썼습니다.",
   "notice.calibration_curve_invalid": "위치 {position}의 {code} 측정에 붙은 보정 곡선 가운데 읽을 수 없는 곡선을 빼고 계산했습니다.",
+  "notice.calibration_position_levels": "위치 {positions}의 측정 레벨이 다른 위치와 최대 {difference_db} dB 차이 납니다. 보정에 반영되는 비중이 달라질 수 있습니다. 모든 위치를 같은 방법과 같은 마이크 게인으로 다시 측정하십시오.",
+  "notice.calibration_mixed_sources": "위치 {position}에 가져온 채널({roles})과 자체 측정한 채널이 섞여 있어 레벨이 다를 수 있습니다. 모든 채널을 같은 방법으로 다시 측정하십시오.",
   "notice.calibration_roles_unmeasured": "기준 위치에 {roles} 측정이 없어 이 스피커들을 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다.",
   "notice.calibration_roles_unmeasured.one": "기준 위치에 {roles} 측정이 없어 이 스피커를 빼고 보정했습니다. 내보내는 필터에도 들어가지 않습니다.",
   "notice.mode_decay": "방 울림 줄이기({role}): {hz} Hz 룸 모드의 측정 T60 {t60_s}초, 목표 {target_s}초, {depth_db} dB 컷",

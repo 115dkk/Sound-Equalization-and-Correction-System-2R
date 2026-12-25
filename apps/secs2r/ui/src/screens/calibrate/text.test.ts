@@ -418,3 +418,17 @@ describe("extra correction bands (ADR 0024)", () => {
     expect(text("ko", refusal({ kind: "rc_bands", bands: [] }, { reason: "rc_band_range", index: "3", lo_hz: "10", hi_hz: "50" }))).toBe("하한이 상한보다 낮고 20–20000 Hz 안에 드는 구간을 넣으십시오.");
   });
 });
+
+it("names level differences and mixed measurements in both languages", () => {
+  for (const locale of ["ko", "en"] as const) {
+    const notes = lines(locale, [
+      n("calibration_position_levels", { positions: "1,3", difference_db: "20" }),
+      n("calibration_mixed_sources", { position: "2", roles: "R,Tfl" }),
+    ]);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toContain("1,3");
+    expect(notes[0]).toContain("20 dB");
+    expect(notes[1]).toContain("2");
+    expect(notes[1]).toContain("R·Ltf");
+  }
+});

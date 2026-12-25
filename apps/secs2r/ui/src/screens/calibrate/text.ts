@@ -416,6 +416,10 @@ function serviceNoticeText(t: Translate, number: FormatNumber, { code, params: p
     case "calibration_curve_invalid":
       // A curve attached to a measurement's source that could not be read; the calculation left it out.
       return t("notice.calibration_curve_invalid", { code: role(), position: f("position") });
+    case "calibration_position_levels":
+      return t("notice.calibration_position_levels", { positions: p.positions ?? "", difference_db: f("difference_db") });
+    case "calibration_mixed_sources":
+      return t("notice.calibration_mixed_sources", { position: f("position"), roles: (p.roles ?? "").split(",").map(roleCode).join("·") });
     case "calibration_roles_unmeasured": {
       // Configured speakers with no measurement at the reference position: the engine and the exports leave them out (DEVIATIONS D60).
       const roles = (p.roles ?? "").split(",").filter(Boolean);
