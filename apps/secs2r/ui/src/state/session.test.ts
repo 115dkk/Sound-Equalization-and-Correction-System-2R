@@ -671,3 +671,36 @@ describe("a window loaded again over the monitors of the page before it", () => 
     } finally { session.dispose(); await vi.advanceTimersByTimeAsync(0); await session.settled(); mock.dispose(); vi.useRealTimers(); }
   });
 });
+
+describe("the previous project's jobs", () => {
+  const measure = { method: "measure_position", params: { position: 1 } } as const;
+  const calculate = { method: "calibrate", params: { settings: null, subs_only: false } } as const;
+  const write = { method: "export", params: { kind: "camilla_dsp", folder: "C:/out" } } as const;
+  it.each([
+    { name: "cancels the measurement and the calculation", opens: true },
+    { name: "leaves them running when the project does not open", opens: false },
+  ])("$name, and never an export", async ({ opens }) => {
+    const mock = createMockService({ tickMs: 0, results: resultsSummary });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled(); await session.configure({ method: "mock" });
+      const measuring = await session.call(measure);
+      const calculating = await session.call(calculate);
+      const writing = await session.call(write);
+      if (!opens) mock.failNext("project_open", "project_io", "missing file");
+      mock.calls.length = 0;
+      await session.call({ method: "project_open", params: { path: "C:/rooms/next.secs" } }).catch(() => {});
+      await session.settled();
+      expect(mock.calls.filter((call) => call.method === "job_cancel").map((call) => call.params.job)).toEqual(opens ? [measuring.job, calculating.job] : []);
+      if (!opens) return;
+      mock.tick(); await session.settled();
+      const status = (id: number) => session.jobs.getSnapshot().jobs.find((job) => job.job === id)?.status;
+      expect([status(measuring.job), status(calculating.job), status(writing.job)]).toEqual(["cancelled", "cancelled", "running"]);
+      // The new project's own work starts at once and is not cancelled with the old.
+      await session.configure({ method: "mock" });
+      const next = await session.call(measure);
+      await session.settled();
+      expect(status(next.job)).toBe("running");
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+});

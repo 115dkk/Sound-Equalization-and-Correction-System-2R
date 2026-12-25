@@ -331,7 +331,7 @@
   "error.export_scope": "The result includes correction that the selected format does not support.",
   "error.export_scope.next": "Export as a CamillaDSP configuration.",
   "error.stale_inputs": "The settings or measurements changed, so the result no longer matches them.",
-  "error.stale_inputs.next": "Calculate the correction again.",
+  "error.stale_inputs.next": "Calculate the correction again. If you were measuring, measure that position again.",
   "error.device_unavailable": "The audio device could not be opened.",
   "error.device_unavailable.next": "Check the device connection, close other apps using it, then try again.",
   "error.recording_failed": "Recording finished, but the measurement was discarded because the audio was interrupted or the data was corrupted.",
