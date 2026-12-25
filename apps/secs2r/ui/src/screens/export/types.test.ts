@@ -324,6 +324,9 @@ describe("적용 (ADR 0018)", () => {
 
 describe("관리 (ADR 0018)", () => {
   it("holds 관리 for Windows, camilladsp.exe and the service, after what holds 적용", () => {
+    const remote = { ...manageCamillaRunning.apply, addressDraft: "192.0.2.1:9000" };
+    expect(applyProblem({ ...manageCamillaRunning, apply: remote }, "camilla")).toEqual({ field: "address", problem: "remote" });
+    expect(applyProblem({ ...applyCamillaThis, apply: { ...applyCamillaThis.apply, addressDraft: remote.addressDraft } }, "camilla")).toBeNull();
     expect(applyProblem(manageCamillaRunning, "camilla")).toBeNull();
     expect(canApply(manageCamillaRunning, "camilla")).toBe(true);
     expect(applyProblem(manageCamillaNoExe, "camilla")).toEqual({ field: "exe_path", problem: "missing" });

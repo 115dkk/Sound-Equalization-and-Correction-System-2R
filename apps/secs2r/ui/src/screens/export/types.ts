@@ -307,7 +307,7 @@ export function hostProblem(host: HostView): HostProblem | null {
  * text like the service's `validate_address` (crates/secs-service/src/apply.rs):
  * `host:port`, or `[host]:port` for IPv6, with a host and a port 1–65535.
  */
-export type AddressProblem = "format" | "port";
+export type AddressProblem = "format" | "port" | "remote";
 
 /** Rust's `u16::from_str`: ASCII digits after an optional `+`. */
 const PORT = /^\+?\d+$/;
@@ -369,6 +369,8 @@ export function applyProblem(view: ExportView, target: ApplyTarget): ApplyProble
   if (target === "camilla") {
     const address = view.apply.addressDraft === null ? null : addressProblem(view.apply.addressDraft);
     if (address) return { field: "address", problem: address };
+    // The service starts CamillaDSP on this PC.
+    if (applyLevel(view, target) === "manage" && !isLoopback(addressText(view))) return { field: "address", problem: "remote" };
     for (const side of ["capture", "playback"] as const) {
       const device = view.camillaDevices[side];
       const problem = deviceProblem(device) ?? (device.type === "file" ? "file" : null);

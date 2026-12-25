@@ -1612,6 +1612,7 @@
   "export.apply.camilla.address": "CamillaDSP address",
   "export.apply.camilla.address.format": "Enter the host and port, such as 127.0.0.1:1234.",
   "export.apply.camilla.address.port": "Enter a whole-number port from 1 to 65535.",
+  "export.apply.camilla.address.local_only": "Only a CamillaDSP running on this PC can be managed. Use 127.0.0.1, or switch to 'Apply'.",
   "export.apply.camilla.address.remote": "This connects to another computer. Its CamillaDSP must be able to read the configuration saved on this PC at the same path.",
   "export.apply.camilla.placeholders": "The input or output is a file placeholder, so the design cannot be applied. Choose real devices under 'Input and output devices'.",
   "export.apply.camilla.placeholders.not_windows": "The input or output is a file placeholder, so the design cannot be applied. WASAPI and ASIO devices open only in CamillaDSP on Windows. To use CamillaDSP on this computer, save the configuration and change the devices in CamillaGUI.",

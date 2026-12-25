@@ -1612,6 +1612,7 @@
   "export.apply.camilla.address": "CamillaDSP 주소",
   "export.apply.camilla.address.format": "주소와 포트를 127.0.0.1:1234 형식으로 입력하십시오.",
   "export.apply.camilla.address.port": "포트는 1~65535 사이의 정수로 입력하십시오.",
+  "export.apply.camilla.address.local_only": "이 PC에서 실행하는 CamillaDSP만 관리할 수 있습니다. 주소를 127.0.0.1로 바꾸거나 적용 방식을 '적용'으로 바꾸십시오.",
   "export.apply.camilla.address.remote": "다른 컴퓨터에 접속합니다. 그 컴퓨터의 CamillaDSP도 이 PC에 저장한 설정 파일을 같은 위치에서 읽을 수 있어야 합니다.",
   "export.apply.camilla.placeholders": "입력이나 출력 장치가 파일 자리표시여서 적용할 수 없습니다. '입출력 장치'에서 실제 장치를 고르십시오.",
   "export.apply.camilla.placeholders.not_windows": "입력이나 출력 장치가 파일 자리표시여서 적용할 수 없습니다. WASAPI와 ASIO 장치는 Windows의 CamillaDSP에서만 열립니다. 이 컴퓨터의 CamillaDSP에서 쓰려면 설정을 저장한 뒤 CamillaGUI에서 장치를 바꾸십시오.",
