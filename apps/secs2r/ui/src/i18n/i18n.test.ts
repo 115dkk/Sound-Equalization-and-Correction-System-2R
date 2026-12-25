@@ -101,6 +101,12 @@ describe("catalogs", () => {
     }
   });
 
+  it("names the output patch and GD in the words of UI-TERMS.md (text_ui-08)", () => {
+    const using = (catalog: Record<string, string>, words: RegExp) => Object.keys(catalog).filter((key) => words.test(catalog[key]!));
+    expect(using(catalogs.ko, /군지연|출력 배선|패치 시트/)).toEqual([]);
+    expect(using(catalogs.en, /cancelled|patch sheet|group.delay span/i)).toEqual([]);
+  });
+
   it("writes English without 'please'", () => {
     const offenders = Object.entries(catalogs.en).filter(([, text]) => /\bplease\b/i.test(text));
     expect(offenders).toEqual([]);

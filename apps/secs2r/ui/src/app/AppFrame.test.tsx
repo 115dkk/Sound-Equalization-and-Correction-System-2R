@@ -388,7 +388,7 @@ describe("project warnings", () => {
   const outputs = [replaced("role Lb, band FULL, output 300"), replaced("role SW1, band SUB, output 0")];
 
   it.each([
-    ["ko", "Lrs FULL 대역: 원래 출력 300", "SW1 SUB 대역: 원래 출력 0", "출력 배선 열기"],
+    ["ko", "Lrs FULL 대역: 원래 출력 300", "SW1 SUB 대역: 원래 출력 0", "출력 패치 열기"],
     ["en", "Lrs FULL band: was output 300", "SW1 SUB band: was output 0", "Open output patch"],
   ] as const)("lists each replaced output as role, band and the output it had, and opens the output patch (%s)", (locale, first, second, action) => {
     const onOpenPatch = vi.fn();
