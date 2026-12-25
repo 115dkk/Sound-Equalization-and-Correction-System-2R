@@ -1517,6 +1517,22 @@ fn a_failed_project_save_puts_the_previous_measurement_back() {
 }
 
 #[test]
+fn a_path_outside_the_folder_is_reported_when_the_project_opens_f5() {
+    let (_dir, path, mut store, roles) = setup();
+    store.project_mut().measurements = PyJson::Array(vec![entry_with_path("other.irs/L_P1.wav")]);
+    store.save().unwrap();
+    let mut store = MeasurementStore::open(path).unwrap();
+    assert!(
+        store
+            .warnings()
+            .iter()
+            .any(|w| w.code == "measurement.ir_path.outside" && w.entry == "position 1, role L")
+    );
+    store.record(result("L", 1, "new"), Some(&roles)).unwrap();
+    assert!(store.warnings().is_empty());
+}
+
+#[test]
 fn a_recording_without_an_spl_offset_drops_the_old_one() {
     let (_dir, path, mut store, roles) = setup();
     let mut first = result("L", 1, "one");

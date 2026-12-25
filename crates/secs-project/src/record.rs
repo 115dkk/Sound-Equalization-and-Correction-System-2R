@@ -294,6 +294,15 @@ impl MeasurementStore {
         store.source_budget = SourceBudget::from_sources(source_budget, &store.sources);
         store.source_parse_count = parse_count;
         store.warnings.extend(warnings);
+        // Asked here for its warning alone: the readers work on a store of
+        // their own, whose warnings nobody sees (docs/DEVIATIONS.md F5).
+        for record in store.records() {
+            for (role, raw) in record.ir {
+                if !raw.is_empty() {
+                    let _ = store.ir_path_of(&role, record.pos);
+                }
+            }
+        }
         Ok(store)
     }
 
@@ -673,6 +682,11 @@ impl MeasurementStore {
         } else {
             self.snr_db.remove(&(result.pos, role));
         }
+        // The entry names a file inside the folder now.
+        let name = measurement_entry(result.pos, &result.role);
+        self.warnings.retain(|warning| {
+            warning.code != "measurement.ir_path.outside" || warning.entry != name
+        });
         Ok(PreviousRecording {
             role: result.role.clone(),
             path,
@@ -808,7 +822,9 @@ impl MeasurementStore {
         );
         if confined_ir_path(&self.path, &candidate).is_err() {
             let entry = measurement_entry(pos, role);
-            if !self.warnings.iter().any(|warning| warning.entry == entry) {
+            if !self.warnings.iter().any(|warning| {
+                warning.code == "measurement.ir_path.outside" && warning.entry == entry
+            }) {
                 self.warnings.push(MigrationWarning {
                     code: "measurement.ir_path.outside",
                     entry: entry.clone(),
