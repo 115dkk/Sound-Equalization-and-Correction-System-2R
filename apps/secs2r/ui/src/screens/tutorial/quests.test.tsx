@@ -90,8 +90,8 @@ it("describes the screens as they are: the export DSP, the filter counts, the BA
     expect(text["tutorial.q.calibrate.metrics.text"]).not.toMatch(/성적표|scorecard/);
     expect(text["tutorial.q.calibrate.tabs.text"]).toContain("BA");
     expect(text["tutorial.glossary.calibration"]).toContain(".txt");
-    // 12 sweeps of 256k at 48 kHz, each with its gap of about 2.5 s (secs-audio measurement.rs), take 96 s.
-    expect(text["help.measure.real.1"]).toMatch(/1분 40초|1 min 40 s/);
+    // 12 sweeps of 256k at 48 kHz plus the repeated first sweep and 2.25 s lead-in (secs-audio measurement.rs) take about 106 s.
+    expect(text["help.measure.real.1"]).toMatch(/1분 45초|1 min 45 s/);
   }
 });
 
