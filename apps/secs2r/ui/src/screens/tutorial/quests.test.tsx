@@ -72,6 +72,16 @@ it("resolves every named quest message in both catalogs with matching placeholde
   }
 });
 
+it("places the crossover PEQ under the crossover card's 고급, for all groups, and not on the XO tab", () => {
+  for (const text of [ko, en]) {
+    for (const key of ["tutorial.q.calibrate.xo_open.why", "help.calibrate.steps.6.see"] as const) {
+      for (const label of ["calibrate.xo.peq", "ui.advanced", "calibrate.xo.title"] as const) expect(text[key], key).toContain(`'${text[label]}'`);
+    }
+    expect(text["help.calibrate.steps.6.see"]).toContain(`'${text["calibrate.xo.peq_hi"]}'`);
+    expect(text["help.calibrate.steps.6.do"]).not.toContain("PEQ");
+  }
+});
+
 for (const route of ["action", "auto"] as const) it(`finishes every act through ${route} on the screen hooks and explains blocked states`, async () => {
   const mock = createMockService({ project: null, tickMs: 0 });
   const session = createSession(mock);
