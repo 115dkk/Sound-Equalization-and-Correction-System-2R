@@ -34,7 +34,7 @@
 ### Equalizer APO 적용
 
 - 설치는 레지스트리 `HKLM\SOFTWARE\EqualizerAPO`의 `ConfigPath`와 `InstallPath`로 감지합니다. XT도 같은 키와 값 이름을 씁니다. XT는 Velopack 패키지 ID를 `EqualizerAPO-XT-<아키텍처>`로 정하므로 `InstallPath`의 디렉터리 이름에 `EqualizerAPO-XT`가 들어가고, 공식판은 `EqualizerAPO` 디렉터리를 씁니다. 이 이름으로 XT와 공식판을 구별하고 어느 쪽도 아니면 판을 알 수 없음으로 둡니다. XT는 `Include`와 `Convolution`의 상대 경로를 각 줄이 들어 있는 설정 파일의 디렉터리에서 풉니다(`IncludeFilterFactory.cpp`, `ConfigFileReference.cpp`). 따라서 `SECS2R\SECS.txt`가 다시 포함하는 필터 본문과 그 본문이 가리키는 FIR은 묶음 안의 상대 경로를 그대로 씁니다.
-- 감지하면 `ConfigPath\SECS2R\` 아래의 새 세대 폴더에 필터 본문(`config.txt`)과 FIR WAV를 저장하고, `SECS2R\SECS.txt`를 그 세대를 포함하는 한 줄(`Include: <세대>\config.txt`)로 바꿉니다(아래 '세대'). `config.txt` 끝에는 다음 두 줄을 추가합니다. 표식 주석이 있는 줄만 SECS 2R의 것으로 봅니다. 표식은 Equalizer APO가 어느 판이든, 파일 인코딩이 무엇이든 그대로 다룰 수 있게 ASCII로 씁니다.
+- 감지하면 `ConfigPath\SECS2R\` 아래의 새 세대 폴더에 필터 본문(`config.txt`)과 FIR WAV를 저장하고, `SECS2R\SECS.txt`를 그 세대를 포함하는 한 줄(`Include: <세대>\config.txt`)로 바꿉니다(아래 '세대'). `config.txt` 끝에는 다음 두 줄을 추가합니다. 표식 주석이 있는 줄만 SECS 2R의 것으로 봅니다. 다만 표식 없이 이 `Include`와 똑같은 줄이 있으면 Equalizer APO가 설계를 한 번 더 걸므로 '손상'으로 알리고, 적용하거나 복구할 때 새 줄을 더하는 대신 첫 줄에 표식을 붙이고 나머지 같은 줄은 지웁니다(2026-12-25에 추가함, apply_host-01). 표식은 Equalizer APO가 어느 판이든, 파일 인코딩이 무엇이든 그대로 다룰 수 있게 ASCII로 씁니다.
 
   ```text
   # SECS2R: managed by SECS 2R (this line and the next)

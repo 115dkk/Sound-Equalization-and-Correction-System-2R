@@ -86,20 +86,48 @@ fn line_ending(text: &str) -> &'static str {
 pub fn include_state(config_txt: &str) -> IncludeState {
     let (_, body) = split_bom(config_txt);
     let lines = lines(body);
-    let marker_indices: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| is_marker(line).then_some(index))
-        .collect();
+    let indices = |wanted: fn(&Line<'_>) -> bool| {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| wanted(line).then_some(index))
+            .collect::<Vec<_>>()
+    };
 
-    match marker_indices.as_slice() {
-        [] => IncludeState::Absent,
-        [index] if lines.get(index + 1).is_some_and(is_include) => IncludeState::Present,
+    // An unmarked include counts too: Equalizer APO runs the design once for
+    // every include it reads.
+    match (
+        indices(is_marker).as_slice(),
+        indices(is_include).as_slice(),
+    ) {
+        ([], []) => IncludeState::Absent,
+        ([marker], [include]) if marker + 1 == *include => IncludeState::Present,
         _ => IncludeState::Damaged,
     }
 }
 
-/// Adds or repairs the managed marker and include lines.
+/// Marks the first managed include left in `text`, in its place, and drops the
+/// others. `None` when there is none.
+fn adopt_include(text: &str, ending: &str) -> Option<String> {
+    let (bom, body) = split_bom(text);
+    let lines = lines(body);
+    let first = lines.iter().position(is_include)?;
+    let mut result = String::with_capacity(text.len() + MARKER.len() + ending.len());
+    result.push_str(bom);
+    for (index, line) in lines.iter().enumerate() {
+        if index == first {
+            result.push_str(MARKER);
+            result.push_str(ending);
+        } else if is_include(line) {
+            continue;
+        }
+        result.push_str(line.raw);
+    }
+    Some(result)
+}
+
+/// Adds or repairs the managed marker and include lines. An include that lost
+/// its marker is marked again instead of getting a second one beside it.
 pub fn with_include(config_txt: &str) -> Option<String> {
     if include_state(config_txt) == IncludeState::Present {
         return None;
@@ -107,6 +135,9 @@ pub fn with_include(config_txt: &str) -> Option<String> {
 
     let ending = line_ending(config_txt);
     let mut result = without_managed_lines(config_txt).unwrap_or_else(|| config_txt.to_owned());
+    if let Some(adopted) = adopt_include(&result, ending) {
+        return Some(adopted);
+    }
     let body_is_empty = split_bom(&result).1.is_empty();
     // A file whose last line has no ending (Equalizer APO's own default) gets
     // the ending before the pair and none after it, so removing the pair
@@ -207,6 +238,53 @@ mod tests {
             0
         );
         assert_eq!(reverted, user);
+    }
+
+    #[test]
+    fn repair_adopts_an_include_that_lost_its_marker() {
+        let user = "\u{feff}Include: user.txt\r\n# keep this  \r\n";
+        for damaged in [
+            // The marker was deleted, a row went between, the include moved up,
+            // an earlier version had doubled it, and trailing blanks.
+            format!("{user}{INCLUDE}\r\n"),
+            format!("{user}{MARKER}\r\nPreamp: -1 dB\r\n{INCLUDE}\r\n"),
+            format!("{user}{INCLUDE}\r\n{MARKER}\r\n"),
+            format!("{user}{INCLUDE}\r\n{}", pair("\r\n")),
+            format!("{user}{INCLUDE} \t\r\n{INCLUDE}\r\nPreamp: -2 dB\r\n"),
+            // Equalizer APO's Editor turned the row off, the service added the
+            // pair again, and the Editor turned the old row on.
+            format!("{user}{INCLUDE}\r\nPreamp: -3 dB\r\n{}", pair("\r\n")),
+        ] {
+            let own = |text: &str| {
+                text.lines()
+                    .filter(|line| !matches!(line.trim_end(), MARKER | INCLUDE))
+                    .map(|line| format!("{line}\r\n"))
+                    .collect::<String>()
+            };
+            assert_eq!(include_state(&damaged), IncludeState::Damaged);
+            let repaired = with_include(&damaged).unwrap();
+            assert_eq!(repaired.matches(INCLUDE).count(), 1, "{repaired:?}");
+            assert_eq!(include_state(&repaired), IncludeState::Present);
+            assert_eq!(with_include(&repaired), None);
+            assert_eq!(own(&repaired), own(&damaged));
+            assert_eq!(without_include(&repaired).unwrap(), own(&damaged));
+        }
+    }
+
+    #[test]
+    fn an_adopted_include_keeps_its_place() {
+        let text = format!("Preamp: -1 dB\n{INCLUDE}\nFilter: ON PK Fc 100 Hz Gain -2 dB Q 1\n");
+        assert_eq!(
+            with_include(&text),
+            Some(format!(
+                "Preamp: -1 dB\n{}Filter: ON PK Fc 100 Hz Gain -2 dB Q 1\n",
+                pair("\n")
+            ))
+        );
+        // The last line has no ending.
+        let repaired = with_include(&format!("Preamp: -1 dB\n{INCLUDE}")).unwrap();
+        assert_eq!(repaired, format!("Preamp: -1 dB\n{MARKER}\n{INCLUDE}"));
+        assert_eq!(without_include(&repaired).unwrap(), "Preamp: -1 dB");
     }
 
     #[test]
