@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isMessageKey, translate, type Locale } from "../../i18n";
 import ko from "../../i18n/ko.json";
@@ -21,8 +22,17 @@ const cases = [
   { reason: "duplicate_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "missing_reference_position", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_main_measurement", params: { position: "3" }, required: ["position"], shown: ["3"] },
+  { reason: "missing_sub_measurement", params: { position: "3", role: "SW2" }, required: ["position", "role"], shown: ["3", "SW2"] },
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
+
+it("has a sentence for every engine_input reason the calculation reports (lead-01)", () => {
+  const source = readFileSync(new URL("../../../../../../crates/secs-service/src/calibration.rs", import.meta.url), "utf8").split("#[cfg(test)]")[0]!;
+  const reasons = [...source.matchAll(/failure\s*\.with_param\("reason", "(\w+)"\)/g)].map((match) => match[1]!);
+  expect(reasons.length).toBeGreaterThan(5);
+  // memory_budget has its own amounts and test below.
+  expect(reasons.filter((reason) => reason !== "memory_budget" && !cases.some((known) => known.reason === reason))).toEqual([]);
+});
 
 const words = (locale: Locale, params: Record<string, string>, code: ErrorCode = "engine_input") => errorText((key, values) => translate(locale, key, values), ipcError(code, "private diagnostic: SW3 44100", params));
 

@@ -53,6 +53,19 @@ const keysOf = (block: HelpBlock): string[] => {
 const ui = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
 
 describe("도움말", () => {
+  it.each([["ko", /앰프 볼륨/, /마이크 게인/, /스윕 레벨|레벨을 올/], ["en", /amplifier volume/, /mic gain/, /sweep level|raise the level/i]] as const)(
+    "names what raises a quiet measurement, not a level the app cannot change (%s, native_measure-08)", (locale, amplifier, gain, fixed) => {
+      for (const key of ["notice.measurement_low_snr.next", "jobs.log.measurement_low_snr", "help.measure.checks.3", "help.measure.trouble.1.fix"] as const) {
+        const text = translate(locale, key, { code: "L", snr_db: "17", threshold_db: "20" });
+        expect(text, key).toMatch(amplifier);
+        expect(text, key).toMatch(gain);
+        expect(text, key).not.toMatch(fixed);
+      }
+      // The check output does not reach the sweep, so it cannot make one clip.
+      expect(translate(locale, "help.connect.trouble.7.fix")).toMatch(amplifier);
+      expect(translate(locale, "connect.level.master.hint")).toMatch(/스윕|sweep/);
+    });
+
   it("has every step's text in both catalogs, and every help key is used", () => {
     const used = new Set<string>();
     for (const step of STEPS) for (const tab of HELP_TABS[step]) for (const block of tab.blocks) for (const key of keysOf(block)) used.add(key);

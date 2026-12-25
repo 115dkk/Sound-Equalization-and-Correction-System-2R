@@ -36,6 +36,8 @@ export type LevelMonitorState = {
   meter: MeterReading | null; monitor: MonitorState; playing: string | null; playingAll: boolean; masterDbfs: number;
   /** Why the level monitor job failed (the level check shows it); null once the monitor starts again or is switched off. */
   monitorError: IpcError | null;
+  /** The params of the `level_play_end` that said the last burst could not play (the monitor goes on, P238); null once another play or a stop is asked for. */
+  playFailure: Record<string, string> | null;
 };
 
 /** A DSP edit: a preset to select, or fields over the latest ones (`preset: null`). */
@@ -136,7 +138,7 @@ export function createSession(ipc: Ipc) {
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
     rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
   });
-  const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null });
+  const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null, playFailure: null });
   const errors = createStore<Failure | null>(null);
   const ready = createStore(false);
   const tutorialReady = createStore(false);
@@ -687,7 +689,7 @@ export function createSession(ipc: Ipc) {
         catch (error) { level.set({ monitor: "offline" }); throw error; }
       } else {
         await stopMonitor();
-        level.set({ monitor: "off", meter: null, playing: null, playingAll: false, monitorError: null });
+        level.set({ monitor: "off", meter: null, playing: null, playingAll: false, monitorError: null, playFailure: null });
       }
     });
     return track(() => monitorQueue);

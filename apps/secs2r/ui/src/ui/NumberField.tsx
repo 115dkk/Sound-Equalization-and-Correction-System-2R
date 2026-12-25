@@ -10,9 +10,13 @@ import { Field, describedBy } from "./Field";
 
 type NumberCheck = { ok: true; value: number } | { ok: false; reason: "empty" | "nan" | "below" | "above" };
 
-/** Reads a typed number (accepts "−", "-", "," as a decimal mark) and checks the range. */
-export function checkNumber(text: string, min: number, max: number): NumberCheck {
-  const cleaned = text.trim().replace(/−/g, "-").replace(",", ".");
+/**
+ * Reads a typed number (accepts "−", "-", "," as a decimal mark) and checks the range.
+ * A field without decimals (`digits` 0) reads "65,536" as the app writes it: commas between groups of three.
+ */
+export function checkNumber(text: string, min: number, max: number, digits?: number): NumberCheck {
+  const typed = text.trim().replace(/−/g, "-");
+  const cleaned = digits === 0 && /^[-+]?\d{1,3}(,\d{3})+$/.test(typed) ? typed.replaceAll(",", "") : typed.replace(",", ".");
   if (cleaned === "") return { ok: false, reason: "empty" };
   if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(cleaned)) return { ok: false, reason: "nan" };
   const value = Number(cleaned);
@@ -100,7 +104,7 @@ export function NumberField({
     if (!touched) setDraft(shown(value));
   }, [value, digits, touched, rejected, rejectionToken]);
 
-  const check = checkNumber(draft, min, max);
+  const check = checkNumber(draft, min, max, digits);
   // Before the next key reaches the form, so Enter sees the draft just typed.
   const validity = useRef(onDraftValidity);
   validity.current = onDraftValidity;
