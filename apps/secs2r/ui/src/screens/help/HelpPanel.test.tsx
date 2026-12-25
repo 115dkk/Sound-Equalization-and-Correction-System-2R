@@ -151,6 +151,14 @@ describe("도움말", () => {
     expect(catalogs.en["tutorial.q.connect.audio.text"]).toContain("the devices you choose here open in REW");
   });
 
+  it("says where a wrong output number is marked: in its cell, and a duplicate also above the table", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const text = catalogs[locale];
+      for (const label of ["system.output.duplicate", "system.output.range"] as const) expect(text["help.system.steps.4.see"], `${locale} ${label}`).toContain(`'${text[label]}'`);
+      expect(text["help.system.steps.4.see"], locale).not.toMatch(/출력 패치 아래|below the output patch/);
+    }
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");

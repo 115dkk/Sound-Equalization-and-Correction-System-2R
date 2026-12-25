@@ -1814,7 +1814,7 @@
   "help.system.steps.2.do": "Set the number of subwoofers.",
   "help.system.steps.3.do": "If a speaker is missing, press 'Add speaker'.",
   "help.system.steps.4.do": "Match each row's measurement output to the real wiring.",
-  "help.system.steps.4.see": "A duplicate number, or one beyond the device's outputs, is marked in its cell and listed below the output patch.",
+  "help.system.steps.4.see": "A duplicate number, or one beyond the device's outputs, is marked 'Duplicate' or 'Out of range' in its cell. Duplicate numbers are also listed above the table.",
   "help.system.steps.5.do": "Check polarity and size.",
   "help.system.steps.5.see": "Set polarity to Inverted only for speakers wired in reverse. Size can stay as the preset set it: Small applies the crossover, Large plays full range.",
   "help.system.steps.6.do": "Under Export DSP, pick your DSP device.",
