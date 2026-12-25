@@ -142,6 +142,15 @@ describe("도움말", () => {
     }
   });
 
+  it("says that a device chosen here opens in REW, as the note under the devices does (R7)", () => {
+    for (const [locale, words] of [["ko", "REW에서 바로 열립니다"], ["en", "open in REW right away"]] as const) {
+      expect(catalogs[locale]["connect.device.rew_owned"]).toContain(words);
+      expect(catalogs[locale]["help.connect.real.3"]).toContain(words);
+    }
+    expect(catalogs.ko["tutorial.q.connect.audio.text"]).toContain("여기서 고른 장치가 REW에서 열리고");
+    expect(catalogs.en["tutorial.q.connect.audio.text"]).toContain("the devices you choose here open in REW");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
