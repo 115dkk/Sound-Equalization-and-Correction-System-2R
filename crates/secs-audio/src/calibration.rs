@@ -171,6 +171,18 @@ impl MicCalibration {
                 continue;
             }
             let line = line.split(['#', ';']).next().unwrap_or_default();
+            // In a row delimited by whitespace, "-1,25" is a decimal comma. Its
+            // fraction would otherwise pass for a phase of 25 degrees.
+            if let Some((frequency, rest)) = line.split_once(char::is_whitespace)
+                && !frequency.contains(',')
+                && !rest.trim_start().starts_with(',')
+                && rest
+                    .as_bytes()
+                    .windows(2)
+                    .any(|pair| pair[0] == b',' && pair[1].is_ascii_digit())
+            {
+                return Err(error(CalibrationIssue::Row));
+            }
             let columns: Vec<_> = line
                 .split(|c: char| c.is_whitespace() || c == ',')
                 .filter(|s| !s.is_empty())

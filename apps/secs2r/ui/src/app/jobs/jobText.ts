@@ -100,6 +100,9 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "measurement_input.file_too_large": { cause: "error.measurement_input.file_too_large", next: "error.measurement_input.file_too_large.next", required: ["path"] },
   "measurement_input.no_measurements": { cause: "error.measurement_input.no_measurements", next: "error.measurement_input.no_measurements.next", required: ["path"] },
   "measurement_input.sweep_too_long": { cause: "error.measurement_input.sweep_too_long", next: "error.measurement_input.sweep_too_long.next", required: [] },
+  // A recording that holds no usable sound (secs-audio `RecordingIssue`).
+  "recording_failed.silent": { cause: "error.recording_failed.silent", next: "error.recording_failed.silent.next", required: [] },
+  "recording_failed.late": { cause: "error.recording_failed.late", next: "error.recording_failed.late.next", required: [] },
   // A measurement's samples (secs-service `validate_samples`).
   "measurement_input.empty": { cause: "error.measurement_input.empty", next: "error.measurement_input.empty.next", required: ["row"] },
   "measurement_input.non_finite": { cause: "error.measurement_input.non_finite", next: "error.measurement_input.non_finite.next", required: ["row"] },
@@ -226,7 +229,7 @@ export function logText(t: Translate, code: string, params: Record<string, strin
 
 /** Log codes that are warnings (the rest are notes). */
 export const WARNING_LOGS = new Set([
-  "measurement_low_snr", "mdat_duplicate_roles", "mdat_nothing_selected",
+  "measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable", "mdat_duplicate_roles", "mdat_nothing_selected",
   "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
   "measurement.source.skipped", "measurement.source.budget", "side_mdat_kept", "compute_fallback",
 ]);

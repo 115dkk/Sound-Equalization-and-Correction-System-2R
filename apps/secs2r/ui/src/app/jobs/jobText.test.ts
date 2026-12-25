@@ -15,6 +15,14 @@ it("excludes calibration settings diagnostics without hiding unknown user notice
   expect(isVisibleLog("measurement_low_snr")).toBe(true);
 });
 
+it.each(["late", "silent"])("explains a %s recording in both languages", (reason) => {
+  for (const locale of ["ko", "en"] as const) {
+    const text = errorText((key, params) => translate(locale, key, params), ipcError("recording_failed", "raw", { reason }));
+    expect(text.cause).toBe(translate(locale, `error.recording_failed.${reason}` as Parameters<typeof translate>[1]));
+    if (reason === "silent") expect(text.next).toContain("macOS");
+  }
+});
+
 const cases = [
   { reason: "measurement_sample_rate", params: { position: "3", role: "Tfl", actual_hz: "44100", expected_hz: "48000" }, required: ["position", "role", "actual_hz", "expected_hz"], shown: ["3", "Ltf", "44,100", "48,000"] },
   { reason: "unsupported_resampling_rate", params: { position: "3", role: "Tfl", actual_hz: "4000", min_hz: "8000", max_hz: "384000" }, required: ["position", "role", "actual_hz", "min_hz", "max_hz"], shown: ["3", "Ltf", "4,000", "8,000", "384,000"] },
@@ -206,6 +214,11 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(known).toBe(true);
     expect(text).toBe(t("jobs.log.level_play_end.failed", { code: "Ltf", cause: t("error.device_unavailable") }));
     expect(logText(t, "level_play_end", { role: "L", outcome: "done" }).text).toBe(t("jobs.log.level_play_end"));
+  });
+
+  it.each(["measurement_clock_unreliable", "measurement_clipped"])("recognises %s as a warning", (code) => {
+    expect(logText(t, code, { role: "Tfl" }).known).toBe(true);
+    expect(WARNING_LOGS.has(code)).toBe(true);
   });
 
   it("knows the measurement and sidecar logs and counts them as warnings", () => {

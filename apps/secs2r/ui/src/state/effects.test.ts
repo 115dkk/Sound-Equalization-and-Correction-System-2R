@@ -108,7 +108,7 @@ it("covers settings, results, export and explicit mutations without timers", () 
 it("has a table test row for every stable rule name", () => {
   expect(RULES.map((rule) => rule.name).sort()).toEqual([
     ...reloadCases.map(([key]) => `reload.${key}`), ...responseCases.map(({ name }) => name),
-    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.low-snr", "compute.gpu_fallback",
+    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.position", "compute.gpu_fallback",
   ].sort());
 });
 
@@ -244,7 +244,9 @@ it("settled waits for disposal scheduled by the session", async () => {
 });
 
 it("records low-SNR logs for the active measurement position through its rule", async () => {
-  expect(effectsOf({ log: "measurement_low_snr" }).rules.map((rule) => rule.name)).toEqual(["warnings.low-snr"]);
+  for (const log of ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"]) {
+    expect(effectsOf({ log }).rules.map((rule) => rule.name), log).toEqual(["warnings.position"]);
+  }
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
   try {

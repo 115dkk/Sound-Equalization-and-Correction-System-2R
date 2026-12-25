@@ -2455,3 +2455,41 @@ fn a_failed_role_keeps_the_previous_position() {
     assert_eq!(fs::read(folder.join("L_P1.wav")).unwrap(), wav);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn native_measurement_logs_clipping_for_the_overloaded_role() {
+    let dir = std::env::temp_dir().join(format!("secs-clip-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let service = Service::new(Deps {
+        audio_backend: Arc::new(|| {
+            Box::new(
+                secs_audio::SimRoom::new(
+                    48_000,
+                    vec![vec![vec![14.0]], vec![vec![0.5]]],
+                    120,
+                    -80.0,
+                    19,
+                )
+                .unwrap(),
+            )
+        }),
+        ..Default::default()
+    });
+    new(&service, &dir.join("room.secs"));
+    configure(&service, "native");
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    succeeded(&events, job);
+    let values = events.values.lock().unwrap();
+    let roles: Vec<_> = values
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::Log { code, params, .. } if code == "measurement_clipped" => {
+                Some(params["role"].as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(roles, ["L"]);
+}
