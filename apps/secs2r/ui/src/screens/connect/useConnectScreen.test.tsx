@@ -430,3 +430,81 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false });
   });
 });
+
+describe("useConnectScreen REW status", () => {
+  type RewStatus = { running: boolean; reachable: boolean; pro: boolean | null };
+  /** What REW is now, and what rew_launch leaves behind, as the service answers them. */
+  let rew: RewStatus;
+  let afterLaunch: RewStatus;
+  let listsDevices: boolean;
+  /** The status watch's event after REW changed. */
+  const report = () => session.stores.methods.set({ ...session.stores.methods.getSnapshot()!, rew: { ...rew } });
+
+  beforeEach(async () => {
+    rew = { running: false, reachable: false, pro: null }; afterLaunch = rew; listsDevices = true;
+    const original = mock.request;
+    vi.spyOn(mock, "request").mockImplementation((async (request: Parameters<typeof original>[0]) => {
+      const reply = await original(request);
+      if (request.method === "rew_launch") { rew = afterLaunch; return { ...rew }; }
+      if (request.method === "measure_methods") return { ...(reply as object), rew: { ...rew } };
+      if (request.method === "rew_info") return rew.reachable
+        ? { ...(reply as object), ...(listsDevices ? {} : { input_devices: [], output_devices: [] }) }
+        : { ...(reply as object), running: rew.running, reachable: false, version: null, driver: null, input_devices: null, output_devices: null };
+      return reply;
+    }) as typeof original);
+    await session.configure({ method: "rew" });
+    report();
+  });
+
+  it("does not wait for a REW that was already open without its API (rew-01)", async () => {
+    rew = { running: true, reachable: false, pro: null }; afterLaunch = rew; report();
+    const { result } = renderHook(() => useConnectScreen(true), { wrapper });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+  });
+
+  it("gives up after 40 s when a started REW never answers, and drops that when it answers later (rew-01)", async () => {
+    afterLaunch = { running: true, reachable: false, pro: null };
+    const { result, rerender } = renderHook(({ active }) => useConnectScreen(active), { wrapper, initialProps: { active: true } });
+    vi.useFakeTimers();
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew.launch).toBe("launching");
+    // Another screen meanwhile does not stop the wait.
+    await perform(() => rerender({ active: false }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(39_999); });
+    expect(result.current.view?.rew.launch).toBe("launching");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: "timed_out", problemDetail: null });
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+  });
+
+  it("ends the 40 s wait when REW answers or the hook unmounts (rew-01)", async () => {
+    afterLaunch = { running: true, reachable: false, pro: null };
+    const { result, unmount } = renderHook(() => useConnectScreen(false), { wrapper });
+    vi.useFakeTimers();
+    await perform(result.current.actions.launchRew);
+    expect(vi.getTimerCount()).toBe(1);
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+    expect(vi.getTimerCount()).toBe(0);
+    rew = { running: false, reachable: false, pro: null };
+    await perform(report);
+    await perform(result.current.actions.launchRew);
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("drops a failed launch once a REW started by hand answers (rew-x1)", async () => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    mock.failNext("rew_launch", "rew_failed", "not installed", { reason: "exe_not_found" });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ problem: "exe_not_found", problemDetail: "not installed" });
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ problem: null, problemDetail: null });
+  });
+});

@@ -4,6 +4,9 @@ import { useHost, useLevelMonitor, useResource, useSession } from "../../state/r
 import { levelRoles, pathReady } from "./state";
 import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem } from "./types";
 
+/** How long a started REW may take to answer before the card says so (upstream step1_devices.py LAUNCH_WAIT_S). */
+const LAUNCH_WAIT_MS = 40_000;
+
 /**
  * 연결·점검's state and actions. The level monitor's live fields are not in
  * it: the frame runs this hook with the other screens' hooks, and a Meter
@@ -22,6 +25,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   const levels = useResource("levels");
   const rew = useResource("rew");
   const micCalibration = useResource("micCalibration");
+  const reachable = methods?.rew.reachable ?? false;
   const queue = useRef(0);
   const cancelWait = useRef<(() => void) | null>(null);
   const ready = host.path !== "mdat" && settings !== null && pathReady({ path: host.path, methods });
@@ -49,6 +53,16 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   useEffect(() => {
     if (methods?.rew.reachable && host.rewLaunch !== "idle") session.host.set({ rewLaunch: "idle", rewProblem: null, rewProblemDetail: null });
   }, [methods?.rew.reachable, host.rewLaunch, session]);
+  // A launch that failed or took too long is over once REW answers.
+  useEffect(() => {
+    if (reachable) session.host.set({ rewProblem: null, rewProblemDetail: null });
+  }, [reachable, session]);
+  // The frame always runs this hook, so the wait goes on while another screen is open.
+  useEffect(() => {
+    if (host.rewLaunch !== "launching") return;
+    const timer = setTimeout(() => session.host.set({ rewLaunch: "idle", rewProblem: "timed_out", rewProblemDetail: null }), LAUNCH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [host.rewLaunch, session]);
   const actions = useMemo<ConnectActions>(() => {
     const stop = async () => {
       queue.current++;
@@ -129,10 +143,13 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       }),
       refreshMethods: () => session.run(() => session.stores.methods.load()),
       launchRew: () => session.run(async () => {
+        // The service starts nothing while a REW runs: one open without its API is only looked at again, so there is no start to wait for.
+        const open = session.stores.methods.getSnapshot()?.rew;
+        const starts = !(open?.running && !open.reachable);
         session.host.set({ rewLaunch: "checking", rewProblem: null, rewProblemDetail: null });
         try {
           const status = await session.call({ method: "rew_launch" });
-          session.host.set({ rewLaunch: status.reachable ? "idle" : "launching" });
+          session.host.set({ rewLaunch: starts && !status.reachable ? "launching" : "idle" });
         } catch (error) {
           const reason = error instanceof IpcFailure ? error.error.params.reason : null;
           const problem: RewProblem = reason === "exe_not_found" || reason === "cannot_launch" || reason === "timed_out" ? reason : "launch_failed";
