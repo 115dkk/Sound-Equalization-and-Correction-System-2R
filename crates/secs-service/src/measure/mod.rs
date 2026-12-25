@@ -21,6 +21,10 @@ use crate::jobs::JobContext;
 #[derive(Debug)]
 pub enum MeasureError {
     Input(String),
+    File {
+        reason: &'static str,
+        detail: String,
+    },
     InputField {
         field: &'static str,
         detail: String,
@@ -41,7 +45,7 @@ impl fmt::Display for MeasureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Input(s) => f.write_str(s),
-            Self::InputField { detail, .. } => f.write_str(detail),
+            Self::File { detail, .. } | Self::InputField { detail, .. } => f.write_str(detail),
             Self::InvalidSamples { row, reason } => {
                 write!(f, "measurement row {row} has {reason} samples")
             }

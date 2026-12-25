@@ -114,10 +114,14 @@ pub(crate) fn content_uuid(samples: &[f32], sample_rate: u32, t0_s: f64) -> Stri
 /// the format in that refusal.
 pub(crate) fn read(path: &Path, what: &str, limit: u64) -> Result<Vec<u8>, MeasureError> {
     secs_project::read_bounded(path, limit, what).map_err(|error| match error {
-        secs_project::ProjectError::Invalid(_) => {
-            MeasureError::Input(format!("{what} exceeds file budget"))
-        }
-        error => MeasureError::Input(error.to_string()),
+        secs_project::ProjectError::Invalid(_) => MeasureError::File {
+            reason: "file_too_large",
+            detail: format!("{what} exceeds file budget"),
+        },
+        error => MeasureError::File {
+            reason: "file_unreadable",
+            detail: error.to_string(),
+        },
     })
 }
 
@@ -626,7 +630,7 @@ mod tests {
         assert_eq!(read(&path, "test file", 5).unwrap(), b"12345");
         let refusal = read(&path, "test file", 4).unwrap_err();
         assert!(
-            matches!(&refusal, MeasureError::Input(message) if message == "test file exceeds file budget"),
+            matches!(&refusal, MeasureError::File { reason: "file_too_large", detail } if detail == "test file exceeds file budget"),
             "{refusal:?}"
         );
     }

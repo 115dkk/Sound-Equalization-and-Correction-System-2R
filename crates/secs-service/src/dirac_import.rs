@@ -172,12 +172,17 @@ impl DiracReader {
         let bytes =
             measurement_file::read(path, "Dirac project", measurement_file::dirac_file_limit())?;
         let project = secs_dirac::parse(&bytes, &Limits::default()).map_err(|error| {
-            let message = if error == secs_dirac::DiracError::NoMeasurements {
-                "Dirac project holds no measured impulse responses".into()
+            if error == secs_dirac::DiracError::NoMeasurements {
+                MeasureError::File {
+                    reason: "no_measurements",
+                    detail: "Dirac project holds no measured impulse responses".into(),
+                }
             } else {
-                error.to_string()
-            };
-            MeasureError::Input(message)
+                MeasureError::File {
+                    reason: "file_format",
+                    detail: error.to_string(),
+                }
+            }
         })?;
         let channel_roles = channel_roles(&project);
         let channel_titles = channel_titles(&project);

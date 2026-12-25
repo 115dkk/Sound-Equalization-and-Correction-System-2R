@@ -361,9 +361,19 @@ impl MdatReader {
     ) -> Result<Self, MeasureError> {
         let bytes = measurement_file::read(path, "mdat", measurement_file::MDAT_FILE_LIMIT)?;
         // The parser's own graph and array budgets apply on top.
-        let loaded = secs_mdat::load_mdat_project(&bytes, &Default::default())
-            .map_err(|e| MeasureError::Input(e.to_string()))?;
+        let loaded = secs_mdat::load_mdat_project(&bytes, &Default::default()).map_err(|e| {
+            MeasureError::File {
+                reason: "file_format",
+                detail: e.to_string(),
+            }
+        })?;
         let (scan, irs) = scan_loaded(&loaded, roles, position, current);
+        if irs.iter().all(Option::is_none) {
+            return Err(MeasureError::File {
+                reason: "no_measurements",
+                detail: "mdat holds no measured impulse responses".into(),
+            });
+        }
         let rows = scan
             .measurements
             .iter()

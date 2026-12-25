@@ -760,3 +760,52 @@ fn channels_picked_without_a_name_are_reported_as_guessed() {
     std::fs::write(&path, full_range_rows(&["L", "Right"], None)).unwrap();
     assert!(scan_ipc(&path).problems.is_empty());
 }
+
+/// The reason tells a damaged file from a missing one and from one that holds
+/// nothing to import.
+#[test]
+fn a_refused_mdat_says_what_is_wrong_with_the_file() {
+    let dir = TempDir::new("mdat-refused");
+    let whole = full_range_rows(&["L"], None);
+    let damaged = dir.0.join("damaged.mdat");
+    std::fs::write(&damaged, &whole[..whole.len() / 2]).unwrap();
+    let mut stream = secs_jos::parse(&whole, &Default::default()).unwrap();
+    let id = stream
+        .values
+        .iter()
+        .find_map(|value| match value {
+            secs_jos::Value::Node(id)
+                if stream.class_name(*id) == Some("roomeqwizard.MeasData") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(stream.set(id, "irData", secs_jos::Value::Null));
+    let averages = dir.0.join("averages.mdat");
+    std::fs::write(&averages, secs_jos::write(&stream)).unwrap();
+    let dirac = dir.0.join("damaged.liveproject");
+    std::fs::write(&dirac, b"half a file").unwrap();
+    for (path, reason) in [
+        (&dirac, "file_format"),
+        (&damaged, "file_format"),
+        (&averages, "no_measurements"),
+        (&dir.0.join("missing.mdat"), "file_unreadable"),
+    ] {
+        let service = secs_service::Service::new(secs_service::Deps::default());
+        let secs_types::ipc::Envelope::Err(error) = service.call(
+            secs_types::ipc::Request::MdatScan(secs_types::ipc::MdatScanParams {
+                path: path.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ) else {
+            panic!("{path:?} must be refused")
+        };
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some(reason),
+            "{path:?}"
+        );
+    }
+}
