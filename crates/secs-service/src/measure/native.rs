@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub struct NativeMeasurer {
     backend: Box<dyn AudioBackend>,
     pub settings: MeasurementSettings,
+    notices: Vec<secs_types::ipc::Notice>,
     unix_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -22,6 +23,7 @@ impl NativeMeasurer {
         Self {
             backend,
             settings,
+            notices: Vec::new(),
             unix_ms: Arc::new(|| crate::unix_ms(std::time::SystemTime::now())),
         }
     }
@@ -141,6 +143,10 @@ impl Measurer for NativeMeasurer {
             pro: None,
         })
     }
+    fn take_notices(&mut self) -> Vec<secs_types::ipc::Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
     fn measure_position(
         &mut self,
         plan: &MeasurementPlan,
@@ -148,6 +154,7 @@ impl Measurer for NativeMeasurer {
         progress: Option<&JobContext>,
         cancel: &CancelToken,
     ) -> Result<Vec<MeasurementResult>, MeasureError> {
+        self.notices.clear();
         let position = positive(pos, "position")?;
         if cancel.is_cancelled() {
             emit(progress, "", pos, secs_types::rules::stage::CANCELLED, 0.0);
@@ -180,6 +187,12 @@ impl Measurer for NativeMeasurer {
             }
             other => other?,
         };
+        if got.roles.len() > 1 && got.clock_skew_ppm.is_none() {
+            self.notices.push(secs_types::ipc::Notice {
+                code: "measurement_clock_unreliable".into(),
+                params: Default::default(),
+            });
+        }
         let source_info = self
             .settings
             .calibration_file
@@ -222,6 +235,33 @@ impl Measurer for NativeMeasurer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_warns_when_the_timing_reference_is_missing() {
+        let project = secs_project::Project::from_preset("2.0").unwrap();
+        let settings = MeasurementSettings::from_project(&project).unwrap();
+        let mut plan = crate::measure::plan_for(&project, &settings);
+        plan.sweep_length = "64k".into();
+        let room = secs_audio::SimRoom::new(
+            48_000,
+            vec![vec![vec![0.0]], vec![vec![0.5]]],
+            120,
+            -70.0,
+            13,
+        )
+        .unwrap();
+        plan.output_device = room.endpoint().id;
+        plan.input_device = room.endpoint().id;
+        let mut measurer = NativeMeasurer::from_backend(Box::new(room), settings);
+        let results = measurer
+            .measure_position(&plan, 1, None, &CancelToken::default())
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        let notices = measurer.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].code, "measurement_clock_unreliable");
+        assert!(measurer.take_notices().is_empty());
+    }
 
     #[test]
     fn native_level_check_plays_each_band_its_noise() {

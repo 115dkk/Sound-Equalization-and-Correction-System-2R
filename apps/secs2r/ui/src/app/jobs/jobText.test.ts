@@ -171,6 +171,11 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(logText(t, "level_play_end", { role: "L", outcome: "done" }).text).toBe(t("jobs.log.level_play_end"));
   });
 
+  it.each(["measurement_clock_unreliable"])("recognises %s as a warning", (code) => {
+    expect(logText(t, code, { role: "Tfl" }).known).toBe(true);
+    expect(WARNING_LOGS.has(code)).toBe(true);
+  });
+
   it("knows the measurement and sidecar logs and counts them as warnings", () => {
     for (const code of ["measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing", "measurement.source.skipped", "measurement.source.budget"]) {
       expect(logText(t, code, { role: "L", position: "2", path: "C:/mic.txt", entry: "pos1/L.mdat.json", detail: "x" }).known, code).toBe(true);

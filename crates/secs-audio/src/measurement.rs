@@ -1,10 +1,11 @@
-//! One clock and one duplex session per position. Channels are one-based.
+//! One duplex session per position, with a repeated sweep to compare clocks. Channels are one-based.
 use crate::audio::*;
 use crate::estimator::{SweepEstimator, sweep_length_samples};
 use crate::session::{
     PlaybackBuffer, SessionEvent, SessionRequest, check_recording, play_and_record,
 };
 use crate::{check_cancel, invalid};
+use secs_dsp::fft;
 
 pub const LOW_SNR_DB: f64 = 20.0;
 
@@ -80,8 +81,8 @@ pub struct MeasuredRole {
     pub position: u32,
     pub sample_rate: u32,
     pub ir: Vec<f32>,
-    /// First sample relative to that role's sweep start, in seconds. Common
-    /// capture/output start skew cancels in `t0 + onset/fs` between roles.
+    /// First sample relative to that role's sweep start in seconds, corrected
+    /// for reliable clock drift. A constant start offset cancels between roles.
     pub t0: f64,
     /// Direct 10 ms IR energy / expected deconvolved baseline-noise energy.
     pub snr_db: f64,
@@ -91,6 +92,8 @@ pub struct MeasuredRole {
 pub struct PositionMeasurement {
     pub roles: Vec<MeasuredRole>,
     pub latency_samples: Option<usize>,
+    /// Relative capture clock rate, absent for a single role or an unreliable reference.
+    pub clock_skew_ppm: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -99,6 +102,23 @@ pub struct SweepSequence {
     pub sweep_starts: Vec<usize>,
     pub stride: usize,
     pub baseline_frames: usize,
+}
+
+/// Playback frames including the baseline, decay gaps and multi-role timing reference.
+pub fn sequence_frames(
+    sample_rate: u32,
+    window: MeasurementWindow,
+    sweep_samples: usize,
+    roles: usize,
+) -> Option<usize> {
+    let rate = f64::from(sample_rate);
+    let baseline = (window.noise_seconds * rate).round() as usize;
+    let gap = (window.gap_seconds.max(
+        window.post_onset_seconds + window.max_latency_seconds + 2.0 * window.pre_roll_seconds,
+    ) * rate)
+        .ceil() as usize;
+    let slots = roles.checked_add(usize::from(roles > 1))?;
+    baseline.checked_add(sweep_samples.checked_add(gap)?.checked_mul(slots)?)
 }
 
 /// Impulcifer's leading silence + ordered sweeps + silence, adapted to explicit
@@ -150,13 +170,15 @@ pub fn sweep_sequence(
     }
     let channels = plan.roles.iter().map(|r| r.channel).max().unwrap();
     let baseline_frames = (w.noise_seconds * rate).round() as usize;
-    let gap = (w
-        .gap_seconds
-        .max(w.post_onset_seconds + w.max_latency_seconds + 2.0 * w.pre_roll_seconds)
-        * rate)
-        .ceil() as usize;
-    let stride = estimator.test_signal.len() + gap;
-    let frames = baseline_frames + stride * plan.roles.len();
+    let slots = plan.roles.len() + usize::from(plan.roles.len() > 1);
+    let frames = sequence_frames(
+        plan.sample_rate,
+        w,
+        estimator.test_signal.len(),
+        plan.roles.len(),
+    )
+    .ok_or_else(|| invalid("sequence size overflow"))?;
+    let stride = (frames - baseline_frames) / slots;
     let count = frames
         .checked_mul(usize::from(channels))
         .ok_or_else(|| invalid("sequence size overflow"))?;
@@ -165,8 +187,8 @@ pub fn sweep_sequence(
         return Err(invalid("measurement sequence exceeds 512 MiB"));
     }
     let mut interleaved = vec![0.0; count];
-    let mut sweep_starts = Vec::new();
-    for (i, role) in plan.roles.iter().enumerate() {
+    let mut sweep_starts = Vec::with_capacity(slots);
+    for (i, role) in plan.roles.iter().cycle().take(slots).enumerate() {
         let start = baseline_frames + stride * i;
         sweep_starts.push(start);
         for (j, &x) in estimator.test_signal.iter().enumerate() {
@@ -183,6 +205,112 @@ pub fn sweep_sequence(
         sweep_starts,
         stride,
         baseline_frames,
+    })
+}
+
+/// Largest clock difference taken for a real one. Audio crystals stay within about
+/// 100 ppm each, so a larger lag means that something else moved.
+const MAX_CLOCK_SKEW: f64 = 250e-6;
+/// Three standard errors of the lag may reach 20 us: 0.6 degrees at 80 Hz and a
+/// twelfth of the engine's 0.25 ms delay grid.
+const MAX_LAG_ERROR_SECONDS: f64 = 20e-6;
+/// Sweep and repeat must explain 81 % of each other's energy.
+const MIN_MATCH: f64 = 0.9;
+/// Half width of the band-limited interpolation between samples.
+const TAPS: usize = 16;
+
+fn largest_lag(elapsed: usize) -> usize {
+    (elapsed as f64 * MAX_CLOCK_SKEW).ceil() as usize + 1
+}
+
+/// Hann-windowed sinc weights that read `fraction` of a sample after `values[TAPS]`.
+fn interpolate(values: &[f64], fraction: f64) -> f64 {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let x = std::f64::consts::PI * (i as f64 - TAPS as f64 - fraction);
+            let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+            let width = x / (TAPS + 1) as f64;
+            value * sinc * (0.5 + 0.5 * width.cos())
+        })
+        .sum()
+}
+
+/// Capture clock rate relative to the playback clock, minus one, from the first
+/// sweep and its repeat `elapsed` frames later. Both cross the same speaker, room
+/// and devices, so reverberation and latency cancel and only the clocks can move
+/// the repeat. `first` is the direct sound; `repeat` starts `largest_lag + TAPS`
+/// frames earlier on its own sweep and ends as much later. `None` when the two do
+/// not match or the lag is less certain than `MAX_LAG_ERROR_SECONDS`.
+fn clock_skew(first: &[f64], repeat: &[f64], elapsed: usize, rate: f64, noise: f64) -> Option<f64> {
+    let energy = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>();
+    let reach = largest_lag(elapsed) + TAPS;
+    let count = first.len();
+    let first_energy = energy(first);
+    let audible = noise * count as f64 * 10_f64.powf(LOW_SNR_DB / 10.0);
+    if repeat.len() != count + 2 * reach || first_energy <= audible || first_energy == 0.0 {
+        return None;
+    }
+    let products: Vec<f64> = repeat
+        .windows(count)
+        .map(|y| first.iter().zip(y).map(|(a, b)| a * b).sum())
+        .collect();
+    let matched = |lag: usize| {
+        let y = energy(&repeat[lag..lag + count]);
+        if y <= audible {
+            0.0
+        } else {
+            products[lag] / (first_energy * y).sqrt()
+        }
+    };
+    let best = (TAPS..products.len() - TAPS)
+        .map(|lag| (lag, matched(lag)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?
+        .0;
+    // The products are as band-limited as the response, so they can be read
+    // between samples. A match judged at whole samples would lose up to 26 %.
+    let (_, fraction) = (-32..=32)
+        .map(|step| {
+            let fraction = f64::from(step) / 32.0;
+            let around = &products[best - TAPS..=best + TAPS];
+            (interpolate(around, fraction), fraction)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let aligned: Vec<f64> = (best..best + count)
+        .map(|i| interpolate(&repeat[i - TAPS..=i + TAPS], fraction))
+        .collect();
+    let product: f64 = first.iter().zip(&aligned).map(|(a, b)| a * b).sum();
+    if product < MIN_MATCH * (first_energy * energy(&aligned)).sqrt() {
+        return None;
+    }
+    // What the repeat does not share with the first sweep (noise, a moving
+    // microphone) shifts the best lag as far as it resembles the slope of the
+    // response. Weight its spectrum by the slope's to get that standard error.
+    let gain = product / first_energy;
+    let points = (2 * count).next_power_of_two();
+    let mut slope = vec![0.0; points];
+    let mut residual = vec![0.0; points];
+    for i in 1..count - 1 {
+        slope[i] = gain * (first[i + 1] - first[i - 1]) / 2.0;
+        residual[i] = aligned[i] - gain * first[i];
+    }
+    let projected: f64 = fft::rfft(&slope)
+        .iter()
+        .zip(fft::rfft(&residual))
+        .map(|(s, r)| 2.0 * s.norm_sqr() * r.norm_sqr())
+        .sum::<f64>()
+        / (points * count) as f64;
+    let error = 3.0 * projected.sqrt() / energy(&slope);
+    let lag = best as f64 - reach as f64 + fraction;
+    if !(error <= MAX_LAG_ERROR_SECONDS * rate && lag.abs() <= elapsed as f64 * MAX_CLOCK_SKEW) {
+        return None;
+    }
+    // One clock, or a difference below the resolution: keep the times as recorded.
+    Some(if lag.abs() < error.max(0.5) {
+        0.0
+    } else {
+        lag / elapsed as f64
     })
 }
 
@@ -234,11 +362,16 @@ pub fn measure_position(
     let baseline_end = sequence.baseline_frames.saturating_sub(pre);
     let baseline = channel_range(plan.input_channel, 0, baseline_end);
     let noise_power = power(&baseline);
+    let mut skew: Option<f64> = None;
     let mut latency_samples = None;
     let mut roles = Vec::new();
     for (index, role) in plan.roles.iter().enumerate() {
         check_cancel(cancel)?;
-        let start = sequence.sweep_starts[index] - pre;
+        // The slot follows the capture clock, so drift cannot eat its pre-roll.
+        let elapsed = sequence.sweep_starts[index] - sequence.sweep_starts[0];
+        let drift = skew.unwrap_or(0.0) * elapsed as f64;
+        let start =
+            (sequence.sweep_starts[index] - pre).saturating_add_signed(drift.round() as isize);
         let end = start + sequence.stride;
         if let Some(loopback_channel) = plan.loopback_input_channel
             && index == 0
@@ -286,7 +419,21 @@ pub fn measure_position(
         let direct_power = power(&raw[direct_start..direct_end]);
         let snr_db = 10.0
             * ((direct_power - noise_ir_power).max(f64::MIN_POSITIVE) / noise_ir_power).log10();
-        let t0 = (crop_start - pre as isize - latency_samples.unwrap_or(0) as isize) as f64 / rate;
+        if index == 0 && plan.roles.len() > 1 {
+            let elapsed = sequence.sweep_starts[plan.roles.len()] - sequence.sweep_starts[0];
+            let reach = largest_lag(elapsed) + TAPS;
+            let from = start + elapsed - reach;
+            let repeat = channel_range(plan.input_channel, from, from + sequence.stride);
+            let repeat = estimator.estimate_raw(&repeat);
+            // 10 ms on both sides of the direct sound.
+            let around = (rate * 0.01).round() as usize;
+            let (a, b) = (direct_start - around, direct_start + around);
+            skew = repeat
+                .get(a..b + 2 * reach)
+                .and_then(|repeat| clock_skew(&raw[a..b], repeat, elapsed, rate, noise_ir_power));
+        }
+        let t0 = (crop_start - pre as isize - latency_samples.unwrap_or(0) as isize) as f64 / rate
+            - (drift - drift.round()) / rate;
         roles.push(MeasuredRole {
             role: role.role.clone(),
             position,
@@ -300,6 +447,7 @@ pub fn measure_position(
     Ok(PositionMeasurement {
         roles,
         latency_samples,
+        clock_skew_ppm: skew.map(|s| s * 1e6),
     })
 }
 
