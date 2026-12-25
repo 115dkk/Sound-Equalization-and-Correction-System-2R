@@ -180,7 +180,7 @@ export type CalibrateActions = {
   setTargetPoints: (points: [number, number][]) => Promise<boolean>;
   /** target_apply_preset { preset } */
   applyTargetPreset: (preset: string) => void;
-  /** dialog_save_file { kind: "target", suggested: "타겟.json" }, then target_save { path } */
+  /** dialog_save_file { kind: "target", suggested: "target.json" }, then target_save { path } */
   saveTarget: () => void;
   /** dialog_open_file { kind: "target" }, then target_load { path } */
   loadTarget: () => void;

@@ -793,7 +793,7 @@ describe("useCalibrateScreen", () => {
     mock.queueDialog("dialog_save_file", null); mock.queueDialog("dialog_open_file", null);
     await perform(a.saveTarget); await perform(a.loadTarget);
     expect(mock.calls.some((call) => call.method === "target_save" || call.method === "target_load")).toBe(false);
-    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "타겟.json" } });
+    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "target.json" } });
     expect(mock.calls).toContainEqual({ method: "dialog_open_file", params: { kind: "target" } });
     mock.queueDialog("dialog_save_file", "/target.json"); mock.queueDialog("dialog_open_file", "/target.json");
     await perform(a.saveTarget); await perform(a.loadTarget);
