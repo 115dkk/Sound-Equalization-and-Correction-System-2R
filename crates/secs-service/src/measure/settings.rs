@@ -160,7 +160,11 @@ pub fn plan_for(project: &Project, settings: &MeasurementSettings) -> Measuremen
     }
     let d = devices(project);
     let get = |key| d.and_then(|d| d.get(key));
-    plan.output_device = string(get("output"), &project.config.device);
+    // An explicitly empty output selects the system default.
+    plan.output_device = get("output")
+        .and_then(PyJson::str)
+        .unwrap_or(&project.config.device)
+        .into();
     plan.input_device = string(get("input"), "");
     plan.input_channel = number(get("input_channel"), 1.0) as i64;
     if plan.input_channel == 0 {
