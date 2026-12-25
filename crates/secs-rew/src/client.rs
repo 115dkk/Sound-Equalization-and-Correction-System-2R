@@ -966,6 +966,8 @@ impl<T: Transport> RewClient<T> {
             (false, None)
         };
         let mut cancel_error = None;
+        let previous = self.measuring;
+        self.measuring = true;
         let result = (|| {
             if cancel.is_cancelled() {
                 if let Some(callback) = &on_progress {
@@ -1065,6 +1067,7 @@ impl<T: Transport> RewClient<T> {
             }
             Ok(Some(result))
         })();
+        self.measuring = previous;
         if own_progress {
             self.unsubscribe_progress();
         }

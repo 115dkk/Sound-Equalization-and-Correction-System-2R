@@ -1272,6 +1272,35 @@ fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
     recorded.assert_finished();
 }
 #[test]
+fn test_r2_record_role_ignores_and_restores_offline_hold() {
+    let mut script = configure(1, "Acoustic", json!(1));
+    script.push(RecordedExchange {
+        request: Request::new("GET", "/audio/input-cal", None, Duration::from_secs(3)),
+        response: Err(RewError::Connection {
+            path: "/audio/input-cal".into(),
+            message: "timeout".into(),
+        }),
+    });
+    script.extend(role_script("L", 1, 1, true));
+    let (mut c, t) = client(script);
+    let plan = test_plan(&["L"], &[1]);
+    c.configure(&plan).unwrap();
+    c.poll_interval = Duration::ZERO;
+    assert_eq!(c.input_calibration_file(), None);
+    let result = c.record_role(
+        &plan,
+        "L",
+        1,
+        None,
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    assert!(result.result.unwrap().is_some());
+    assert!(!c.is_running());
+    t.assert_finished();
+}
+
+#[test]
 fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
     let mut script = vec![RecordedExchange {
         request: Request::new("GET", "/version", None, Duration::from_secs(2)),
