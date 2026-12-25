@@ -1,3 +1,4 @@
+import { baseName } from "../screens/measure/format";
 import { STEPS, type FrameModel, type StepState } from "./model";
 import { useHost, useResource, useSession } from "../state/react";
 import { useJobLedger } from "../state/useJobLedger";
@@ -39,7 +40,7 @@ export function useFrameModel(views: { system: SystemView | null; connect: Conne
       positionsTotal: layout?.count ?? 0,
       calibration: computing ? "computing" : host.failure ? "failed" : result ? result.stale ? "stale" : "done" : "none",
       path: { kind: host.path ?? "none", state: pathReady({ path: host.path, methods: views.connect?.methods ?? null }) ? "ok" : "warning" },
-      fileName: project?.path ? project.name : null, dirty: project?.dirty ?? false,
+      fileName: project?.path ? baseName(project.path).replace(/\.secs$/i, "") : null, dirty: project?.dirty ?? false,
       warnings: project?.migration_warnings ?? [], opened: host.opened,
       // The app's settings notice from the bootstrap (ADR 0051), project or not.
       settingsNotice: bootstrap?.settings_notice ?? null,

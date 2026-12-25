@@ -1,3 +1,4 @@
+import { baseName } from "../measure/format";
 import { useEffect, useRef, useState } from "react";
 import { RECENT_PROJECTS_MAX } from "../../ipc/bindings/rules";
 import { IpcFailure, internalError } from "../../ipc/client";
@@ -32,7 +33,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   const guard = (reason: UnsavedReason, work: () => Promise<void>) => {
     if (session.hasPendingProjectEdits() || session.stores.project.getSnapshot()?.dirty) {
       waiting.current = work;
-      show({ kind: "unsaved", reason, fileName: project?.name || null });
+      show({ kind: "unsaved", reason, fileName: project?.path ? baseName(project.path).replace(/\.secs$/i, "") : null });
     } else perform(work);
   };
   async function remember(path: string) {
@@ -44,11 +45,11 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();
     if (!await session.projectEditsSettled()) return false;
-    let path = as ? "" : session.stores.project.getSnapshot()?.path;
-    if (!path) path = await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) ?? "";
-    if (!path || !guard.alive()) return false;
-    await ask({ method: "project_save", params: { path } });
-    await remember(path); return true;
+    const choose = as || !session.stores.project.getSnapshot()?.path;
+    const path = choose ? await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) : null;
+    if ((choose && !path) || !guard.alive()) return false;
+    const saved = await ask({ method: "project_save", params: { path } });
+    await remember(saved.path); return true;
   }
   async function open(path: string) {
     await session.monitor(false);
