@@ -8,6 +8,13 @@ use tungstenite::{Message, WebSocket};
 
 use crate::ApplyError;
 
+/// How long `apply` watches the devices after a reload: CamillaDSP answers
+/// `Reload` before it opens them.
+const DEVICE_WATCH: Duration = Duration::from_secs(3);
+const DEVICE_WATCH_INTERVAL: Duration = Duration::from_millis(100);
+/// Until then a running state can still be the previous configuration's.
+const DEVICE_SETTLE: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     GetVersion,
@@ -387,10 +394,9 @@ impl<T: Transport> Camilla<T> {
         let deadline = Instant::now() + self.transport.timeout();
         let version = self.required_string_until(&Command::GetVersion, deadline)?;
         let state = self.required_string_until(&Command::GetState, deadline)?;
-        let stop_reason = optional_string(
-            self.optional_command_until(&Command::GetStopReason, deadline)?,
-            &Command::GetStopReason,
-        )?;
+        let stop_reason = self
+            .optional_command_until(&Command::GetStopReason, deadline)?
+            .and_then(|value| stop_reason_text(&value));
         let title = optional_string(
             self.optional_command_until(&Command::GetConfigTitle, deadline)?,
             &Command::GetConfigTitle,
@@ -451,8 +457,63 @@ impl<T: Transport> Camilla<T> {
         self.command(&Command::Exit).map(|_| ())
     }
 
+    /// `GetState` and `GetStopReason`. `None` when CamillaDSP does not tell.
+    fn processing_until(&mut self, deadline: Instant) -> Result<Option<Processing>, ApplyError> {
+        let state = match self.command_until(&Command::GetState, deadline) {
+            Ok(Value::String(state)) => state,
+            Err(error @ ApplyError::Transport(_)) => return Err(error),
+            _ => return Ok(None),
+        };
+        match self.command_until(&Command::GetStopReason, deadline) {
+            Ok(value) => Ok(Some(Processing {
+                state,
+                stop_reason: stop_reason_text(&value),
+            })),
+            Err(error @ ApplyError::Transport(_)) => Err(error),
+            _ => Ok(None),
+        }
+    }
+
+    /// Why the devices of the configuration that was just reloaded did not
+    /// open. `None` whenever that is not certain: undoing a configuration that
+    /// works would be worse. An error means that the connection was lost.
+    fn device_failure(&mut self, before: &Processing) -> Result<Option<String>, ApplyError> {
+        let started = Instant::now();
+        let deadline = started + DEVICE_WATCH;
+        let mut restarted = false;
+        loop {
+            let now = match self.processing_until(deadline) {
+                Ok(Some(now)) => now,
+                Ok(None) => return Ok(None),
+                // Only a late answer.
+                Err(_) if Instant::now() >= deadline => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let last = Instant::now() + DEVICE_WATCH_INTERVAL >= deadline;
+            match now.state.as_str() {
+                "Inactive" => {
+                    // CamillaDSP keeps the reason of an earlier stop until new
+                    // devices are ready, so the same one counts only if it stays.
+                    if let Some(reason) = now.stop_reason.filter(|reason| is_device_failure(reason))
+                        && (last || before.stop_reason.as_ref() != Some(&reason))
+                    {
+                        return Ok(Some(reason));
+                    }
+                    restarted = true;
+                }
+                "Starting" => restarted = true,
+                _ if restarted || started.elapsed() >= DEVICE_SETTLE => return Ok(None),
+                _ => {}
+            }
+            if last {
+                return Ok(None);
+            }
+            std::thread::sleep(DEVICE_WATCH_INTERVAL);
+        }
+    }
+
     /// Validates, selects, and reloads a configuration, restoring the previous
-    /// path if the reload is rejected.
+    /// path if the reload is rejected or its devices do not open.
     pub fn apply(
         &mut self,
         config_path: &str,
@@ -465,6 +526,7 @@ impl<T: Transport> Camilla<T> {
         )))?;
         let previous_value = self.command(&Command::GetConfigFilePath)?;
         let previous_path = value_as_optional_string(previous_value, &Command::GetConfigFilePath)?;
+        let before = self.processing_until(Instant::now() + self.transport.timeout())?;
         if let Err(select_error) = self.command(&Command::SetConfigFilePath(config_path.to_owned()))
         {
             // A reply that never came may still have changed the selection, so
@@ -487,29 +549,74 @@ impl<T: Transport> Camilla<T> {
             });
         }
 
-        match self.command(&Command::Reload) {
-            Ok(_) => Ok(ApplyOutcome::Applied { previous_path }),
-            Err(reload_error) => {
-                let error = reload_error.to_string();
-                if let Some(path) = &previous_path {
-                    let rollback = self
-                        .command(&Command::SetConfigFilePath(path.clone()))
-                        .and_then(|_| self.command(&Command::Reload));
-                    if let Err(rollback_error) = rollback {
-                        return Err(ApplyError::RollbackFailed {
+        let error = match self.command(&Command::Reload) {
+            Ok(_) => match before.map_or(Ok(None), |before| self.device_failure(&before)) {
+                Ok(None) => return Ok(ApplyOutcome::Applied { previous_path }),
+                Ok(Some(reason)) => format!("the devices did not open: {reason}"),
+                Err(lost) => {
+                    let message = format!("CamillaDSP ended while it opened the devices: {lost}");
+                    return Err(match previous_path {
+                        Some(previous_path) => ApplyError::RollbackFailed {
                             command: "Reload".into(),
-                            message: format!("{error}; rollback failed: {rollback_error}"),
-                            previous_path: path.clone(),
-                        });
-                    }
+                            message,
+                            previous_path,
+                        },
+                        None => ApplyError::Transport(message),
+                    });
                 }
-                Ok(ApplyOutcome::RolledBack {
-                    error,
-                    previous_path,
-                })
+            },
+            Err(reload_error) => reload_error.to_string(),
+        };
+        if let Some(path) = &previous_path {
+            let rollback = self
+                .command(&Command::SetConfigFilePath(path.clone()))
+                .and_then(|_| self.command(&Command::Reload));
+            if let Err(rollback_error) = rollback {
+                return Err(ApplyError::RollbackFailed {
+                    command: "Reload".into(),
+                    message: format!("{error}; rollback failed: {rollback_error}"),
+                    previous_path: path.clone(),
+                });
             }
         }
+        Ok(ApplyOutcome::RolledBack {
+            error,
+            previous_path,
+        })
     }
+}
+
+#[derive(Debug)]
+struct Processing {
+    state: String,
+    stop_reason: Option<String>,
+}
+
+/// CamillaDSP's `StopReason`: a plain name, or `{"PlaybackError": "…"}` for the
+/// ones that carry a cause.
+fn stop_reason_text(value: &Value) -> Option<String> {
+    if let Some(name) = value.as_str() {
+        return Some(name.to_owned());
+    }
+    let object = value.as_object().filter(|object| object.len() == 1)?;
+    let (name, cause) = object.iter().next()?;
+    let cause = cause
+        .as_str()
+        .map_or_else(|| cause.to_string(), ToOwned::to_owned);
+    Some(format!("{name}: {cause}"))
+}
+
+/// Whether a stop reason names a failure of a device, not an orderly end.
+fn is_device_failure(reason: &str) -> bool {
+    let name = reason.split(':').next().unwrap_or(reason);
+    matches!(
+        name,
+        "CaptureError"
+            | "PlaybackError"
+            | "UnknownError"
+            | "CaptureFormatChange"
+            | "PlaybackFormatChange"
+    )
 }
 
 fn value_as_optional_string(value: Value, command: &Command) -> Result<Option<String>, ApplyError> {
@@ -696,6 +803,9 @@ mod tests {
         }
     }
 
+    /// The answer to `GetState` of a CamillaDSP that does not know it.
+    const NO_STATE: &str = r#"{"Invalid":{"error":"unknown variant"}}"#;
+
     fn ok(command: &str, value: Value) -> String {
         serde_json::json!({command: {"result": "Ok", "value": value}}).to_string()
     }
@@ -767,6 +877,39 @@ mod tests {
             parse_reply(&Command::GetState, "not json"),
             Err(ApplyError::Reply { .. })
         ));
+    }
+
+    #[test]
+    fn status_reads_a_stop_reason_with_a_payload() {
+        for (value, expected) in [
+            (
+                serde_json::json!({"PlaybackError":"device busy"}),
+                Some("PlaybackError: device busy"),
+            ),
+            (
+                serde_json::json!({"CaptureFormatChange":44100}),
+                Some("CaptureFormatChange: 44100"),
+            ),
+            (serde_json::json!({"a":1, "b":2}), None),
+        ] {
+            let replies = [
+                ok("GetVersion", "4.1.3".into()),
+                ok("GetState", "Inactive".into()),
+                ok("GetStopReason", value),
+                ok("GetConfigTitle", Value::Null),
+                ok("GetConfigDescription", Value::Null),
+                ok("GetConfigFilePath", Value::Null),
+                ok("GetCaptureRate", 48000.into()),
+                ok("GetClippedSamples", 0.into()),
+                ok("GetProcessingLoad", 0.into()),
+                ok(
+                    "GetSignalLevels",
+                    serde_json::json!({"playback_peak":[-10.0]}),
+                ),
+            ];
+            let mut client = Camilla::new(FakeTransport::from_replies(replies));
+            assert_eq!(client.status().unwrap().stop_reason.as_deref(), expected);
+        }
     }
 
     #[test]
@@ -871,8 +1014,14 @@ mod tests {
         let replies = [
             ok("ValidateConfig", serde_json::json!("validated")),
             ok("GetConfigFilePath", serde_json::json!("old.yml")),
+            ok("GetState", serde_json::json!("Running")),
+            ok("GetStopReason", serde_json::json!("None")),
             ok_without_value("SetConfigFilePath"),
             ok_without_value("Reload"),
+            ok("GetState", serde_json::json!("Starting")),
+            ok("GetStopReason", serde_json::json!("None")),
+            ok("GetState", serde_json::json!("Running")),
+            ok("GetStopReason", serde_json::json!("None")),
         ];
         let mut camilla = Camilla::new(FakeTransport::from_replies(replies));
         assert_eq!(
@@ -886,9 +1035,147 @@ mod tests {
             [
                 r#"{"ValidateConfig":"title: new"}"#,
                 r#""GetConfigFilePath""#,
+                r#""GetState""#,
+                r#""GetStopReason""#,
                 r#"{"SetConfigFilePath":"new.yml"}"#,
                 r#""Reload""#,
+                r#""GetState""#,
+                r#""GetStopReason""#,
+                r#""GetState""#,
+                r#""GetStopReason""#,
             ]
+        );
+    }
+
+    /// Answers by command name. Each `GetStopReason` ends one look at the
+    /// state; the last look repeats, or the connection ends after it.
+    #[derive(Debug)]
+    struct LiveCamilla {
+        looks: VecDeque<(&'static str, Value)>,
+        ends: bool,
+        sent: Vec<String>,
+    }
+
+    impl Transport for LiveCamilla {
+        fn request(&mut self, message: &str) -> Result<String, ApplyError> {
+            self.sent.push(message.to_owned());
+            let Some((state, reason)) = self.looks.front().cloned() else {
+                return Err(ApplyError::Transport("connection closed".into()));
+            };
+            Ok(match message {
+                r#""GetState""# => ok("GetState", state.into()),
+                r#""GetStopReason""# => {
+                    if self.looks.len() > 1 || self.ends {
+                        self.looks.pop_front();
+                    }
+                    ok("GetStopReason", reason)
+                }
+                r#""GetConfigFilePath""# => ok("GetConfigFilePath", "old.yml".into()),
+                r#""Reload""# => ok_without_value("Reload"),
+                _ if message.starts_with(r#"{"ValidateConfig""#) => {
+                    ok_without_value("ValidateConfig")
+                }
+                _ => ok_without_value("SetConfigFilePath"),
+            })
+        }
+    }
+
+    fn apply_live(
+        ends: bool,
+        looks: &[(&'static str, Value)],
+    ) -> (Result<ApplyOutcome, ApplyError>, Vec<String>) {
+        let mut camilla = Camilla::new(LiveCamilla {
+            looks: looks.iter().cloned().collect(),
+            ends,
+            sent: Vec::new(),
+        });
+        let result = camilla.apply("new.yml", "title: new");
+        (result, camilla.transport.sent)
+    }
+
+    const RESTORED: [&str; 2] = [r#"{"SetConfigFilePath":"old.yml"}"#, r#""Reload""#];
+
+    fn busy() -> Value {
+        serde_json::json!({"PlaybackError": "device busy"})
+    }
+
+    #[test]
+    fn a_device_that_does_not_open_brings_the_previous_configuration_back() {
+        let capture = serde_json::json!({"CaptureFormatChange": 44100});
+        for (looks, cause) in [
+            // The devices of a running configuration are swapped for a busy one.
+            (
+                vec![
+                    ("Running", "None".into()),
+                    ("Running", "None".into()),
+                    ("Starting", "None".into()),
+                    ("Inactive", busy()),
+                ],
+                "PlaybackError: device busy",
+            ),
+            (
+                vec![("Inactive", busy()), ("Inactive", capture)],
+                "CaptureFormatChange: 44100",
+            ),
+            // The same device fails for the same reason once more.
+            (vec![("Inactive", busy())], "PlaybackError: device busy"),
+        ] {
+            let (result, sent) = apply_live(false, &looks);
+            assert!(
+                matches!(
+                    &result,
+                    Ok(ApplyOutcome::RolledBack { error, previous_path: Some(path) })
+                        if error.contains(cause) && path == "old.yml"
+                ),
+                "{looks:?}: {result:?}"
+            );
+            assert!(sent.ends_with(&RESTORED.map(str::to_owned)), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_stop_reason_does_not_undo_a_configuration_that_starts() {
+        for looks in [
+            vec![
+                ("Inactive", busy()),
+                ("Inactive", busy()),
+                ("Starting", busy()),
+                ("Running", busy()),
+            ],
+            // CamillaDSP keeps the old reason when its playback opens last.
+            vec![
+                ("Running", busy()),
+                ("Inactive", busy()),
+                ("Running", busy()),
+            ],
+            // Without a signal, and with one that means nothing.
+            vec![("Paused", "Done".into())],
+            vec![("Running", "None".into()), ("Inactive", "Done".into())],
+            // A driver that opens slowly.
+            vec![("Running", "None".into()), ("Starting", "None".into())],
+        ] {
+            let (result, sent) = apply_live(false, &looks);
+            assert!(
+                matches!(result, Ok(ApplyOutcome::Applied { .. })),
+                "{looks:?}: {result:?}"
+            );
+            assert!(!sent.contains(&RESTORED[0].to_owned()), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_camilladsp_that_ends_while_it_opens_the_devices_is_an_error() {
+        let (result, _) = apply_live(
+            true,
+            &[("Running", "None".into()), ("Starting", "None".into())],
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(ApplyError::RollbackFailed { message, previous_path, .. })
+                    if message.contains("ended") && previous_path == "old.yml"
+            ),
+            "{result:?}"
         );
     }
 
@@ -908,6 +1195,7 @@ mod tests {
         let replies = [
             ok("ValidateConfig", serde_json::json!("validated")),
             ok("GetConfigFilePath", serde_json::json!("old.yml")),
+            NO_STATE.to_owned(),
             ok_without_value("SetConfigFilePath"),
             r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
             ok_without_value("SetConfigFilePath"),
@@ -922,7 +1210,7 @@ mod tests {
             }
         );
         assert_eq!(
-            &camilla.transport.sent[4..],
+            &camilla.transport.sent[5..],
             [r#"{"SetConfigFilePath":"old.yml"}"#, r#""Reload""#]
         );
     }
@@ -932,6 +1220,7 @@ mod tests {
         let replies = [
             ok("ValidateConfig", serde_json::json!("validated")),
             ok("GetConfigFilePath", serde_json::json!("old.yml")),
+            NO_STATE.to_owned(),
             ok_without_value("SetConfigFilePath"),
             r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
             r#"{"SetConfigFilePath":{"result":"Error","value":"cannot restore"}}"#.to_owned(),
@@ -956,6 +1245,7 @@ mod tests {
         let mut transport = FakeTransport::from_replies([
             ok("ValidateConfig", serde_json::json!("validated")),
             ok("GetConfigFilePath", serde_json::json!("old.yml")),
+            NO_STATE.to_owned(),
         ]);
         transport
             .replies
@@ -973,8 +1263,8 @@ mod tests {
                 && message.contains("request timed out")
                 && message.contains("previous path restored")
         ));
-        assert_eq!(camilla.transport.sent.len(), 4);
-        assert!(camilla.transport.sent[3].contains("old.yml"));
+        assert_eq!(camilla.transport.sent.len(), 5);
+        assert!(camilla.transport.sent[4].contains("old.yml"));
     }
 
     #[test]
@@ -982,6 +1272,7 @@ mod tests {
         let replies = [
             ok("ValidateConfig", serde_json::json!("validated")),
             ok("GetConfigFilePath", Value::Null),
+            NO_STATE.to_owned(),
             ok_without_value("SetConfigFilePath"),
             r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
         ];
@@ -993,7 +1284,7 @@ mod tests {
                 previous_path: None,
             }
         );
-        assert_eq!(camilla.transport.sent.len(), 4);
+        assert_eq!(camilla.transport.sent.len(), 5);
     }
 
     #[test]

@@ -854,7 +854,13 @@ fn ws_server(replies: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
         let mut socket = tungstenite::accept(stream).unwrap();
         let mut requests = Vec::new();
         for reply in replies {
-            requests.push(socket.read().unwrap().to_text().unwrap().to_owned());
+            let mut request = socket.read().unwrap().to_text().unwrap().to_owned();
+            // A script without the state plays a CamillaDSP that does not tell it.
+            if request == r#""GetState""# && !reply.contains("GetState") {
+                socket.send(Message::Text(unsupported().into())).unwrap();
+                request = socket.read().unwrap().to_text().unwrap().to_owned();
+            }
+            requests.push(request);
             socket.send(Message::Text(reply.into())).unwrap();
         }
         requests
@@ -905,6 +911,49 @@ fn yaml_string(text: &str, key: &str) -> String {
         .find_map(|line| line.strip_prefix(&prefix))
         .unwrap_or_else(|| panic!("{key} is absent"));
     serde_json::from_str(value).unwrap()
+}
+
+#[test]
+fn a_device_that_does_not_open_is_reported_as_rolled_back() {
+    let root = root("device-busy");
+    let service = calibrated_service(&root, Deps::default());
+    let (address, server) = ws_server(vec![
+        reply("ValidateConfig", serde_json::json!("validated")),
+        reply("GetConfigFilePath", serde_json::json!("before.yml")),
+        reply("GetState", serde_json::json!("Running")),
+        reply("GetStopReason", serde_json::json!("None")),
+        reply_ok("SetConfigFilePath"),
+        reply_ok("Reload"),
+        reply("GetState", serde_json::json!("Inactive")),
+        reply(
+            "GetStopReason",
+            serde_json::json!({"PlaybackError": "device busy"}),
+        ),
+        reply_ok("SetConfigFilePath"),
+        reply_ok("Reload"),
+    ]);
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address,
+            exe_path: None,
+        },
+        EqApoApply::default(),
+    );
+    let events = Arc::new(Events::default());
+    let job = apply_camilla(&service, events.clone());
+    let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
+        panic!("apply result is absent")
+    };
+    assert!(
+        matches!(&result.outcome, ApplyOutcome::RolledBack { error } if error.detail.contains("device busy")),
+        "{:?}",
+        result.outcome
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests[8], r#"{"SetConfigFilePath":"before.yml"}"#);
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn apply_camilla(service: &Service, events: Arc<Events>) -> JobStarted {
