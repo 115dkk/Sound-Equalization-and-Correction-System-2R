@@ -389,6 +389,28 @@ describe("관리", () => {
     }
   });
 
+  it.each([
+    // A service from before the reason existed names only the caller's session.
+    ["camilla", { client_pid: "4120", client_session: "3" }],
+    ["eqapo", { client_pid: "4120", client_session: "3" }],
+    ["camilla", { reason: "console_session" }],
+    ["eqapo", { reason: "console_session" }],
+  ] as const)("says that %s cannot be managed over Remote Desktop, not that a folder refuses writes (%o)", (target, params) => {
+    const error = { code: "permission_denied" as const, params, retryable: false, detail: "managed-host mutation requires the active console session" };
+    const base = target === "camilla" ? manageCamillaRunning : manageEqapoRepaired;
+    for (const locale of ["ko", "en"] as const) {
+      const { unmount } = renderWith(<Mounted view={{ ...base, apply: { ...base.apply, runs: { [target]: { status: "failed", error } } } }} act={actions()} />, { locale });
+      const text = ui(`export.apply.${target}.outcome`)!.textContent!;
+      expect(text).toContain(locale === "ko" ? "원격 데스크톱" : "Remote Desktop");
+      expect(text).not.toContain(translate(locale, `export.apply.${target}.permission`));
+      // No folder beside it either: none refused anything.
+      expect(ui(`export.apply.${target}.outcome.path`)).toBeNull();
+      unmount();
+    }
+    // A folder that refuses writes keeps its own sentence.
+    expect(failureText(t, target, { ...error, params: { path: "C:/config" } }).cause).toBe(t(`export.apply.${target}.permission`));
+  });
+
   it("says what the service now does once 관리 started, and what to do when camilladsp.exe was missing", () => {
     const { unmount } = renderWith(<Mounted view={manageCamillaApplied} act={actions()} />);
     expect(ui("export.apply.camilla.outcome")?.textContent).toContain("CamillaDSP에 적용했습니다. 앱을 닫아도 서비스가 CamillaDSP를 계속 실행하고, 멈추면 다시 시작합니다.");

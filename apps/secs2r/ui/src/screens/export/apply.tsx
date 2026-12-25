@@ -756,7 +756,7 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
   }
   const text = failureText(t, target, run.error);
   // The folder that could not be written, as the service named it, or Equalizer APO's config folder.
-  const path = run.error.params.path ?? (target === "eqapo" && run.error.code === "permission_denied" ? view.apply.status?.eqapo.config_path ?? null : null);
+  const path = run.error.params.path ?? (target === "eqapo" && run.error.code === "permission_denied" && !remoteSession(run.error) ? view.apply.status?.eqapo.config_path ?? null : null);
   return (
     <div className="export-apply__full" data-ui={id}>
       <ErrorNotice
@@ -781,8 +781,13 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
   );
 }
 
-/** A failed apply in the row's words: write access to Equalizer APO's folder, else what the code says. */
+/** The service takes changes from the session at the PC's own screen only. One without the reason names the session that asked. */
+const remoteSession = (error: IpcError) => error.code === "permission_denied" && (error.params.reason === "console_session" || error.params.client_session !== undefined);
+
+/** A failed apply in the row's words: a remote session the service refuses, write access to Equalizer APO's folder, else what the code says. */
 export function failureText(t: Translate, target: ApplyTarget, error: IpcError): { cause: string; next: string } {
+  // The design was applied before the service was asked to take it over.
+  if (remoteSession(error)) return { cause: t("export.manage.remote_session"), next: t(target === "eqapo" ? "export.manage.eqapo.remote_session.next" : "export.manage.camilla.remote_session.next") };
   if (error.code === "permission_denied") {
     return target === "eqapo"
       ? { cause: t("export.apply.eqapo.permission"), next: t("export.apply.eqapo.permission.next") }
