@@ -583,27 +583,30 @@ impl Service {
             }
             let (info, recorded) =
                 session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
-                    let existing = secs_project::measured_positions(open.project());
+                    let failed = |error: secs_project::ProjectError| {
+                        measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
+                    };
+                    let mut others = secs_project::measured_positions(open.project());
+                    others.retain(|old| prepared.iter().all(|(position, _)| position != old));
                     let mut store = open.store_mut();
-                    for position in existing {
-                        if !embedded || position != 1 {
-                            store.clear_position(position);
-                        }
-                    }
                     let mut recorded = Vec::new();
                     for (position, results) in prepared {
-                        store.start_position(position);
-                        for result in results {
-                            let role = result.role.clone();
-                            store.record(result, Some(&roles)).map_err(|error| {
-                                measure_error(
-                                    error.into(),
-                                    "record",
-                                    secs_audio::SharePreference::Auto,
-                                )
-                            })?;
-                            recorded.push(role);
+                        if results.is_empty() {
+                            // A configuration without speakers has nothing to record.
+                            store.start_position(position);
+                            continue;
                         }
+                        recorded.extend(results.iter().map(|result| result.role.clone()));
+                        store
+                            .record_position(position, results, &roles)
+                            .map_err(|error| failed(error.into()))?;
+                    }
+                    // Last: a failure above must not have cost a measurement.
+                    if !others.is_empty() {
+                        for position in others {
+                            store.clear_position(position);
+                        }
+                        store.save().map_err(failed)?;
                     }
                     drop(store);
                     Ok(((session::info(open), recorded), false))
@@ -728,11 +731,13 @@ impl Service {
                             let outcome = {
                                 let mut store = open.store_mut();
                                 if first {
-                                    store.start_position(params.position);
+                                    // Empties the position too, but puts it
+                                    // back if this cannot be saved.
+                                    store.record_position(params.position, vec![result], &p.roles)
+                                } else {
+                                    store.record(result, Some(&p.roles)).map(|_| ())
                                 }
-                                store
-                                    .record(result, Some(&p.roles))
-                                    .map_err(|e| measure_error(e.into(), "record", share))
+                                .map_err(|e| measure_error(e.into(), "record", share))
                             };
                             outcome?;
                             Ok(((), false))

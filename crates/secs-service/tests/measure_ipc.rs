@@ -950,6 +950,8 @@ struct SwitchingRew {
     output: Arc<Mutex<String>>,
     calls: Arc<Mutex<Vec<secs_rew::Request>>>,
     measured: Arc<Mutex<bool>>,
+    /// Answers with other samples, so a second take can be told from the first.
+    second_take: Arc<Mutex<bool>>,
 }
 
 impl secs_rew::Transport for SwitchingRew {
@@ -977,7 +979,11 @@ impl secs_rew::Transport for SwitchingRew {
                 json!({"1":{"uuid":"last"}})
             }
             "/measurements/last/impulse-response" => {
-                json!({"data":"P4AAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.125})
+                if *self.second_take.lock().unwrap() {
+                    json!({"data":"PwAAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.25})
+                } else {
+                    json!({"data":"P4AAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.125})
+                }
             }
             _ => json!({}),
         };
@@ -2633,6 +2639,108 @@ fn a_failed_role_keeps_the_previous_position() {
         "position was partially overwritten"
     );
     assert_eq!(fs::read(folder.join("L_P1.wav")).unwrap(), wav);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Runs `job` while the project file, and only it, cannot be written.
+fn fails_to_save(path: &Path, events: &Events, job: impl FnOnce() -> JobId) {
+    let backup = path.with_extension("bak");
+    fs::rename(path, &backup).unwrap();
+    fs::create_dir(path).unwrap();
+    let finished = events.wait(job(), Duration::from_secs(180));
+    fs::remove_dir(path).unwrap();
+    fs::rename(backup, path).unwrap();
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Failed,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+}
+
+fn folder_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(path.with_extension("irs"))
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_rew_remeasurement_that_cannot_be_saved_keeps_the_previous_one() {
+    let path = root("rew-save-failed").join("room.secs");
+    let (service, rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let (entry, source) = (store.entry_for(1), store.source_of("L", 1));
+    assert_eq!(entry.as_ref().unwrap().ir.len(), 2);
+    assert!(source.is_some());
+
+    *rew.second_take.lock().unwrap() = true;
+    fails_to_save(&path, &events, || measure(&service, 1, events.clone()));
+
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    // The loss used to become final with the next save.
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.entry_for(1), entry);
+    assert_eq!(store.source_of("L", 1), source);
+
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let mut store = secs_project::MeasurementStore::open(&path).unwrap();
+    for role in ["L", "R"] {
+        assert_eq!(&*store.ir_of(role, 1).unwrap().0, &[0.5, -0.25, 0.125]);
+        assert_eq!(store.t0_of(role, 1), -0.25);
+    }
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_sample_load_that_cannot_be_saved_keeps_the_measurements() {
+    let path = root("sample-save-failed").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    for position in [1, 2] {
+        succeeded(&events, measure(&service, position, events.clone()));
+    }
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+
+    for positions in [None, Some(3)] {
+        fails_to_save(&path, &events, || {
+            let Response::SampleLoad(job) = ok(
+                &service,
+                Request::SampleLoad(SampleLoadParams { positions }),
+                events.clone(),
+            ) else {
+                panic!()
+            };
+            job.job
+        });
+        assert_eq!(call(&service, Request::MeasurementRecords), records);
+        assert_eq!(folder_files(&path), files);
+        support::save_side_mdat(&service);
+        assert!(fs::read(&path).unwrap() == project, "{positions:?}");
+    }
+
+    // Loaded again, the samples replace every position that was measured.
+    sample_load(&service, None, events);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.done_positions(None), [1]);
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
