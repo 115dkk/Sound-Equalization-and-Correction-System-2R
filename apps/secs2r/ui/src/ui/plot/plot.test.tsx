@@ -3,9 +3,10 @@
 // (onChange) and commit once per gesture (onCommit); a double click on a
 // target point stays with the point; the RC band can have only a lower
 // edge; Graph's axis range can be held by the screen.
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { PrefsScope } from "../../app/prefs";
 import { installFakeCanvas } from "../../test/canvas";
 import { renderWith } from "../../test/render";
 import type { AxisRangeValue } from "./AxisRange";
@@ -464,5 +465,26 @@ describe("Graph axis range", () => {
     fireEvent.submit(lower.closest("form")!);
     expect(onRangeChange).toHaveBeenCalledWith({ x: [100, 20000], y: [-35, 20] });
     expect(described()).toBe("곡선 1개, 100–20k Hz");
+  });
+});
+
+describe("Graph positions", () => {
+  it("draws the only position left even if it was hidden while there were two, and keeps the choice for the other's return", () => {
+    const two: Curve[] = [...CURVES, { id: "L2", role: "L", kind: "main", position: 2, values: [1, 2, 3, 4] }];
+    const graph = (positions: number[]) => (
+      <PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>
+        <Graph id="g" label="graph" freqs={FREQS} curves={two.filter((curve) => positions.includes(curve.position!))} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} positions={positions} />
+      </PrefsScope>
+    );
+    const summary = () => document.getElementById(document.querySelector("figure")?.getAttribute("aria-describedby") ?? "")?.textContent;
+    const view = render(graph([1, 2]));
+    fireEvent.click(ui("g.legend.position.1"));
+    expect(summary()).toContain("곡선 1개");
+    view.rerender(graph([1]));
+    expect(document.querySelector('[data-ui="g.legend.position.1"]')).toBeNull();
+    expect(summary()).toContain("곡선 1개");
+    view.rerender(graph([1, 2]));
+    expect(summary()).toContain("곡선 1개");
+    expect(ui("g.legend.position.1").getAttribute("aria-pressed")).toBe("false");
   });
 });
