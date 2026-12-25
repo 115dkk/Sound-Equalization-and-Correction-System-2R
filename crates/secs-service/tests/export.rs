@@ -2542,6 +2542,31 @@ impl ZeroRoom {
 }
 
 #[test]
+fn zero_mode_warns_for_a_changed_treble_response_only() {
+    let mut room = ZeroRoom::new("zero-rate-notice");
+    for (rate, hz, warn) in [
+        (96000, 12000., true),
+        (48000, 12000., false),
+        (96000, 450., false),
+    ] {
+        let JobResult::Export(result) =
+            finished_result(room.export(ExportKind::CamillaDsp, (hz, 0.7, -6.), rate))
+        else {
+            panic!("an export result");
+        };
+        let notice = result.notes.iter().find(|n| n.code == "output_rate_peq");
+        assert_eq!(notice.is_some(), warn, "{hz} Hz at {rate} Hz");
+        if let Some(note) = notice {
+            assert_eq!(note.params["role"], room.chain.mains[0].role);
+            assert_eq!(note.params["rate"], "96000");
+            assert!((note.params["db"].parse::<f64>().unwrap() - 2.33).abs() < 0.05);
+            assert!(note.params["hz"].parse::<f64>().unwrap() > 12000.);
+        }
+    }
+    fs::remove_dir_all(room.root).unwrap();
+}
+
+#[test]
 fn every_filter_export_refuses_a_band_above_the_output_nyquist() {
     let mut room = ZeroRoom::new("zero-above-nyquist");
     for kind in [

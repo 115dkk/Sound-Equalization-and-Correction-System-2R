@@ -1571,6 +1571,8 @@
   "export.rate.written": "저장한 출력 레이트 {rate}",
   "export.rate.fallback.unread": "기본 재생 장치의 레이트 확인 불가 · 출력 레이트 48 kHz로 저장",
   "export.rate.fallback.unsupported": "기본 재생 장치의 레이트 {rate} 미지원 · 출력 레이트 48 kHz로 저장",
+  "export.rate.peq": "{rate}로 내보낸 PEQ의 응답이 48 kHz 설계와 다릅니다. 차이가 가장 큰 곳은 {role} 채널의 {hz} Hz이고 {db} dB입니다.",
+  "export.rate.peq.next": "차이를 줄이려면 출력 레이트를 48 kHz로 바꾸거나 RC 상한을 낮춰 다시 계산하십시오.",
   "export.rate.fallback.next": "DSP가 다른 레이트를 쓰면 '내보낼 DSP'의 '출력 레이트'를 바꾼 뒤 다시 내보내십시오.",
   "export.index_failed": "내보낸 설계의 목록 파일을 쓰지 못했습니다({path}).",
   "export.index_failed.next": "내보낸 파일은 모두 저장되었습니다. 목록은 다음에 내보낼 때 다시 만듭니다.",

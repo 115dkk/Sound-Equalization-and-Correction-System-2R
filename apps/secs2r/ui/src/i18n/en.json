@@ -1571,6 +1571,8 @@
   "export.rate.written": "Exported output rate: {rate}",
   "export.rate.fallback.unread": "Default playback device rate unavailable · saved at 48 kHz",
   "export.rate.fallback.unsupported": "Default playback device rate {rate} unsupported · saved at 48 kHz",
+  "export.rate.peq": "At an output rate of {rate}, the PEQ response differs from the 48 kHz design. The largest difference is {db} dB at {hz} Hz on {role}.",
+  "export.rate.peq.next": "To reduce the difference, use 48 kHz output or lower the RC upper limit and recalculate.",
   "export.rate.fallback.next": "If your DSP uses another rate, change 'Output rate' under 'Export DSP' and export again.",
   "export.index_failed": "The list of exported designs could not be written ({path}).",
   "export.index_failed.next": "All exported files are saved. The list is rebuilt at the next export.",

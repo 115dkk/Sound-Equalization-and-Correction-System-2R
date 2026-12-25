@@ -877,6 +877,16 @@ function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRu
           {t("export.rate.written", { rate: rateText(number, run.rate) })}
         </p>
       ) : null}
+      {run.notes.filter((note) => note.code === "output_rate_peq").map(({ params: p }) => (
+        // The PEQ rebuilt at another rate bends the treble; the convolution IR has one note per rate.
+        <ErrorNotice
+          key={p.rate}
+          id={`${id}.rate_peq.${p.rate}`}
+          tone="warning"
+          cause={t("export.rate.peq", { rate: rateText(number, Number(p.rate)), role: roleCode(p.role ?? ""), hz: number(Number(p.hz)), db: number(Number(p.db), 1) })}
+          next={t("export.rate.peq.next")}
+        />
+      ))}
       {indexFailed && (
         // The files are all there; only designs.json beside them is missing until the next export.
         <ErrorNotice

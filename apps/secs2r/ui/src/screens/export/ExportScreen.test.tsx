@@ -1123,6 +1123,16 @@ describe("내보내기", () => {
     expect(ui("export.outcome.camilla_dsp.rate_fallback")).toBeNull();
   });
 
+  it("shows the PEQ change at the exported rate", () => {
+    const run = exportRateFallback.runs.camilla_dsp!;
+    if (run.status !== "done") throw new Error("the fixture's run is done");
+    const notes = [{ code: "output_rate_peq", params: { role: "L", db: "2.33", hz: "17500", rate: "96000" } }];
+    renderWith(<Mounted view={{ ...exportRateFallback, runs: { camilla_dsp: { ...run, rate: 96000, notes } } }} act={actions()} />);
+    const text = ui("export.outcome.camilla_dsp.rate_peq.96000")?.textContent;
+    expect(text).toContain(translate("ko", "export.rate.peq", { rate: "96 kHz", role: "L", hz: "17,500", db: "2.3" }));
+    expect(text).toContain(translate("ko", "export.rate.peq.next"));
+  });
+
   it("computes tabState for every export kind without marking another destination", () => {
     for (const kind of EXPORT_KINDS) {
       for (const tab of EXPORT_TABS) {

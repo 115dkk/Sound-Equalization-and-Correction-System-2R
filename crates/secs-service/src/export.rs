@@ -96,6 +96,7 @@ impl ExportJob<'_> {
         kind: ExportKind,
         export: FilterExport,
         output_rate: u32,
+        notes: &mut Vec<Notice>,
     ) -> Result<Written, IpcError> {
         let FilterExport {
             format,
@@ -112,6 +113,12 @@ impl ExportJob<'_> {
         .map_err(graph_error)?;
         // The graph has its own copy of both.
         drop((chain, mimo));
+        peq_notice(graph.chain(), output_rate, notes);
+        if let FilterFormat::Convolution { extra_rates, .. } = &format {
+            for &rate in extra_rates {
+                peq_notice(graph.chain(), rate, notes);
+            }
+        }
         let run = description.filters();
         let options = |extra_rates| secs_filters::Options {
             output_rate,
@@ -609,6 +616,47 @@ fn log_leftover_backup(log: &crate::LogSink, leftover: Option<(std::path::PathBu
     }
 }
 
+/// Adds the `output_rate_peq` note when a main's PEQ response at `rate` leaves
+/// the 48 kHz design by more than 0.5 dB, for the main and frequency where it
+/// leaves it most. Rebuilding an RBJ cascade at another rate bends its treble
+/// even when each centre, Q and gain stays the same (ADR 0017).
+fn peq_notice(chain: &secs_types::chain::SignalChain, rate: u32, notes: &mut Vec<Notice>) {
+    if rate == secs_graph::SAMPLE_RATE {
+        return;
+    }
+    let upper = 20000_f64.min(0.45 * f64::from(rate));
+    let frequencies = (20..=upper as u32).map(f64::from).collect::<Vec<_>>();
+    let mut worst = (0.5, None);
+    for main in &chain.mains {
+        let mut difference = vec![0.; frequencies.len()];
+        for &(hz, q, gain) in main.input_peq.iter().chain(&main.top_peq) {
+            let response =
+                |sr| secs_dsp::response::peaking_response(&frequencies, hz, q, gain, f64::from(sr));
+            let designed = response(secs_graph::SAMPLE_RATE);
+            let emitted = response(rate);
+            for ((db, original), actual) in difference.iter_mut().zip(designed).zip(emitted) {
+                *db += 10. * (actual.norm_sqr() / original.norm_sqr()).log10();
+            }
+        }
+        for (hz, db) in frequencies.iter().zip(difference) {
+            if db.abs() > worst.0 {
+                worst = (db.abs(), Some((main.role.as_str(), hz)));
+            }
+        }
+    }
+    if let (db, Some((role, hz))) = worst {
+        notes.push(Notice {
+            code: "output_rate_peq".into(),
+            params: BTreeMap::from([
+                ("role".into(), role.into()),
+                ("rate".into(), rate.to_string()),
+                ("hz".into(), hz.to_string()),
+                ("db".into(), format!("{db:.2}")),
+            ]),
+        });
+    }
+}
+
 fn fallback_notice(rate: Option<f64>) -> Notice {
     let mut params = BTreeMap::new();
     if let Some(rate) = rate {
@@ -1009,7 +1057,7 @@ impl Service {
                 destination,
                 record,
                 output_rate,
-                output_rate_notes,
+                mut output_rate_notes,
                 compute,
                 stale,
                 now_ms,
@@ -1030,7 +1078,9 @@ impl Service {
                 folder: &folder,
             };
             let written = match content {
-                ExportContent::Filter(filter) => export.write_filter(kind, *filter, output_rate)?,
+                ExportContent::Filter(filter) => {
+                    export.write_filter(kind, *filter, output_rate, &mut output_rate_notes)?
+                }
                 ExportContent::Design(mdat) => export.write_design_mdat(*mdat, now_ms)?,
                 ExportContent::Measurements(project) => {
                     export.write_measurements(&project, now_ms)?
@@ -1265,6 +1315,58 @@ mod tests {
                 fail,
             })
         })
+    }
+
+    #[test]
+    fn independent_rate_cases_match_the_rbj_magnitude() {
+        // The expected values come from the RBJ magnitude written with real
+        // cosines and sines, swept in quarter hertz outside this code.
+        let mut chain = secs_types::chain::SignalChain {
+            sample_rate: 48000,
+            mains: vec![],
+            subs: vec![],
+            sub_bus_peq: vec![],
+            main_extra_ms: 0.,
+            lift_ms: 0.,
+            latency_ms: 0.,
+        };
+        chain.mains.push(secs_types::chain::MainChannel {
+            role: "R".into(),
+            input_peq: vec![],
+            fir: vec![1.],
+            gain_db: 0.,
+            polarity: None,
+            delay_ms: 0.,
+            xo_hz: None,
+            top_peq: vec![],
+            align_delay_ms: 0.,
+        });
+        for (rate, fc, q, gain, expected) in [
+            (44100, 16500., 2., 3., None),
+            (88200, 8400., 3.4, -4., None),
+            (96000, 3450., 2.42, 6., None),
+            (176400, 13780., 5.2, -7.5, Some("2.16")),
+            (192000, 17920., 1.8, 4., Some("2.32")),
+        ] {
+            chain.mains[0].top_peq = vec![(fc, q, gain)];
+            let mut notes = Vec::new();
+            peq_notice(&chain, rate, &mut notes);
+            assert_eq!(
+                notes.first().map(|n| n.params["db"].as_str()),
+                expected,
+                "{rate}"
+            );
+        }
+        // One note for the rate, for the main that changes most.
+        let mut quieter = chain.mains[0].clone();
+        quieter.role = "L".into();
+        quieter.top_peq = vec![(17920., 1.8, 2.)];
+        chain.mains.insert(0, quieter);
+        let mut notes = Vec::new();
+        peq_notice(&chain, 192000, &mut notes);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].params["role"], "R");
+        assert_eq!(notes[0].params["db"], "2.32");
     }
 
     #[test]
