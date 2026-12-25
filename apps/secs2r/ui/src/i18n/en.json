@@ -1423,7 +1423,7 @@
   "notice.layout_fallback": "Bundle {value} has no front or rear DBA row, so it was calculated as a multi-sub bundle.",
   "notice.layout": "Bundle {value}: aligned by layout",
   "notice.two_way": "Two-way subs ({roles}): low sub gain {gain_db} dB, crossover {xo_hz} Hz",
-  "notice.bus_gain_anchored": "Sub bus level matched to the mains ({value} dB).",
+  "notice.bus_gain_anchored": "A sub gain is fixed, so the sub level was not matched to the mains. Difference from the mains: {value} dB",
   "notice.sub_filters": "Sub fixed filters ({code}): {filters}",
   "notice.phase_strength": "Phase correction strength: {values}",
   "notice.phase_strength.off": "off",

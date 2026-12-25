@@ -224,6 +224,11 @@ describe("calculation notes", () => {
     expect(lines("en", [better, kept])).toEqual(["BA score with the sub-bus PEQ 1.50 → 1.25 (lower is better)", "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)"]);
   });
 
+  it("says the sub level was not matched to the mains when a gain is fixed", () => {
+    expect(lines("ko", [{ code: "bus_gain_anchored", value: 12.3 }])).toEqual(["게인을 고정한 서브가 있어 서브 레벨을 메인에 맞추지 않았습니다. 메인과의 차이: +12.3 dB"]);
+    expect(lines("en", [{ code: "bus_gain_anchored", value: 12.3 }])).toEqual(["A sub gain is fixed, so the sub level was not matched to the mains. Difference from the mains: +12.3 dB"]);
+  });
+
   it("keeps adjacent room-mode, GD-cut and two-way notes on their existing shared lines", () => {
     const notes: Note[] = [
       { code: "long_mode_boost", cap_db: 3, modes: [{ hz: 40, t60_s: 2 }] },

@@ -1423,7 +1423,7 @@
   "notice.layout_fallback": "묶음 {value}의 DBA에 앞줄이나 뒷줄이 없어 멀티서브로 계산했습니다.",
   "notice.layout": "묶음 {value}: 레이아웃 정렬",
   "notice.two_way": "2웨이 서브({roles}): 저역 서브 게인 {gain_db} dB, 크로스오버 {xo_hz} Hz",
-  "notice.bus_gain_anchored": "서브 버스 레벨을 메인 레벨에 맞췄습니다({value} dB).",
+  "notice.bus_gain_anchored": "게인을 고정한 서브가 있어 서브 레벨을 메인에 맞추지 않았습니다. 메인과의 차이: {value} dB",
   "notice.sub_filters": "서브 고정 필터({code}): {filters}",
   "notice.phase_strength": "위상 보정 세기: {values}",
   "notice.phase_strength.off": "끔",
