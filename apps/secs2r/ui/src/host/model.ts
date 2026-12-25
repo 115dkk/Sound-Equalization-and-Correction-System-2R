@@ -5,6 +5,7 @@
 import type { Locale, MessageKey, MessageParams } from "../i18n";
 import type { Translate } from "../i18n/react";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
+import type { IpcError } from "../ipc/bindings/IpcError";
 import type { HostStatus as HostState } from "../ipc/bindings/HostStatus";
 import type { ServiceState } from "../ipc/bindings/ServiceState";
 import type { HOST_LOG_EVENTS } from "../ipc/bindings/rules";
@@ -104,6 +105,16 @@ export function stopBody(host: HostState | null, only?: "camilla" | "eqapo"): Me
   const managed = managedTargets(host);
   if (managed.camilla && managed.eqapo) return "host.stop.body.both";
   return managed.camilla ? "host.stop.body.camilla" : "host.stop.body.eqapo";
+}
+
+const SETUP_NEXT: Record<"install" | "uninstall", { approval: MessageKey; step: MessageKey }> = {
+  install: { approval: "host.install.failed.next", step: "host.install.failed.step.next" },
+  uninstall: { approval: "host.uninstall.failed.next", step: "host.uninstall.failed.step.next" },
+};
+
+/** What to do about a failed 서비스 설치 or 서비스 제거. `reason: failed`: Windows ran it and a step failed, so another approval is not the answer. */
+export function setupFailedNext(action: "install" | "uninstall", error: IpcError): MessageKey {
+  return error.params.reason === "failed" ? SETUP_NEXT[action].step : SETUP_NEXT[action].approval;
 }
 
 /** A design id as the screens show it: its first eight hex digits, like a short commit hash. */

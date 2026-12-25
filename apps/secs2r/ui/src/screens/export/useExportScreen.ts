@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ApplySettings } from "../../ipc/bindings/ApplySettings";
 import { IpcFailure } from "../../ipc/client";
 import { managedTargets } from "../../host/model";
@@ -24,6 +24,8 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   const appSettings = useResource("appSettings");
   const applyStatus = useResource("applyStatus");
   const dsp = useResource("dsp");
+  // 다시 확인 is busy with its own read only, not with the poll of 관리.
+  const [rereading, setRereading] = useState(false);
   const methodsRead = useRef<typeof session | null>(null);
   useEffect(() => {
     // Session startup normally reads this already. A screen with no snapshot
@@ -155,7 +157,10 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       },
       setCamillaAddress: (text) => session.host.set({ applyAddressDraft: text === storedAddress() ? null : text }),
       saveCamillaAddress: () => void saveAddress(),
-      refreshApplyStatus: () => void session.stores.applyStatus.load(),
+      refreshApplyStatus: () => {
+        setRereading(true);
+        void session.stores.applyStatus.load().finally(() => setRereading(false));
+      },
       applyCamilla: () => session.run(async () => {
         const epoch = session.jobs.epoch;
         // Leaving the address or executable field for this button already saves it; Enter-less keyboard paths save here.
@@ -208,7 +213,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   }, [session]);
   const jobs = ledger.jobs.filter((job) => isActiveJob(job.status));
   const recalibrating = jobs.some((job) => ["calibrate", "recommend_xo", "mimo"].includes(job.kind));
-  const applyRequest = jobs.find((job) => job.kind === "apply")?.request;
+  const applyRequest = ledger.starting.find((start) => start.method === "apply_camilla" || start.method === "apply_eqapo") ?? jobs.find((job) => job.kind === "apply")?.request;
   return { view: results && settings && project ? {
     tab: host.exportTab ?? defaultExportTab({ tutorial, apply: { settings: applySettings, windows } }),
     results, settings: { mode: results.calibration?.mode ?? settings.mode, ultra_ms: results.calibration?.ultra_ms ?? settings.ultra_ms, mimo_on: settings.mimo_on },
@@ -220,7 +225,7 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
     nativeDevices: bootstrap?.platform.os === "windows" && !methods?.native_error && methods?.native_devices.length ? methods.native_devices : null,
     outputRate: dsp?.fields.output_rate ?? null, extraRates: host.extraRates,
     apply: {
-      settings: applySettings, addressDraft: host.applyAddressDraft, exeDraft: host.applyExeDraft, status: applyStatus, checking: host.applyChecking, windows,
+      settings: applySettings, addressDraft: host.applyAddressDraft, exeDraft: host.applyExeDraft, status: applyStatus, checking: applyStatus === null ? host.applyChecking : rereading, windows,
       host: {
         service: applyStatus?.host ?? null, status: applyStatus?.host === "running" ? applyStatus.host_status ?? null : null,
         installing: host.hostInstalling, stopping: host.hostStopping, failure: host.hostFailure, now: Date.now(),

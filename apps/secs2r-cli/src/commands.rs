@@ -4,7 +4,9 @@ use crate::args::*;
 use crate::runner::Runner;
 use secs_api::Secs;
 use secs_types::ipc::*;
+use secs_types::role::{PRESETS, RoleKind, role_info};
 use serde::Serialize;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,11 +25,22 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 preset,
                 subs,
                 sample,
+                force,
             } => {
+                // The service replaces the file: only the app asks first, in its save dialog.
+                if !force && path.is_file() {
+                    let error = IpcError::new(
+                        ErrorCode::ConfirmRequired,
+                        "the project already exists; --force replaces it",
+                    )
+                    .with_param("path", path.to_string_lossy());
+                    runner.fail(error.into());
+                    return;
+                }
                 runner.call(Request::ProjectNew(ProjectNewParams {
                     path: path.to_string_lossy().into_owned(),
+                    sub_count: subs.unwrap_or_else(|| preset_subs(&preset)),
                     preset,
-                    sub_count: subs,
                     sample,
                     tutorial: false,
                 }));
@@ -172,7 +185,7 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             let path = file.to_string_lossy().into_owned();
             let scan = runner.call(Request::MdatScan(MdatScanParams { path: path.clone() }));
             let assignments = match scan {
-                Some(Response::MdatScan(result)) => untagged_rows_use_position(result),
+                Some(Response::MdatScan(result)) => rows_of_project(runner, result, position),
                 _ => Vec::new(),
             };
             runner.call(Request::MdatImport(MdatImportParams {
@@ -198,8 +211,8 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
         }
         Action::Mimo { project } => {
             runner.open(&project);
-            runner.calibrate(None, false);
-            runner.call(Request::Mimo(MimoParams::default()));
+            // One job for both checks the MIMO conditions before it calibrates.
+            runner.calibrate(None, true);
             runner.call(Request::Results);
         }
         Action::Export {
@@ -219,13 +232,59 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             camilla_playback_exclusive,
             camilla_capture_loopback,
         } => {
+            let (capture, playback) = (camilla_capture, camilla_playback);
+            let no_device = |backend| backend == CamillaBackendChoice::File;
+            let not_wasapi = |backend| backend != CamillaBackendChoice::Wasapi;
+            // The arguments ask for the backend option, not for a backend that uses the value.
+            let unused = [
+                (
+                    "--camilla-capture-device",
+                    camilla_capture_device.is_some() && no_device(capture),
+                ),
+                (
+                    "--camilla-capture-format",
+                    camilla_capture_format.is_some() && not_wasapi(capture),
+                ),
+                (
+                    "--camilla-capture-exclusive",
+                    camilla_capture_exclusive && not_wasapi(capture),
+                ),
+                (
+                    "--camilla-capture-loopback",
+                    camilla_capture_loopback && not_wasapi(capture),
+                ),
+                (
+                    "--camilla-playback-device",
+                    camilla_playback_device.is_some() && no_device(playback),
+                ),
+                (
+                    "--camilla-playback-format",
+                    camilla_playback_format.is_some() && not_wasapi(playback),
+                ),
+                (
+                    "--camilla-playback-exclusive",
+                    camilla_playback_exclusive && not_wasapi(playback),
+                ),
+            ];
+            if let Some((option, _)) = unused.iter().find(|(_, unused)| *unused) {
+                let error = IpcError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("{option} has no effect with this CamillaDSP backend"),
+                )
+                .with_param("reason", "camilla_devices");
+                runner.fail(error.into());
+                return;
+            }
             runner.open(&project);
-            let camilla_devices = (kind == ExportChoice::CamillaDsp).then(|| CamillaDevices {
+            // A backend named for another export kind goes along, so that the service refuses it.
+            let wanted =
+                kind == ExportChoice::CamillaDsp || !no_device(capture) || !no_device(playback);
+            let camilla_devices = wanted.then(|| CamillaDevices {
                 capture: match camilla_capture {
                     CamillaBackendChoice::File => CamillaCaptureDevice::File,
                     CamillaBackendChoice::Wasapi => CamillaCaptureDevice::Wasapi {
                         device: camilla_capture_device,
-                        format: camilla_capture_format.into(),
+                        format: camilla_capture_format.unwrap_or_default().into(),
                         exclusive: camilla_capture_exclusive,
                         loopback: camilla_capture_loopback,
                     },
@@ -237,7 +296,7 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                     CamillaBackendChoice::File => CamillaPlaybackDevice::File,
                     CamillaBackendChoice::Wasapi => CamillaPlaybackDevice::Wasapi {
                         device: camilla_playback_device,
-                        format: camilla_playback_format.into(),
+                        format: camilla_playback_format.unwrap_or_default().into(),
                         exclusive: camilla_playback_exclusive,
                     },
                     CamillaBackendChoice::Asio => CamillaPlaybackDevice::Asio {
@@ -311,23 +370,102 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
     }
 }
 
-/// Rows whose title names no position keep `--position` (TD-36): the scan's
-/// suggested position for them is only the current position guess.
-fn untagged_rows_use_position(scan: MdatScanResult) -> Vec<MdatAssignment> {
-    scan.suggestions
+/// The subwoofers a layout preset brings. The service refuses a name it does not know.
+fn preset_subs(preset: &str) -> u8 {
+    PRESETS
+        .iter()
+        .filter(|(name, _)| *name == preset)
+        .flat_map(|(_, roles)| *roles)
+        .map(|role| u8::from(role_info(role).kind == RoleKind::Sub))
+        .sum()
+}
+
+/// The suggested rows the open project has a channel and a position for; the others are
+/// named, one reply each, because a wrong layout would otherwise lose them unseen.
+fn rows_of_project(
+    runner: &mut Runner,
+    scan: MdatScanResult,
+    position: i64,
+) -> Vec<MdatAssignment> {
+    let (roles, positions) = match measured_layout(runner) {
+        Ok(layout) => layout,
+        Err(error) => {
+            runner.fail(error);
+            return Vec::new();
+        }
+    };
+    let (assignments, skipped) = split_rows(scan, &roles, positions, position);
+    for row in skipped {
+        print_json(&serde_json::json!({"reply": {
+            "ok": true,
+            "data": {
+                "skipped": row.title,
+                "role": row.role,
+                "position": row.position,
+            },
+        }}));
+    }
+    assignments
+}
+
+/// The roles the open project measures (each band of a multi-way speaker is its own, as in
+/// the measurement plan) and the number of its positions.
+fn measured_layout(runner: &Runner) -> Result<(Vec<String>, usize), secs_api::Error> {
+    let Response::ConfigGet(config) = runner.engine.call(Request::ConfigGet)? else {
+        unreachable!("config_get has one response variant")
+    };
+    let Response::LayoutGet(layout) = runner.engine.call(Request::LayoutGet)? else {
+        unreachable!("layout_get has one response variant")
+    };
+    let roles = config
+        .speakers
         .into_iter()
-        .map(|mut assignment| {
-            let untagged = assignment.index.is_some_and(|index| {
-                scan.measurements
-                    .iter()
-                    .any(|row| row.index == index && !row.position_tagged)
-            });
-            if untagged {
-                assignment.position = None;
+        .flat_map(|speaker| {
+            if speaker.bands.len() <= 1 {
+                vec![speaker.role]
+            } else {
+                let band = |band: ConfigBand| format!("{}:{}", speaker.role, band.band);
+                speaker.bands.into_iter().map(band).collect()
             }
-            assignment
         })
-        .collect()
+        .collect();
+    Ok((roles, layout.count))
+}
+
+/// Rows whose title names no position keep `--position` (TD-36): the scan's
+/// suggested position for them is only the current position guess. The service
+/// judges that position, because the caller chose it.
+fn split_rows(
+    scan: MdatScanResult,
+    roles: &[String],
+    positions: usize,
+    position: i64,
+) -> (Vec<MdatAssignment>, Vec<MdatScanMeasurement>) {
+    let mut suggestions = scan.suggestions;
+    let mut assignments = Vec::new();
+    let mut skipped = Vec::new();
+    for mut row in scan.measurements {
+        let has_position = !row.position_tagged
+            || usize::try_from(row.position).is_ok_and(|at| (1..=positions).contains(&at));
+        let suggested = suggestions
+            .iter()
+            .position(|suggestion| suggestion.index == Some(row.index))
+            .map(|at| suggestions.remove(at))
+            .filter(|suggestion| has_position && roles.contains(&suggestion.role));
+        if !row.position_tagged {
+            row.position = position;
+        }
+        match suggested {
+            Some(mut assignment) => {
+                if !row.position_tagged {
+                    assignment.position = None;
+                }
+                assignments.push(assignment);
+            }
+            None => skipped.push(row),
+        }
+    }
+    (assignments, skipped)
 }
 
 fn check(runner: &mut Runner) {
@@ -397,10 +535,7 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
         runner.save();
     }
     // The project's own calibration settings apply; the CLI changes none.
-    runner.calibrate(None, false);
-    if mimo {
-        runner.call(Request::Mimo(MimoParams { settings: None }));
-    }
+    runner.calibrate(None, mimo);
     let results = match runner.call(Request::Results) {
         Some(Response::Results(results)) => Some(results),
         _ => None,
@@ -439,9 +574,24 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
 }
 
 pub(crate) fn print_json(value: &impl Serialize) {
-    match serde_json::to_string(value) {
-        Ok(line) => println!("{line}"),
-        Err(error) => eprintln!("secs2r-cli: could not serialize output: {error}"),
+    let line = match serde_json::to_string(value) {
+        Ok(line) => line,
+        Err(error) => {
+            eprintln!("secs2r-cli: could not serialize output: {error}");
+            return;
+        }
+    };
+    // `println!` panics when nobody reads the output or the disk is full. On a job's thread
+    // that loses the job's last event, and the command waits for it until JOB_TIMEOUT.
+    let written = writeln!(std::io::stdout().lock(), "{line}");
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            let _ = writeln!(
+                std::io::stderr(),
+                "secs2r-cli: could not write output: {error}"
+            );
+        }
+        std::process::exit(1);
     }
 }
 
@@ -572,5 +722,137 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         assert_eq!(created, "2024-01-02T03:04:05.000Z");
         assert_eq!(last_export, "2024-01-02T03:04:05Z");
+    }
+
+    /// The service may already leave out of its suggestions what the project lacks.
+    #[test]
+    fn rows_outside_the_project_are_split_off_whoever_filters_them() {
+        let row = |index, title: &str, role: Option<&str>, position, position_tagged| {
+            MdatScanMeasurement {
+                index,
+                title: title.into(),
+                role: role.map(Into::into),
+                position,
+                position_tagged,
+                looks_like_sub: Some(false),
+            }
+        };
+        let measurements = vec![
+            row(0, "L", Some("L"), 1, false),
+            row(1, "L_P9", Some("L"), 9, true),
+            row(2, "L_P10", Some("L"), 10, true),
+            row(3, "C", Some("C"), 1, false),
+            row(4, "room", None, 1, false),
+        ];
+        let suggest = |kept: &[usize]| {
+            let suggestions = measurements
+                .iter()
+                .filter(|row| kept.contains(&row.index))
+                .map(|row| MdatAssignment {
+                    measurement: row.title.clone(),
+                    role: row.role.clone().unwrap(),
+                    index: Some(row.index),
+                    position: Some(row.position),
+                })
+                .collect();
+            MdatScanResult {
+                measurements: measurements.clone(),
+                suggestions,
+                problems: Vec::new(),
+            }
+        };
+        let roles = ["L".to_owned(), "R".to_owned()];
+        for scan in [suggest(&[0, 1, 2, 3]), suggest(&[0, 1])] {
+            let (assignments, skipped) = split_rows(scan, &roles, 9, 3);
+            let assignments: Vec<_> = assignments
+                .iter()
+                .map(|row| (row.index, row.position))
+                .collect();
+            assert_eq!(assignments, [(Some(0), None), (Some(1), Some(9))]);
+            let skipped: Vec<_> = skipped
+                .iter()
+                .map(|row| (row.title.as_str(), row.position))
+                .collect();
+            assert_eq!(skipped, [("L_P10", 10), ("C", 3), ("room", 3)]);
+        }
+    }
+
+    #[derive(Debug)]
+    struct RejectingCamilla;
+
+    impl secs_service::ApplyAdapter for RejectingCamilla {
+        fn camilla_status(
+            &self,
+            _address: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<CamillaStatus, IpcError> {
+            unreachable!("applying reads no status")
+        }
+
+        fn camilla_apply(
+            &self,
+            _address: &str,
+            _config_path: &Path,
+            _config_text: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<ApplyOutcome, IpcError> {
+            Ok(ApplyOutcome::RolledBack {
+                error: IpcError::new(ErrorCode::ApplyFailed, "reload rejected"),
+            })
+        }
+
+        fn eqapo_include_state(&self, _config_text: &str) -> IncludeState {
+            unreachable!("CamillaDSP only")
+        }
+
+        fn eqapo_with_include(&self, _config_text: &str) -> Result<Option<String>, IpcError> {
+            unreachable!("CamillaDSP only")
+        }
+
+        fn eqapo_without_include(&self, _config_text: &str) -> Result<Option<String>, IpcError> {
+            unreachable!("CamillaDSP only")
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_apply_is_a_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "secs2r-cli-rollback-{}-{}",
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut injected = deps(true, None);
+        injected.app_data_path = root.join("app-data");
+        injected.apply = Arc::new(RejectingCamilla);
+        let mut runner = Runner {
+            engine: EngineBuilder::from_deps(injected).build(),
+            ok: true,
+        };
+        let project = root.join("room.secs");
+        runner.call(Request::ProjectNew(ProjectNewParams {
+            path: project.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }));
+        runner.call(Request::SampleLoad(SampleLoadParams::default()));
+        runner.calibrate(None, false);
+        assert!(runner.ok, "sample project preparation failed");
+
+        run(
+            Action::Apply {
+                action: ApplyAction::Camilla {
+                    project,
+                    address: Some("127.0.0.1:9".into()),
+                },
+            },
+            &mut runner,
+        );
+        // The adapter was reached: the refused generation is kept (ADR 0018).
+        assert!(root.join("app-data/applied/camilladsp").is_dir());
+        assert!(!runner.ok);
+        fs::remove_dir_all(root).unwrap();
     }
 }

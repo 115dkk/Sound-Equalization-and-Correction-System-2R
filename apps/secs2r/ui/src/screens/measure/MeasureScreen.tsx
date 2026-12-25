@@ -229,7 +229,8 @@ function WhereCard({
         {view.path !== "import" && view.estimate && <span className="measure-where__estimate tabular">{estimateText(t, view.estimate.per_position_seconds)}</span>}
       </>
     );
-  const warnings = current !== null ? (view.warnings.find((item) => item.position === current)?.notices ?? []) : [];
+  // The end of a measurement moves the screen to the next position: the last noisy one stays on the card, named, until it is measured again or cleared.
+  const warning = view.warnings.find((item) => item.position === current) ?? view.warnings.at(-1);
   return (
     <Card
       dense
@@ -247,7 +248,7 @@ function WhereCard({
         <ArrangementMap id="measure.map" count={count} points={micPoints(view.layout)} done={donePositions(view)} current={current} onSelect={onSelect} />
       </div>
       {measuring && <RunProgress job={measuring} roleCount={view.config.roles.length} onCancel={() => void actions.cancelJob(measuring.job)} />}
-      {!measuring && warnings.length > 0 && <SnrWarning notices={warnings} />}
+      {!measuring && warning && <SnrWarning notices={warning.notices} position={warning.position === current ? null : warning.position} />}
       {view.path === "import" && (
         <p className="measure-note" data-ui="measure.import.note">
           <Icon name="info" size={16} />
@@ -305,11 +306,12 @@ function RunProgress({ job, roleCount, onCancel }: { job: DeviceJob; roleCount: 
 }
 
 /**
- * The low S/N notices of the current position (U6: the threshold comes with
- * the notice, 20 dB). One notice reads as its sentence; several as one
- * sentence with the channels listed.
+ * The low S/N notices of one position (U6: the threshold comes with the
+ * notice, 20 dB). One notice reads as its sentence; several as one sentence
+ * with the channels listed. `position` is the position to name when it is not
+ * the one the card shows.
  */
-function SnrWarning({ notices }: { notices: readonly Notice[] }) {
+function SnrWarning({ notices, position }: { notices: readonly Notice[]; position: number | null }) {
   const t = useT();
   const number = useNumber();
   const value = (text: string | undefined, digits: number) => {
@@ -331,7 +333,8 @@ function SnrWarning({ notices }: { notices: readonly Notice[] }) {
           // Each "SW2 17.2 dB" stays on one line.
           list: notices.map((notice) => t("measure.warning.low_snr.item", params(notice)).replace(/ /g, "\u00a0")).join(", "),
         });
-  return <ErrorNotice id="measure.warning" tone="warning" cause={cause} next={t("notice.measurement_low_snr.next")} />;
+  if (position === null) return <ErrorNotice id="measure.warning" tone="warning" cause={cause} next={t("notice.measurement_low_snr.next")} />;
+  return <ErrorNotice id="measure.warning" tone="warning" cause={t("measure.warning.position", { n: position, cause })} next={t("measure.warning.position.next", { n: position })} />;
 }
 
 /* ── Positions ──────────────────────────────────────────────────────────── */

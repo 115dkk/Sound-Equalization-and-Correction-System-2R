@@ -89,7 +89,7 @@ const base: ConnectView = {
   rew: { launch: "idle", problem: null, problemDetail: null, readingSettings: false, switchingDriver: false, details: {}, executableError: null },
   micCalibration: { status: { file: null, attached: 0, attachable: 0 }, busy: null, error: null },
   levels: {},
-  level: { monitor: "off", error: null, reading: null, playing: null, playingAll: false, masterDbfs: -20 },
+  level: { monitor: "off", error: null, reading: null, playing: null, playingAll: false, playFailure: null, masterDbfs: -20 },
 };
 
 /** Nothing chosen yet: REW is not running, native devices are there. */
@@ -222,7 +222,7 @@ export const nativeErrorView: ConnectView = {
 export const levelHalfView: ConnectView = {
   ...nativeView,
   levels: halfLevels,
-  level: { monitor: "receiving", error: null, reading: { rms_dbfs: -24.6, peak_dbfs: -13.9, spl_db: 76.8, clipping: false }, playing: "Rs", playingAll: true, masterDbfs: -20 },
+  level: { monitor: "receiving", error: null, reading: { rms_dbfs: -24.6, peak_dbfs: -13.9, spl_db: 76.8, clipping: false }, playing: "Rs", playingAll: true, playFailure: null, masterDbfs: -20 },
 };
 
 /**

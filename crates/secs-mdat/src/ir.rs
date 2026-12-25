@@ -28,7 +28,8 @@ pub struct MdatIRProvider {
 }
 
 impl MdatIRProvider {
-    /// Return an independent copy, as the upstream read-only provider does.
+    /// Return an independent copy, as the upstream read-only provider does;
+    /// `None` also for a measurement of the file that holds no impulse response.
     pub fn get_ir(&self, measurement_id: &str) -> Option<(Vec<f64>, i64)> {
         self.impulse_responses.get(measurement_id).cloned()
     }
@@ -70,7 +71,7 @@ pub fn extract_ir(
     let mut impulse_responses = BTreeMap::new();
     for (index, measurement) in mdat.measurements.iter().enumerate() {
         let notes = &measurement.notes;
-        let samples = &measurement.impulse_response.samples;
+        let ir = measurement.impulse_response.as_ref();
         // A fixed 1 KiB covers the uuid and its map key, a default title, the
         // role and the provider entry. timing_reference keeps a (byte offset,
         // char) pair and a folded byte per character, and returns at most
@@ -80,7 +81,10 @@ pub fn extract_ir(
         budget.charge(notes.len())?;
         budget.charge(notes.len().saturating_mul(size_of::<(usize, char)>() + 1))?;
         budget.charge(notes.len())?;
-        budget.charge(samples.len().saturating_mul(size_of::<f64>()))?;
+        budget.charge(
+            ir.map_or(0, |ir| ir.samples.len())
+                .saturating_mul(size_of::<f64>()),
+        )?;
         let uuid = format!("mdat:{index}");
         measurements.push(MeasurementInfo {
             uuid: uuid.clone(),
@@ -95,8 +99,8 @@ pub fn extract_ir(
             end_freq: measurement.frequency_response.spacing.valid_end_hz,
             date: String::new(),
             role: "Ignore".into(),
-            start_time_s: measurement.impulse_response.start_time_s,
-            measurement_delay_s: measurement.impulse_response.measurement_delay_s,
+            start_time_s: ir.map_or(0.0, |ir| ir.start_time_s),
+            measurement_delay_s: ir.map_or(0.0, |ir| ir.measurement_delay_s),
             timing_reference: timing_reference(notes),
             source_info: source_info::extract(
                 &mdat.stream,
@@ -105,12 +109,15 @@ pub fn extract_ir(
                 budget,
             )?,
         });
-        // NumPy 2 scalar promotion keeps this division in float32, not f64 x100.
-        let samples = samples
-            .iter()
-            .map(|v| f64::from(*v as f32 / REW_MDAT_IR_SCALE as f32))
-            .collect();
-        impulse_responses.insert(uuid, (samples, measurement.sample_rate_hz));
+        if let Some(ir) = ir {
+            // NumPy 2 scalar promotion keeps this division in float32, not f64 x100.
+            let samples = ir
+                .samples
+                .iter()
+                .map(|v| f64::from(*v as f32 / REW_MDAT_IR_SCALE as f32))
+                .collect();
+            impulse_responses.insert(uuid, (samples, measurement.sample_rate_hz));
+        }
     }
     Ok(LoadedMdatProject {
         mdat,

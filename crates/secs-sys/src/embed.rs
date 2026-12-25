@@ -14,6 +14,9 @@ use secs_types::ipc::{
     ServiceState,
 };
 
+/// The desktop app's identifier in `apps/secs2r/tauri.conf.json`.
+const APP_IDENTIFIER: &str = "io.github.115dkk.secs2r";
+
 /// The managed-host shell that follows service installation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellAutostart {
@@ -234,6 +237,28 @@ pub fn native_deps(embedding: NativeEmbedding) -> Deps {
     }
 }
 
+/// The desktop app's per-user folder, so that another program of the same user keeps one
+/// history of applied generations with it (ADR 0018). `None` when the environment names no
+/// home folder.
+#[must_use]
+pub fn app_data_folder() -> Option<PathBuf> {
+    config_folder(|name| std::env::var_os(name).map(PathBuf::from))
+        .map(|folder| folder.join(APP_IDENTIFIER))
+}
+
+/// Tauri's configuration folder. A relative value is no folder of the user's.
+fn config_folder(variable: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let folder = |name| variable(name).filter(|path| path.is_absolute());
+    if cfg!(target_os = "windows") {
+        folder("APPDATA")
+            .or_else(|| folder("USERPROFILE").map(|home| home.join("AppData").join("Roaming")))
+    } else if cfg!(target_os = "macos") {
+        folder("HOME").map(|home| home.join("Library").join("Application Support"))
+    } else {
+        folder("XDG_CONFIG_HOME").or_else(|| folder("HOME").map(|home| home.join(".config")))
+    }
+}
+
 pub fn application_executable() -> Result<PathBuf, IpcError> {
     std::env::current_exe().map_err(|error| {
         IpcError::new(
@@ -354,5 +379,22 @@ mod tests {
             with_commands.actions(),
             ["install:host", "autostart:shell", "spawn:shell:--hidden"]
         );
+    }
+
+    #[test]
+    fn the_config_folder_is_absolute_or_none() {
+        let home = std::env::temp_dir();
+        for name in ["APPDATA", "USERPROFILE", "XDG_CONFIG_HOME", "HOME"] {
+            let only = |value: &Path| {
+                let value = value.to_path_buf();
+                config_folder(move |asked| (asked == name).then(|| value.clone()))
+            };
+            if let Some(folder) = only(&home) {
+                assert!(folder.starts_with(&home), "{name}: {}", folder.display());
+            }
+            assert_eq!(only(Path::new("relative")), None, "{name}");
+        }
+        assert!(config_folder(|_| Some(home.clone())).is_some());
+        assert_eq!(config_folder(|_| None), None);
     }
 }

@@ -144,6 +144,14 @@ fn is_sub(role: &str) -> bool {
         .starts_with("SW")
 }
 
+/// Whether `title` itself names `role`, so that [`auto_assign`] did not have
+/// to pick it by file order or by the band the response covers.
+fn names_role(title: &str, role: &str) -> bool {
+    let base = role.split(':').next().unwrap();
+    role_from_title(title, None) == Some(base)
+        || match_role(title, &[role.into()], &BTreeSet::new()).is_some()
+}
+
 /// Real-input spectrum power for the upstream two-band classifier, using the
 /// shared DSP FFT with the same power-of-two padding as the former local copy.
 pub fn looks_like_sub(samples: &[f64], sample_rate: i64) -> bool {
@@ -203,6 +211,32 @@ pub fn problem_notices(
         }];
     }
     vec![]
+}
+
+/// What a scan reports beside its rows: the problems of its suggestions, and
+/// the rows whose channel is only a guess (`rows`: their indices).
+pub(crate) fn scan_notices(rows: &[FileRow]) -> Vec<secs_types::ipc::Notice> {
+    let mut notices = problem_notices(
+        &rows.iter().map(|row| row.role.clone()).collect::<Vec<_>>(),
+        &rows.iter().map(|row| row.position).collect::<Vec<_>>(),
+    );
+    let guessed = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.role_guessed)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if !guessed.is_empty() {
+        notices.push(secs_types::ipc::Notice {
+            code: "mdat_guessed_roles".into(),
+            params: [(
+                "rows".into(),
+                serde_json::to_string(&guessed).expect("row indices serialize"),
+            )]
+            .into(),
+        });
+    }
+    notices
 }
 
 #[derive(Debug, Clone)]
@@ -279,7 +313,9 @@ fn scan_loaded(
         let indices = measurements
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.position == pos)
+            // A row without an IR cannot be imported, so it takes no channel
+            // from the readable rows.
+            .filter(|(_, m)| m.position == pos && m.looks_like_sub.is_some())
             .map(|(i, _)| i)
             .collect::<Vec<_>>();
         let titles = indices
@@ -313,6 +349,8 @@ pub(crate) struct MdatReader {
     /// As the file and the project keep them, in half the memory of
     /// [`MdatIr`]: a scanned reader outlives its scan.
     irs: Vec<Option<(Vec<f32>, i64)>>,
+    /// The `IRData.splOffset` of each row that has an IR.
+    spl_offsets: Vec<Option<f64>>,
 }
 
 impl MdatReader {
@@ -325,9 +363,19 @@ impl MdatReader {
     ) -> Result<Self, MeasureError> {
         let bytes = measurement_file::read(path, "mdat", measurement_file::MDAT_FILE_LIMIT)?;
         // The parser's own graph and array budgets apply on top.
-        let loaded = secs_mdat::load_mdat_project(&bytes, &Default::default())
-            .map_err(|e| MeasureError::Input(e.to_string()))?;
+        let loaded = secs_mdat::load_mdat_project(&bytes, &Default::default()).map_err(|e| {
+            MeasureError::File {
+                reason: "file_format",
+                detail: e.to_string(),
+            }
+        })?;
         let (scan, irs) = scan_loaded(&loaded, roles, position, current);
+        if irs.iter().all(Option::is_none) {
+            return Err(MeasureError::File {
+                reason: "no_measurements",
+                detail: "mdat holds no measured impulse responses".into(),
+            });
+        }
         let rows = scan
             .measurements
             .iter()
@@ -337,13 +385,28 @@ impl MdatReader {
                 role: m.role.clone(),
                 looks_like_sub: m.looks_like_sub,
                 position_tagged: m.title_base != m.info.title.trim(),
+                role_guessed: m
+                    .role
+                    .as_deref()
+                    .is_some_and(|role| !names_role(&m.title_base, role)),
             })
             .collect();
         let irs = irs
             .into_iter()
             .map(|ir| ir.map(|(ir, rate)| (ir.into_iter().map(|v| v as f32).collect(), rate)))
             .collect();
-        Ok(Self { scan, rows, irs })
+        let spl_offsets = loaded
+            .mdat
+            .measurements
+            .iter()
+            .map(|m| m.impulse_response.as_ref().map(|ir| ir.spl_offset_db))
+            .collect();
+        Ok(Self {
+            scan,
+            rows,
+            irs,
+            spl_offsets,
+        })
     }
 }
 
@@ -364,11 +427,14 @@ impl MeasurementReader for MdatReader {
             .get(row)
             .and_then(Option::as_ref)
             .ok_or_else(|| MeasureError::Input("mdat measurement has no IR".into()))?;
+        let sample_rate = crate::measure::positive(*rate, "sample rate")?;
         Ok(ImportedIr {
             samples: ir.clone(),
-            sample_rate: crate::measure::positive(*rate, "sample rate")?,
+            sample_rate,
             t0_s: info.start_time_s,
-            uuid: info.uuid.clone(),
+            // A project file cannot hold a value that is not a number.
+            spl_offset_db: self.spl_offsets[row].filter(|offset| offset.is_finite()),
+            uuid: measurement_file::content_uuid(ir, sample_rate, info.start_time_s),
             source_info: Some(info.source_info.clone()),
         })
     }
