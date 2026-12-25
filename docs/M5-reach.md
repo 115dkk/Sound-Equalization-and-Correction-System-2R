@@ -42,7 +42,7 @@
 | 샘플레이트(읽기 전용) | `connect.sample_rate` | 없음 | P30 |
 | 스윕 길이 64k…4M "길이 · 초", 기본 256k(측정·가져오기의 측정 옵션에서만 정함, P58) | `measure.options.sweep` | 없음 | P30, P86, P179 (ADR 0038) |
 | REW가 떠 있는데 장치 목록이 비면 다시 읽기(2초마다, 15번) | `connect.input_device`, `connect.devices.retry` (다시 읽기는 연결·점검의 훅 `useConnectScreen`이 `rew_info`로 하고, REW가 응답하기 시작한 것은 `status_watch`의 `MeasureStatus`가 알림, P33) | 없음 | P30 |
-| 장치 공유: 자동 / 독점 / 공유(자체 측정의 장치 카드에서 펼침) | `connect.devices.details`, `connect.share_mode` | 없음 | P30, P58 |
+| 장치 공유: 자동 / 독점 / 공유(자체 측정의 장치 카드에서 펼침) | `connect.devices.details`, `connect.share_mode` | Windows에서만 보임. macOS와 Linux에서는 효과가 없으므로 프로젝트에 독점이나 공유가 저장되어 있을 때만 그 사실과 함께 보임 | P30, P58 |
 | 진행 조건: REW 실행과 Pro("REW 를 켜 주세요.") | `connect.rew.hint`, `connect.rew.launch` | 없음 | P30 |
 | [장치 확인 건너뛰기] | `connect.method.mdat`, `connect.mdat`, `connect.next` | 없음 | P30 |
 
