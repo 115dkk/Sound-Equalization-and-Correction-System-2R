@@ -3,8 +3,9 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -67,6 +68,28 @@ fn assert_success(output: &Output) -> Vec<Value> {
             .all(|reply| reply["ok"] == true)
     );
     values
+}
+
+/// The positions a saved project has recordings for, with their roles.
+fn recorded(project: &Path) -> Vec<(i64, Vec<String>)> {
+    let saved: Value = serde_json::from_slice(&fs::read(project).unwrap()).unwrap();
+    saved["measurements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| {
+            let pos = entry["pos"]
+                .as_i64()
+                .or_else(|| entry["pos"].as_str()?.parse().ok())?;
+            let roles: Vec<String> = entry["ir"]
+                .as_object()?
+                .iter()
+                .filter(|(_, path)| path.as_str().is_some_and(|path| !path.is_empty()))
+                .map(|(role, _)| role.clone())
+                .collect();
+            (!roles.is_empty()).then_some((pos, roles))
+        })
+        .collect()
 }
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -583,7 +606,7 @@ fn mimo_calibrates_in_a_fresh_process_before_computing_paths() {
     let (mimo, _) = run(&["--deterministic-uuids", "mimo", &project_arg]);
     let mimo = assert_success(&mimo);
     assert!(mimo.iter().any(|line| {
-        line["event"]["event"] == "finished" && line["event"]["result"]["kind"] == "mimo"
+        line["event"]["event"] == "finished" && line["event"]["result"]["kind"] == "calibration"
     }));
     let results = mimo
         .iter()
@@ -739,28 +762,238 @@ fn import_mdat_position_applies_to_titles_without_a_position_tag() {
         ])
         .0,
     );
-    let saved: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
-    let recorded: Vec<(i64, Vec<String>)> = saved["measurements"]
-        .as_array()
-        .unwrap()
+    assert_eq!(
+        recorded(&project),
+        [(3, vec!["L".into(), "Tfl".into(), "SW1".into()])]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn project_new_keeps_an_existing_project_unless_forced() {
+    let root = root("new-existing");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.1", "--subs", "1"]).0);
+    let before = fs::read(&project).unwrap();
+
+    let refused = run(&["project", "new", &path, "--preset", "4.0"]).0;
+    assert_eq!(refused.status.code(), Some(1));
+    let replies = lines(&refused);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"]["ok"], false);
+    let error = &replies[0]["reply"]["error"];
+    assert_eq!(error["code"], "confirm_required");
+    assert_eq!(error["params"]["path"], *path);
+    assert!(error["detail"].as_str().unwrap().contains("--force"));
+    assert_eq!(fs::read(&project).unwrap(), before);
+
+    let forced = run(&["project", "new", &path, "--preset", "4.0", "--force"]).0;
+    let forced = assert_success(&forced);
+    assert_eq!(forced[0]["reply"]["data"]["data"]["preset"], "4.0");
+    assert_ne!(fs::read(&project).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// `sample` prints its progress from the job's thread, where a panic would lose the job's end.
+#[test]
+fn a_closed_output_pipe_ends_the_command() {
+    let root = root("closed-pipe");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--sample"]).0);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_secs2r-cli"))
+        .args(["sample", &path, "--positions", "3"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("\"event\":\"progress\"") {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0, "no progress event");
+    }
+    drop(reader);
+
+    let closed = Instant::now();
+    let ended = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if closed.elapsed() > Duration::from_secs(30) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if !ended {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+    assert!(ended, "the command still runs 30 s after its reader left");
+}
+
+#[test]
+fn project_new_keeps_the_presets_subwoofers_unless_told() {
+    let root = root("preset-subs");
+    for (name, args, preset, subs) in [
+        ("a", &["--preset", "2.1"][..], "2.1", 1),
+        ("b", &["--preset", "4.2"], "4.2", 2),
+        ("c", &[], "2.0", 0),
+        ("d", &["--preset", "2.1", "--subs", "0"], "custom", 0),
+        ("e", &["--preset", "2.1", "--subs", "2"], "custom", 2),
+    ] {
+        let project = root.join(name).with_extension("secs");
+        let path = project.to_string_lossy();
+        let created = assert_success(&run(&[&["project", "new", &path], args].concat()).0);
+        let info = &created[0]["reply"]["data"]["data"];
+        assert_eq!(info["sub_count"], subs, "{args:?}");
+        assert_eq!(info["preset"], preset, "{args:?}");
+    }
+    let unknown = root.join("unknown.secs");
+    let refused = run(&[
+        "project",
+        "new",
+        &unknown.to_string_lossy(),
+        "--preset",
+        "3.3",
+    ])
+    .0;
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!unknown.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn import_mdat_takes_the_rows_the_project_has_and_names_the_rest() {
+    let root = root("import-mdat-rest");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.0"]).0);
+    // Titles "L", "Tfl", "SW1": no position tag.
+    let mdat = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin");
+    let mdat = mdat.to_string_lossy();
+    let imported = assert_success(&run(&["--quiet", "import-mdat", &path, &mdat]).0);
+    let skipped: Vec<_> = imported
         .iter()
-        .filter_map(|entry| {
-            let pos = entry["pos"]
-                .as_i64()
-                .or_else(|| entry["pos"].as_str()?.parse().ok())?;
-            let roles: Vec<String> = entry["ir"]
-                .as_object()?
-                .iter()
-                .filter(|(_, path)| path.as_str().is_some_and(|path| !path.is_empty()))
-                .map(|(role, _)| role.clone())
-                .collect();
-            (!roles.is_empty()).then_some((pos, roles))
-        })
+        .map(|line| &line["reply"]["data"])
+        .filter(|data| data.get("skipped").is_some())
         .collect();
     assert_eq!(
-        recorded,
-        [(3, vec!["L".into(), "Tfl".into(), "SW1".into()])],
-        "{saved}"
+        skipped,
+        [
+            &serde_json::json!({"skipped": "Tfl", "role": "Tfl", "position": 1}),
+            &serde_json::json!({"skipped": "SW1", "role": "SW1", "position": 1}),
+        ]
     );
+    assert_eq!(recorded(&project), [(1, vec!["L".into()])]);
+
+    let outside = run(&["import-mdat", &path, &mdat, "--position", "12"]).0;
+    assert_eq!(outside.status.code(), Some(1));
+    assert_eq!(recorded(&project), [(1, vec!["L".into()])]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mimo_names_the_missing_condition_before_calibrating() {
+    let root = root("mimo-condition");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.0"]).0);
+    assert_success(&run(&["sample", &path]).0);
+    let out = root.join("out");
+    let out = out.to_string_lossy();
+    for args in [
+        &["mimo", &*path][..],
+        &["run", "--project", &path, "--mimo", "--out", &out],
+    ] {
+        let refused = run(args).0;
+        assert_eq!(refused.status.code(), Some(1));
+        let printed = lines(&refused);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert!(
+            error["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("MIMO is disabled")),
+            "{error}"
+        );
+        assert!(
+            printed
+                .iter()
+                .all(|line| line["event"]["event"] != "started"),
+            "{args:?} calibrated before it was refused"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn export_refuses_camilla_options_that_would_have_no_effect() {
+    let root = root("camilla-options");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path]).0);
+    let out = root.join("out");
+    let out = out.to_string_lossy();
+    for (kind, options) in [
+        ("staged-mdat", &["--camilla-playback", "wasapi"][..]),
+        (
+            "camilla-dsp",
+            &[
+                "--camilla-playback",
+                "file",
+                "--camilla-playback-device",
+                "DAC",
+            ],
+        ),
+        (
+            "camilla-dsp",
+            &["--camilla-capture", "file", "--camilla-capture-loopback"],
+        ),
+        (
+            "camilla-dsp",
+            &[
+                "--camilla-playback",
+                "asio",
+                "--camilla-playback-device",
+                "DAC",
+                "--camilla-playback-format",
+                "s16",
+            ],
+        ),
+    ] {
+        let args = [&["export", &path, "--kind", kind, "--out", &out], options].concat();
+        let refused = run(&args).0;
+        assert_eq!(refused.status.code(), Some(1), "{options:?}");
+        let printed = lines(&refused);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert_eq!(error["code"], "invalid_request", "{options:?}: {error}");
+        assert_eq!(error["params"]["reason"], "camilla_devices", "{options:?}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_quiet_save_says_that_a_foreign_mdat_was_kept() {
+    let root = root("quiet-foreign-mdat");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--sample"]).0);
+    assert_success(&run(&["--quiet", "sample", &path]).0);
+    let mdat = project.with_extension("mdat");
+    fs::write(&mdat, b"measured in REW").unwrap();
+
+    let saved = assert_success(&run(&["--quiet", "project", "set", &path, "--lf-align", "on"]).0);
+    assert!(saved.iter().all(|line| line.get("event").is_none()));
+    let notes: Vec<_> = saved
+        .iter()
+        .filter_map(|line| line["reply"]["data"]["data"]["notes"].as_array())
+        .flatten()
+        .map(|note| &note["code"])
+        .collect();
+    assert_eq!(notes, ["side_mdat_kept"]);
+    assert_eq!(fs::read(&mdat).unwrap(), b"measured in REW");
     fs::remove_dir_all(root).unwrap();
 }
