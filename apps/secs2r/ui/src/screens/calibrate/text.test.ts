@@ -229,6 +229,14 @@ describe("calculation notes", () => {
     expect(lines("en", [{ code: "bus_gain_anchored", value: 12.3 }])).toEqual(["A sub gain is fixed, so the sub level was not matched to the mains. Difference from the mains: +12.3 dB"]);
   });
 
+  it("counts a room mode once, however many speakers and phase candidates note it", () => {
+    const mode = (hz: number, t60_s: number): Note => ({ code: "long_mode_boost", cap_db: 3, modes: [{ hz, t60_s }] });
+    // One mode in two mains (numbers-10), then the same note from both phase candidates (engine_rc-07).
+    expect(lines("ko", [mode(32.96, 2.5598), mode(32.96, 2.5569)])).toEqual(["울림이 오래 남는 룸 모드 1곳(33 Hz)의 부스트를 3.0 dB로 제한했습니다."]);
+    expect(lines("ko", [mode(40, 2), mode(40, 2)])[0]).toContain("1곳(40 Hz)");
+    expect(lines("en", [mode(63.4, 1.2), mode(40, 2), mode(63.4, 1.1)])[0]).toContain("40 Hz, 63 Hz");
+  });
+
   it("keeps adjacent room-mode, GD-cut and two-way notes on their existing shared lines", () => {
     const notes: Note[] = [
       { code: "long_mode_boost", cap_db: 3, modes: [{ hz: 40, t60_s: 2 }] },
