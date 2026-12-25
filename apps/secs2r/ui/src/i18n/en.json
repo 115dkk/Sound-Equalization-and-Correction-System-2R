@@ -1255,6 +1255,7 @@
   "calibrate.ba.description": "Adjusts gain, delay and polarity to align the combined response of multiple subwoofers.",
   "calibrate.ba.none": "Subs are aligned when there are two or more. This setup has {count}.",
   "calibrate.ba.single_notice": "With one sub, multi-sub alignment does not apply. Set its fixed protective filters and MIMO support below.",
+  "calibrate.ba.single_notice.manual": "There is one sub, but its manual alignment values are in use. Set its method to Automatic to stop using them.",
   "calibrate.ba.mode.label": "{code} method",
   "calibrate.ba.choice.auto": "Automatic",
   "calibrate.ba.choice.fixed": "Fixed",

@@ -1255,6 +1255,7 @@
   "calibrate.ba.description": "여러 서브우퍼가 함께 재생될 때의 응답을 맞추도록 게인, 딜레이, 극성을 조절합니다.",
   "calibrate.ba.none": "서브가 2대 이상일 때 정렬합니다. 지금 서브는 {count}대입니다.",
   "calibrate.ba.single_notice": "서브가 1대이므로 다중 서브 정렬 대신 고정 보호 필터와 MIMO 서포트만 설정합니다.",
+  "calibrate.ba.single_notice.manual": "서브가 1대지만 직접 정한 정렬 값을 쓰고 있습니다. 방식을 자동으로 바꾸면 이 값을 쓰지 않습니다.",
   "calibrate.ba.mode.label": "{code} 방식",
   "calibrate.ba.choice.auto": "자동",
   "calibrate.ba.choice.fixed": "고정",

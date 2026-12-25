@@ -1079,6 +1079,27 @@ function subSummary(t: ReturnType<typeof useT>, number: ReturnType<typeof useNum
   return parts.join(" · ");
 }
 
+/** How one sub is aligned: 자동, 고정 or a bundle, with the sub's summary under it. */
+function SubModeSelect({ view, actions, role, token }: Props & { role: string; token: string | undefined }) {
+  const t = useT();
+  const number = useNumber();
+  return (
+    <Select
+      id={`calibrate.ba.mode.${role}`}
+      label={
+        <span className="calibrate-sub-name">
+          <SubSwatch token={token} />
+          {t("calibrate.ba.mode.label", { code: roleCode(role) })}
+        </span>
+      }
+      value={subModeChoice(subOf(view.settings, role))}
+      options={MODE_CHOICES.map((value) => ({ value, label: t(CHOICE_TEXT[value]) }))}
+      hint={subSummary(t, number, view.settings, role) || undefined}
+      onChange={(mode) => actions.changeSetting({ kind: "sub_mode", role, mode })}
+    />
+  );
+}
+
 function SubEditor({ view, actions, role, singleSub = false }: Props & { role: string; singleSub?: boolean }) {
   const t = useT();
   const s = view.settings;
@@ -1256,13 +1277,27 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
       </SettingsCard>
     );
   }
+  const tokens = colorTokens(subs, () => true);
+  const mainDelay = rowShown("calibrate.ba.main_delay", view) && (
+    <div className="calibrate-fields">
+      <SettingRow id="calibrate.ba.main_delay" view={view} change={actions.changeSetting} />
+    </div>
+  );
   if (subs.length === 1) {
+    const only = subs[0]!;
+    // The engine uses a manual entry with one sub too, for example one left from a layout with more subs.
+    const manual = subOf(s, only).mode !== "auto";
     const warnings = view.subWarnings;
     return (
       <SettingsCard id="ba" title={t("calibrate.ba.title")} help={t("calibrate.ba.description")}>
         <p className="calibrate-hint" data-ui="calibrate.ba.single_notice">
-          {t("calibrate.ba.single_notice")}
+          {t(manual ? "calibrate.ba.single_notice.manual" : "calibrate.ba.single_notice")}
         </p>
+        {manual && (
+          <div className="calibrate-sub-modes" data-ui="calibrate.ba.subs">
+            <SubModeSelect view={view} actions={actions} role={only} token={tokens.get(only)} />
+          </div>
+        )}
         {warnings.length > 0 && (
           <ul className="calibrate-warnings" data-ui="calibrate.ba.settings_warnings">
             {warnings.map((w) => (
@@ -1273,11 +1308,11 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
             ))}
           </ul>
         )}
-        <SubEditor view={view} actions={actions} role={subs[0]!} singleSub />
+        <SubEditor view={view} actions={actions} role={only} singleSub={!manual} />
+        {mainDelay}
       </SettingsCard>
     );
   }
-  const tokens = colorTokens(subs, () => true);
   const role = editing && subs.includes(editing) ? editing : subs[0]!;
   const infra = infraState(s, subs);
   const warnings = view.subWarnings;
@@ -1337,20 +1372,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
     <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
       <div className="calibrate-sub-modes" data-ui="calibrate.ba.subs">
         {subs.map((r) => (
-          <Select
-            key={r}
-            id={`calibrate.ba.mode.${r}`}
-            label={
-              <span className="calibrate-sub-name">
-                <SubSwatch token={tokens.get(r)} />
-                {t("calibrate.ba.mode.label", { code: roleCode(r) })}
-              </span>
-            }
-            value={subModeChoice(subOf(s, r))}
-            options={MODE_CHOICES.map((value) => ({ value, label: t(CHOICE_TEXT[value]) }))}
-            hint={subSummary(t, number, s, r) || undefined}
-            onChange={(mode) => actions.changeSetting({ kind: "sub_mode", role: r, mode })}
-          />
+          <SubModeSelect key={r} view={view} actions={actions} role={r} token={tokens.get(r)} />
         ))}
       </div>
       <div className="calibrate-actions">
@@ -1390,11 +1412,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
         onChange={setEditing}
       />
       <SubEditor view={view} actions={actions} role={role} />
-      {rowShown("calibrate.ba.main_delay", view) && (
-        <div className="calibrate-fields">
-          <SettingRow id="calibrate.ba.main_delay" view={view} change={actions.changeSetting} />
-        </div>
-      )}
+      {mainDelay}
       {/* 고급 keeps only the infra sub, a rare setup (ADR 0038); the tutorial opens it for its infra quest (App.tsx). */}
       <Advanced id="calibrate.ba.advanced" count={baGroups.length} defaultOpen={advancedOpen}>
         {baGroups}

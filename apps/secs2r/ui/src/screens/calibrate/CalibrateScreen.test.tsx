@@ -20,7 +20,7 @@ import { LOADING_DELAY_MS } from "./ResultGraph";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import * as fx from "./fixtures";
 import { SETTING_ROWS } from "./settingRows";
-import { LOW_LIMIT_MANUAL_START_HZ, rangeRejection, type RangeRejection } from "./settingsView";
+import { LOW_LIMIT_MANUAL_START_HZ, normalizeSub, rangeRejection, type RangeRejection } from "./settingsView";
 import { calibrateStepState, type CalibrateActions, type CalibrateView } from "./types";
 
 // uPlot needs a canvas; a stub draws the figure, its toolbar and the overlay
@@ -2915,5 +2915,34 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
       await session.settled();
       mock.dispose();
     }
+  });
+});
+
+describe("settings whose effect the card has to show (audit uiplot)", () => {
+  const withSettings = (view: CalibrateView, settings: Partial<CalibrateView["settings"]>): CalibrateView => ({ ...view, settings: { ...view.settings, ...settings } });
+
+  it("shows a lone sub's manual alignment, which still acts, and the way back to automatic", () => {
+    const sub = (mode: "auto" | "fixed" | "bundle") =>
+      withSettings(fx.planViews.oneSub, { subs_manual: { SW1: normalizeSub({ mode, gain_db: -20, delay_ms: 35, polarity: -1 }) }, sub_main_delay_ms: 12 });
+    const actions = setup(sub("fixed"));
+    expect((must("calibrate.ba.gain") as HTMLInputElement).value).toBe("−20.00");
+    expect((must("calibrate.ba.delay") as HTMLInputElement).value).toBe("35.00");
+    expect((must("calibrate.ba.main_delay") as HTMLInputElement).value).toBe("12.00");
+    expect(must("calibrate.ba.single_notice").textContent).toContain("직접 정한 정렬 값");
+    fireEvent.change(must("calibrate.ba.mode.SW1"), { target: { value: "auto" } });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub_mode", role: "SW1", mode: "auto" });
+    cleanupAll();
+
+    // The main delay acts only while a sub is fixed, as in the card for more subs.
+    setup(sub("bundle"));
+    expect(ui("calibrate.ba.mode.SW1")).not.toBeNull();
+    expect(ui("calibrate.ba.values")).not.toBeNull();
+    expect(ui("calibrate.ba.main_delay")).toBeNull();
+    cleanupAll();
+
+    // Values taken from a calculation stay automatic and do not act (서브 1대의 기존 카드).
+    setup(sub("auto"));
+    expect(must("calibrate.ba.single_notice").textContent).toContain("서브가 1대이므로");
+    for (const id of ["calibrate.ba.mode.SW1", "calibrate.ba.values", "calibrate.ba.main_delay"]) expect(ui(id), id).toBeNull();
   });
 });
