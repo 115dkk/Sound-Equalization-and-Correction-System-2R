@@ -856,3 +856,69 @@ fn recorded_fir_fixture_taps() {
     }).collect();
     crate::recorded_answers::check("fir_fixture_taps", &serde_json::json!(entries));
 }
+
+#[test]
+fn the_export_note_names_the_mimo_runs_own_support_cap() {
+    let mut project = project(3, true);
+    let mut settings = calibration_from_project(&project);
+    settings.mimo_max_supports = 2;
+    store_calibration(&mut project, &settings);
+    let compute = ComputeIdentity::default();
+    let mut cached = cache(&project, 1, compute.clone());
+    cached.labels.mimo_max_supports = 4;
+    let book = ResultBook::from_cache(Some(cached));
+    let now = crate::LocalTime {
+        year: 2024,
+        month: 1,
+        day: 2,
+        hour: 3,
+        minute: 4,
+        second: 5,
+    };
+    let note = crate::export_run::describe(&book, &project, &compute, now)
+        .unwrap()
+        .camilla()
+        .note;
+    assert!(note.contains("max 2 per input"), "{note}");
+}
+
+#[test]
+fn cached_rc_pieces_use_the_basis_recorded_at_calibration() {
+    use secs_types::calibration::RcHiBasis;
+    let project = project(3, false);
+    let compute = ComputeIdentity::default();
+    let pieces = |basis, hz| {
+        let mut cached = cache(&project, 0, compute.clone());
+        cached.calibration.notes = vec![secs_types::notes::Note::RcLimit {
+            hz,
+            auto: true,
+            schroeder_hz: Some(280.),
+            basis,
+            factor: 2,
+            band_hz: Some(310.),
+            band_t60_s: Some(0.8),
+            positions: Some(3),
+        }];
+        let book = ResultBook::from_cache(Some(cached));
+        let now = crate::LocalTime {
+            year: 2024,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        };
+        crate::export_run::describe(&book, &project, &compute, now)
+            .unwrap()
+            .filters()
+            .rc_pieces
+            .join(" ")
+    };
+    let agreement = pieces(RcHiBasis::Agreement, 210.);
+    assert!(
+        agreement.contains("3곳") && !agreement.contains("룸 볼륨"),
+        "{agreement}"
+    );
+    let lenient = pieces(RcHiBasis::Lenient, 500.);
+    assert!(lenient.contains("대역 310 Hz × 2"), "{lenient}");
+}

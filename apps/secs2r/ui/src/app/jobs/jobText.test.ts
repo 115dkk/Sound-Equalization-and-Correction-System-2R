@@ -165,6 +165,17 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(text.next).not.toBe(t("error.invalid_request.next"));
   });
 
+  it("distinguishes output frequency and design errors from folder errors", () => {
+    const rate = words(locale, { reason: "above_nyquist", hz: "22300", rate: "44100" }, "export_failed");
+    expect(rate.cause).toContain("22300");
+    expect(rate.cause).toContain("44100");
+    expect(rate.next).toContain("48 kHz");
+    const design = words(locale, { reason: "invalid_design" }, "export_failed");
+    expect(design.next).not.toBe(t("error.export_failed.next"));
+    expect(design.cause).not.toBe(rate.cause);
+    expect(words(locale, {}, "export_failed").next).toBe(t("error.export_failed.next"));
+  });
+
   it("gives a reason with its params its own sentence, and its code's sentence without them", () => {
     const path = "C:/prefs/settings.json";
     expect(errorText(t, ipcError("unsupported", "", { reason: "app_settings_newer", path })).cause).toBe(t("error.unsupported.newer_version", { path }));

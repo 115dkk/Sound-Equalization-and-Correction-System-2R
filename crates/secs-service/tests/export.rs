@@ -2645,3 +2645,143 @@ fn a_save_while_a_replaced_project_is_removed_is_the_side_mdat_that_stays() {
         assert_eq!(titles, ["L_P1", "R_P1"]);
     }
 }
+
+/// A calibrated Zero-mode project whose cached chain the test sets by hand.
+struct ZeroRoom {
+    root: PathBuf,
+    path: PathBuf,
+    saved: serde_json::Value,
+    chain: secs_types::chain::SignalChain,
+}
+
+impl ZeroRoom {
+    fn new(name: &str) -> Self {
+        let root = temp_root(name);
+        fs::create_dir_all(&root).unwrap();
+        let (path, mut settings) = write_case(&root, "room");
+        // The filter-value text takes no subs.
+        remove_subs(&path);
+        settings.mode = secs_types::calibration::Mode::Zero;
+        let service = deterministic_service();
+        open(&service, &path);
+        let events = Arc::new(Events::default());
+        let job = start_calibration(&service, events.clone(), settings);
+        finished_result(events.wait(job, Duration::from_secs(120)));
+        let saved = serde_json::from_slice(&fs::read(Self::cache(&path)).unwrap()).unwrap();
+        let mut chain = cached_chain(&path);
+        for main in &mut chain.mains {
+            main.input_peq.clear();
+            main.top_peq.clear();
+        }
+        Self {
+            root,
+            path,
+            saved,
+            chain,
+        }
+    }
+
+    fn cache(path: &Path) -> PathBuf {
+        path.with_extension("irs").join("secs_run_cache.json")
+    }
+
+    /// Exports with `peq` as the first main's only band.
+    fn export(&mut self, kind: ExportKind, peq: (f64, f64, f64), rate: u32) -> JobEvent {
+        self.chain.mains[0].input_peq = vec![peq];
+        self.saved["results"]["calibration_chain"] = serde_json::to_value(&self.chain).unwrap();
+        fs::write(
+            Self::cache(&self.path),
+            serde_json::to_vec(&self.saved).unwrap(),
+        )
+        .unwrap();
+        let service = deterministic_service();
+        open(&service, &self.path);
+        let set = |preset, fields| {
+            let Response::DspSet(dsp) = call_ok(
+                &service,
+                Request::DspSet(DspSetParams { preset, fields }),
+                Arc::new(NoEvents),
+            ) else {
+                panic!("dsp.set must answer");
+            };
+            dsp.fields
+        };
+        let mut fields = set(Some("camilla".into()), None);
+        fields.output_rate = OutputRateChoice::Fixed(rate);
+        set(None, Some(fields));
+        let events = Arc::new(Events::default());
+        let Response::Export(started) = call_ok(
+            &service,
+            Request::Export(ExportParams {
+                kind,
+                folder: self
+                    .root
+                    .join(format!("{kind:?}-{rate}-{}", peq.0))
+                    .to_string_lossy()
+                    .into_owned(),
+                mdat_scope: None,
+                design_name: None,
+                camilla_devices: None,
+                extra_rates: Vec::new(),
+            }),
+            events.clone(),
+        ) else {
+            panic!("export must start");
+        };
+        events.wait(started.job, Duration::from_secs(180))
+    }
+}
+
+#[test]
+fn zero_mode_warns_for_a_changed_treble_response_only() {
+    let mut room = ZeroRoom::new("zero-rate-notice");
+    for (rate, hz, warn) in [
+        (96000, 12000., true),
+        (48000, 12000., false),
+        (96000, 450., false),
+    ] {
+        let JobResult::Export(result) =
+            finished_result(room.export(ExportKind::CamillaDsp, (hz, 0.7, -6.), rate))
+        else {
+            panic!("an export result");
+        };
+        let notice = result.notes.iter().find(|n| n.code == "output_rate_peq");
+        assert_eq!(notice.is_some(), warn, "{hz} Hz at {rate} Hz");
+        if let Some(note) = notice {
+            assert_eq!(note.params["role"], room.chain.mains[0].role);
+            assert_eq!(note.params["rate"], "96000");
+            assert!((note.params["db"].parse::<f64>().unwrap() - 2.33).abs() < 0.05);
+            assert!(note.params["hz"].parse::<f64>().unwrap() > 12000.);
+        }
+    }
+    fs::remove_dir_all(room.root).unwrap();
+}
+
+#[test]
+fn every_filter_export_refuses_a_band_above_the_output_nyquist() {
+    let mut room = ZeroRoom::new("zero-above-nyquist");
+    for kind in [
+        ExportKind::CamillaDsp,
+        ExportKind::FilterText,
+        ExportKind::EqualizerApo,
+        ExportKind::Convolution,
+    ] {
+        let peq = (22300.8479, 3.1611, -16.98);
+        let JobEvent::Finished {
+            error: Some(error), ..
+        } = room.export(kind, peq, 44100)
+        else {
+            panic!("{kind:?} wrote a filter above 22,050 Hz");
+        };
+        assert_eq!(error.code, ErrorCode::ExportFailed, "{kind:?}");
+        assert_eq!(error.params["reason"], "above_nyquist", "{kind:?}");
+        assert_eq!(error.params["hz"], "22300.85", "{kind:?}");
+        assert_eq!(error.params["rate"], "44100", "{kind:?}");
+        assert!(
+            !room.root.join(format!("{kind:?}-44100-{}", peq.0)).exists(),
+            "{kind:?} left files"
+        );
+        finished_result(room.export(kind, peq, 48000));
+    }
+    fs::remove_dir_all(room.root).unwrap();
+}
