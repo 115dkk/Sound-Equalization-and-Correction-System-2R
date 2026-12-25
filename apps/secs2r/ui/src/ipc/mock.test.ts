@@ -190,6 +190,8 @@ describe("mock MIMO export state", () => {
   it("marks a MIMO run included, a later change stale, and a new project off", async () => {
     const mock = createMockService({ tickMs: 0 });
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    // An IIR result does not depend on the device; FIR supports do.
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
     await mock.request({ method: "mimo", params: { settings: null } });
@@ -458,6 +460,9 @@ describe("mock service", () => {
       expect((await mock.request({ method: "results" })).mimo?.compute).toMatchObject({
         requested: "gpu", backend: "cpu", stage: null, reason: "iir_reference", accelerated_systems: 0,
       });
+      await mock.request({ method: "app_settings_set", params: { settings: { ...settings, compute: "cpu" } } });
+      expect((await mock.request({ method: "results" })).mimo?.stale).toBe(false);
+      await mock.request({ method: "app_settings_set", params: { settings: { ...settings, compute: "gpu" } } });
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
       await mock.request({ method: "mimo", params: { settings: null } }); mock.drain();
