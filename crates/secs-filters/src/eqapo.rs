@@ -1144,6 +1144,11 @@ pub fn prepare_eqapo(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
+    graph
+        .plan()
+        .check_emitted_rate(options.output_rate, |_, hz| {
+            secs_graph::emit::pyfmt::round_ndigits(hz, 2)
+        })?;
     if let Some(block) = filter_export_block(
         ExportKind::EqualizerApo,
         !graph.chain().subs.is_empty(),

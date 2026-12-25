@@ -82,6 +82,16 @@ pub enum GraphError {
     /// A number is NaN or infinite.
     #[error("non-finite export value: {0}")]
     NonFinite(String),
+    /// An IIR centre or cutoff cannot be represented at this output rate.
+    #[error("{field} = {hz} Hz must be below half the output rate ({rate} Hz)")]
+    AboveNyquist {
+        /// Channel and operation.
+        field: String,
+        /// Frequency as emitted.
+        hz: String,
+        /// Output samples per second.
+        rate: u32,
+    },
     /// Any other broken rule, or a plan its transfer functions cannot read.
     #[error("invalid export graph: {0}")]
     Invalid(String),

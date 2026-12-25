@@ -3111,3 +3111,47 @@ fn output_rate_rc_mixed_crop_diagnostic() {
         );
     }
 }
+
+#[test]
+fn writers_refuse_a_filter_above_the_output_nyquist() {
+    let mut chain = f11_synthetic_chain(true, false, false);
+    chain.mains[0].input_peq = vec![(22300., 3.16, -17.)];
+    let graph = design_graph((&chain, None)).unwrap();
+    let run = FilterRun {
+        mode: "zero",
+        note: "",
+        label: "test",
+        latency_ms: 0.,
+        rc_pieces: &[],
+        stamp: "2026-11-07 00:00",
+    };
+    let ctx = Context::serial();
+    let opt = Options {
+        output_rate: 44100,
+        extra_rates: vec![],
+    };
+    let extra = Options {
+        output_rate: 48000,
+        extra_rates: vec![44100],
+    };
+    for result in [
+        prepare_eqapo(&graph, &run, &opt, None, &ctx),
+        prepare_filter_text(&graph, &run, &opt, &ctx),
+        prepare_convolution(&graph, &run, &opt, None, &ctx),
+        prepare_convolution(&graph, &run, &extra, None, &ctx),
+    ] {
+        let error = result
+            .err()
+            .expect("writer accepted a 22300 Hz filter at 44100 Hz");
+        assert!(
+            error.to_string().contains("44100") && error.to_string().contains("22300"),
+            "{error}"
+        );
+    }
+    assert!(
+        secs_filters::render_paths_at(graph.plan(), 1 << 16, 44100)
+            .unwrap_err()
+            .to_string()
+            .contains("44100")
+    );
+}

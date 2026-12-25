@@ -268,6 +268,9 @@ pub fn prepare_convolution(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, true)?;
+    for &rate in std::iter::once(&options.output_rate).chain(&options.extra_rates) {
+        graph.plan().check_output_rate(rate)?;
+    }
     if let Some(block) = filter_export_block(
         ExportKind::Convolution,
         !graph.chain().subs.is_empty(),

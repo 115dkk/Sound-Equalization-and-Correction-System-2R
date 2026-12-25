@@ -141,6 +141,17 @@ describe.each(["ko", "en"] as const)("적용's job and error codes (%s)", (local
 describe.each(["ko", "en"] as const)("reasons, logs and stages the service names (%s)", (locale) => {
   const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
 
+  it("distinguishes output frequency and design errors from folder errors", () => {
+    const rate = words(locale, { reason: "above_nyquist", hz: "22300", rate: "44100" }, "export_failed");
+    expect(rate.cause).toContain("22300");
+    expect(rate.cause).toContain("44100");
+    expect(rate.next).toContain("48 kHz");
+    const design = words(locale, { reason: "invalid_design" }, "export_failed");
+    expect(design.next).not.toBe(t("error.export_failed.next"));
+    expect(design.cause).not.toBe(rate.cause);
+    expect(words(locale, {}, "export_failed").next).toBe(t("error.export_failed.next"));
+  });
+
   it("gives a reason with its params its own sentence, and its code's sentence without them", () => {
     const missing = errorText(t, ipcError("project_io", "No such file", { reason: "not_found", path: "C:/rooms/a.secs" }));
     expect(missing.cause).toBe(t("error.project_io.not_found", { path: "C:/rooms/a.secs" }));

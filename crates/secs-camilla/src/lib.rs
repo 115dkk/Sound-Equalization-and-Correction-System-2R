@@ -197,6 +197,9 @@ pub enum CamillaError {
     /// The signal chain violates the writer contract.
     #[error("invalid signal chain: {0}")]
     Invalid(String),
+    /// A graph operation cannot be emitted at the output rate.
+    #[error(transparent)]
+    Graph(GraphError),
     /// Filesystem operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -207,6 +210,7 @@ impl From<GraphError> for CamillaError {
         match error {
             GraphError::NonAscii(detail) => Self::NonAscii(detail),
             GraphError::NonFinite(detail) => Self::NonFinite(detail),
+            GraphError::AboveNyquist { .. } => Self::Graph(error),
             GraphError::Invalid(detail) => Self::Invalid(detail),
         }
     }
@@ -1036,6 +1040,12 @@ fn make_config_with_boundary(
     boundary: &dyn Fn(&str),
 ) -> Result<Config, CamillaError> {
     validate_options(options)?;
+    graph
+        .plan()
+        .check_emitted_rate(options.output_rate, |op, hz| match op {
+            Op::Peq { .. } | Op::Ap { .. } => round_ndigits(hz, 4),
+            _ => hz,
+        })?;
     if !fir_prefix.is_empty() {
         guard::identifier("coefficient filename prefix", fir_prefix, b"_-")?;
     }

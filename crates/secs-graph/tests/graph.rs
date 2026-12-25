@@ -623,3 +623,22 @@ fn zero_low_edge_plans_no_high_pass_and_keeps_the_headroom_td354() {
         "{headroom}"
     );
 }
+
+#[test]
+fn output_rate_refuses_filters_at_or_above_half_the_rate() {
+    for hz in [22049.9, 22050., 22300.] {
+        let mut chain = chain();
+        chain.mains[0].input_peq = vec![(hz, 3.16, -17.)];
+        let graph = ExportGraph::build(&chain, None, LfeChoice::DOLBY).unwrap();
+        for rate in [44100, 48000, 96000] {
+            let check = graph.plan().check_output_rate(rate);
+            if hz >= f64::from(rate) / 2. {
+                assert!(
+                    matches!(check,Err(GraphError::AboveNyquist{field,rate:44100,..}) if field.contains("main.L"))
+                );
+            } else {
+                check.unwrap();
+            }
+        }
+    }
+}

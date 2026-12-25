@@ -756,3 +756,27 @@ fn compact_fir_exports_the_compatible_full_rate_waveform() {
     assert_eq!(low.yaml, expanded.yaml);
     assert_eq!(low.coeffs, expanded.coeffs);
 }
+
+#[test]
+fn camilla_refuses_a_filter_above_the_output_nyquist() {
+    let (mut chain, _) = sample();
+    chain.mains[0].input_peq = vec![(22300., 3.16, -17.)];
+    let options = Options {
+        output_rate: 44100,
+        ..Options::default()
+    };
+    let error = make_config(
+        &chain,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "secs_",
+        &options,
+        None,
+    )
+    .err()
+    .expect("Camilla accepted a 22300 Hz filter at 44100 Hz");
+    assert!(
+        error.to_string().contains("44100") && error.to_string().contains("22300"),
+        "{error}"
+    );
+}

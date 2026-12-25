@@ -68,6 +68,8 @@ const ENGINE_INPUT_TEXT = {
  */
 const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey; required: readonly string[] }>> = {
   // Opening a project (secs-service `project_open_ipc`).
+  "export_failed.above_nyquist": { cause: "error.export_failed.above_nyquist", next: "error.export_failed.above_nyquist.next", required: ["hz", "rate"] },
+  "export_failed.invalid_design": { cause: "error.export_failed.invalid_design", next: "error.export_failed.invalid_design.next", required: [] },
   "project_io.not_found": { cause: "error.project_io.not_found", next: "error.project_io.not_found.next", required: ["path"] },
   "project_io.io": { cause: "error.project_io.io", next: "error.project_io.io.next", required: ["path"] },
   "project_io.json": { cause: "error.project_io.json", next: "error.project_io.json.next", required: ["path"] },

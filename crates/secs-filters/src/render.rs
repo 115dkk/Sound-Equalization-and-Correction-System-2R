@@ -427,6 +427,7 @@ pub(crate) fn render_paths_at_cancellable_reported(
             "unsupported output sample rate".into(),
         ));
     }
+    plan.check_output_rate(rate)?;
     let max_len = taps_at(max_len_48k, rate);
     let min_length = taps_at(MIN_LENGTH, rate);
     let tail_guard = taps_at(TAIL_GUARD, rate);

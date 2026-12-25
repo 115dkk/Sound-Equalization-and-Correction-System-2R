@@ -109,7 +109,7 @@ impl ExportJob<'_> {
             mimo.as_ref(),
             secs_graph::LfeChoice::DOLBY,
         )
-        .map_err(export_error)?;
+        .map_err(graph_error)?;
         // The graph has its own copy of both.
         drop((chain, mimo));
         let run = description.filters();
@@ -211,7 +211,11 @@ impl ExportJob<'_> {
             self.ctx,
             &|_| {},
         )
-        .map_err(export_error)?;
+        .map_err(|error| match error {
+            secs_camilla::CamillaError::Io(_) => export_error(error),
+            secs_camilla::CamillaError::Graph(graph) => graph_error(graph),
+            _ => design_error(error),
+        })?;
         let mut written = self.install(prepared.into_bundle())?;
         // The writer leaves an `in.raw` that is already there, which may be the
         // user's own signal by now. The configuration reads it all the same, so
@@ -295,7 +299,7 @@ impl ExportJob<'_> {
                 };
                 (
                     secs_export::staged_mdat_filename(&label),
-                    items.map_err(export_error)?,
+                    items.map_err(rew_export_error)?,
                 )
             }
             MdatItems::BeforeAfter(scope) => {
@@ -1147,7 +1151,8 @@ fn rew_export_error(error: ExportError) -> IpcError {
         ExportError::NoResult => {
             IpcError::new(ErrorCode::EngineInput, "calibration must run before export")
         }
-        error => export_error(error),
+        ExportError::Io(_) | ExportError::Random(_) => export_error(error),
+        _ => design_error(error),
     }
 }
 
@@ -1155,12 +1160,29 @@ fn export_error(error: impl std::fmt::Display) -> IpcError {
     IpcError::new(ErrorCode::ExportFailed, error.to_string())
 }
 
+fn design_error(error: impl std::fmt::Display) -> IpcError {
+    export_error(error).with_param("reason", "invalid_design")
+}
+
+fn graph_error(error: secs_graph::GraphError) -> IpcError {
+    if let secs_graph::GraphError::AboveNyquist { ref hz, rate, .. } = error {
+        export_error(&error)
+            .with_param("reason", "above_nyquist")
+            .with_param("hz", hz.clone())
+            .with_param("rate", rate.to_string())
+    } else {
+        design_error(error)
+    }
+}
+
 fn filter_error(error: FiltersError) -> IpcError {
     match error {
         FiltersError::Scope(block) => IpcError::new(ErrorCode::ExportScope, error.to_string())
             .with_param("reason", block.name()),
         FiltersError::Cancelled => IpcError::new(ErrorCode::Cancelled, "cancelled"),
-        _ => export_error(error),
+        FiltersError::Graph(graph) => graph_error(graph),
+        FiltersError::Io(_) => export_error(error),
+        FiltersError::Invalid(_) => design_error(error),
     }
 }
 
@@ -1243,6 +1265,32 @@ mod tests {
                 fail,
             })
         })
+    }
+
+    #[test]
+    fn export_names_the_filter_a_44100_hz_output_cannot_hold() {
+        let error = filter_error(FiltersError::Graph(secs_graph::GraphError::AboveNyquist {
+            field: "main.L.peq".into(),
+            hz: "22300".into(),
+            rate: 44100,
+        }));
+        assert_eq!(error.code, ErrorCode::ExportFailed);
+        assert_eq!(error.params["reason"], "above_nyquist");
+        assert_eq!(error.params["hz"], "22300");
+        assert_eq!(error.params["rate"], "44100");
+    }
+
+    #[test]
+    fn export_content_errors_distinguish_file_errors() {
+        let error = filter_error(FiltersError::Graph(secs_graph::GraphError::Invalid(
+            "main.L".into(),
+        )));
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some("invalid_design")
+        );
+        let io = filter_error(FiltersError::Io(std::io::Error::other("write")));
+        assert!(!io.params.contains_key("reason"));
     }
 
     #[test]

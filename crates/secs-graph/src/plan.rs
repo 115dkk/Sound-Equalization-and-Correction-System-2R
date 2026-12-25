@@ -258,6 +258,64 @@ impl FilterPlan {
         out
     }
 
+    fn channels(&self) -> impl Iterator<Item = (Cow<'_, str>, &Vec<Op>)> {
+        self.input_ops
+            .iter()
+            .chain(&self.main_ops)
+            .chain(&self.send_ops)
+            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
+            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
+            .chain(
+                self.subs
+                    .iter()
+                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
+            )
+            .chain(self.mimo.iter().map(|feed| {
+                (
+                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
+                    &feed.ops,
+                )
+            }))
+    }
+
+    /// A valid 48 kHz design can still exceed a lower output Nyquist.
+    pub fn check_output_rate(&self, rate: u32) -> Result<(), GraphError> {
+        self.check_emitted_rate(rate, |_, hz| hz)
+    }
+
+    /// Include a text writer's frequency rounding in the Nyquist check.
+    pub fn check_emitted_rate(
+        &self,
+        rate: u32,
+        emitted: impl Fn(&Op, f64) -> f64,
+    ) -> Result<(), GraphError> {
+        for (channel, ops) in self.channels() {
+            for (index, op) in ops.iter().enumerate() {
+                let (kind, frequency) = match op {
+                    Op::Peq { frequency, .. } => ("peq", frequency),
+                    Op::Ap { frequency, .. } => ("ap", frequency),
+                    Op::Hp { frequency, .. } => ("hp", frequency),
+                    Op::Lp { frequency, .. } => ("lp", frequency),
+                    _ => continue,
+                };
+                let hz = emitted(op, *frequency);
+                if hz >= f64::from(rate) / 2.0 {
+                    let prefix = if self.main_ops.iter().any(|(role, _)| role == &channel) {
+                        "main."
+                    } else {
+                        ""
+                    };
+                    return Err(GraphError::AboveNyquist {
+                        field: format!("{prefix}{channel}.{kind}[{index}]"),
+                        hz: hz.to_string(),
+                        rate,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Check a plan before a writer traverses it: its references, its FIR
     /// stems, and every delay by the export graph's rule
     /// ([`is_negative_delay`](crate::is_negative_delay)). A plan from
@@ -313,25 +371,7 @@ impl FilterPlan {
         }
 
         let firs = self.firs();
-        let channels = self
-            .input_ops
-            .iter()
-            .chain(&self.main_ops)
-            .chain(&self.send_ops)
-            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
-            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
-            .chain(
-                self.subs
-                    .iter()
-                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
-            )
-            .chain(self.mimo.iter().map(|feed| {
-                (
-                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
-                    &feed.ops,
-                )
-            }));
-        for (channel, ops) in channels {
+        for (channel, ops) in self.channels() {
             for op in ops {
                 if let Op::Delay { ms, .. } = op {
                     non_negative_delay(&format!("{channel}.delay_ms"), &channel, *ms)?;
