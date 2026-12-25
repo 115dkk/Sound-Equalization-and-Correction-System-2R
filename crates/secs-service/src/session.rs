@@ -404,6 +404,10 @@ impl Session {
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
         if !tutorial {
+            crate::cache::remove(&path).map_err(|source| ServiceError::ProjectWrite {
+                path: path.clone(),
+                source: source.into(),
+            })?;
             store.save().map_err(|source| ServiceError::ProjectWrite {
                 path: path.clone(),
                 source,
