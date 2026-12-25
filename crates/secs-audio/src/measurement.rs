@@ -8,6 +8,9 @@ use crate::{check_cancel, invalid};
 use secs_dsp::fft;
 
 pub const LOW_SNR_DB: f64 = 20.0;
+/// The engine's short analysis window. A direct sound that leaves less than this
+/// before the slot ends was recorded too late to use.
+const SHORTEST_RESPONSE_SECONDS: f64 = 0.5;
 
 #[derive(Clone, Debug)]
 pub struct RoleOutput {
@@ -40,7 +43,8 @@ pub struct MeasurementWindow {
     pub pre_roll_seconds: f64,
     /// 2 s is the engine's long decay-analysis window, without a tail taper.
     pub post_onset_seconds: f64,
-    /// Search/capture budget includes device start skew and room propagation.
+    /// Widens the decay gap for device start skew and room propagation. The direct
+    /// sound is searched in the whole gap, so a slower device is still found.
     pub max_latency_seconds: f64,
     /// Independent, silent baseline before any sweep (not a previous room tail).
     pub noise_seconds: f64,
@@ -358,7 +362,23 @@ pub fn measure_position(
     let rate = f64::from(plan.sample_rate);
     let pre = (plan.window.pre_roll_seconds * rate).round() as usize;
     let post = (plan.window.post_onset_seconds * rate).ceil() as usize;
-    let max_latency = (plan.window.max_latency_seconds * rate).ceil() as usize;
+    // Sweeps that start later in their slot than this leave no usable response.
+    let latest = sequence.stride
+        - estimator.test_signal.len()
+        - (SHORTEST_RESPONSE_SECONDS * rate).ceil() as usize;
+    let silent = || AudioError::Recording {
+        issue: RecordingIssue::Silent,
+        detail: "the microphone channel holds only zeros".into(),
+    };
+    if recording
+        .interleaved
+        .iter()
+        .skip(usize::from(plan.input_channel - 1))
+        .step_by(channels)
+        .all(|x| *x == 0.0)
+    {
+        return Err(silent());
+    }
     let baseline_end = sequence.baseline_frames.saturating_sub(pre);
     let baseline = channel_range(plan.input_channel, 0, baseline_end);
     let noise_power = power(&baseline);
@@ -378,7 +398,7 @@ pub fn measure_position(
         {
             let loopback = channel_range(loopback_channel, start, end);
             let ir = estimator.estimate(&loopback)?;
-            let peak = peak_index(&ir[..(pre + max_latency).min(ir.len())]);
+            let peak = peak_index(&ir[..latest]);
             if ir[peak].abs() < 1e-8 || peak < pre {
                 return Err(invalid("missing loopback reference"));
             }
@@ -388,10 +408,10 @@ pub fn measure_position(
         let (ir, raw) = estimator.estimate_with_noise_and_raw(&mic, noise_power, true)?;
         let raw = raw.expect("raw estimate was requested");
         check_cancel(cancel)?;
-        let search = &ir[..(pre + max_latency).min(ir.len())];
+        let search = &ir[..latest];
         let peak = peak_index(search);
         if search[peak].abs() < 1e-12 {
-            return Err(invalid("no measurable direct sound"));
+            return Err(silent());
         }
         let onset = (0..=peak)
             .find(|&i| ir[i].abs() >= ir[peak].abs() * 0.1)
@@ -413,12 +433,25 @@ pub fn measure_position(
         let noise_ir_power =
             noise_power * estimator.inverse_filter.iter().map(|x| x * x).sum::<f64>();
         let raw_origin = estimator.test_signal.len() - 1;
-        let direct_start =
-            raw_origin + peak_index(&raw[raw_origin..raw_origin + pre + max_latency]);
-        let direct_end = (direct_start + (rate * 0.01).round() as usize).min(raw.len());
-        let direct_power = power(&raw[direct_start..direct_end]);
-        let snr_db = 10.0
-            * ((direct_power - noise_ir_power).max(f64::MIN_POSITIVE) / noise_ir_power).log10();
+        let direct = |start: usize| {
+            let end = (start + (rate * 0.01).round() as usize).min(raw.len());
+            let power = power(&raw[start..end]) - noise_ir_power;
+            10.0 * (power.max(f64::MIN_POSITIVE) / noise_ir_power).log10()
+        };
+        let direct_start = raw_origin + peak_index(&raw[raw_origin..raw_origin + latest]);
+        let snr_db = direct(direct_start);
+        // Only a clear response counts as late: noise peaks anywhere in the slot.
+        let anywhere = raw_origin + peak_index(&raw[raw_origin..raw_origin + sequence.stride]);
+        if anywhere >= raw_origin + latest && direct(anywhere) >= LOW_SNR_DB {
+            return Err(AudioError::Recording {
+                issue: RecordingIssue::Late,
+                detail: format!(
+                    "{} was heard {:.2} s after its sweep was played",
+                    role.role,
+                    (anywhere - raw_origin - pre) as f64 / rate
+                ),
+            });
+        }
         if index == 0 && plan.roles.len() > 1 {
             let elapsed = sequence.sweep_starts[plan.roles.len()] - sequence.sweep_starts[0];
             let reach = largest_lag(elapsed) + TAPS;

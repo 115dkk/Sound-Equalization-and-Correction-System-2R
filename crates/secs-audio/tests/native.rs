@@ -670,3 +670,72 @@ fn a_disturbed_or_narrow_repeat_is_corrected_within_a_sample_or_left_alone() {
         }
     }
 }
+
+fn plan_for(room: &SimRoom, count: u16) -> MeasurementPlan {
+    let mut plan = MeasurementPlan::new(
+        room.endpoint(),
+        room.endpoint(),
+        (1..=count)
+            .map(|channel| RoleOutput {
+                role: channel.to_string(),
+                channel,
+            })
+            .collect(),
+    );
+    plan.sweep_length = "64k".into();
+    plan
+}
+
+fn issue(result: Result<PositionMeasurement, AudioError>) -> String {
+    match result {
+        Err(AudioError::Recording { issue, .. }) => issue.to_string(),
+        other => format!("{other:.200?}"),
+    }
+}
+
+#[test]
+fn a_late_playback_chain_keeps_its_snr_or_is_refused() {
+    let measure = |latency, second| {
+        let paths = vec![
+            vec![impulse(1000, 137, 0.7)],
+            vec![impulse(1000, 204, second)],
+        ];
+        let room = SimRoom::new(48_000, paths, latency, -70.0, 31).unwrap();
+        measure_position(
+            &room,
+            &plan_for(&room, 2),
+            1,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+    };
+    let prompt = measure(0, 0.4).unwrap();
+    // 0.7 s, for example a Bluetooth output, still fits into the gap.
+    let late = measure(33_600, 0.4).unwrap();
+    for (a, b) in prompt.roles.iter().zip(&late.roles) {
+        println!("snr {:.1} dB, 0.7 s late {:.1} dB", a.snr_db, b.snr_db);
+        assert!((a.snr_db - b.snr_db).abs() < 1.0);
+    }
+    let arrival = |r: &MeasuredRole| r.t0 * 48_000.0 + onset(&r.ir) as f64;
+    assert!((arrival(&late.roles[1]) - arrival(&late.roles[0]) - 67.0).abs() <= 1.0);
+    // 2.5 s leaves almost nothing of the response, 3 s cuts the sweep itself.
+    for latency in [120_000, 144_000] {
+        assert_eq!(issue(measure(latency, 0.4)), "late", "{latency}");
+    }
+    // A channel that only holds noise is a weak one, not a late one.
+    assert!(measure(0, 0.0).unwrap().roles[1].snr_db < 0.0);
+}
+
+#[test]
+fn a_silent_microphone_is_reported_as_silent() {
+    // A muted input or a refused macOS permission delivers exact zeros.
+    let room = SimRoom::new(48_000, vec![vec![vec![0.0]]], 0, f64::NEG_INFINITY, 1).unwrap();
+    let result = measure_position(
+        &room,
+        &plan_for(&room, 1),
+        1,
+        &CancelToken::new(),
+        &mut |_| {},
+    );
+    assert_eq!(issue(result), "silent");
+}

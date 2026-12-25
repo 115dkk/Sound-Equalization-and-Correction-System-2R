@@ -1148,6 +1148,39 @@ mod tests {
                 "nonfinite",
             ),
             (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Silent,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Auto,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "silent",
+            ),
+            (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Silent,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Exclusive,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "silent",
+            ),
+            (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Late,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Shared,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "late",
+            ),
+            (
                 A::UnsupportedFormat("bad".into()).into(),
                 S::Auto,
                 ErrorCode::MeasurementInput,
