@@ -331,7 +331,7 @@
   "error.export_scope": "선택한 형식이 지원하지 않는 보정이 결과에 포함되어 있습니다.",
   "error.export_scope.next": "CamillaDSP 설정으로 내보내십시오.",
   "error.stale_inputs": "설정이나 측정이 바뀌어 결과가 지금 입력과 맞지 않습니다.",
-  "error.stale_inputs.next": "보정을 다시 계산하십시오.",
+  "error.stale_inputs.next": "보정을 다시 계산하십시오. 측정 중이었다면 그 위치를 다시 측정하십시오.",
   "error.device_unavailable": "오디오 장치를 열지 못했습니다.",
   "error.device_unavailable.next": "장치 연결을 확인하고, 다른 앱이 장치를 쓰고 있으면 닫은 뒤 다시 시도하십시오.",
   "error.recording_failed": "녹음은 끝났지만 소리가 끊기거나 데이터가 깨져 이 측정을 쓰지 않았습니다.",

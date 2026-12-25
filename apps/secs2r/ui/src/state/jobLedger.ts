@@ -20,7 +20,9 @@ export type JobRequestContext = (
   | { method: "sample_load" | "mdat_import" | "recommend_xo" | "mimo" }
   /** 적용 (ADR 0018): which target the `apply` job pushes to. */
   | { method: "apply_camilla" | "apply_eqapo" }
-) & { epoch: number; background?: boolean; autoRefreshRevision?: number; mimo?: boolean; calibrateOnFailure?: boolean };
+) & { epoch: number; background?: boolean; autoRefreshRevision?: number; mimo?: boolean; calibrateOnFailure?: boolean;
+  /** Started by itself after a failed recommendation, whose reason stays on show (ADR 0028). */
+  followsFailure?: boolean };
 export type LedgerJob = JobSnapshot & {
   epoch: number; request: JobRequestContext | null;
   completionHandled: boolean; completionOrder: number | null;
@@ -177,7 +179,7 @@ const contextFor = (request: Request, epoch: number): JobRequestContext | null =
 /** Pending promises own early completion payloads; retained jobs never do. */
 export function createJobLedger(deps: {
   request: RequestFn; now: () => number;
-  started: (job: LedgerJob) => void;
+  started: (job: LedgerJob, request: JobRequestContext | null) => void;
   finished: (job: LedgerJob, event: FinishedJob, request: JobRequestContext | null) => void;
 }) {
   let state = initialLedger;
@@ -216,13 +218,13 @@ export function createJobLedger(deps: {
     if (finished) {
       if (known) dispatch({ type: "resolved", job: value.job, epoch: item.context.epoch });
       const job = { ...finished.job, epoch: item.context.epoch };
-      deps.started(job);
+      deps.started(job, item.context);
       deps.finished(job, finished.event, item.context);
       return;
     }
     if (known && !isActiveJob(known.status)) return;
     dispatch({ type: "reply", value, context: item.context, at: deps.now() });
-    deps.started(state.jobs.find((job) => job.job === value.job)!);
+    deps.started(state.jobs.find((job) => job.job === value.job)!, item.context);
   }
   function event(event: JobEvent) {
     const at = deps.now();
@@ -235,7 +237,7 @@ export function createJobLedger(deps: {
       if (owner) owner.observation = { job: event.job, kind: event.kind, finished: null };
       for (const read of snapshotReads) observeSnapshotStart(read.fence, event.job);
       dispatch({ type: "event", event, at, order, epoch: owner?.context.epoch ?? epoch });
-      if (!owner) deps.started(state.jobs.find((job) => job.job === event.job)!);
+      if (!owner) deps.started(state.jobs.find((job) => job.job === event.job)!, null);
       return;
     }
     if (event.event === "finished" && !known) {

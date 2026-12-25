@@ -24,10 +24,12 @@ const target = ["target_set_points", "target_apply_preset", "target_load"] as co
 const recorded = ["measure", "sample_load", "mdat_import"] as const;
 const inputs = [...measurements, ...settings, ...target, "dsp_set", "measure_configure"] as const;
 
+/** Jobs whose result only the project they started in can take. An export or an apply works from its own copy and goes on (ADR 0009). */
+const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
 /** Project replacement reloads all project resources, including empty results. */
 const PROJECT_REPLACED = ["project_new", "project_open"] as const;
 const reloads = {
-  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo"] },
+  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo", "recommend_xo"] },
   config: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   notices: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   dsp: { mutations: ["dsp_set"], finished: [] },
@@ -97,7 +99,13 @@ export const RULES: readonly Rule[] = [
   {
     name: "project.replace", when: requested("project_new", "project_open"),
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
-    beforeReload: (ctx) => { ctx.replaceProject(); },
+    beforeReload: ({ replaceProject, jobs, run }) => {
+      replaceProject();
+      // The previous project's work would hold the device or the engine for a result nobody can store.
+      for (const { job, kind, epoch, status, cancellable } of jobs.getSnapshot().jobs) {
+        if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
+      }
+    },
     // Project replacement reads the stored method; tutorial setup owns writes.
     apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
@@ -205,7 +213,7 @@ export const RULES: readonly Rule[] = [
         return;
       }
       try {
-        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true });
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true, followsFailure: source.event.status === "failed" });
       } catch (error) {
         if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
           onAutoRefreshGpuBlocked?.();

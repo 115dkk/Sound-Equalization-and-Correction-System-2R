@@ -28,7 +28,8 @@ export function RailUpdateBadge() {
 export function UpdateBadge({ api }: { api: UpdateApi }) {
   const t = useT();
   const { view, actions } = api;
-  const [confirming, setConfirming] = useState(false);
+  // What a restart loses, as it stood at the press. The question keeps it while it is open.
+  const [confirming, setConfirming] = useState<{ unsaved: boolean; jobs: boolean } | null>(null);
   const [pressed, setPressed] = useState(false);
   const phase = view.status?.phase;
   if (!phase || !badgeShown(phase, view.userAction)) return null;
@@ -38,7 +39,11 @@ export function UpdateBadge({ api }: { api: UpdateApi }) {
     setPressed(true);
     void actions.restart().finally(() => setPressed(false));
   };
-  const lost = [view.dirty && t("update.restart.unsaved"), view.busy && t("update.restart.jobs")].filter(Boolean).join(" ");
+  const press = () => {
+    const lost = { unsaved: view.dirty || actions.editsPending(), jobs: view.busy };
+    if (lost.unsaved || lost.jobs) setConfirming(lost);
+    else restart();
+  };
 
   let row: ReactNode = null;
   if (phase.kind === "available") {
@@ -52,7 +57,7 @@ export function UpdateBadge({ api }: { api: UpdateApi }) {
     row = <ProgressBar label={text} indeterminate={!known} done={phase.received} total={phase.total ?? 0} />;
   } else if (phase.kind === "ready") {
     const button = (
-      <Button size="sm" data-ui="update.restart" busy={pressed} onClick={() => (lost ? setConfirming(true) : restart())}>
+      <Button size="sm" data-ui="update.restart" busy={pressed} onClick={press}>
         {label}
       </Button>
     );
@@ -82,11 +87,11 @@ export function UpdateBadge({ api }: { api: UpdateApi }) {
       <div className="update-badge__row">{row}</div>
       <ConfirmDialog
         id="update.restart.confirm"
-        open={confirming && phase.kind === "ready"}
-        onClose={() => setConfirming(false)}
+        open={confirming !== null && phase.kind === "ready"}
+        onClose={() => setConfirming(null)}
         onConfirm={restart}
         title={label}
-        body={lost}
+        body={[confirming?.unsaved && t("update.restart.unsaved"), confirming?.jobs && t("update.restart.jobs")].filter(Boolean).join(" ")}
         confirmLabel={label}
       />
     </div>

@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import type { JobSnapshot } from "../ipc/bindings/JobSnapshot";
+import type { Request } from "../ipc/bindings/Request";
+import { resultsSummary } from "../ipc/fixtures";
 import { createMockService } from "../ipc/mock";
 import { IpcFailure } from "../ipc/client";
 import { RECORDED_XO } from "../ipc/recorded";
@@ -368,6 +371,20 @@ describe("level monitor silence", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
+  it("runs without a first reading on the mock method, which reads only during a play", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled(); await session.configure({ method: "mock" });
+      await session.monitor(true);
+      expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "receiving", meter: null });
+      await session.monitor(false);
+      await session.configure({ method: "native" });
+      await session.monitor(true);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("starting");
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
   it("cancels pending restarts when a project is replaced", async () => {
     vi.useFakeTimers();
     const mock = createMockService({ tickMs: 0 });
@@ -616,4 +633,115 @@ it("counts each project opened or created, so a screen can forget what it hid fo
     expect(session.host.getSnapshot().opened).toBe(2);
     expect(session.host.getSnapshot().mdatScope).toBe("all");
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+describe("a window loaded again over the monitors of the page before it", () => {
+  it("ends them and starts its own", async () => {
+    const mock = createMockService({ tickMs: 0, results: resultsSummary });
+    const watch = await mock.request({ method: "status_watch_start" });
+    await mock.request({ method: "level_monitor_start", params: { role: null } });
+    const calculation = await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      expect(session.errors.getSnapshot()).toBeNull();
+      const running = (await mock.request({ method: "jobs" })).filter((job) => job.status === "running");
+      expect(running.map((job) => job.kind).sort()).toEqual(["calibrate", "status_watch"]);
+      expect(running.find((job) => job.kind === "status_watch")?.job).not.toBe(watch.job);
+      expect(running.find((job) => job.kind === "calibrate")?.job).toBe(calculation.job);
+      await session.configure({ method: "mock" });
+      await expect(session.call({ method: "measure_position", params: { position: 1 } })).resolves.toMatchObject({ kind: "measure" });
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it("waits until both have ended, as the service only asks them to stop", async () => {
+    vi.useFakeTimers();
+    const mock = createMockService({ tickMs: 0 });
+    // The service's jobs: a stop answers `cancel_requested`, and the end goes to the old page's channel.
+    const left = { status_watch: { job: 9001, polls: -1 }, level_monitor: { job: 9002, polls: -1 } };
+    const snapshot = (kind: keyof typeof left): JobSnapshot => ({ job: left[kind].job, kind, progress: null, error: null,
+      status: left[kind].polls < 0 ? "running" : left[kind].polls > 0 ? "cancel_requested" : "cancelled", cancellable: left[kind].polls < 0 });
+    const order: string[] = [];
+    const session = createSession({ ...mock, request: (async (request: Request) => {
+      order.push(request.method);
+      const [, kind, action] = /^(status_watch|level_monitor)_(start|stop)$/.exec(request.method) as [string, keyof typeof left, string] | null ?? [];
+      if (kind && action === "stop" && left[kind].polls !== 0) { left[kind].polls = 3; return snapshot(kind); }
+      if (kind && action === "start" && left[kind].polls !== 0) throw new IpcFailure({ code: "job_busy", params: {}, retryable: true, detail: kind });
+      const answer = await mock.request(request);
+      if (request.method !== "jobs") return answer;
+      const jobs = [snapshot("status_watch"), snapshot("level_monitor"), ...answer as JobSnapshot[]];
+      for (const held of Object.values(left)) if (held.polls > 0) held.polls--;
+      return jobs;
+    }) as typeof mock.request });
+    try {
+      const started = session.start().then(() => session.settled());
+      await vi.advanceTimersByTimeAsync(2000); await started;
+      expect(session.errors.getSnapshot()).toBeNull();
+      expect(order.filter((method) => method === "status_watch_start")).toHaveLength(1);
+      await session.configure({ method: "native" });
+      await session.monitor(true);
+      expect(session.errors.getSnapshot()).toBeNull();
+      expect(order.filter((method) => method === "level_monitor_start")).toHaveLength(1);
+    } finally { session.dispose(); await vi.advanceTimersByTimeAsync(0); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+  });
+});
+
+describe("the previous project's jobs", () => {
+  const measure = { method: "measure_position", params: { position: 1 } } as const;
+  const calculate = { method: "calibrate", params: { settings: null, subs_only: false } } as const;
+  const write = { method: "export", params: { kind: "camilla_dsp", folder: "C:/out" } } as const;
+  it.each([
+    { name: "cancels the measurement and the calculation", opens: true },
+    { name: "leaves them running when the project does not open", opens: false },
+  ])("$name, and never an export", async ({ opens }) => {
+    const mock = createMockService({ tickMs: 0, results: resultsSummary });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled(); await session.configure({ method: "mock" });
+      const measuring = await session.call(measure);
+      const calculating = await session.call(calculate);
+      const writing = await session.call(write);
+      if (!opens) mock.failNext("project_open", "project_io", "missing file");
+      mock.calls.length = 0;
+      await session.call({ method: "project_open", params: { path: "C:/rooms/next.secs" } }).catch(() => {});
+      await session.settled();
+      expect(mock.calls.filter((call) => call.method === "job_cancel").map((call) => call.params.job)).toEqual(opens ? [measuring.job, calculating.job] : []);
+      if (!opens) return;
+      mock.tick(); await session.settled();
+      const status = (id: number) => session.jobs.getSnapshot().jobs.find((job) => job.job === id)?.status;
+      expect([status(measuring.job), status(calculating.job), status(writing.job)]).toEqual(["cancelled", "cancelled", "running"]);
+      // The new project's own work starts at once and is not cancelled with the old.
+      await session.configure({ method: "mock" });
+      const next = await session.call(measure);
+      await session.settled();
+      expect(status(next.job)).toBe("running");
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+});
+
+it("can be saved again after a project opened here while an external one was still being read", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let hold = false;
+  const session = createSession({ ...mock,
+    request: async (request) => {
+      const value = await mock.request(request);
+      if (hold && request.method === "project_info") { hold = false; await held; }
+      return value;
+    },
+    externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
+  });
+  try {
+    await session.start(); await session.settled();
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    hold = true;
+    emit("project_open"); await vi.advanceTimersByTimeAsync(25);
+    await session.call({ method: "project_open", params: { path: "/C.secs" } });
+    release(); await session.settled();
+    expect(session.stores.project.getSnapshot()?.path).toBe("/C.secs");
+    expect(session.projectGuard().alive()).toBe(true);
+  } finally { release(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
