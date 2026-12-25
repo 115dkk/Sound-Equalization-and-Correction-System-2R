@@ -1484,3 +1484,13 @@ fn inactive_sub_filters_do_not_block_design() {
     config.subs.retain(|r| r != role);
     design::check_config(&config).unwrap();
 }
+
+#[test]
+fn active_manual_sub_values_must_be_finite() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_manual").config;
+    config.sub_manual[0].1.delay_ms = f64::NAN;
+    assert!(matches!(
+        design::check_config(&config),
+        Err(crate::EngineError::Input(_))
+    ));
+}

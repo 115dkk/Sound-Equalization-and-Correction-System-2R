@@ -390,6 +390,28 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
         .iter()
         .filter(|(role, _)| config.subs.contains(role))
     {
+        for (name, finite) in [
+            ("gain_db", sub.gain_db.is_finite()),
+            ("delay_ms", sub.delay_ms.is_finite()),
+            (
+                "allpass",
+                sub.allpass
+                    .iter()
+                    .all(|(hz, q)| hz.is_finite() && q.is_finite()),
+            ),
+            (
+                "peq",
+                sub.peq
+                    .iter()
+                    .all(|(hz, q, db)| hz.is_finite() && q.is_finite() && db.is_finite()),
+            ),
+        ] {
+            if !finite {
+                return Err(EngineError::Input(format!(
+                    "sub_manual.{role}.{name} must be finite"
+                )));
+            }
+        }
         for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
             if hz != 0.0 {
                 range(

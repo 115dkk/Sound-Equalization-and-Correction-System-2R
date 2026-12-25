@@ -1150,6 +1150,40 @@ impl CalibrationSettings {
         }
         self.rc_bands = valid_rc_bands(&self.rc_bands);
         for (role, sub) in &self.subs_manual {
+            for (name, bounds, finite) in [
+                (
+                    "gain_db",
+                    crate::rules::SUB_LIMITS.gain,
+                    sub.gain_db.is_finite(),
+                ),
+                (
+                    "delay_ms",
+                    crate::rules::SUB_LIMITS.delay,
+                    sub.delay_ms.is_finite(),
+                ),
+                (
+                    "allpass",
+                    crate::rules::SUB_LIMITS.ap_hz,
+                    sub.allpass
+                        .iter()
+                        .all(|(hz, q)| hz.is_finite() && q.is_finite()),
+                ),
+                (
+                    "peq",
+                    crate::rules::SUB_LIMITS.peq_gain,
+                    sub.peq
+                        .iter()
+                        .all(|(hz, q, db)| hz.is_finite() && q.is_finite() && db.is_finite()),
+                ),
+            ] {
+                if !finite {
+                    return Err(SettingsRefusal::new(
+                        format!("subs_manual.{role}.{name}"),
+                        "not_finite",
+                        bounds,
+                    ));
+                }
+            }
             for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
                 if hz != 0.0 {
                     refuse_value(
@@ -1621,6 +1655,37 @@ mod tests {
             .unwrap();
         assert!(settings.dip_limit);
     }
+    #[test]
+    fn checked_refuses_manual_sub_values_that_are_not_finite() {
+        let refused = |sub: SubEntry| {
+            let settings = CalibrationSettings {
+                subs_manual: vec![("SW1".into(), sub)],
+                ..Default::default()
+            };
+            settings.checked().unwrap_err()
+        };
+        let delay = refused(SubEntry {
+            delay_ms: f64::NAN,
+            ..Default::default()
+        });
+        assert_eq!(
+            (delay.field.as_str(), delay.reason),
+            ("subs_manual.SW1.delay_ms", "not_finite")
+        );
+        refused(SubEntry {
+            gain_db: f64::INFINITY,
+            ..Default::default()
+        });
+        refused(SubEntry {
+            allpass: vec![(50.0, f64::NAN)],
+            ..Default::default()
+        });
+        refused(SubEntry {
+            peq: vec![(50.0, 1.0, f64::NAN)],
+            ..Default::default()
+        });
+    }
+
     #[test]
     fn checked_applies_every_policy_to_a_whole_value() {
         let mut settings = CalibrationSettings {
