@@ -778,6 +778,8 @@ impl ServiceLoop<'_> {
         match request {
             HostRequest::SetManaged(update) => {
                 authorize_mutation(identity)?;
+                let registered = secs_sys::eqapo_install().map(|install| install.config_path);
+                rules::validate_managed_paths(&update, registered.as_deref())?;
                 if let Some(eqapo) = &update.eqapo {
                     validate_eqapo_path(Path::new(&eqapo.config_path))?;
                 }

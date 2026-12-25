@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use base64::Engine;
 use secs_types::ipc::{
-    ErrorCode, HOST_PROTOCOL, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError,
-    ManagedProcess,
+    ErrorCode, HOST_PROTOCOL, HostLogLine, HostManaged, HostRequest, HostResponse, HostStatus,
+    IpcError, ManagedProcess,
 };
 
 use secs_types::rules::HostLogEvent;
@@ -227,6 +227,47 @@ pub fn install_action(service_exists: bool) -> InstallAction {
     } else {
         InstallAction::Register
     }
+}
+
+/// Whether `path` starts at a drive letter: never a UNC share or a device
+/// path, which the service (SYSTEM) would otherwise open on a caller's behalf.
+pub fn local_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Refuses the paths of a request before the service opens any of them.
+/// `registered` is the Equalizer APO folder in the machine's registry, which
+/// only an administrator chooses.
+pub fn validate_managed_paths(
+    update: &HostManaged,
+    registered: Option<&str>,
+) -> Result<(), IpcError> {
+    let refuse = |path: &str, field: &str| {
+        Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            format!("the service opens local drives only: {path}"),
+        )
+        .with_param("reason", "not_local_drive")
+        .with_param("field", field))
+    };
+    if let Some(camilla) = &update.camilla
+        && !local_drive_path(&camilla.exe_path)
+    {
+        return refuse(&camilla.exe_path, "apply.camilla.exe_path");
+    }
+    if let Some(eqapo) = &update.eqapo
+        && !local_drive_path(&eqapo.config_path)
+        && !registered.is_some_and(|registered| {
+            eqapo_path_allowed(Path::new(&eqapo.config_path), Path::new(registered))
+        })
+    {
+        return refuse(&eqapo.config_path, "eqapo.config_path");
+    }
+    Ok(())
 }
 
 pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
@@ -580,6 +621,45 @@ mod tests {
         assert!(repair_text(&repaired).is_none());
         let damaged = format!("{}\nwrong\n", secs_apply::eqapo::MARKER);
         assert!(repair_text(&damaged).is_some());
+    }
+
+    #[test]
+    fn managed_paths_must_be_on_a_local_drive() {
+        let refused = [
+            r"\\server\share\x",
+            "//server/share/x",
+            r"\\?\UNC\s\x",
+            r"\\.\pipe\x",
+            "camilladsp.exe",
+            "C:camilladsp.exe",
+            "",
+        ];
+        let update = |exe_path: &str, config_path: &str| {
+            let mut update = managed();
+            update.camilla.as_mut().unwrap().exe_path = exe_path.into();
+            update.eqapo.as_mut().unwrap().config_path = config_path.into();
+            update
+        };
+        let local = r"D:\audio";
+        for path in refused {
+            assert!(!local_drive_path(path), "{path}");
+            for (update, field) in [
+                (update(path, local), "apply.camilla.exe_path"),
+                (update(local, path), "eqapo.config_path"),
+            ] {
+                let error = validate_managed_paths(&update, Some(r"C:\EqualizerAPO\config"))
+                    .expect_err(path);
+                assert_eq!(error.params["reason"], "not_local_drive");
+                assert_eq!(error.params["field"], field);
+            }
+        }
+        for path in [r"C:\x\camilladsp.exe", "D:/x"] {
+            validate_managed_paths(&update(path, path), None).unwrap();
+        }
+        // An administrator registered this folder.
+        let share = r"\\audio\eqapo\config";
+        validate_managed_paths(&update(local, r"\\audio\eqapo\config\"), Some(share)).unwrap();
+        assert!(validate_managed_paths(&update(share, share), Some(share)).is_err());
     }
 
     #[test]

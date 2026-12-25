@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use secs_types::ipc::{ErrorCode, HostLogLine, HostManaged, IpcError};
 
-use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject};
+use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject, local_drive_path};
 
 pub const LOG_LIMIT: u64 = 256 * 1024;
 
@@ -29,12 +29,7 @@ fn metadata_is_link_or_reparse(metadata: &fs::Metadata) -> bool {
 /// (SYSTEM) would otherwise open on the caller's behalf.
 pub fn validate_update_source(from_dir: &Path) -> Result<(), UpdateReject> {
     let text = from_dir.to_string_lossy();
-    let bytes = text.as_bytes();
-    let drive_absolute = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    if !drive_absolute {
+    if !local_drive_path(&text) {
         return Err(UpdateReject::Io(format!(
             "the update folder must be a local absolute path: {text}"
         )));
