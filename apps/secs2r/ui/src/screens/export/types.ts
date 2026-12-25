@@ -239,6 +239,13 @@ export type ApplyView = {
 /** A host action that failed, shown in the service block of the row it was started from. */
 export type HostFailure = { action: "install" | "stop"; target: ApplyTarget; error: IpcError };
 
+/** Whether a failed host action still says something: not once the service runs (서비스 설치), nor once it has let the target go (관리 끄기). */
+export function hostFailureStands({ failure, service, status }: HostView): boolean {
+  if (!failure) return false;
+  if (failure.action === "install") return service !== "running";
+  return service !== "not_installed" && (status === null || managedTargets(status)[failure.target]);
+}
+
 export type HostView = {
   /** `apply_status.host`; null until the first answer. */
   service: ServiceState | null;

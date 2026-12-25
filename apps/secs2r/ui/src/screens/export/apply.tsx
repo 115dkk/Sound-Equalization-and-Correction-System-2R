@@ -35,6 +35,7 @@ import {
   eqapoDesign,
   exeText,
   exportGroupBusy,
+  hostFailureStands,
   isLoopback,
   type AddressProblem,
   type ApplyRun,
@@ -577,7 +578,7 @@ const SERVICE_REASON: Partial<Record<ServiceView, MessageKey>> = {
  * 관리's facts under a row: the service (with 서비스 설치 while it is not
  * installed), and while it runs what it does with this target, with the
  * quiet 관리 끄기 after it. A host action that failed from this row says so
- * under them.
+ * under them while it still holds.
  */
 function ManageFacts({ target, view, actions }: { target: ApplyTarget; view: ExportView; actions: ExportActions }) {
   const host = view.apply.host;
@@ -588,7 +589,7 @@ function ManageFacts({ target, view, actions }: { target: ApplyTarget; view: Exp
         <ServiceEntry target={target} service={service} view={view} actions={actions} />
         {service === "running" && host.status && (target === "camilla" ? <CamillaManagedEntry status={host.status} view={view} actions={actions} /> : <EqApoManagedEntries status={host.status} view={view} actions={actions} />)}
       </dl>
-      {host.failure?.target === target && <HostFailureNotice failure={host.failure} />}
+      {host.failure?.target === target && hostFailureStands(host) && <HostFailureNotice failure={host.failure} />}
     </>
   );
 }

@@ -186,6 +186,24 @@ describe("관리", () => {
     expect(stopped.refreshApplyStatus).toHaveBeenCalledTimes(1);
   });
 
+  it("drops a failed host action's notice once the status shows that what it asked for is so", () => {
+    const failed = (view: ExportView, action: "install" | "stop"): ExportView => ({ ...view, apply: { ...view.apply, host: { ...view.apply.host, failure: { action, target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "raw" } } } } });
+    const cases: [string, ExportView, boolean][] = [
+      ["install, still not installed", failed(manageCamillaNotInstalled, "install"), true],
+      ["install, installed but stopped", failed(manageCamillaStopped, "install"), true],
+      ["install, running (installed from the Host window)", failed(manageCamillaRunning, "install"), false],
+      ["stop, still managed", failed(manageCamillaRunning, "stop"), true],
+      ["stop, the service does not answer", failed(manageCamillaStopped, "stop"), true],
+      ["stop, let go elsewhere", failed(manageCamillaNoExe, "stop"), false],
+      ["stop, the service is gone", failed(manageCamillaNotInstalled, "stop"), false],
+    ];
+    for (const [name, view, shown] of cases) {
+      const { unmount } = renderWith(<Mounted view={view} act={actions()} />);
+      expect(!!ui("export.manage.camilla.failure"), name).toBe(shown);
+      unmount();
+    }
+  });
+
   it("reads what the service does with CamillaDSP: nothing, running with its PID, restarting, given up, another user", () => {
     const { unmount } = renderWith(<Mounted view={manageCamillaNoExe} act={actions()} />);
     expect(ui("export.manage.camilla.service")?.textContent).toBe("실행 중");
