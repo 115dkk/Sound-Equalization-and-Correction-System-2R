@@ -1253,6 +1253,7 @@
   "calibrate.xo.peq_lo.hint": "The lowest frequency for crossover PEQ. Set to 0 to use half the crossover frequency.",
   "calibrate.xo.peq_hi": "PEQ upper limit",
   "calibrate.xo.peq_hi.hint": "The highest frequency for crossover PEQ. Set to 0 to use four times the crossover frequency.",
+  "calibrate.xo.peq_empty": "{groups}: the PEQ lower limit is at or above the upper limit, so crossover PEQ is not applied. Check both values.",
   "calibrate.ba.title": "Bass alignment (BA)",
   "calibrate.ba.description": "Adjusts gain, delay and polarity to align the combined response of multiple subwoofers.",
   "calibrate.ba.none": "Subs are aligned when there are two or more. This setup has {count}.",

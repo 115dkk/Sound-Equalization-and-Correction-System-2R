@@ -52,6 +52,7 @@ import {
   upperEdits,
   usesSchroeder,
   xoCurrent,
+  xoPeqBand,
   xoRecInclude,
   xoRecOffByEdit,
   type LowLimitKind,
@@ -992,6 +993,13 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
       ]
     : [];
   const xoAdvancedControls = [xoPeqToggle, ...xoPeqFields];
+  // The two limits hold for every group, the crossovers they are read against do not.
+  const peqEmpty = s.xo_peq_on
+    ? groups.filter((g) => {
+        const [lo, hi] = xoPeqBand(s, g);
+        return hi <= lo;
+      })
+    : [];
   return (
     <SettingsCard id="xo" title={t("calibrate.xo.title")} help={t("calibrate.xo.description")}>
       <div className="calibrate-fields">
@@ -1046,6 +1054,12 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
         {xoPeqToggle}
         {xoPeqFields.length > 0 && <div className="calibrate-fields">{xoPeqFields}</div>}
       </Advanced>
+      {/* Below 고급, not in it: the PEQ counts as on while it does nothing, also with the limits folded away. */}
+      {peqEmpty.length > 0 && (
+        <p className="calibrate-hint calibrate-hint--warning" data-ui="calibrate.xo.peq_empty" role="status">
+          {t("calibrate.xo.peq_empty", { groups: peqEmpty.map((g) => groupName(t, g)).join(", ") })}
+        </p>
+      )}
     </SettingsCard>
   );
 }

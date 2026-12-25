@@ -2952,4 +2952,21 @@ describe("settings whose effect the card has to show (audit uiplot)", () => {
     // The plot starts at 5 Hz.
     expect(ui("calibrate.plot.band.extra.1")).toBeNull();
   });
+
+  it("says which groups the crossover PEQ skips because its limits cross, also with 고급 folded", () => {
+    const xo = { ...fx.splView.settings.xo, 프론트: 80, 센터: 120 };
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(must("calibrate.xo.advanced").getAttribute("aria-expanded")).toBe("false");
+    const text = must("calibrate.xo.peq_empty").textContent;
+    expect(text).toContain("프론트");
+    // 120 Hz ends its band at 480 Hz, above the 400 Hz lower limit.
+    expect(text).not.toContain("센터");
+    expect(text).toContain("크로스오버 PEQ를 적용하지 않습니다");
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 0, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: false, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+  });
 });

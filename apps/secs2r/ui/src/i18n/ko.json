@@ -1253,6 +1253,7 @@
   "calibrate.xo.peq_lo.hint": "크로스오버 PEQ를 적용할 가장 낮은 주파수입니다. 0이면 크로스오버 주파수의 절반을 사용합니다.",
   "calibrate.xo.peq_hi": "PEQ 상한",
   "calibrate.xo.peq_hi.hint": "크로스오버 PEQ를 적용할 가장 높은 주파수입니다. 0이면 크로스오버 주파수의 4배를 사용합니다.",
+  "calibrate.xo.peq_empty": "{groups}: PEQ 하한이 상한보다 높거나 같아 크로스오버 PEQ를 적용하지 않습니다. 두 값을 확인하십시오.",
   "calibrate.ba.title": "서브 정렬 (BA)",
   "calibrate.ba.description": "여러 서브우퍼가 함께 재생될 때의 응답을 맞추도록 게인, 딜레이, 극성을 조절합니다.",
   "calibrate.ba.none": "서브가 2대 이상일 때 정렬합니다. 지금 서브는 {count}대입니다.",
