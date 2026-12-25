@@ -364,6 +364,24 @@ it("xo.recalibrate reports compute_unavailable instead of silently dropping when
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("marks the project as changed when the recommendation is stored", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    await session.call({ method: "project_save", params: { path: "/room.secs" } });
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+    await session.call({ method: "recommend_xo" });
+    // No calculation follows on a blocked GPU, so nothing else reads the project again.
+    session.stores.appSettings.set({ ...session.stores.appSettings.getSnapshot()!, compute: "gpu" });
+    mock.drain(); await session.settled();
+    expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(true);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 const responseCases = [
   { name: "measurement.response", trigger: { request: "measure_config_get" }, run: async (session) => {
     session.host.set({ path: null });

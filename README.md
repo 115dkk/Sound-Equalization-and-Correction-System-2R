@@ -2,44 +2,24 @@
 
 <img src="apps/secs2r/icons/128x128@2x.png" alt="SECS 2R 로고" width="112" align="right">
 
-SECS 2R은 룸 보정 설계 프로그램 [SECS 2](https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2)를 러스트 코어와 Tauri 화면으로 다시 만드는 포크입니다. 스피커 응답을 측정하거나 REW 측정을 가져와 룸 보정(RC), BA(Bass Alignment), 저역의 늦은 울림을 줄이는 MIMO 보정을 설계하고, CamillaDSP·Equalizer APO 설정, 필터 값 텍스트, REW mdat로 내보냅니다.
+SECS 2R은 스피커 응답을 측정해 방에 맞는 보정 필터를 설계하는 프로그램입니다. 스테레오부터 9.1.6까지, 서브우퍼가 여러 대인 구성까지 다룹니다. 룸 보정 설계 프로그램 [SECS 2](https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2)를 러스트 코어와 Tauri 화면으로 다시 만든 포크이며, Windows, macOS, Linux에서 쓸 수 있습니다.
 
-## 지금 상태
+**1.0.0은 첫 정식 판입니다.** 0.0.1부터 0.66까지의 사전 출시판에서 SECS 2의 기능을 모두 옮겼고, 스피커 갤러리 사용자들이 실제 방에서 써 보고 알려 준 문제를 고쳤습니다. 바뀐 점은 [변경 기록](CHANGELOG.md)에 있습니다. 0.39.0 이후의 설치본은 자동 업데이트로 1.0.0을 받고, 그보다 앞선 판이나 포터블 판은 아래에서 새로 받으십시오.
 
-개발 중입니다. M5까지 끝났습니다. 지금 나오는 0.x 판에는 SECS 2의 보정 엔진(레벨·딜레이, BA, XO, RC, MIMO, 성적표), 자체 측정과 REW 측정, mdat 가져오기, Dirac Live 프로젝트(`.liveproject`) 가져오기, 내보내기, 새 화면과 튜토리얼이 들어 있고, 같은 기계에서 SECS 2보다 빠릅니다([`docs/perf/engine.md`](docs/perf/engine.md)). 실제 방에서 측정부터 적용까지 확인하는 일(M6)은 남았습니다.
+## 할 수 있는 일
 
-| 단계 | 내용 | 상태 |
-|---|---|---|
-| M0 | 저장소 기반, CI와 릴리스, 빈 셸 | 완료 |
-| M1 | 파일 형식(.secs, .irs, REW mdat, CamillaDSP)과 수치 기반 | 완료 |
-| M2 | 보정 엔진(레벨·딜레이, BA, XO, RC, 성적표) | 완료 |
-| M3 | MIMO와 계산 가속 | 완료 |
-| M4 | 측정(자체 측정, REW API, mdat 가져오기)과 내보내기 | 완료(실장비 확인은 M6에서) |
-| M5 | 새 화면, 튜토리얼, 한국어·영어 | 완료 |
-| M6 | 실장비 검증과 1.0.0 정식 출시 | 예정 |
+화면은 연결·점검, 측정·가져오기, 보정, 내보내기 순서로 되어 있습니다. 처음 쓰는 분은 앱 안의 튜토리얼에서 예시 방으로 전 과정을 연습할 수 있습니다.
 
-## SECS 2와의 관계
-
-- 업스트림 SECS 2의 모든 기능을 옮깁니다. 이식한 업스트림 판은 [`UPSTREAM.toml`](UPSTREAM.toml)에 있고, 앱과 내보낸 파일에도 'SECS 2 Beta 1.3.3 기준'처럼 적힙니다.
-- 업스트림 파이썬 코드는 이 저장소의 `src/`, `tests/`, `tools/`에 고치지 않은 채 남아 있습니다. 러스트 이식의 결과가 맞는지 확인하는 기준으로만 쓰고 출하하지 않습니다.
-- 업스트림의 계산 방법은 그대로 따르고, 결함은 번호를 붙여 고칩니다. 업스트림과 다르게 동작하는 자리는 [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md)에 모두 적습니다.
-- 업스트림의 README와 변경 기록은 [`docs/upstream/`](docs/upstream)에 있습니다.
-
-## 업스트림과 다른 점
-
-계획된 차이입니다. 들어가는 대로 변경 기록에 적습니다.
-
-- Windows, macOS, Linux에서 돕니다. 업스트림은 Windows 전용입니다.
-- REW 없이도 측정할 수 있습니다. Windows는 WASAPI, macOS와 Linux는 CoreAudio·ALSA로 스윕을 재생하고 녹음합니다. REW Pro의 API 측정과 mdat 가져오기도 그대로 지원합니다.
-- Dirac Live 프로젝트(`.liveproject`)의 측정을 가져옵니다. Dirac Live로 측정했다면 다시 측정하지 않고 같은 측정으로 보정을 계산할 수 있습니다([형식 문서](docs/DIRAC_LIVEPROJECT.md)). 업스트림에 없는 기능입니다.
-- 계산을 취소하면 실제로 멈추고, 설정을 바꿔도 이전 결과는 '낡음'으로 남습니다. 업스트림은 취소해도 계산이 계속 돌고, 다시 계산하면 MIMO 결과가 사라집니다.
-- 보정 계산과 MIMO 계산이 빨라집니다. 지원되는 GPU에서는 MIMO FIR 필터 설계의 큰 선형계를 f64로 계산하며, 자동·CPU·GPU를 선택할 수 있습니다. 작은 문제와 IIR 모드는 CPU를 사용합니다([GPU 계산 안내](docs/GPU.md)).
-- 화면을 새로 만듭니다. 설정마다 자리를 하나로 정하고, 자주 쓰는 항목과 고급 항목을 나눠 보여 줍니다.
-- 풀 리퀘스트와 이슈를 받습니다([`CONTRIBUTING.md`](CONTRIBUTING.md)).
+- **측정:** 마이크만 있으면 앱이 직접 스윕을 재생하고 녹음합니다. REW Pro의 API로 측정하거나, REW mdat와 Dirac Live 프로젝트(`.liveproject`)의 측정을 가져와도 됩니다.
+- **타겟:** 하만, 플랫, 시네마 가운데 고르거나 그래프에서 점을 끌어 직접 만들 수 있습니다.
+- **룸 보정(RC):** 메인과 서브를 합친 응답을 타겟에 맞추는 PEQ와 FIR을 설계합니다. 지연은 0 ms부터 200 ms까지 쓰임새에 맞게 고를 수 있습니다.
+- **서브 정렬(BA)과 크로스오버:** 여러 서브와 메인의 게인, 지연, 극성을 맞추고, 방에 맞는 크로스오버 주파수를 추천합니다.
+- **MIMO:** 한 스피커의 저음을 다른 스피커들이 도와 방에 늦게까지 남는 저음을 줄입니다. 위치 3곳 이상의 측정이 필요합니다.
+- **내보내기:** CamillaDSP와 Equalizer APO에 바로 적용하거나, 컨볼루션 IR, 필터 값 텍스트, REW mdat로 저장할 수 있습니다.
 
 ## 받는 법
 
-[Releases](https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases)에서 운영체제에 맞는 파일을 받습니다. 0.x 판은 모두 사전 출시판입니다. `SHA256SUMS.txt`로 받은 파일을 확인할 수 있습니다.
+[Releases](https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases)에서 운영체제에 맞는 파일을 받으십시오. 처음이라면 [최신 정식 판](https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/latest)을 권합니다. `SHA256SUMS.txt`로 받은 파일이 온전한지 확인할 수 있습니다.
 
 | 운영체제 | 파일 | 비고 |
 |---|---|---|
@@ -51,7 +31,13 @@ SECS 2R은 룸 보정 설계 프로그램 [SECS 2](https://github.com/Kim-O-O/So
 
 Windows 설치본에는 코드 서명 인증서가 아직 없습니다. '알 수 없는 게시자' 경고가 뜨면 **추가 정보 → 실행**을 누르세요.
 
-macOS 앱은 0.54.0부터 프로젝트가 스스로 발급한 인증서 `SECS 2R (self-signed)`로 서명합니다(docs/adr/0041). Apple이 공증한 앱은 아니어서, 처음 열면 Apple이 악성 코드 여부를 확인할 수 없다는 경고가 뜹니다. 경고 창을 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르고 암호를 넣으세요. macOS 14 이하에서는 앱을 Control 키를 누른 채 클릭하고 **열기**를 골라도 됩니다. 처음 측정할 때 마이크 사용 허락 창이 열립니다. macOS는 이 허락을 서명 인증서와 함께 기억하므로, 0.54.0으로 올릴 때 한 번 더 허락한 뒤로는 판을 올려도 허락 창이 다시 열리지 않습니다. 0.53.0까지는 임시 서명(ad-hoc)이라 판마다 다시 열렸고, 0.27.1까지는 서명이 없어 위 방법으로도 열리지 않으니 새 판을 받으세요. 서명이 프로젝트의 인증서로 된 것인지는 이름이 아니라 지문으로 확인하세요. 같은 이름의 인증서는 누구나 만들 수 있기 때문입니다. 터미널에서 `codesign --verify -R '=certificate root = H"c202de54a24d45771d563d048eb14372157c817c"' "/Applications/SECS 2R.app"`을 실행해 보세요. 출력 없이 끝나면 프로젝트의 인증서로 서명된 앱이고, 다른 인증서로 서명된 앱이면 오류가 납니다. 인증서의 공개 절반은 `apps/secs2r/macos/codesign.pem`에 있습니다.
+macOS 앱은 프로젝트가 스스로 발급한 인증서 `SECS 2R (self-signed)`로 서명했습니다([ADR 0041](docs/adr/0041-macos-self-signed-certificate.md)). Apple이 공증한 앱은 아니어서, 처음 열면 Apple이 악성 코드 여부를 확인할 수 없다는 경고가 뜹니다. 경고 창을 닫은 뒤 **시스템 설정 → 개인정보 보호 및 보안**에서 **그래도 열기**를 누르고 암호를 넣으세요. macOS 14 이하에서는 앱을 Control 키를 누른 채 클릭하고 **열기**를 골라도 됩니다. 처음 측정할 때 마이크 사용 허락 창이 열리고, 한 번 허락하면 판을 올려도 다시 묻지 않습니다(0.53.0 이하에서 올렸다면 한 번 더 묻습니다).
+
+받은 앱이 프로젝트의 인증서로 서명된 것인지는 이름이 아니라 지문으로 확인하세요. 같은 이름의 인증서는 누구나 만들 수 있기 때문입니다. 터미널에서 아래 명령을 실행해 출력 없이 끝나면 맞는 앱이고, 다른 인증서로 서명된 앱이면 오류가 납니다. 인증서의 공개 절반은 `apps/secs2r/macos/codesign.pem`에 있습니다.
+
+```sh
+codesign --verify -R '=certificate root = H"c202de54a24d45771d563d048eb14372157c817c"' "/Applications/SECS 2R.app"
+```
 
 엔진을 다른 프로그램에서 부르는 라이브러리는 패키지 저장소에서 받습니다. Rust는 crates.io의 `sound-equalization-and-correction-system-rust-api`, .NET은 NuGet의 `Secs2R`입니다. Python 패키지 `secs2r`는 PyPI와 conda-forge에 있습니다.
 
@@ -59,6 +45,34 @@ macOS 앱은 0.54.0부터 프로젝트가 스스로 발급한 인증서 `SECS 2R
 python -m pip install secs2r            # Python 3.9 이상
 conda install -c conda-forge secs2r     # Python 3.11 이상
 ```
+
+## 구걸
+
+정식 출시 기념으로 구걸을 하겠습니다.
+
+SECS 2R은 공짜입니다. 유료 판도 없고, 광고도 없고, 잠가 둔 기능도 없습니다. 그런데 이 가게에는 "공깃밥 크기가 서로 달라요", "반찬이 늦게 나와요", "공깃밥이 김치찌개보다 크다" 같은 주문이 꾸준히 들어오고, 저는 그때마다 밥을 다시 풉니다. 덕분에 방의 소리가 나아졌다면, 주방에 공깃밥 한 그릇만 넣어 주십시오.
+
+**[GitHub Sponsors에서 공깃밥 사 주기](https://github.com/sponsors/115dkk)**
+
+돈이 없으면 몸으로 때워도 됩니다. 아래 것들도 똑같이 반갑습니다.
+
+- 이 저장소에 별(Star)을 눌러 주십시오. 별은 공짜입니다.
+- 써 본 방의 구성과 결과를 [이슈](https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/issues)나 커뮤니티에 남겨 주십시오. 잘된 이야기도, 망한 이야기도 좋습니다.
+- 이상하면 측정 파일과 함께 알려 주십시오. CI에는 스피커도 마이크도 방도 없어서, 실제 장비에서 생기는 문제는 여러분이 알려 주셔야 압니다.
+
+구걸을 무시해도 기능은 하나도 줄어들지 않습니다. 다만 주방장이 조금 시무룩해집니다.
+
+## SECS 2와의 관계
+
+SECS 2의 기능을 모두 옮겼습니다. 이식한 업스트림 판은 [`UPSTREAM.toml`](UPSTREAM.toml)에 있고, 앱과 내보낸 파일에도 어느 판을 기준으로 했는지 적혀 있습니다. 업스트림의 계산 방법은 그대로 따르고, 결함은 번호를 붙여 고칩니다. 다르게 동작하는 곳은 [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md)에 모두 있습니다. 크게 다른 점은 다음과 같습니다.
+
+- **운영체제:** SECS 2는 Windows 전용이고, SECS 2R은 Windows, macOS, Linux에서 쓸 수 있습니다.
+- **측정:** REW 없이도 측정할 수 있습니다. Windows는 WASAPI, macOS와 Linux는 CoreAudio와 ALSA를 씁니다. Dirac Live 프로젝트도 가져옵니다([형식 문서](docs/DIRAC_LIVEPROJECT.md)).
+- **속도:** 같은 컴퓨터에서 모든 계산이 SECS 2보다 빠릅니다([측정 기록](docs/perf/engine.md)). MIMO의 FIR 필터 설계는 NVIDIA GPU로도 계산할 수 있습니다([GPU 계산 안내](docs/GPU.md)).
+- **계산 중 취소와 낡은 결과:** 취소하면 계산이 실제로 멈춥니다. 설정을 바꿔도 이전 결과를 지우지 않고 '다시 계산 필요'로 표시합니다.
+- **화면:** 자주 쓰는 설정은 카드에, 드물게 쓰는 설정은 '고급'에 있습니다. 한국어와 영어, 밝은 테마와 어두운 테마, 스킨 세 가지를 고를 수 있습니다.
+
+업스트림 파이썬 코드는 `src/`, `tests/`, `tools/`에 고치지 않은 채 남아 있습니다. 이식한 결과가 맞는지 확인하는 기준으로만 쓰고 설치본에는 넣지 않습니다. 업스트림의 README와 변경 기록은 [`docs/upstream/`](docs/upstream)에 있습니다.
 
 ## 책임의 한계
 
@@ -97,6 +111,21 @@ SECS 2는 한국 오디오 커뮤니티 스피커 갤러리의 Sound Equalizatio
 
 ## English
 
-SECS 2R is a fork of [SECS 2](https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2), a room correction designer, rewritten with a Rust core and a Tauri user interface. It designs room correction (RC), bass alignment (BA) and MIMO bass-decay correction from speaker measurements and exports CamillaDSP and Equalizer APO configurations, filter values as text, and REW mdat files.
+SECS 2R measures your speakers and designs correction filters for your room, from stereo to 9.1.6 with several subwoofers. It is a fork of [SECS 2](https://github.com/Kim-O-O/Sound-Equalization-and-Correction-System-2), rewritten with a Rust core and a Tauri user interface, and runs on Windows, macOS and Linux.
 
-It is under development: milestones M0 to M5 are done. The 0.x prereleases carry the SECS 2 correction engine (levels and delays, BA, XO, RC, MIMO, scorecard), native and REW measurement, mdat import, Dirac Live project (`.liveproject`) import, the exports, the new screens and the tutorial; checking the whole path on real hardware (M6) is still ahead. Every upstream feature is being ported; the upstream Python tree stays untouched in this repository as the reference the port is checked against, and deliberate differences are listed in [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md). Pull requests and issues are welcome. License: the app is GPL-3.0-only; the 16 crates published to crates.io, the PyPI package and the NuGet package are AGPL-3.0-only, relicensed with the upstream author's permission (docs/adr/0023). The Python package installs with `python -m pip install secs2r` or `conda install -c conda-forge secs2r` (conda-forge builds need Python 3.11 or newer).
+**1.0.0 is the first official release.** Every SECS 2 feature has been ported; deliberate differences are listed in [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md). Installed copies from 0.39.0 on update themselves to 1.0.0; older and portable copies need a download.
+
+- **Measure** with the app itself and a microphone, through REW Pro's API, or import REW mdat files and Dirac Live projects (`.liveproject`).
+- **Choose a target**: Harman, flat, cinema, or your own curve, drawn on the graph.
+- **Correct**: room correction (RC) with PEQ and FIR, bass alignment (BA) for several subs, crossover recommendations, and MIMO correction that shortens late bass.
+- **Export** to CamillaDSP and Equalizer APO (or apply directly), convolution impulse responses, filter values as text, and REW mdat.
+
+Download the installer for your system from the [latest release](https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/latest). The interface is available in English and Korean; most documents are in Korean.
+
+### Begging
+
+It is free: no paid edition, no ads, no locked features. If it made your room sound better, please [buy the kitchen a bowl of rice on GitHub Sponsors](https://github.com/sponsors/115dkk). No money? A star, a report of how it went in your room, or a bug report with your measurement files is just as welcome.
+
+### License
+
+The app is GPL-3.0-only. The 16 crates published to crates.io, the PyPI package and the NuGet package are AGPL-3.0-only, relicensed with the upstream author's permission ([ADR 0023](docs/adr/0023-agpl-for-published-crates.md)). The Python package installs with `python -m pip install secs2r` or `conda install -c conda-forge secs2r` (conda-forge builds need Python 3.11 or newer). Pull requests and issues are welcome in English too.

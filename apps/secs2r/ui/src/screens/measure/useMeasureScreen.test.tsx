@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { createMockService } from "../../ipc/mock";
 import { SessionProvider } from "../../state/react";
 import { createSession } from "../../state/session";
+import { installFakeCanvas } from "../../test/canvas";
+import { renderWith } from "../../test/render";
+import { MeasureScreen } from "./MeasureScreen";
 import { useMeasureScreen } from "./useMeasureScreen";
 import { measureStepState } from "./types";
 import type { JobKind } from "../../ipc/bindings/JobKind";
@@ -140,5 +143,33 @@ describe("useMeasureScreen", () => {
     mock.failNext("position_clear", "invalid_request");
     await act(async () => { await expect(a.clearPosition(2)).rejects.toThrow(); });
     expect(session.errors.getSnapshot()?.error.code).toBe("invalid_request");
+  });
+});
+
+describe("low S/N warning after the measurement", () => {
+  function Live() {
+    const { view, actions } = useMeasureScreen(false);
+    return view && <MeasureScreen view={view} actions={actions} />;
+  }
+  const text = (id: string) => document.querySelector(`[data-ui="${id}"]`)?.textContent?.replace(/\u00a0/g, " ") ?? "";
+
+  it("stays on the card and names its position once the screen moved to the next one, until that position is measured again", async () => {
+    installFakeCanvas();
+    await session.configure({ method: "mock" });
+    for (const position of [4, 5, 6, 7, 8, 9]) await session.call({ method: "position_clear", params: { position } });
+    renderWith(<Live />, { session });
+    await perform(() => session.call({ method: "measure_position", params: { position: 4 } }));
+    await perform(mock.drain);
+    expect(session.host.getSnapshot().warnings.map((w) => w.position)).toEqual([4]);
+    expect(text("measure.where")).toContain("위치 5 / 9");
+    expect(text("measure.warning")).toContain("위치 4의 측정: SW2 신호 대 잡음비 17.2 dB");
+    expect(text("measure.warning")).toContain("위치 4에서 다시 측정하십시오");
+    // With that position chosen, the card's title already names it.
+    await perform(() => fireEvent.click(document.querySelector('[data-ui="measure.positions.4"]')!));
+    expect(text("measure.where")).toContain("위치 4 / 9");
+    expect(text("measure.warning")).not.toContain("위치 4의 측정");
+    expect(text("measure.warning")).toContain("이 위치를 다시 측정하십시오");
+    await perform(() => session.call({ method: "position_clear", params: { position: 4 } }));
+    expect(text("measure.warning")).toBe("");
   });
 });

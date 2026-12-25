@@ -125,7 +125,8 @@ export function AxisRangeButton({
             apply();
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            // Enter on a button is that button's click.
+            if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
               event.preventDefault();
               // NumberField commits on Enter first; apply after that update lands.
               window.setTimeout(apply, 0);

@@ -116,7 +116,7 @@ pub struct Band { pub lo_hz: f64, pub hi_hz: f64 }
 
 ## 보충: 기록 투영을 지웠습니다(2026-12-22)
 
-감사 #266 TD-283과 TD-341을 처리했습니다. 위 보충이 시험 전용으로 남긴 `NoteRecords`는 자기 시험만 부르는 코드였습니다. 그 시험은 아무도 읽지 않는 문자열 매개변수를 확인했고, 새 variant마다 갈래와 코드 목록과 시험을 고쳐야 했습니다. 유지보수자는 남길 다른 이유가 없다고 확인했습니다.
+감사 #266 TD-283과 TD-341을 처리했습니다. 위 보충이 시험 전용으로 남긴 `NoteRecords`는 자기 시험만 부르는 코드였습니다. 그 시험은 아무도 읽지 않는 문자열 매개변수를 확인했고, 새 variant마다 갈래와 코드 목록과 시험을 고쳐야 했습니다. 남길 다른 이유를 찾지 못해, 감사를 처리한 에이전트가 지우기로 정했습니다.
 
 - `NoteRecords`와 구현 둘, `NoteRecord`, `RECORD_CODES`, `guard_cause_params`, 투영만 확인하던 시험 여덟을 지웠습니다. `NoteRecord`는 크레이트의 공개 항목에서도 빠집니다. MIMO 골든이 업스트림의 문장과 비교할 때 쓰는 `MimoOracleText`는 시험 코드로 남습니다.
 - 메모의 모양은 `secs-types`의 `every_note_variant_round_trips_json_with_its_snake_case_code`가 variant마다 JSON 리터럴로 지킵니다.
