@@ -224,7 +224,7 @@ export type ApplyView = {
   host: HostView;
   /** `apply_status`, read while a target is set to 적용; null until the first answer. */
   status: ApplyStatus | null;
-  /** `apply_status` is being read. */
+  /** `apply_status` is being read for the first time, or again with 다시 확인; a poll in the background does not count. */
   checking: boolean;
   /** Equalizer APO runs on Windows only (`bootstrap.platform.os`). */
   windows: boolean;

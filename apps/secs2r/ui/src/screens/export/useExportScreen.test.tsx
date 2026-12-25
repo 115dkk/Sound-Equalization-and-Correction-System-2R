@@ -727,6 +727,35 @@ describe("useExportScreen 관리 갱신", () => {
     expect(reads()).toBe(0);
   });
 
+  it("keeps 다시 확인 usable while the three-second poll reads, and busy only for its own read", async () => {
+    const request = mock.request.bind(mock);
+    let release!: () => void;
+    let held: Promise<void>;
+    const hold = () => { held = new Promise<void>((resolve) => { release = resolve; }); };
+    hold();
+    vi.spyOn(mock, "request").mockImplementation(async (call) => {
+      if (call.method === "apply_status") await held;
+      return request(call);
+    });
+    // The first read has nothing to show yet: 확인 중.
+    const { result } = renderHook(useExportScreen, { wrapper });
+    await tick(0);
+    expect(result.current.view?.apply).toMatchObject({ status: null, checking: true });
+    await perform(release);
+    expect(result.current.view?.apply.checking).toBe(false);
+    await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
+    hold();
+    await tick();
+    expect(session.host.getSnapshot().applyChecking).toBe(true);
+    expect(result.current.view?.apply.checking).toBe(false);
+    await perform(release);
+    hold();
+    await act(async () => result.current.actions.refreshApplyStatus());
+    expect(result.current.view?.apply.checking).toBe(true);
+    await perform(release);
+    expect(result.current.view?.apply.checking).toBe(false);
+  });
+
   it("skips ticks and visibility refreshes while another status request is in flight", async () => {
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
