@@ -716,9 +716,10 @@ impl Service {
         &self,
         params: CalibrationSettingsParams,
     ) -> Result<CalibrationSettings, IpcError> {
-        let settings = params.settings.checked()?;
+        let mut settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
+        settings.keep_sent_xo(&calibration_from_project(open.project()));
         open.edit(|project| store_calibration(project, &settings));
         Ok(calibration_from_project(open.project()))
     }

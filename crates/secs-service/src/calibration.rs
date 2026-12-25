@@ -314,6 +314,7 @@ impl Service {
         settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
         if is_override {
             settings = settings.checked()?;
+            settings.keep_sent_xo(&project_settings);
         }
         Ok(Snapshot {
             project,
