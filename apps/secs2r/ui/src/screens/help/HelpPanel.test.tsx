@@ -71,6 +71,30 @@ describe("도움말", () => {
     expect(tabs("export")).toEqual(["steps", "checks", "trouble", "real", "camilla"]);
   });
 
+  it("gives the route_in moves that SECS 2R's input order needs for Windows 5.1, 7.1 and 7.1.4", () => {
+    // The rows are SECS 2R's inputs at 1:1 (secs-camilla `routing_mixer`), the columns the player's channels in
+    // Windows's order (secs-filters eqapo.rs), written with the same names.
+    const moves = (secs: string, windows: string) => {
+      const played = windows.split(" ");
+      return secs.split(" ").flatMap((role, row) => (played.indexOf(role) === row ? [] : [[row, played.indexOf(role)]]));
+    };
+    const wide = moves("L R C Ls Rs Lb Rb LFE", "L R C LFE Lb Rb Ls Rs");
+    const tops = moves("L R C Ls Rs Lb Rb Tfl Tfr Tbl Tbr LFE", "L R C LFE Lb Rb Ls Rs Tfl Tfr Tbl Tbr");
+    expect(moves("L R C Ls Rs LFE", "L R C LFE Ls Rs")).toEqual([[3, 4], [4, 5], [5, 3]]);
+    expect(wide).toEqual([[3, 6], [4, 7], [5, 4], [6, 5], [7, 3]]);
+    expect(tops).toEqual([[3, 6], [4, 7], [5, 4], [6, 5], [7, 8], [8, 9], [9, 10], [10, 11], [11, 3]]);
+    const { ko, en } = catalogs;
+    expect(ko["help.export.camilla.s9.2"]).toContain("5.1에서는 3번 줄(Ls)의 칸을 4번 열로, 4번 줄(Rs)의 칸을 5번 열로, 5번 줄(LFE)의 칸을 3번 열로");
+    expect(en["help.export.camilla.s9.2"]).toContain("For 5.1, move the cell of row 3 (Ls) to column 4, row 4 (Rs) to column 5 and row 5 (LFE) to column 3.");
+    // The GUI draws the player's channels as columns, one row per input of SECS 2R.
+    expect(ko["help.export.camilla.s9.2"]).not.toContain("가로줄");
+    const columns = wide.map(([, column]) => column);
+    expect(ko["help.export.camilla.s9.4"]).toContain(`3번 줄(Ls)부터 7번 줄(LFE)까지의 칸을 차례로 ${columns.join(", ")}번 열로`);
+    expect(en["help.export.camilla.s9.4"]).toContain(`rows 3 (Ls) to 7 (LFE) to columns ${columns.slice(0, -1).join(", ")} and ${columns.at(-1)} in turn`);
+    expect(ko["help.export.camilla.s9.4"]).toContain("7번부터 10번 줄(탑)은 8번부터 11번 열로, 11번 줄(LFE)은 3번 열로");
+    expect(en["help.export.camilla.s9.4"]).toContain("rows 7 to 10 (tops) go to columns 8 to 11, and row 11 (LFE) goes to column 3");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
