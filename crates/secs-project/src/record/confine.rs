@@ -38,6 +38,16 @@ fn reject_before_io(project: &Path, candidate: &Path, windows: bool) -> bool {
         if a.eq_ignore_ascii_case(c) && b.eq_ignore_ascii_case(d))
 }
 
+impl MeasurementStore {
+    /// Whether a path that `project` names must not even be looked up, since
+    /// `exists()` and `canonicalize()` can contact a server. Decided from the
+    /// text alone: true for a `..` component and, with `windows`, for a device
+    /// or a network share other than the one `project` is on.
+    pub fn reject_before_io(project: &Path, candidate: &Path, windows: bool) -> bool {
+        reject_before_io(project, candidate, windows)
+    }
+}
+
 pub(super) fn confined_ir_path(project: &Path, candidate: &Path) -> Result<(), ()> {
     if reject_before_io(project, candidate, cfg!(windows)) {
         return Err(());

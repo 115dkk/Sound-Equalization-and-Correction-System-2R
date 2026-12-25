@@ -431,7 +431,20 @@ impl IrPaths {
     }
 
     fn relative(&self, path: &str) -> Option<PathBuf> {
-        if path.is_empty() {
+        self.relative_using(path, cfg!(windows), normalised_path)
+    }
+
+    fn relative_using(
+        &self,
+        path: &str,
+        windows: bool,
+        resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> Option<PathBuf> {
+        // Both separators, as the prefix below reads them on every system.
+        let text = path.replace('\\', "/");
+        if path.is_empty()
+            || MeasurementStore::reject_before_io(&self.old, Path::new(&text), windows)
+        {
             return None;
         }
         let name = self.old.file_name()?.to_str()?;
@@ -441,7 +454,7 @@ impl IrPaths {
         {
             return Some(PathBuf::from(rest.replace('\\', "/")));
         }
-        normalised_path(&self.old.parent()?.join(path))
+        resolve(&self.old.parent()?.join(path))
             .ok()?
             .strip_prefix(self.resolved.as_ref()?)
             .ok()
@@ -785,6 +798,73 @@ mod tests {
             "copy.irs/L_P1.wav"
         );
         open.store.ir_of("L", 1).unwrap();
+    }
+
+    /// Paths that name another computer, a device or a parent folder.
+    const OUTSIDE: [&str; 9] = [
+        r"\\server\share\x.wav",
+        "//server/share/x.wav",
+        r"\\?\UNC\server\share\x.wav",
+        "//?/UNC/server/share/x.wav",
+        r"\??\UNC\server\share\x.wav",
+        r"\\.\pipe\x",
+        "../other.irs/x.wav",
+        "room.irs/../x.wav",
+        r"room.irs\..\x.wav",
+    ];
+
+    #[test]
+    fn a_path_outside_the_project_is_never_resolved() {
+        let paths = IrPaths {
+            old: "/p/room.irs".into(),
+            resolved: Some("/p/room.irs".into()),
+            new_name: "copy.irs".into(),
+        };
+        for path in OUTSIDE {
+            let relative = paths.relative_using(path, true, |asked| {
+                panic!("{path} was looked up as {}", asked.display())
+            });
+            assert_eq!(relative, None, "{path}");
+        }
+        // What the folder holds is still found, by its name or by looking.
+        for path in ["room.irs/L_P1.wav", r"room.irs\L_P1.wav"] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, Some("L_P1.wav".into()), "{path}");
+        }
+        let relative = paths.relative_using("ROOM.irs/L_P1.wav", true, |_| {
+            Ok("/p/room.irs/L_P1.wav".into())
+        });
+        assert_eq!(relative, Some("L_P1.wav".into()));
+    }
+
+    #[test]
+    fn save_as_leaves_the_paths_outside_the_project_as_they_are() {
+        let root = Root::new("outside");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let mut expected = BTreeMap::from([("L".to_owned(), "copy.irs/L_P1.wav".to_owned())]);
+        open.edit(|project| {
+            let PyJson::Array(records) = &mut project.measurements else {
+                panic!()
+            };
+            let fields = records[0].object_mut().unwrap();
+            let (_, irs) = fields.iter_mut().find(|(key, _)| key == "ir").unwrap();
+            for (index, path) in OUTSIDE.into_iter().enumerate() {
+                let role = format!("X{index}");
+                irs.object_mut()
+                    .unwrap()
+                    .push((role.clone(), PyJson::Str(path.into())));
+                expected.insert(role, path.into());
+            }
+        });
+        let copy = root.0.join("copy.secs");
+        SaveAs::copy(&open.path, &copy)
+            .unwrap()
+            .install(open)
+            .unwrap();
+        assert_eq!(open.store.entry_for(1).unwrap().ir, expected);
+        let saved = MeasurementStore::open(&copy).unwrap();
+        assert_eq!(saved.entry_for(1).unwrap().ir, expected);
     }
 
     #[test]
