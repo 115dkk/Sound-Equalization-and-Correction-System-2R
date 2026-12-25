@@ -118,6 +118,23 @@ impl Runner {
             unreachable!("public API waits for a finished event")
         };
         if status == JobStatus::Succeeded {
+            // The job succeeded in restoring the old design; the requested one is not active.
+            let rolled_back = match result.as_deref() {
+                Some(JobResult::Apply(ApplyResult {
+                    outcome: ApplyOutcome::RolledBack { error },
+                    ..
+                })) => Some(error),
+                _ => None,
+            };
+            if let Some(error) = rolled_back {
+                self.ok = false;
+                print_json(&serde_json::json!({"reply": {
+                    "ok": false,
+                    "error": error,
+                    "data": result,
+                }}));
+                return false;
+            }
             print_json(&serde_json::json!({"reply": {
                 "ok": true,
                 "data": result,

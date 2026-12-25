@@ -776,4 +776,83 @@ mod tests {
             assert_eq!(skipped, [("L_P10", 10), ("C", 3), ("room", 3)]);
         }
     }
+
+    #[derive(Debug)]
+    struct RejectingCamilla;
+
+    impl secs_service::ApplyAdapter for RejectingCamilla {
+        fn camilla_status(
+            &self,
+            _address: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<CamillaStatus, IpcError> {
+            unreachable!("applying reads no status")
+        }
+
+        fn camilla_apply(
+            &self,
+            _address: &str,
+            _config_path: &Path,
+            _config_text: &str,
+            _timeout: std::time::Duration,
+        ) -> Result<ApplyOutcome, IpcError> {
+            Ok(ApplyOutcome::RolledBack {
+                error: IpcError::new(ErrorCode::ApplyFailed, "reload rejected"),
+            })
+        }
+
+        fn eqapo_include_state(&self, _config_text: &str) -> IncludeState {
+            unreachable!("CamillaDSP only")
+        }
+
+        fn eqapo_with_include(&self, _config_text: &str) -> Result<Option<String>, IpcError> {
+            unreachable!("CamillaDSP only")
+        }
+
+        fn eqapo_without_include(&self, _config_text: &str) -> Result<Option<String>, IpcError> {
+            unreachable!("CamillaDSP only")
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_apply_is_a_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "secs2r-cli-rollback-{}-{}",
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut injected = deps(true, None);
+        injected.app_data_path = root.join("app-data");
+        injected.apply = Arc::new(RejectingCamilla);
+        let mut runner = Runner {
+            engine: EngineBuilder::from_deps(injected).build(),
+            ok: true,
+        };
+        let project = root.join("room.secs");
+        runner.call(Request::ProjectNew(ProjectNewParams {
+            path: project.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }));
+        runner.call(Request::SampleLoad(SampleLoadParams::default()));
+        runner.calibrate(None, false);
+        assert!(runner.ok, "sample project preparation failed");
+
+        run(
+            Action::Apply {
+                action: ApplyAction::Camilla {
+                    project,
+                    address: Some("127.0.0.1:9".into()),
+                },
+            },
+            &mut runner,
+        );
+        // The adapter was reached: the refused generation is kept (ADR 0018).
+        assert!(root.join("app-data/applied/camilladsp").is_dir());
+        assert!(!runner.ok);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
