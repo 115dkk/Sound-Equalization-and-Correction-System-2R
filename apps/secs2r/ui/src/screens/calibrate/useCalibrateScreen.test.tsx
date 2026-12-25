@@ -707,6 +707,40 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
   });
 
+  it("shows a reopened result's scorecard, and says what brings its graphs and MIMO back (ui_calibrate-01, mimo-03)", async () => {
+    installFakeCanvas();
+    let actions!: ReturnType<typeof useCalibrateScreen>["actions"];
+    function Live() {
+      const screen = useCalibrateScreen();
+      actions = screen.actions;
+      return screen.view ? <CalibrateScreen view={screen.view} actions={actions} /> : null;
+    }
+    renderWith(<Live />, { session });
+    const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
+    await perform(() => session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } }));
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const rows = at("calibrate.scorecard")!.querySelectorAll("tbody tr").length;
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+    await perform(() => session.call({ method: "project_save", params: { path: "/projects/reopened.secs" } }));
+    await perform(() => session.call({ method: "project_open", params: { path: "/projects/reopened.secs" } }));
+    expect(session.stores.results.getSnapshot()?.calibration).toMatchObject({ cached: true, stale: false });
+    expect(at("calibrate.scorecard")!.querySelectorAll("tbody tr")).toHaveLength(rows);
+    const hint = "저장된 결과에는 보정 후 그래프가 들어 있지 않습니다. '다시 보정하기'를 누르면 다시 나옵니다.";
+    for (const tab of ["spl", "gd", "xo", "ba"] as const) {
+      await perform(() => actions.selectTab(tab));
+      expect(at("calibrate.plot.preview")?.textContent, tab).toBe(hint);
+    }
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(at("calibrate.mimo.state")?.textContent).toContain("'다시 보정하기'를 누르면 MIMO도 함께 계산합니다.");
+    // A new run brings all of it back.
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;

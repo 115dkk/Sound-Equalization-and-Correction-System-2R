@@ -1059,6 +1059,34 @@ describe("MIMO 함께 계산", () => {
   });
 });
 
+describe("MIMO on a reopened result (mimo-03)", () => {
+  const reopened = (view: CalibrateView, results: Partial<CalibrateView["results"]> = {}): CalibrateView => ({
+    ...view, results: { ...view.results, ...results, calibration: { ...view.results.calibration!, cached: true } },
+  });
+  const recalculate = "보정 결과부터 다시 계산해야 합니다. '다시 보정하기'를 누르면 MIMO도 함께 계산합니다.";
+
+  it.each([
+    ["stale", reopened(fx.mimoStaleView)],
+    ["missing", reopened(fx.mimoStaleView, { mimo: null, mimo_export: "none" })],
+  ] as const)("asks for 다시 보정하기 instead of MIMO만 계산 while MIMO is %s", (_, view) => {
+    const actions = setup(view);
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    fireEvent.click(alone);
+    expect(actions.computeMimo).not.toHaveBeenCalled();
+    expect(must("calibrate.mimo.state").textContent).toBe(recalculate);
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe(recalculate);
+  });
+
+  it("keeps the figures of a current MIMO result and says why MIMO만 계산 is off", () => {
+    setup(reopened(fx.mimoView));
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    expect(must("calibrate.mimo.state").textContent).toContain("IIR 서포트 24개");
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe("'MIMO만 계산'은 프로젝트를 연 뒤 보정을 계산해야 쓸 수 있습니다. '다시 보정하기'는 MIMO도 함께 계산합니다.");
+  });
+});
+
 /* ── XO 추천 포함 and the stale recommendation (ADR 0028) ───────────────── */
 
 describe("XO 추천 포함", () => {

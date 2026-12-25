@@ -1425,6 +1425,8 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
   const busy = view.running !== null;
   const [open, setOpen] = useProjectOpen(advancedOpen ?? false);
   const gpuBlocked = requestedGpuBlocked(view);
+  // MIMO alone needs a current correction calculated since the project was opened; the service refuses a stale or a reopened one.
+  const recalculate = !!result && (result.stale || result.cached);
   const activeItems: string[] = [];
   if (on) {
     if (s.mimo_seat_guard) activeItems.push(t("calibrate.mimo.seat_guard"));
@@ -1443,12 +1445,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
   const state = (): ReactNode => {
     if (view.running === "mimo" || view.runningMimo || view.failure?.job === "mimo") return null;
     if (!result) return <p className="calibrate-hint" data-ui="calibrate.mimo.reason">{t("calibrate.mimo.needs_result")}</p>;
-    if (!mimo) return <p className="calibrate-hint" data-ui="calibrate.mimo.state">{t("calibrate.mimo.state.none")}</p>;
-    if (mimo.stale) {
-      // A changed correction needs 다시 보정하기, which computes MIMO with it; with the correction current only MIMO is behind.
+    if (!mimo && !result.cached) return <p className="calibrate-hint" id="calibrate.mimo.state" data-ui="calibrate.mimo.state">{t("calibrate.mimo.state.none")}</p>;
+    if (!mimo || mimo.stale) {
+      // Such a correction needs 다시 보정하기, which computes MIMO with it; otherwise only MIMO is behind.
       return (
-        <p className="calibrate-hint calibrate-hint--warning" data-ui="calibrate.mimo.state">
-          {t(result.stale ? "calibrate.mimo.state.stale.calibration" : "calibrate.mimo.state.stale")}
+        <p className="calibrate-hint calibrate-hint--warning" id="calibrate.mimo.state" data-ui="calibrate.mimo.state">
+          {t(recalculate ? "calibrate.mimo.state.stale.calibration" : "calibrate.mimo.state.stale")}
         </p>
       );
     }
@@ -1466,9 +1468,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
       );
     }
     return (
-      <p className="calibrate-line tabular" data-ui="calibrate.mimo.state">
-        {parts.join(" · ")}
-      </p>
+      <>
+        <p className="calibrate-line tabular" data-ui="calibrate.mimo.state">
+          {parts.join(" · ")}
+        </p>
+        {result.cached && <p className="calibrate-hint" id="calibrate.mimo.reopened" data-ui="calibrate.mimo.reopened">{t("calibrate.mimo.reopened")}</p>}
+      </>
     );
   };
   return (
@@ -1492,13 +1497,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
             <SettingRow id="calibrate.mimo.fsiso" view={view} change={actions.changeSetting} />
           </div>
           <div className="calibrate-actions">
-            {/* MIMO alone, on the current correction: the service refuses it on a stale one (다시 보정하기 computes both). */}
             <Button
               id="calibrate.mimo.compute"
               data-ui="calibrate.mimo.compute"
               busy={view.running === "mimo"}
-              disabled={busy || !result || result.stale || view.compute.saving || gpuBlocked}
-              aria-describedby={gpuBlocked ? "calibrate.compute.unavailable_reason" : undefined}
+              disabled={busy || !result || recalculate || view.compute.saving || gpuBlocked}
+              aria-describedby={gpuBlocked ? "calibrate.compute.unavailable_reason" : recalculate ? (mimo && !mimo.stale ? "calibrate.mimo.reopened" : "calibrate.mimo.state") : undefined}
               onClick={actions.computeMimo}
             >
               {t("calibrate.mimo.compute")}

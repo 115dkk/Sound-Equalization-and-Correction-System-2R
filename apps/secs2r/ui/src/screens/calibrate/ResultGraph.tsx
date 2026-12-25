@@ -481,7 +481,10 @@ export function ResultGraph({ view, actions, menuOpen = false }: { view: Calibra
     </>
   );
 
+  const cached = !!view.results.calibration?.cached;
   const hint = (): string | null => {
+    // A reopened result keeps the filters and the figures, not the spectra its graphs need.
+    if (cached && curves && !curves.curves.some((c) => c.kind === "after" || c.kind === "sum" || c.kind === "sum_after")) return t("calibrate.plot.cached");
     // 서브만 계산 draws the BA curves without a full result.
     if (computed || !curves || curves.subs_only) return null;
     // The target comes with the curves; only a measured curve makes a preview.
