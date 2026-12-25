@@ -364,6 +364,14 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.problem).toBeNull();
   });
 
+  it.each(["exe_not_found", "cannot_launch", "launch_failed"] as const)("shows a refused REW launch on the card alone (%s, text_ui-05)", async (reason) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    mock.failNext("rew_launch", "rew_failed", "not started", { reason });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: reason, problemDetail: "not started" });
+    expect(session.errors.getSnapshot()).toBeNull();
+  });
+
   it("plays levels in row order and fills defaults", async () => {
     await session.configure({ method: "mock" });
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });

@@ -178,7 +178,8 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         const starts = !(open?.running && !open.reachable);
         session.host.set({ rewLaunch: "checking", rewProblem: null, rewProblemDetail: null });
         try {
-          const status = await session.call({ method: "rew_launch" });
+          // The card says what failed and what to do next.
+          const status = await session.call({ method: "rew_launch" }, { ownsFailure: () => true });
           session.host.set({ rewLaunch: starts && !status.reachable ? "launching" : "idle" });
         } catch (error) {
           const reason = error instanceof IpcFailure ? error.error.params.reason : null;
