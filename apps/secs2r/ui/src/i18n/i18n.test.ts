@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { catalogs, pickLocale, translate } from "./index";
+import { signedNumber, type FormatNumber } from "./react";
 
 const placeholders = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
@@ -110,5 +111,14 @@ describe("catalogs", () => {
     expect(translate("en", "measure.where.title", { n: 4, count: 9 })).toBe("Position 4 / 9");
     expect(pickLocale(["en-US", "ko-KR"])).toBe("en");
     expect(pickLocale(["fr-FR"])).toBe("ko");
+  });
+});
+
+describe("signedNumber", () => {
+  it("signs every value but one that rounds to zero", () => {
+    const number: FormatNumber = (value, digits = 0) => new Intl.NumberFormat("ko-KR", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value).replace("-", "−");
+    expect([-0.04, -0, 0, 0.04].map((value) => signedNumber(number, value, 1))).toEqual(["0.0", "0.0", "0.0", "0.0"]);
+    expect([-0.06, 0.06, -3].map((value) => signedNumber(number, value, 1))).toEqual(["−0.1", "+0.1", "−3.0"]);
+    expect(signedNumber(number, -0.4, 0)).toBe("0");
   });
 });
