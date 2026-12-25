@@ -64,17 +64,66 @@ impl TauriHost {
     }
 }
 
+/// The folder a save dialog starts in and the name it offers.
+fn project_suggestion(path: &Path) -> (Option<&Path>, &str) {
+    (
+        path.parent()
+            .filter(|folder| !folder.as_os_str().is_empty()),
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    )
+}
+
+/// The GTK dialog returns the name as typed. Everything beside a project is
+/// named by replacing its extension, so `room 7.1.4` and `room 7.1.2` would
+/// share one measurement folder. Appended rather than replaced for that reason.
+fn with_project_extension(chosen: PathBuf) -> PathBuf {
+    if chosen
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("secs"))
+    {
+        return chosen;
+    }
+    let mut name = chosen.into_os_string();
+    name.push(".secs");
+    name.into()
+}
+
+/// Asks with `ask(folder, name)` until the answer names a project file. The
+/// dialog has asked about replacing the name it returned; when the completed
+/// name is another existing file, it asks once more about that one.
+fn choose_project_path(
+    suggested: &str,
+    mut ask: impl FnMut(Option<&Path>, &str) -> Result<Option<String>, IpcError>,
+) -> Result<Option<String>, IpcError> {
+    let mut suggested = PathBuf::from(suggested);
+    loop {
+        let (folder, name) = project_suggestion(&suggested);
+        let Some(chosen) = ask(folder, name)?.map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let path = with_project_extension(chosen.clone());
+        if path == chosen || !path.exists() {
+            return Ok(Some(path.to_string_lossy().into_owned()));
+        }
+        suggested = path;
+    }
+}
+
 impl Host for TauriHost {
     fn dialog_open_project(&self) -> Result<Option<String>, IpcError> {
         Self::selected(self.project_dialog().blocking_pick_file())
     }
 
     fn dialog_save_project(&self, suggested: &str) -> Result<Option<String>, IpcError> {
-        Self::selected(
-            self.project_dialog()
-                .set_file_name(suggested)
-                .blocking_save_file(),
-        )
+        choose_project_path(suggested, |folder, name| {
+            let mut dialog = self.project_dialog().set_file_name(name);
+            if let Some(folder) = folder {
+                dialog = dialog.set_directory(folder);
+            }
+            Self::selected(dialog.blocking_save_file())
+        })
     }
 
     fn dialog_pick_mdat(&self) -> Result<Option<String>, IpcError> {
@@ -183,6 +232,69 @@ fn gpu_help_url(os: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_name_always_ends_in_secs() {
+        for (input, expected) in [
+            ("거실 7.1.4", "거실 7.1.4.secs"),
+            ("room", "room.secs"),
+            ("/a/b.c/room", "/a/b.c/room.secs"),
+            ("room.secs", "room.secs"),
+            ("room.SECS", "room.SECS"),
+        ] {
+            assert_eq!(with_project_extension(input.into()), Path::new(expected));
+        }
+    }
+
+    #[test]
+    fn a_suggested_project_path_is_split_into_folder_and_name() {
+        assert_eq!(
+            project_suggestion(Path::new("/a/b/room.secs")),
+            (Some(Path::new("/a/b")), "room.secs")
+        );
+        assert_eq!(
+            project_suggestion(Path::new("room.secs")),
+            (None, "room.secs")
+        );
+        assert_eq!(project_suggestion(Path::new("")), (None, ""));
+    }
+
+    #[test]
+    fn completing_a_name_asks_again_before_replacing_a_project() {
+        let folder = std::env::temp_dir().join(format!("secs2r-save-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let existing = folder.join("room 7.1.4.secs");
+        std::fs::write(&existing, "").unwrap();
+        let typed = folder.join("room 7.1.4").to_string_lossy().into_owned();
+        let full = existing.to_string_lossy().into_owned();
+
+        let mut asked = Vec::new();
+        let mut answers = [Some(typed.clone()), Some(full.clone())].into_iter();
+        let chosen = choose_project_path("", |start, name| {
+            asked.push((start.map(Path::to_path_buf), name.to_owned()));
+            Ok(answers.next().unwrap())
+        });
+        assert_eq!(chosen.unwrap(), Some(full.clone()));
+        assert_eq!(
+            asked,
+            [
+                (None, String::new()),
+                (Some(folder.clone()), "room 7.1.4.secs".to_owned())
+            ]
+        );
+
+        // Cancelling the second question chooses nothing.
+        let mut answers = [Some(typed.clone()), None].into_iter();
+        let chosen = choose_project_path("", |_, _| Ok(answers.next().unwrap()));
+        assert_eq!(chosen.unwrap(), None);
+
+        // A free name needs no second question.
+        std::fs::remove_file(&existing).unwrap();
+        let mut answers = [Some(typed)].into_iter();
+        let chosen = choose_project_path("", |_, _| Ok(answers.next().unwrap()));
+        assert_eq!(chosen.unwrap(), Some(full));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn gpu_help_only_opens_the_two_fixed_official_platform_guides() {

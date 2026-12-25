@@ -406,6 +406,18 @@ describe("update settings", () => {
     expect(need("settings.updates.notify").getAttribute("aria-checked")).toBe("true");
   });
 
+  it("keeps the downloaded release instead of offering another check", () => {
+    for (const status of [updateStates.readyOnExit, updateStates.readyOnRequest]) {
+      renderWith(
+        <StaticUpdateScope api={makeApi(status).api}>
+          <SettingsButton initiallyOpen inline />
+        </StaticUpdateScope>,
+      );
+      expect(need("update.check").hasAttribute("disabled")).toBe(true);
+      cleanup();
+    }
+  });
+
   it("calls setPolicy, check and download, and shows the version and the last check", () => {
     const { api, actions } = makeApi({ ...updateStates.available });
     renderWith(

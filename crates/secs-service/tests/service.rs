@@ -265,6 +265,7 @@ fn newer_settings_file_is_never_overwritten_td169() {
         error.params.get("reason").map(String::as_str),
         Some("app_settings_newer")
     );
+    assert_eq!(error.params.get("path").map(String::as_str), path.to_str());
     assert_eq!(fs::read(&path).unwrap(), original);
     fs::remove_dir_all(root).unwrap();
 }
@@ -317,6 +318,7 @@ fn newer_settings_file_written_while_running_is_never_overwritten_td169() {
         error.params.get("reason").map(String::as_str),
         Some("app_settings_newer")
     );
+    assert_eq!(error.params.get("path").map(String::as_str), path.to_str());
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     fs::remove_dir_all(root).unwrap();
@@ -355,6 +357,7 @@ fn unreadable_settings_file_is_never_overwritten_td169() {
         error.params.get("reason").map(String::as_str),
         Some("settings_unreadable")
     );
+    assert_eq!(error.params.get("path").map(String::as_str), path.to_str());
     assert_eq!(fs::read(&path).unwrap(), original);
     fs::remove_dir_all(root).unwrap();
 }

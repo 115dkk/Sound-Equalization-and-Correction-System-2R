@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use secs_sys::host::MAIN_APP_NAMES;
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
     ServiceState, UpdatePolicy,
@@ -22,7 +23,6 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWind
 use tauri_plugin_updater::UpdaterExt;
 
 const SHELL_HIDDEN_ARGUMENT: &str = "--hidden";
-const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
 const PORTABLE_MARKER: &str = "portable";
 const SETTINGS_FILE: &str = "settings.json";
 const PENDING_UPDATE_FILE: &str = "update.json";

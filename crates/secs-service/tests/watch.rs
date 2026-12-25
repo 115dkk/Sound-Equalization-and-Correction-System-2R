@@ -122,6 +122,36 @@ fn stop_status_watch_cancels_the_running_watch_and_answers_none_otherwise() {
     );
 }
 
+/// An install that fails leaves the app running, and the screen starts the
+/// watch only once.
+#[test]
+fn the_watch_survives_the_stop_before_an_update() {
+    let online = Arc::new(AtomicBool::new(false));
+    let transport_online = online.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(ToggleTransport(transport_online.clone()))),
+        ..Deps::default()
+    });
+    let events = Arc::new(Events::default());
+    let Response::StatusWatchStart(watch) =
+        call(&service, Request::StatusWatchStart, events.clone())
+    else {
+        panic!()
+    };
+    events.wait_status_count(watch.job, 1, Duration::from_secs(1));
+
+    assert!(service.stop_work(Duration::from_secs(3)));
+    online.store(true, Ordering::SeqCst);
+    events.wait_status_count(watch.job, 2, Duration::from_secs(4));
+
+    // The app that really closes still ends it.
+    assert!(service.shutdown(Duration::from_secs(3)));
+    assert_eq!(
+        events.wait_finished(watch.job, Duration::from_secs(4)),
+        JobStatus::Cancelled
+    );
+}
+
 #[test]
 fn watch_reports_transitions_deduplicates_and_pauses_for_device_jobs() {
     let root = root();
