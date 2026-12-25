@@ -319,6 +319,8 @@
   "error.engine_input.missing_reference_position.next": "Measure at reference position {position}, or import a measurement file for that position.",
   "error.engine_input.missing_main_measurement": "There are no main-speaker measurements at reference position {position}.",
   "error.engine_input.missing_main_measurement.next": "Check the speaker setup and channel assignments, then add main-speaker measurements at reference position {position}.",
+  "error.engine_input.missing_sub_measurement": "There is no measurement of sub {role} at reference position {position}.",
+  "error.engine_input.missing_sub_measurement.next": "Check the speaker setup and channel assignments, then add a measurement of sub {role} at reference position {position}.",
   "error.engine_input.rc_agreement_positions": "With {measured} measured positions, position agreement cannot set the RC upper limit. It needs {required} or more.",
   "error.engine_input.rc_agreement_positions.next": "Measure {required} or more positions, or choose another upper limit basis under RC frequency range.",
   "error.engine_input.memory_budget": "There is not enough memory for this task.",

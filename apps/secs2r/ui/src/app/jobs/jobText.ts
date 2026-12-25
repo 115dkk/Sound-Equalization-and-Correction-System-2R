@@ -57,6 +57,7 @@ const ENGINE_INPUT_TEXT = {
   duplicate_measurement: { cause: "error.engine_input.duplicate_measurement", next: "error.engine_input.duplicate_measurement.next", required: ["position", "role"] },
   missing_reference_position: { cause: "error.engine_input.missing_reference_position", next: "error.engine_input.missing_reference_position.next", required: ["position"] },
   missing_main_measurement: { cause: "error.engine_input.missing_main_measurement", next: "error.engine_input.missing_main_measurement.next", required: ["position"] },
+  missing_sub_measurement: { cause: "error.engine_input.missing_sub_measurement", next: "error.engine_input.missing_sub_measurement.next", required: ["position", "role"] },
   // The RC upper limit's agreement basis below its positions (secs-service `check_rc_agreement`, ADR 0021).
   rc_agreement_positions: { cause: "error.engine_input.rc_agreement_positions", next: "error.engine_input.rc_agreement_positions.next", required: ["measured", "required"] },
 } as const satisfies Record<string, { cause: MessageKey; next: MessageKey; required: readonly string[] }>;
