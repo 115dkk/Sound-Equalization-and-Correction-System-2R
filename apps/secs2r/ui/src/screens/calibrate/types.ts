@@ -96,9 +96,9 @@ export type CalibrateView = {
   staleReason: StaleReason | null;
   /** `results.calibration.mode` and `ultra_ms`; null without a calibration result. */
   resultMode: { mode: Mode; ultra_ms: number } | null;
-  /** Selection kept across visits; it decides what `result_curves` asks for. */
+  /** Selection kept across visits, SPL while the project has no BA tab; it decides what `result_curves` asks for. */
   tab: ResultTab;
-  /** Selected channel (role); null lets the service pick the first. */
+  /** Selected channel (role), one the graph can draw; null lets the service pick the first. */
   channel: string | null;
   /** Resolved XO group (configuration group key, `프론트` …); follows the selected channel on XO entry/channel changes, null without an eligible group. */
   xoGroup: string | null;

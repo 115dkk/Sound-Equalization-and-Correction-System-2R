@@ -823,6 +823,8 @@ export function createMockService(options: MockOptions = {}): MockService {
   };
   const resultCurves = (params: Extract<Request, { method: "result_curves" }>["params"]): ResultCurvesResult => {
     const role = params.channel ?? config.speakers.find((s) => !s.role.startsWith("SW"))?.role ?? "L";
+    // A result has curves for its mains only (`design.scores`).
+    const scored = !results.calibration || !role.startsWith("SW") || params.tab === "xo" || params.tab === "ba";
     const hasMeasurement = records.some((r) => r.roles.includes(role));
     const curves: ResultCurvesResult["curves"] = hasMeasurement ? [{ kind: "before", role: null, values: fx.curveValues(1) }] : [];
     if (results.calibration) curves.push({ kind: "after", role: null, values: fx.curveValues(1, 0.2) });
@@ -840,7 +842,7 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       if (curves.length) curves.push({ kind: "sum_before", role: null, values: fx.curveValues(1) }, { kind: "sum_after", role: null, values: fx.curveValues(1, 0.2) });
     }
-    return { tab: params.tab, grid: [...fx.curveGrid], curves,
+    return { tab: params.tab, grid: scored ? [...fx.curveGrid] : [], curves: scored ? curves : [],
       axes: { frequency_hz: [5, params.tab === "ba" ? 300 : params.tab === "xo" ? 500 : 20000], value: params.tab === "gd" ? [-10, 90] : [-30, 15], unit: params.tab === "gd" ? "ms" : "db" },
       stale: results.calibration?.stale ?? false, subs_only: subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
       // The extra bands (ADR 0024) where the graph shows the RC band.

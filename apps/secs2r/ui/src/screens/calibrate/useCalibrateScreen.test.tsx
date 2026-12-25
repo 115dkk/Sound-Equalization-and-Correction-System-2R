@@ -682,6 +682,31 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.curves).not.toBeNull();
   });
 
+  it("asks for a channel the result has after a run that followed a sub's preview (numbers-02)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    const a = result.current.actions;
+    await perform(() => a.selectChannel("SW1", null));
+    expect(result.current.view).toMatchObject({ channel: "SW1", results: { calibration: null } });
+    mock.calls.length = 0;
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const asked = mock.calls.flatMap((call) => (call.method === "result_curves" ? [call.params.channel] : []));
+    expect(asked).toEqual([null]);
+    expect(result.current.view?.channel).toBeNull();
+    expect(result.current.view?.curves?.curves.map((curve) => curve.kind)).toEqual(["before", "after", "target"]);
+  });
+
+  it("asks for the SPL tab while the project has no BA tab (numbers-04)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    await perform(() => result.current.actions.selectTab("ba"));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+    await perform(() => session.call({ method: "project_new", params: { path: "/stereo.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    expect(result.current.view).toMatchObject({ tab: "spl", curves: { tab: "spl" }, curvesLoading: false });
+    // The window keeps the tab for the next project that has it.
+    await perform(() => session.call({ method: "project_open", params: { path: "/subs.secs" } }));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+  });
+
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
