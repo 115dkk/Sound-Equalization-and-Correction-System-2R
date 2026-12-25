@@ -647,7 +647,7 @@ fn a_disturbed_or_narrow_repeat_is_corrected_within_a_sample_or_left_alone() {
     // A burst of 0.3 s inside the repeat (slot 4 of 64k sweeps, 3.885 s apart).
     let mut burst = Clocked::new(vec![diffuse_path(48_000, 22); 4], "64k", 38.2, -65.0);
     burst.disturb = |t| {
-        if (16.3..16.6).contains(&t) {
+        if (18.3..18.6).contains(&t) {
             0.056 * (t * 91_000.0).sin() * (t * 7_310.0).cos()
         } else {
             0.0
@@ -738,4 +738,50 @@ fn a_silent_microphone_is_reported_as_silent() {
         &mut |_| {},
     );
     assert_eq!(issue(result), "silent");
+}
+
+#[test]
+fn the_first_sweep_waits_until_the_device_has_locked() {
+    let bass = |muted| {
+        let room = SimRoom::new(48_000, vec![vec![impulse(1000, 137, 0.5)]], 0, -80.0, 41).unwrap();
+        let plan = plan_for(&room, 1);
+        let mut rig = Rig::new(room, 0.0);
+        rig.muted = muted;
+        let got = measure_position(&rig, &plan, 1, &CancelToken::new(), &mut |_| {}).unwrap();
+        let mut ir: Vec<f64> = got.roles[0].ir.iter().map(|x| f64::from(*x)).collect();
+        ir.resize(131_072, 0.0);
+        // 23 to 110 Hz.
+        fft::rfft(&ir)[64..300]
+            .iter()
+            .map(|x| x.norm_sqr())
+            .sum::<f64>()
+    };
+    // Receivers and converters stay mute while they lock to a new stream.
+    let lost = 10.0 * (bass(96_000) / bass(0)).log10();
+    assert!(lost.abs() < 0.1, "{lost} dB");
+}
+
+#[test]
+fn the_lead_in_is_inaudible_dither_on_the_measured_outputs() {
+    let room = SimRoom::new(48_000, vec![vec![vec![1.0]]; 3], 0, f64::NEG_INFINITY, 1).unwrap();
+    let mut plan = plan_for(&room, 1);
+    plan.roles[0].channel = 3;
+    let estimator = SweepEstimator::new(48_000, 20.0, 20_000.0, 65_536, -20.0, 0.005).unwrap();
+    let sequence = secs_audio::measurement::sweep_sequence(&plan, &estimator).unwrap();
+    let start = sequence.sweep_starts[0];
+    let played = &sequence.playback.interleaved[..start * 3];
+    assert_eq!(start - sequence.baseline_frames, 96_000);
+    let frames = played.as_chunks::<3>().0;
+    assert!(frames.iter().all(|x| x[0] == 0.0 && x[1] == 0.0));
+    let bit = 1.0 / 32_768.0;
+    let used = || frames.iter().map(|x| x[2]);
+    assert!(used().all(|x| x.abs() <= bit));
+    assert!(
+        used()
+            .skip(sequence.baseline_frames)
+            .take(4800)
+            .any(|x| x.abs() > bit / 2.0)
+    );
+    // The baseline stays silent: it measures the room's noise.
+    assert!(used().take(sequence.baseline_frames).all(|x| x == 0.0));
 }

@@ -4,6 +4,7 @@ use crate::estimator::{SweepEstimator, sweep_length_samples};
 use crate::session::{
     PlaybackBuffer, SessionEvent, SessionRequest, check_recording, play_and_record,
 };
+use crate::sim_room::Noise;
 use crate::{check_cancel, invalid};
 use secs_dsp::fft;
 
@@ -11,6 +12,10 @@ pub const LOW_SNR_DB: f64 = 20.0;
 /// The engine's short analysis window. A direct sound that leaves less than this
 /// before the slot ends was recorded too late to use.
 const SHORTEST_RESPONSE_SECONDS: f64 = 0.5;
+/// Receivers and converters mute while they lock to a new stream. REW's help puts
+/// 2 to 3 seconds of dither before a sweep "to allow playback devices to lock to
+/// the source" (Signal Generator page); the noise baseline before them adds 0.25 s.
+const DEVICE_LOCK_SECONDS: f64 = 2.0;
 /// Just below the largest 16-bit sample.
 const FULL_SCALE: f64 = 0.999;
 
@@ -110,10 +115,17 @@ pub struct SweepSequence {
     pub playback: PlaybackBuffer,
     pub sweep_starts: Vec<usize>,
     pub stride: usize,
+    /// Length of the silent noise baseline that opens the sequence.
     pub baseline_frames: usize,
 }
 
-/// Playback frames including the baseline, decay gaps and multi-role timing reference.
+/// Frames before the first sweep: the noise baseline, then the time to lock.
+fn lead_frames(rate: f64, window: MeasurementWindow) -> usize {
+    ((DEVICE_LOCK_SECONDS + window.noise_seconds) * rate).round() as usize
+}
+
+/// Playback frames: baseline, device lock, sweeps with their decay gaps and, for
+/// several roles, the repeated sweep.
 pub fn sequence_frames(
     sample_rate: u32,
     window: MeasurementWindow,
@@ -121,16 +133,17 @@ pub fn sequence_frames(
     roles: usize,
 ) -> Option<usize> {
     let rate = f64::from(sample_rate);
-    let baseline = (window.noise_seconds * rate).round() as usize;
+    let lead = lead_frames(rate, window);
     let gap = (window.gap_seconds.max(
         window.post_onset_seconds + window.max_latency_seconds + 2.0 * window.pre_roll_seconds,
     ) * rate)
         .ceil() as usize;
     let slots = roles.checked_add(usize::from(roles > 1))?;
-    baseline.checked_add(sweep_samples.checked_add(gap)?.checked_mul(slots)?)
+    lead.checked_add(sweep_samples.checked_add(gap)?.checked_mul(slots)?)
 }
 
-/// Impulcifer's leading silence + ordered sweeps + silence, adapted to explicit
+/// Impulcifer's leading silence + ordered sweeps + silence, with dither before the
+/// first sweep, adapted to explicit
 /// channel routing. The gap is at least post-onset + latency + two pre-rolls,
 /// so the next role cannot leak into the retained long window.
 pub fn sweep_sequence(
@@ -178,6 +191,7 @@ pub fn sweep_sequence(
         }
     }
     let channels = plan.roles.iter().map(|r| r.channel).max().unwrap();
+    let lead = lead_frames(rate, w);
     let baseline_frames = (w.noise_seconds * rate).round() as usize;
     let slots = plan.roles.len() + usize::from(plan.roles.len() > 1);
     let frames = sequence_frames(
@@ -187,7 +201,7 @@ pub fn sweep_sequence(
         plan.roles.len(),
     )
     .ok_or_else(|| invalid("sequence size overflow"))?;
-    let stride = (frames - baseline_frames) / slots;
+    let stride = (frames - lead) / slots;
     let count = frames
         .checked_mul(usize::from(channels))
         .ok_or_else(|| invalid("sequence size overflow"))?;
@@ -196,9 +210,22 @@ pub fn sweep_sequence(
         return Err(invalid("measurement sequence exceeds 512 MiB"));
     }
     let mut interleaved = vec![0.0; count];
+    // 16-bit triangular dither, 2 LSB peak to peak as in REW: some converters mute
+    // digital silence. The baseline before it stays silent and measures the room alone.
+    let mut noise = Noise::new(1);
+    for frame in interleaved
+        .chunks_exact_mut(usize::from(channels))
+        .take(lead)
+        .skip(baseline_frames)
+    {
+        for role in &plan.roles {
+            let uniform = (noise.sample() + noise.sample()) / 12_f64.sqrt();
+            frame[usize::from(role.channel - 1)] = (uniform / 32_768.0) as f32;
+        }
+    }
     let mut sweep_starts = Vec::with_capacity(slots);
     for (i, role) in plan.roles.iter().cycle().take(slots).enumerate() {
-        let start = baseline_frames + stride * i;
+        let start = lead + stride * i;
         sweep_starts.push(start);
         for (j, &x) in estimator.test_signal.iter().enumerate() {
             interleaved[(start + j) * usize::from(channels) + usize::from(role.channel - 1)] =
