@@ -233,7 +233,7 @@ fn layout_result(project: &Project) -> LayoutResult {
     }
 }
 
-fn set_extra(project: &mut Project, key: &str, value: PyJson) {
+pub(crate) fn set_extra(project: &mut Project, key: &str, value: PyJson) {
     if let Some((_, old)) = project.extra.iter_mut().find(|(name, _)| name == key) {
         *old = value;
     } else {
@@ -333,6 +333,7 @@ impl Service {
     ) -> Result<ConfigMutationResult, IpcError> {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
+        self.refuse_while_measuring()?;
         if measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }
@@ -364,6 +365,9 @@ impl Service {
         let open = session.require_mut()?;
         let requested = params.count.clamp(0, 8) as usize;
         let changed = open.project().config.sub_count() != requested;
+        if changed {
+            self.refuse_while_measuring()?;
+        }
         if changed && measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }
@@ -585,6 +589,9 @@ impl Service {
         let open = session.require_mut()?;
         let old_count = layout_result(open.project()).count;
         let arrangement_changed = params.count.is_some_and(|count| count != old_count);
+        if arrangement_changed {
+            self.refuse_while_measuring()?;
+        }
         if arrangement_changed && measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }

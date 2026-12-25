@@ -68,6 +68,7 @@ impl OpenProject {
         StoreEdit {
             store: &mut self.store,
             dirty: &mut self.dirty,
+            undo: &mut self.undo,
             save_count,
             pending_change: false,
             saved: false,
@@ -89,6 +90,15 @@ impl OpenProject {
             self.undo.pop_front();
         }
         token
+    }
+
+    /// The payload of a token that stays valid: an undo that is refused or
+    /// cannot be saved must leave it for another try.
+    pub(crate) fn undo_payload(&self, token: &str) -> Option<&UndoPayload> {
+        self.undo
+            .iter()
+            .find(|entry| entry.token == token)
+            .map(|entry| &entry.payload)
     }
 
     pub(crate) fn take_undo(&mut self, token: &str) -> Option<UndoPayload> {
@@ -124,6 +134,7 @@ impl OpenProject {
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
+    undo: &'a mut std::collections::VecDeque<UndoEntry>,
     save_count: u64,
     pending_change: bool,
     saved: bool,
@@ -157,13 +168,26 @@ impl StoreEdit<'_> {
         result: secs_project::MeasurementResult,
         plan_roles: Option<&[String]>,
     ) -> Result<secs_project::MeasurementRecord, secs_project::RecordError> {
+        let pos = result.pos;
         let result = self.store.record(result, plan_roles);
         let changed = matches!(
             &result,
             Ok(_) | Err(secs_project::RecordError::SaveFailed(_))
         );
-        self.finish_call(changed);
+        self.finish_record(pos, changed);
         result
+    }
+
+    fn finish_record(&mut self, pos: i64, changed: bool) {
+        if changed {
+            // The new WAV is under the name the removed entry points at, so
+            // its time and level must not come back.
+            self.undo.retain(|entry| match &entry.payload {
+                UndoPayload::Position(removed) => removed.position() != pos,
+                UndoPayload::Measurements { .. } => false,
+            });
+        }
+        self.finish_call(changed);
     }
 
     pub(crate) fn remove_position(&mut self, pos: i64) -> Option<RemovedPosition> {
@@ -329,7 +353,13 @@ pub(crate) struct UndoEntry {
 #[derive(Debug, Clone)]
 pub(crate) enum UndoPayload {
     Position(RemovedPosition),
-    Measurements(PyJson),
+    /// What a preset, subwoofer count or arrangement change replaces.
+    Measurements {
+        measurements: PyJson,
+        config: secs_project::SpeakerConfig,
+        /// The project's `array` entry, `None` when it had none.
+        array: Option<PyJson>,
+    },
 }
 
 impl Session {
@@ -713,7 +743,16 @@ pub(crate) fn push_position_undo(open: &mut OpenProject, removed: RemovedPositio
 }
 
 pub(crate) fn push_measurements_undo(open: &mut OpenProject, measurements: PyJson) -> String {
-    open.record_undo(UndoPayload::Measurements(measurements))
+    let project = open.project();
+    open.record_undo(UndoPayload::Measurements {
+        measurements,
+        config: project.config.clone(),
+        array: project
+            .extra
+            .iter()
+            .find(|(name, _)| name == "array")
+            .map(|(_, value)| value.clone()),
+    })
 }
 
 pub(crate) fn info(open: &OpenProject) -> ProjectInfo {
@@ -1507,19 +1546,54 @@ mod commit_tests {
     }
 
     #[test]
+    fn a_recording_ends_the_undo_of_its_own_position_only() {
+        let folder = std::env::temp_dir().join(format!("secs-undo-record-{}", std::process::id()));
+        let mut open = project();
+        open.path = folder.join("room.secs");
+        open.store = MeasurementStore::new(&open.path, Project::default());
+        let result = |pos| secs_project::MeasurementResult {
+            role: "L".into(),
+            pos,
+            ir: vec![1.0, 0.5],
+            sample_rate: 48_000,
+            t0_s: 0.0,
+            spl_db: None,
+            spl_offset_db: None,
+            snr_db: None,
+            uuid: None,
+            source: None,
+            source_info: None,
+        };
+        let token = |open: &mut OpenProject, pos| {
+            open.store_mut().record(result(pos), None).unwrap();
+            let removed = open.store_mut().remove_position(pos).unwrap();
+            push_position_undo(open, removed)
+        };
+        let second = token(&mut open, 2);
+        assert!(open.undo_payload(&second).is_some());
+        let first = token(&mut open, 1);
+        let layout = push_measurements_undo(&mut open, PyJson::Array(Vec::new()));
+        open.store_mut().record(result(1), None).unwrap();
+        assert!(open.undo_payload(&second).is_some());
+        assert!(open.undo_payload(&first).is_none());
+        assert!(open.undo_payload(&layout).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn record_undo_hands_the_payload_back_once_and_caps_at_sixteen() {
         let mut open = project();
-        let first = open.record_undo(UndoPayload::Measurements(PyJson::Int("0".into())));
+        let first = push_measurements_undo(&mut open, PyJson::Int("0".into()));
         assert!(first.starts_with(&format!("{}-", open.identity)));
         for value in 1..=16 {
-            open.record_undo(UndoPayload::Measurements(PyJson::Int(value.to_string())));
+            push_measurements_undo(&mut open, PyJson::Int(value.to_string()));
         }
         assert!(open.take_undo(&first).is_none());
 
-        let token = open.record_undo(UndoPayload::Measurements(PyJson::Int("once".into())));
+        let token = push_measurements_undo(&mut open, PyJson::Int("once".into()));
         assert!(matches!(
             open.take_undo(&token),
-            Some(UndoPayload::Measurements(PyJson::Int(value))) if value == "once"
+            Some(UndoPayload::Measurements { measurements: PyJson::Int(value), .. }) if value == "once"
         ));
         assert!(open.take_undo(&token).is_none());
     }

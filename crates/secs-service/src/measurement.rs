@@ -744,7 +744,7 @@ impl Service {
     pub(crate) fn undo(&self, params: UndoParams) -> Result<ProjectInfo, IpcError> {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
-        let payload = open.take_undo(&params.token).ok_or_else(|| {
+        let payload = open.undo_payload(&params.token).cloned().ok_or_else(|| {
             IpcError::new(ErrorCode::InvalidRequest, "unknown or used undo token")
         })?;
         match payload {
@@ -771,16 +771,33 @@ impl Service {
                 }
                 drop(store);
             }
-            session::UndoPayload::Measurements(measurements) => {
+            session::UndoPayload::Measurements {
+                measurements,
+                mut config,
+                array,
+            } => {
+                // The job measures for the layout this would replace.
+                self.refuse_while_measuring()?;
                 if !measurement_entries(open.project()).is_empty() {
                     return Err(IpcError::new(
                         ErrorCode::InvalidRequest,
                         "measurements changed after destructive edit",
                     ));
                 }
-                open.edit(|project| project.measurements = measurements);
+                open.edit(|project| {
+                    project.measurements = measurements;
+                    // Choosing a device was no part of the change.
+                    config.device.clone_from(&project.config.device);
+                    project.config = config;
+                    if let Some(array) = array {
+                        crate::project_edit::set_extra(project, "array", array);
+                    } else {
+                        project.extra.retain(|(key, _)| key != "array");
+                    }
+                });
             }
         }
+        open.take_undo(&params.token);
         Ok(session::info(open))
     }
     pub(crate) fn rew_info(&self) -> RewInfoResult {
