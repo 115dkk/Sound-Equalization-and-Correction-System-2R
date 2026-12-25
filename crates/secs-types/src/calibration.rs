@@ -733,7 +733,7 @@ macro_rules! read_project_scalar {
         $s.$field = $input.map_or($empty, |v| v.truthy)
     };
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), include) => {
-        $s.$field = $input.map_or_else(|| $s.xo.is_empty() || xo_maps_equal(&$s.xo, &$s.xo_rec), |v| v.truthy)
+        $s.$field = $input.map_or_else(|| $s.infers_xo_rec_include(), |v| v.truthy)
     };
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), text) => {
         $s.$field = $input.and_then(|v| v.text).unwrap_or_default().to_owned()
@@ -924,6 +924,10 @@ calibration_settings! {
     BoostMax {
         db: f64,
         } ["boost_max", boost_max_db] => |s| { s.boost_max_db = Self::boost_max_db(*db)?; Ok(Applied::Applied) };
+    /// Sets the crossover of one speaker group. `group` is `ConfigGroup::key`, not
+    /// its `id`. A group the project does not have, the sub group, and any group of
+    /// a project without subwoofers are ignored: the answer carries the unchanged
+    /// settings.
     Xo {
         group: String,
         hz: f64,
@@ -1184,6 +1188,22 @@ impl CalibrationSettings {
             dip_limit: crate::rules::NEW_PROJECT_DIP_LIMIT,
             mimo_max_supports: crate::rules::NEW_PROJECT_MIMO_MAX_SUPPORTS,
             ..Self::default()
+        }
+    }
+
+    /// What a project file without `xo_rec_include` says about it: on, unless
+    /// the crossovers differ from the last recommendation (ADR 0028).
+    pub fn infers_xo_rec_include(&self) -> bool {
+        self.xo.is_empty() || xo_maps_equal(&self.xo, &self.xo_rec)
+    }
+
+    /// Turns `xo_rec_include` off when these settings bring crossovers of their
+    /// own in place of the `stored` ones, as editing a crossover does. A request
+    /// that leaves the switch out reads as on, and the next recommendation
+    /// would replace what the caller sent.
+    pub fn keep_sent_xo(&mut self, stored: &Self) {
+        if !xo_maps_equal(&self.xo, &stored.xo) && !self.infers_xo_rec_include() {
+            self.xo_rec_include = false;
         }
     }
 

@@ -2255,3 +2255,203 @@ fn a_sink_can_read_the_project_while_a_sample_loads() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+fn recorded_room(name: &str) -> (PathBuf, Service) {
+    let path = root(name).join("room.secs");
+    let service = Service::new(Deps::default());
+    new(&service, &path);
+    configure(&service, "mock");
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    (path, service)
+}
+
+fn clear_first(service: &Service) -> Request {
+    let Response::PositionClear(result) = call(
+        service,
+        Request::PositionClear(PositionClearParams { position: 1 }),
+    ) else {
+        panic!()
+    };
+    Request::Undo(UndoParams {
+        token: result.token,
+    })
+}
+
+#[test]
+fn undo_takes_back_the_layout_change_with_the_measurements() {
+    let (path, service) = recorded_room("undo-full");
+    let mut store = secs_project::MeasurementStore::open(&path).unwrap();
+    store.project_mut().config.speakers[0].bands[0].out = 7;
+    store.save().unwrap();
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let before = fs::read(&path).unwrap();
+    let config = call(&service, Request::ConfigGet);
+    let layout = call(&service, Request::LayoutGet);
+    for req in [
+        Request::ConfigApplyPreset(ConfigPresetParams {
+            preset: "5.1".into(),
+            confirm: true,
+        }),
+        Request::ConfigApplyPreset(ConfigPresetParams {
+            preset: "custom".into(),
+            confirm: true,
+        }),
+        Request::ConfigSetSubCount(ConfigSubCountParams {
+            count: 2,
+            confirm: true,
+        }),
+        Request::LayoutSet(LayoutSetParams {
+            count: Some(17),
+            confirm: true,
+            ..Default::default()
+        }),
+    ] {
+        let token = match call(&service, req) {
+            Response::ConfigApplyPreset(v) | Response::ConfigSetSubCount(v) => {
+                v.undo_token.unwrap()
+            }
+            Response::LayoutSet(v) => v.undo_token.unwrap(),
+            _ => panic!(),
+        };
+        let Response::Undo(info) = call(&service, Request::Undo(UndoParams { token })) else {
+            panic!()
+        };
+        assert_eq!(info.positions, [1]);
+        assert_eq!(call(&service, Request::ConfigGet), config);
+        assert_eq!(call(&service, Request::LayoutGet), layout);
+        support::save_side_mdat(&service);
+        assert!(fs::read(&path).unwrap() == before);
+    }
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_undo_that_could_not_be_saved_can_be_tried_again() {
+    let (path, service) = recorded_room("undo-retry");
+    let before = fs::read(&path).unwrap();
+    let undo = clear_first(&service);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        service.call(undo.clone(), Arc::new(NoEvents)),
+        Envelope::Err(_)
+    ));
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    call(&service, undo);
+    assert!(fs::read(&path).unwrap() == before);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_undo_token_ends_when_its_position_is_measured_again() {
+    let (path, service) = recorded_room("undo-expire");
+    let old = clear_first(&service);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let bytes = fs::read(&path).unwrap();
+    let fresh = clear_first(&service);
+    assert!(
+        matches!(service.call(old,Arc::new(NoEvents)),Envelope::Err(e) if e.code==ErrorCode::InvalidRequest)
+    );
+    call(&service, fresh);
+    assert!(fs::read(&path).unwrap() == bytes);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn configuration_changes_that_clear_measurements_wait_for_a_running_measurement() {
+    let (path, service) = recorded_room("undo-wait");
+    set_start_delay(&path, 60);
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let events = Arc::new(Events::default());
+    let preset = Request::ConfigApplyPreset(ConfigPresetParams {
+        preset: "2.0".into(),
+        confirm: true,
+    });
+    let start = || measure(&service, 1, events.clone());
+    let stop = |job| {
+        call(&service, Request::JobCancel(JobCancelParams { job }));
+        assert!(matches!(
+            events.wait(job, Duration::from_secs(5)),
+            JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            }
+        ));
+    };
+    let busy = |req| {
+        assert!(
+            matches!(service.call(req,Arc::new(NoEvents)),Envelope::Err(e) if e.code==ErrorCode::JobBusy && e.params["kind"]=="Measure")
+        )
+    };
+    let job = start();
+    busy(preset.clone());
+    busy(Request::ConfigSetSubCount(ConfigSubCountParams {
+        count: 2,
+        confirm: true,
+    }));
+    busy(Request::LayoutSet(LayoutSetParams {
+        count: Some(17),
+        confirm: true,
+        ..Default::default()
+    }));
+    call(
+        &service,
+        Request::LayoutSet(LayoutSetParams {
+            start_delay: Some("15 초".into()),
+            ..Default::default()
+        }),
+    );
+    stop(job);
+    let Response::ConfigApplyPreset(change) = call(&service, preset) else {
+        panic!()
+    };
+    let undo = Request::Undo(UndoParams {
+        token: change.undo_token.unwrap(),
+    });
+    let job = start();
+    busy(undo.clone());
+    stop(job);
+    let Response::Undo(info) = call(&service, undo) else {
+        panic!()
+    };
+    assert_eq!(info.positions, [1]);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_failed_role_keeps_the_previous_position() {
+    let (path, service) = recorded_room("failed-role");
+    let previous = fs::read(&path).unwrap();
+    let folder = path.with_extension("irs");
+    let wav = fs::read(folder.join("L_P1.wav")).unwrap();
+    fs::create_dir(folder.join("R_P1.src.json")).unwrap();
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    assert!(matches!(
+        events.wait(job, Duration::from_secs(20)),
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            ..
+        }
+    ));
+    assert!(
+        fs::read(&path).unwrap() == previous,
+        "position was partially overwritten"
+    );
+    assert_eq!(fs::read(folder.join("L_P1.wav")).unwrap(), wav);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

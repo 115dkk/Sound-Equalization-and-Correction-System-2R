@@ -286,6 +286,32 @@ it("raises the global notice when an open fails after its dialog was cancelled (
   } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("saves in place while the Save As answer is pending", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    const response = await mock.request(request);
+    if (request.method === "project_save" && mock.calls.filter((sent) => sent.method === "project_save").length === 1) await delayed;
+    return response;
+  } });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_open", params: { path: "C:/room.secs" } });
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  const saves = () => mock.calls.filter((req) => req.method === "project_save");
+  try {
+    mock.queueDialog("dialog_save_project", "C:/copy.secs");
+    act(() => hook.result.current.menu.onSaveAs());
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    act(() => hook.result.current.menu.onSave());
+    await waitFor(() => expect(saves()).toHaveLength(2));
+    expect(saves()[1]?.params.path).toBeNull();
+  } finally {
+    await act(async () => { release(); await session.settled(); });
+    hook.unmount(); session.dispose(); mock.dispose();
+  }
+});
+
 /** A session over a saved project whose requests wait for each other, as on the service's session lock. `hold(method)` stops at that request until `release()`. */
 async function lockedScreen() {
   const mock = createMockService({ tickMs: 0 });

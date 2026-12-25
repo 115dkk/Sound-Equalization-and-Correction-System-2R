@@ -260,6 +260,10 @@ impl Admitted {
     pub(crate) fn id(&self) -> JobId {
         self.started.job
     }
+
+    pub(crate) fn cancel(&self) -> &CancelToken {
+        &self.cancel
+    }
 }
 
 impl JobRegistry {

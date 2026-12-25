@@ -79,8 +79,13 @@ pub enum Request {
     /// That needs `mimo_on` in the settings and three measured positions
     /// (`engine_input` at once). When it designs FIR supports and
     /// [`AppSettings::compute`] demands a GPU, it also needs one that works
-    /// (`compute_unavailable` at once, with a `params.reason`). A setting out of
-    /// its range fails with `invalid_request` and its name in `params.field`.
+    /// (`compute_unavailable` at once, with a `params.reason`). `rc_hi`,
+    /// `low_limit`, `rc_hi_transition`, `rc_bands`, `mimo_early_ms` and the filter
+    /// frequencies of `subs_manual` fail with `invalid_request` and the setting's
+    /// name in `params.field` when they are out of range. Other numeric settings are
+    /// moved to the nearest end of their range, and a `room_volume_m3` at or below
+    /// the lower end counts as not set. [`Request::CalibrationSettingsSet`] answers
+    /// with the values it stored.
     Calibrate(CalibrateParams),
     /// Scores the crossover candidates of each speaker group and stores the best
     /// ones in the project's settings. The job ends with [`JobResult::Xo`], the

@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use secs_project::{
-    DspProfile, Project, PyJson, SpeakerConfig, TargetCurve, TargetJson, dumps, loads,
-    position_seconds, store_calibration,
+    DspProfile, Project, PyJson, SpeakerConfig, TargetCurve, TargetJson, calibration_from_project,
+    dumps, loads, position_seconds, store_calibration,
 };
 use secs_types::calibration::{CalibrationSettings, mode_params};
 use secs_types::ipc::*;
@@ -234,7 +234,7 @@ fn layout_result(project: &Project) -> LayoutResult {
     }
 }
 
-fn set_extra(project: &mut Project, key: &str, value: PyJson) {
+pub(crate) fn set_extra(project: &mut Project, key: &str, value: PyJson) {
     if let Some((_, old)) = project.extra.iter_mut().find(|(name, _)| name == key) {
         *old = value;
     } else {
@@ -322,6 +322,57 @@ fn checked_target(points: Vec<(f64, f64)>) -> Result<TargetCurve, IpcError> {
     ))
 }
 
+/// Reads a target curve file. An error of the code `project_io` alone would
+/// speak of the project's own file, so its `reason` names what this one is.
+fn read_target(path: &Path) -> Result<TargetCurve, IpcError> {
+    let bad_file = |error: &dyn std::fmt::Display| crate::fs::bad_file(path, error);
+    let read = || {
+        let bytes = crate::fs::read_small(path)?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| bad_file(&error))?;
+        let raw = loads(text).map_err(|error| bad_file(&error))?;
+        let parsed = TargetCurve::from_json(raw).map_err(|error| bad_file(&error))?;
+        checked_target(parsed.points).map_err(|error| bad_file(&error.detail))
+    };
+    read().map_err(|error| match error.code {
+        // Says already which file may not be read.
+        ErrorCode::PermissionDenied => error,
+        _ => error.with_param("reason", "target_file"),
+    })
+}
+
+/// Writes a file the user chose a path for; see [`read_target`] on `reason`.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), IpcError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| crate::fs::io_failure(path, &error, ErrorCode::ProjectIo))
+        .and_then(|()| crate::fs::write_atomic(path, bytes, ErrorCode::ProjectIo))
+        .map_err(|error| error.with_param("reason", "file_write"))
+}
+
+/// Seconds one position of a native measurement takes: every channel plays once
+/// in one sequence, whatever repetitions and timing reference are stored for
+/// REW (U15). `None` for a project that has not chosen the native method, or
+/// whose sequence the measurement would refuse.
+fn native_position_seconds(project: &Project) -> Option<f64> {
+    let devices = project.extra.iter().find(|(key, _)| key == "devices")?;
+    if devices.1.get("method").and_then(PyJson::str) != Some("native") {
+        return None;
+    }
+    let settings = crate::measure::MeasurementSettings::from_project(project).ok()?;
+    let plan = crate::measure::plan_for(project, &settings);
+    let sample_rate = u32::try_from(plan.sample_rate)
+        .ok()
+        .filter(|rate| *rate > 0)?;
+    let frames = secs_audio::measurement::sequence_frames(
+        sample_rate,
+        settings.window,
+        secs_audio::estimator::sweep_length_samples(&plan.sweep_length).ok()?,
+        plan.roles.len(),
+    )?;
+    let delay = crate::measurement::start_delay(project) as f64;
+    Some(delay + frames as f64 / f64::from(sample_rate))
+}
+
 impl Service {
     pub(crate) fn config_get(&self) -> Result<ConfigResult, IpcError> {
         let session = lock(&self.session);
@@ -334,6 +385,7 @@ impl Service {
     ) -> Result<ConfigMutationResult, IpcError> {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
+        self.refuse_while_measuring()?;
         if measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }
@@ -343,10 +395,10 @@ impl Service {
                 speakers: Vec::new(),
                 device: current.device.clone(),
                 preset: "custom".into(),
-                biamp_default: current.biamp_default,
+                biamp_default: false,
             }
         } else {
-            SpeakerConfig::from_preset(&params.preset, &current.device, current.biamp_default)
+            SpeakerConfig::from_preset(&params.preset, &current.device, false)
                 .map_err(|error| IpcError::invalid("preset", error.to_string()))?
         };
         let undo_token = clear_measurements(open);
@@ -365,6 +417,9 @@ impl Service {
         let open = session.require_mut()?;
         let requested = params.count.clamp(0, 8) as usize;
         let changed = open.project().config.sub_count() != requested;
+        if changed {
+            self.refuse_while_measuring()?;
+        }
         if changed && measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }
@@ -461,10 +516,7 @@ impl Service {
         let path = PathBuf::from(params.path);
         let mut bytes = vec![0xef, 0xbb, 0xbf];
         bytes.extend_from_slice(text.as_bytes());
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| crate::fs::io_failure(&path, &error, ErrorCode::ProjectIo))?;
-        crate::fs::write_atomic(&path, &bytes, ErrorCode::ProjectIo)?;
+        write_file(&path, &bytes)?;
         Ok(PathResult {
             path: path.to_string_lossy().into_owned(),
         })
@@ -586,6 +638,9 @@ impl Service {
         let open = session.require_mut()?;
         let old_count = layout_result(open.project()).count;
         let arrangement_changed = params.count.is_some_and(|count| count != old_count);
+        if arrangement_changed {
+            self.refuse_while_measuring()?;
+        }
         if arrangement_changed && measurement_count(open.project()) > 0 && !params.confirm {
             return Err(confirm_required(open.project()));
         }
@@ -625,7 +680,8 @@ impl Service {
         let session = lock(&self.session);
         let project = session.require()?.project();
         let positions = layout_result(project).count;
-        let per_position_seconds = position_seconds(project);
+        let per_position_seconds =
+            native_position_seconds(project).unwrap_or_else(|| position_seconds(project));
         Ok(PositionEstimateResult {
             positions,
             per_position_seconds,
@@ -674,10 +730,7 @@ impl Service {
         let project = session.require()?.project();
         let path = PathBuf::from(params.path);
         let text = dumps(&project.target.to_json());
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)
-            .map_err(|error| crate::fs::io_failure(&path, &error, ErrorCode::ProjectIo))?;
-        crate::fs::write_atomic(&path, text.as_bytes(), ErrorCode::ProjectIo)?;
+        write_file(&path, text.as_bytes())?;
         Ok(PathResult {
             path: path.to_string_lossy().into_owned(),
         })
@@ -685,13 +738,7 @@ impl Service {
 
     pub(crate) fn target_load(&self, params: PathParams) -> Result<TargetResult, IpcError> {
         let path = PathBuf::from(params.path);
-        let bytes = crate::fs::read_small(&path)?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let raw = loads(text).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let parsed =
-            TargetCurve::from_json(raw).map_err(|error| crate::fs::bad_file(&path, error))?;
-        let target = checked_target(parsed.points)?;
+        let target = read_target(&path)?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         open.edit(|project| {
@@ -713,7 +760,9 @@ impl Service {
         let settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
-        let settings = received_settings(open.project(), settings);
+        let open_project = open.project();
+        let mut settings = received_settings(open_project, settings);
+        settings.keep_sent_xo(&calibration_from_project(open_project));
         open.edit(|project| store_calibration(project, &settings));
         Ok(shown_settings(open.project()))
     }

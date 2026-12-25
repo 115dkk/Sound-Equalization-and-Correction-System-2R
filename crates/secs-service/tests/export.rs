@@ -847,6 +847,12 @@ fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
     );
     assert!(sink.written.is_file());
     assert!(!second_mdat.exists());
+    let third = root.join("third.secs");
+    let next = Arc::new(Events::default());
+    save_to(&service, Some(&third), next.clone());
+    side_mdat_written(&next);
+    assert!(third.with_extension("mdat").exists());
+    assert!(!second_mdat.exists(), "a cancelled save was retried");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -2453,4 +2459,189 @@ fn a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324() {
     assert_eq!(*lock(&events.joined), Some((job, true)));
     assert!(service.shutdown(Duration::from_secs(30)));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_save_after_a_cancel_gets_a_side_mdat_job_of_its_own() {
+    let root = temp_root("save-after-cancel");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let service = service();
+    open(&service, &path);
+    let events = Arc::new(Events::holding_progress());
+    let save = |sink| {
+        call_ok(
+            &service,
+            Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+            sink,
+        )
+        .finite_job()
+        .unwrap()
+    };
+    let job = save(events.clone());
+    events.wait_until(Duration::from_secs(10), |list| {
+        list.iter().any(|e| matches!(e, JobEvent::Progress { .. }))
+    });
+    call_ok(
+        &service,
+        Request::JobCancel(JobCancelParams { job }),
+        Arc::new(NoEvents),
+    );
+    let next = Arc::new(Events::default());
+    let number = save(next.clone());
+    events.release_progress();
+    assert_eq!(
+        events.wait_finished(job, Duration::from_secs(30)),
+        JobStatus::Cancelled
+    );
+    assert_ne!(job, number);
+    side_mdat_written(&next);
+    assert!(path.with_extension("mdat").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Records R_P1 again after the job has begun to read the measurements.
+fn replace_while_reading(side: bool) {
+    let root = temp_root("replace-during-read");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let service = service();
+    new_project(&service, &path);
+    let source = root.join("input.mdat");
+    fs::write(&source, mdat_of(&[("L_P1", ""), ("R_P1", "")])).unwrap();
+    import_mdat(&service, &source, 2);
+    let events = Arc::new(Events::holding_progress());
+    let request = if side {
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None })
+    } else {
+        Request::Export(ExportParams {
+            kind: ExportKind::BeforeAfterMdat,
+            folder: root.join("export").to_string_lossy().into_owned(),
+            mdat_scope: Some(MdatScope::Measurements),
+            design_name: None,
+            camilla_devices: None,
+            extra_rates: vec![],
+        })
+    };
+    let job = call_ok(&service, request, events.clone())
+        .finite_job()
+        .unwrap();
+    events.wait_until(Duration::from_secs(10), |list| {
+        list.iter().any(|e| matches!(e, JobEvent::Progress { .. }))
+    });
+    let replacement = root.join("other.mdat");
+    let item = secs_mdat::MeasurementInput {
+        title: "R_P1".into(),
+        notes: String::new(),
+        sample_rate_hz: 48000,
+        samples: vec![0.125, 0.5, 0.25],
+        start_time_s: -0.125,
+        spl_offset_db: None,
+        source_info: None,
+        computed: false,
+    };
+    fs::write(
+        &replacement,
+        secs_mdat::build(
+            &[item],
+            secs_mdat::TEMPLATE,
+            None,
+            FIXED_MS,
+            &mut || 2,
+            &secs_compute::Context::serial(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    import_mdat(&service, &replacement, 1);
+    events.release_progress();
+    let done = events.wait(job, Duration::from_secs(30));
+    if side {
+        finished_result(done);
+        let right = |file: &Path| {
+            let file = secs_mdat::load(&fs::read(file).unwrap(), &Default::default()).unwrap();
+            let right = file.measurements.into_iter().find(|m| m.name == "R_P1");
+            right.unwrap().impulse_response.unwrap()
+        };
+        let (written, expected) = (right(&path.with_extension("mdat")), right(&replacement));
+        assert_eq!(written.start_time_s, expected.start_time_s);
+        assert_eq!(written.samples, expected.samples);
+    } else {
+        assert!(
+            matches!(&done, JobEvent::Finished { error: Some(error), .. } if error.code == ErrorCode::StaleInputs),
+            "{done:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_measurement_recorded_while_the_side_mdat_is_read_is_not_mixed_with_the_old_one() {
+    replace_while_reading(true);
+}
+#[test]
+fn an_export_of_measurements_ends_stale_when_one_is_recorded_again() {
+    replace_while_reading(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_while_a_replaced_project_is_removed_is_the_side_mdat_that_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("save-during-cleanup");
+    let target = root.join("taken.secs");
+    let locked = target.with_extension("irs").join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(&target, b"old").unwrap();
+    fs::write(locked.join("old"), b"prior").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let service = Service::new(Deps {
+        log: Arc::new(move |_, scope, _| {
+            if scope == "save" {
+                send.send(()).unwrap();
+                lock(&wait).recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+        }),
+        ..Deps::default()
+    });
+    let source = root.join("source.mdat");
+    fs::write(
+        &source,
+        mdat_of(&[("L_P1", ""), ("R_P1", ""), ("L_P2", ""), ("R_P2", "")]),
+    )
+    .unwrap();
+    new_project(&service, &root.join("room.secs"));
+    import_mdat(&service, &source, 4);
+    std::thread::scope(|scope| {
+        scope.spawn(|| save_to(&service, Some(&target), Arc::new(NoEvents)));
+        if recv.recv_timeout(Duration::from_secs(10)).is_err() {
+            return;
+        }
+        call_ok(
+            &service,
+            Request::PositionClear(secs_types::ipc::PositionClearParams { position: 2 }),
+            Arc::new(NoEvents),
+        );
+        save_to(&service, None, Arc::new(NoEvents));
+        assert!(service.shutdown(Duration::from_secs(20)));
+        resume.send(()).unwrap();
+    });
+    assert!(service.shutdown(Duration::from_secs(20)));
+    let mut blocked = false;
+    for entry in fs::read_dir(&root).unwrap() {
+        let folder = entry.unwrap().path().join("locked");
+        if folder.is_dir() {
+            blocked = true;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let titles = mdat_titles(&target.with_extension("mdat"));
+    fs::remove_dir_all(root).unwrap();
+    // A privileged test process can remove the folder despite its mode.
+    if blocked {
+        assert_eq!(titles, ["L_P1", "R_P1"]);
+    }
 }

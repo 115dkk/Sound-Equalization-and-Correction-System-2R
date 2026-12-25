@@ -180,6 +180,21 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
   });
 
+  it("does not speak of the project file when another file could not be read or saved", () => {
+    const path = "C:/rooms/other.json";
+    for (const [code, reason] of [
+      ["project_io", "target_file"],
+      ["project_io", "file_write"],
+      ["permission_denied", "file_write"],
+      ["project_io", "measurement_folder_exists"],
+    ] as const) {
+      const text = errorText(t, ipcError(code, "", { reason, path }));
+      expect(text.cause, reason).toContain(path);
+      expect(text.cause, reason).not.toBe(t("error.project_io"));
+      expect(text.next, reason).not.toBe(t(code === "project_io" ? "error.project_io.next" : "error.permission_denied.next"));
+    }
+  });
+
   it("adds the lost REW subscription after a REW failure's cause", () => {
     const text = errorText(t, ipcError("rew_failed", "", { subscribe_error: "websocket closed" }));
     expect(text.cause).toBe(`${t("error.rew_failed")} ${t("error.rew.subscribe_error")}`);

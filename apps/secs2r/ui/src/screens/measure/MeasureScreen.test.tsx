@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { IpcFailure } from "../../ipc/client";
 import { PrefsScope } from "../../app/prefs";
 import { StepHeader } from "../../app/StepHeader";
 import { translate } from "../../i18n";
@@ -378,6 +379,16 @@ describe("측정·가져오기 screen", () => {
       fireEvent.click(ui("measure.clear.undo"));
     });
     expect(actions.undo).toHaveBeenCalledWith("token-7");
+  });
+
+  it("offers the same undo again after a failed save", async () => {
+    const actions = renderStep(partialView);
+    vi.mocked(actions.undo).mockRejectedValueOnce(new IpcFailure({ code: "project_io", detail: "disk full", params: {}, retryable: true }));
+    fireEvent.click(ui("measure.redo"));
+    await act(async () => { fireEvent.click(ui("measure.clear.confirm")); });
+    await act(async () => { fireEvent.click(ui("measure.clear.undo")); });
+    await act(async () => { fireEvent.click(ui("measure.clear.undo")); });
+    expect(actions.undo).toHaveBeenNthCalledWith(2, "token-7");
   });
 
   it("changes the start delay, the sweep length and the repetitions", () => {

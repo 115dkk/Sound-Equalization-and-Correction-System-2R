@@ -123,3 +123,9 @@ describe("the app settings notice (ADR 0051)", () => {
     expect(ui("frame.status.settings_notice")).toBeNull();
   });
 });
+
+it("shows the saved file when the project has no stored name", async () => {
+  const { result } = renderHook(useModel, { wrapper });
+  await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, name: "", path: "/x/room.secs" }); });
+  expect(result.current.project.fileName).toBe("room");
+});

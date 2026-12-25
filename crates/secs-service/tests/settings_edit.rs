@@ -470,3 +470,58 @@ fn rc_upper_edits_persist_and_reject_invalid_factors() {
     assert_eq!(settings.rc_hi_basis, RcHiBasis::Strict);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_recommendation_switch_turns_on_again_after_a_crossover_edit() {
+    let root = std::env::temp_dir().join(format!("secs-edit-include-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("edit.secs").to_string_lossy().into_owned(),
+            preset: "2.1".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+    );
+    let edit = |edit: Value| {
+        let request = serde_json::from_value(
+            serde_json::json!({"method": "calibration_settings_edit", "params": {"edit": edit}}),
+        )
+        .unwrap();
+        let Response::CalibrationSettingsEdit(settings) = call(&service, request) else {
+            panic!()
+        };
+        settings
+    };
+    let stored = || {
+        let Response::CalibrationSettingsGet(settings) =
+            call(&service, Request::CalibrationSettingsGet)
+        else {
+            panic!()
+        };
+        settings
+    };
+    let by_hand = edit(serde_json::json!({"kind": "xo", "group": "프론트", "hz": 95}));
+    assert!(!by_hand.xo_rec_include);
+    assert!(edit(serde_json::json!({"kind": "xo_rec_include", "on": true})).xo_rec_include);
+    assert!(stored().xo_rec_include);
+    assert!(!edit(serde_json::json!({"kind": "xo_rec_include", "on": false})).xo_rec_include);
+
+    // A caller that sends crossovers of its own and leaves the switch out keeps
+    // them: the next recommendation must not replace them.
+    let mut sent = serde_json::to_value(stored()).unwrap();
+    sent["xo"] = serde_json::json!({"프론트": 105.0});
+    sent["xo_rec"] = serde_json::json!({"프론트": 80.0});
+    sent.as_object_mut().unwrap().remove("xo_rec_include");
+    let sent: CalibrationSettings = serde_json::from_value(sent).unwrap();
+    assert!(sent.xo_rec_include, "an absent switch reads as on");
+    call(
+        &service,
+        Request::CalibrationSettingsSet(CalibrationSettingsParams { settings: sent }),
+    );
+    assert!(!stored().xo_rec_include);
+    fs::remove_dir_all(root).unwrap();
+}

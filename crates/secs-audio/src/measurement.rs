@@ -104,7 +104,8 @@ pub struct SweepSequence {
 /// 512 MiB of interleaved f32 playback.
 pub const MAX_PLAYBACK_SAMPLES: usize = 134_217_728;
 
-/// Playback frames before interleaving, also used to check the budget before allocation.
+/// Frames of a position's playback: the baseline, then a sweep and its decay
+/// gap for each role. `None` when that overflows.
 pub fn sequence_frames(
     sample_rate: u32,
     w: MeasurementWindow,

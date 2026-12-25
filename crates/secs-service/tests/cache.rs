@@ -1595,3 +1595,35 @@ fn commit_results_saves_the_cache_outside_the_lock_and_reports_a_failed_save_onc
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_new_project_over_a_calibrated_one_starts_without_its_results() {
+    let root = temp_root("create-over-cache");
+    fs::create_dir_all(&root).unwrap();
+    let (path, settings) = write_case(&root, "room");
+    let service = deterministic_service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    assert!(
+        path.with_extension("irs")
+            .join("secs_run_cache.json")
+            .is_file()
+    );
+    call_ok(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+    let fresh = deterministic_service();
+    open(&fresh, &path);
+    assert!(read_results(&fresh).calibration.is_none());
+    fs::remove_dir_all(root).unwrap();
+}
