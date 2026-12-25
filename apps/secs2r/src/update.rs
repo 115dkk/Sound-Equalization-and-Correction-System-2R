@@ -239,6 +239,9 @@ impl<R: Runtime> TauriUpdates<R> {
     fn start_check(&self, generation: u64) {
         let had_bytes = {
             let mut inner = lock(&self.shared.inner);
+            if !inner.machine.is_current(generation) {
+                return;
+            }
             if let Some(task) = inner.task.take() {
                 task.abort();
             }
@@ -290,7 +293,18 @@ impl<R: Runtime> TauriUpdates<R> {
             .await;
             this.finish_check(generation, result);
         });
-        lock(&self.shared.inner).task = Some(task);
+        self.keep_task(generation, task);
+    }
+
+    /// Keeps the task so that `Cancel` can stop it, unless a newer command has
+    /// its own by now.
+    fn keep_task(&self, generation: u64, task: tauri::async_runtime::JoinHandle<()>) {
+        let mut inner = lock(&self.shared.inner);
+        if inner.machine.is_current(generation) {
+            inner.task = Some(task);
+        } else {
+            task.abort();
+        }
     }
 
     fn finish_check(&self, generation: u64, result: Result<Option<Update>, UpdateFailure>) {
@@ -354,7 +368,13 @@ impl<R: Runtime> TauriUpdates<R> {
     }
 
     fn start_download(&self, generation: u64) {
-        let update = lock(&self.shared.inner).update.clone();
+        let update = {
+            let inner = lock(&self.shared.inner);
+            if !inner.machine.is_current(generation) {
+                return;
+            }
+            inner.update.clone()
+        };
         let Some(update) = update else {
             let commands = self
                 .step(UpdateEvent::DownloadResult {
@@ -394,7 +414,7 @@ impl<R: Runtime> TauriUpdates<R> {
                 });
             this.finish_download(generation, result);
         });
-        lock(&self.shared.inner).task = Some(task);
+        self.keep_task(generation, task);
     }
 
     fn finish_download(&self, generation: u64, result: Result<Vec<u8>, UpdateFailure>) {
@@ -771,6 +791,35 @@ mod tests {
                 UpdatePhase::Checking
             );
         }
+    }
+
+    /// The commands run after the machine is let go, so the timer's check can
+    /// start after the one the user asked for a moment later. The newer one is
+    /// the only one whose answer counts.
+    #[test]
+    fn a_check_that_starts_late_does_not_stop_the_newer_one() {
+        // Accepts and says nothing: the newer check is still waiting when the
+        // older one starts.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut fixture = Fixture::new("late-check");
+        fixture.updates.endpoint = Some(format!(
+            "https://{}/latest.json",
+            silent.local_addr().unwrap()
+        ));
+        let updates = &fixture.updates;
+        let older = updates.step(UpdateEvent::Check).unwrap();
+        let newer = updates.step(UpdateEvent::Check).unwrap();
+        updates.execute(newer, None);
+        updates.execute(older, None);
+        drop(silent);
+
+        assert_eq!(
+            fixture.settled(|phase| matches!(phase, UpdatePhase::Checking)),
+            UpdatePhase::Failed {
+                step: UpdateStep::Check,
+                reason: "Could not check for updates".into()
+            }
+        );
     }
 
     #[test]

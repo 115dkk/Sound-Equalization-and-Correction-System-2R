@@ -115,6 +115,13 @@ impl UpdateMachine {
         &self.status
     }
 
+    /// Whether a command of this generation is still the one to carry out. The
+    /// adapter runs commands after letting go of the machine, so a newer event
+    /// can overtake them.
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
