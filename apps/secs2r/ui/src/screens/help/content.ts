@@ -586,7 +586,7 @@ export const HELP_TABS: Record<StepId, readonly HelpTab[]> = {
 
 /** Channel names for mdat titles (upstream tools/make_mdat_help_shots.py CHANNEL_ROWS). Names are codes and stay untranslated. */
 export const MDAT_CHANNEL_ROWS: readonly ChannelRow[] = [
-  { group: "help.measure.mdat.group.front", use: "L · R · C", also: "FL · FR · FC · CEN" },
+  { group: "help.measure.mdat.group.front", use: "L · R · C", also: "FL · FR · FC · CEN · Left · Right · Center · 왼쪽 · 오른쪽 · 센터" },
   { group: "help.measure.mdat.group.side", use: "Ls · Rs", also: "SL · SR" },
   { group: "help.measure.mdat.group.rear", use: "Lrs · Rrs", also: "SBL · SBR · BL · BR" },
   { group: "help.measure.mdat.group.wide", use: "Lw · Rw", also: "FWL · FWR" },

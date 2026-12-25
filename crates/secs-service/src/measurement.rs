@@ -913,10 +913,7 @@ impl Service {
                     })
                 })
                 .collect(),
-            problems: mdat_import::problem_notices(
-                &rows.iter().map(|row| row.role.clone()).collect::<Vec<_>>(),
-                &rows.iter().map(|row| row.position).collect::<Vec<_>>(),
-            ),
+            problems: mdat_import::scan_notices(rows),
             measurements: rows
                 .iter()
                 .enumerate()

@@ -558,6 +558,7 @@
   "measure.mdat.detail.unreadable": "Unreadable",
   "measure.mdat.detail.sub": "Bass only · looks like a sub",
   "measure.mdat.detail.full": "Full range",
+  "measure.mdat.detail.guessed": "{content} · guessed channel",
   "measure.mdat.skip": "Skip",
   "measure.mdat.position": "Position {n}",
   "measure.mdat.position.outside": "Position {n} · outside the arrangement",

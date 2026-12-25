@@ -51,6 +51,9 @@ pub struct FileRow {
     pub looks_like_sub: Option<bool>,
     /// Whether the title itself names the position.
     pub position_tagged: bool,
+    /// Whether `role` comes from the row's place in the file or from its
+    /// band, not from its title.
+    pub role_guessed: bool,
 }
 
 /// The IR one row holds, ready to record.
@@ -287,6 +290,7 @@ mod tests {
                         role: None,
                         looks_like_sub: has_ir.then_some(false),
                         position_tagged: true,
+                        role_guessed: false,
                     })
                     .collect(),
                 samples: (0..rows.len())
@@ -304,6 +308,7 @@ mod tests {
                     role: Some("L".into()),
                     looks_like_sub: Some(false),
                     position_tagged: true,
+                    role_guessed: false,
                 }],
                 samples: vec![samples],
                 taken: RefCell::default(),
@@ -565,6 +570,7 @@ mod tests {
             role: Some(role.into()),
             looks_like_sub: Some(false),
             position_tagged: true,
+            role_guessed: false,
         };
         assert_eq!(
             reader.rows(),

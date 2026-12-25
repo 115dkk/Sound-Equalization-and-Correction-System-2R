@@ -206,6 +206,7 @@ impl DiracReader {
                         i64::from(project.sample_rate),
                     )),
                     position_tagged: true,
+                    role_guessed: false,
                 }
             })
             .collect();

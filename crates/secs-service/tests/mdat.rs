@@ -571,35 +571,28 @@ fn test_mdat_dialog_repeated_duplicate_skip_and_cancel() {
     }
 }
 
-/// A REW file whose subwoofer rows carry a side instead of a number ("SUB L",
-/// "SUB R", the titles of the 2026-11-08 forum report) and whose subs play
-/// full range (low-pass off): the titles name subs, so the rows take the free
-/// sub roles in file order even though the spectral check says otherwise.
-#[test]
-fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
-    let dir = TempDir::new("mdat-sub-sides");
-    let path = dir.0.join("sides.mdat");
-    let impulse = |at: usize| {
-        let mut samples = vec![0.0; 4096];
-        samples[at] = 1.0;
-        samples
-    };
-    let rows = ["L", "R", "SUB L", "SUB R"]
-        .into_iter()
+/// An mdat with one full-range impulse per title.
+fn full_range_rows(titles: &[&str], spl_offset_db: Option<f64>) -> Vec<u8> {
+    let rows = titles
+        .iter()
         .enumerate()
-        .map(|(index, title)| secs_mdat::MeasurementInput {
-            title: title.into(),
-            notes: String::new(),
-            sample_rate_hz: 48_000,
-            samples: impulse(100 + index),
-            start_time_s: 0.0,
-            spl_offset_db: None,
-            source_info: None,
-            computed: false,
+        .map(|(index, title)| {
+            let mut samples = vec![0.0; 4096];
+            samples[100 + index] = 1.0;
+            secs_mdat::MeasurementInput {
+                title: (*title).into(),
+                notes: String::new(),
+                sample_rate_hz: 48_000,
+                samples,
+                start_time_s: 0.0,
+                spl_offset_db,
+                source_info: None,
+                computed: false,
+            }
         })
         .collect::<Vec<_>>();
     let mut uuid = 0_u128;
-    let bytes = secs_mdat::build(
+    secs_mdat::build(
         &rows,
         secs_mdat::TEMPLATE,
         None,
@@ -610,7 +603,18 @@ fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
         },
         &secs_compute::Context::serial(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// A REW file whose subwoofer rows carry a side instead of a number ("SUB L",
+/// "SUB R", the titles of the 2026-11-08 forum report) and whose subs play
+/// full range (low-pass off): the titles name subs, so the rows take the free
+/// sub roles in file order even though the spectral check says otherwise.
+#[test]
+fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
+    let dir = TempDir::new("mdat-sub-sides");
+    let path = dir.0.join("sides.mdat");
+    let bytes = full_range_rows(&["L", "R", "SUB L", "SUB R"], None);
     std::fs::write(&path, bytes).unwrap();
     let roles = ["L", "R", "SW1", "SW2"].map(String::from);
     let scan = scan_for(&path, &roles, None, 1).unwrap();
@@ -685,4 +689,74 @@ fn a_row_without_an_ir_does_not_stop_the_other_rows() {
             .collect::<Vec<_>>(),
         ["L", "SW1"]
     );
+}
+
+#[test]
+fn rows_titled_with_channel_words_keep_their_channel() {
+    let dir = TempDir::new("mdat-words");
+    let path = dir.0.join("words.mdat");
+    let roles = ["L", "R", "C", "SW1"].map(String::from);
+    for titles in [["Right", "Left"], ["오른쪽", "왼쪽"]] {
+        std::fs::write(&path, full_range_rows(&titles, None)).unwrap();
+        let scan = scan_for(&path, &roles, None, 1).unwrap();
+        assert_eq!(
+            scan.measurements
+                .iter()
+                .map(|m| m.role.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("R"), Some("L")],
+            "{titles:?}"
+        );
+    }
+}
+
+fn scan_ipc(path: &std::path::Path) -> secs_types::ipc::MdatScanResult {
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    let secs_types::ipc::Envelope::Ok(response) = service.call(
+        secs_types::ipc::Request::MdatScan(secs_types::ipc::MdatScanParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        std::sync::Arc::new(secs_service::NoEvents),
+    ) else {
+        panic!("scan IPC failed")
+    };
+    let secs_types::ipc::Response::MdatScan(result) = *response else {
+        panic!()
+    };
+    result
+}
+
+/// REW's own names say nothing about the channel, so the rows take the
+/// channels in file order (upstream), and the scan says which ones did.
+#[test]
+fn channels_picked_without_a_name_are_reported_as_guessed() {
+    let dir = TempDir::new("mdat-guessed");
+    let path = dir.0.join("guessed.mdat");
+    std::fs::write(
+        &path,
+        full_range_rows(&["Right side sweep", "Dec 25 10:01:02"], None),
+    )
+    .unwrap();
+    let scan = scan_ipc(&path);
+    assert_eq!(
+        scan.measurements
+            .iter()
+            .map(|m| m.role.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("L"), Some("R")]
+    );
+    let guessed = scan
+        .problems
+        .iter()
+        .find(|notice| notice.code == "mdat_guessed_roles")
+        .expect("the guesses are reported");
+    assert_eq!(guessed.params["rows"], "[0,1]");
+
+    // Named rows are not guesses; a sub that names no number is one.
+    std::fs::write(&path, full_range_rows(&["L", "R Fin", "SUB L"], None)).unwrap();
+    let scan = scan_ipc(&path);
+    assert_eq!(scan.problems.len(), 1);
+    assert_eq!(scan.problems[0].params["rows"], "[2]");
+    std::fs::write(&path, full_range_rows(&["L", "Right"], None)).unwrap();
+    assert!(scan_ipc(&path).problems.is_empty());
 }

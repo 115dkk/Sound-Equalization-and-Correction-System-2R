@@ -558,6 +558,7 @@
   "measure.mdat.detail.unreadable": "읽을 수 없음",
   "measure.mdat.detail.sub": "저역만 · 서브로 보임",
   "measure.mdat.detail.full": "전대역",
+  "measure.mdat.detail.guessed": "{content} · 짐작한 채널",
   "measure.mdat.skip": "건너뜀",
   "measure.mdat.position": "위치 {n}",
   "measure.mdat.position.outside": "위치 {n} · 배치 밖",

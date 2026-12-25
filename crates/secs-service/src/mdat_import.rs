@@ -144,6 +144,14 @@ fn is_sub(role: &str) -> bool {
         .starts_with("SW")
 }
 
+/// Whether `title` itself names `role`, so that [`auto_assign`] did not have
+/// to pick it by file order or by the band the response covers.
+fn names_role(title: &str, role: &str) -> bool {
+    let base = role.split(':').next().unwrap();
+    role_from_title(title, None) == Some(base)
+        || match_role(title, &[role.into()], &BTreeSet::new()).is_some()
+}
+
 /// Real-input spectrum power for the upstream two-band classifier, using the
 /// shared DSP FFT with the same power-of-two padding as the former local copy.
 pub fn looks_like_sub(samples: &[f64], sample_rate: i64) -> bool {
@@ -203,6 +211,32 @@ pub fn problem_notices(
         }];
     }
     vec![]
+}
+
+/// What a scan reports beside its rows: the problems of its suggestions, and
+/// the rows whose channel is only a guess (`rows`: their indices).
+pub(crate) fn scan_notices(rows: &[FileRow]) -> Vec<secs_types::ipc::Notice> {
+    let mut notices = problem_notices(
+        &rows.iter().map(|row| row.role.clone()).collect::<Vec<_>>(),
+        &rows.iter().map(|row| row.position).collect::<Vec<_>>(),
+    );
+    let guessed = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.role_guessed)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if !guessed.is_empty() {
+        notices.push(secs_types::ipc::Notice {
+            code: "mdat_guessed_roles".into(),
+            params: [(
+                "rows".into(),
+                serde_json::to_string(&guessed).expect("row indices serialize"),
+            )]
+            .into(),
+        });
+    }
+    notices
 }
 
 #[derive(Debug, Clone)]
@@ -339,6 +373,10 @@ impl MdatReader {
                 role: m.role.clone(),
                 looks_like_sub: m.looks_like_sub,
                 position_tagged: m.title_base != m.info.title.trim(),
+                role_guessed: m
+                    .role
+                    .as_deref()
+                    .is_some_and(|role| !names_role(&m.title_base, role)),
             })
             .collect();
         let irs = irs

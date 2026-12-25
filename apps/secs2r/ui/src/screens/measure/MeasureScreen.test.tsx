@@ -200,6 +200,22 @@ describe("측정·가져오기 screen", () => {
     expect(positions).toEqual(["1", "2"]);
   });
 
+  it("marks a channel the scan guessed until another one is picked", () => {
+    const pending = mdatAssignView.mdat!;
+    const problems = [{ code: "mdat_guessed_roles", params: { rows: "[1]" } }];
+    const measurements = pending.scan.measurements.slice(0, 2);
+    renderStep({ ...mdatAssignView, mdat: { ...pending, scan: { ...pending.scan, measurements, problems } } });
+    const mark = "짐작한 채널";
+    const row = (n: number) => ui(`measure.mdat.row.${n}.role`).closest("tr")!;
+    expect(row(1).textContent).not.toContain(mark);
+    expect(row(2).textContent).toContain(mark);
+    // A guess is a hint, not a problem that holds the import back.
+    expect((ui("measure.mdat.import") as HTMLButtonElement).disabled).toBe(false);
+    const node = ui("measure.mdat.row.2.role");
+    fireEvent.change(node instanceof HTMLSelectElement ? node : node.querySelector("select")!, { target: { value: "" } });
+    expect(row(2).textContent).not.toContain(mark);
+  });
+
   it("keeps measuring unavailable until a measurement method is chosen", () => {
     renderStep(noPathView);
     expect((ui("measure.position.start") as HTMLButtonElement).disabled).toBe(true);
