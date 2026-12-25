@@ -785,3 +785,19 @@ fn the_lead_in_is_inaudible_dither_on_the_measured_outputs() {
     // The baseline stays silent: it measures the room's noise.
     assert!(used().take(sequence.baseline_frames).all(|x| x == 0.0));
 }
+
+#[test]
+fn the_repeated_sweep_refuses_no_plan_that_fitted_without_it() {
+    use secs_audio::measurement::{sequence_fits, sequence_frames};
+    let window = MeasurementWindow::default();
+    // 9.1.6 at 96 kHz and 256k: 129 million samples of sweeps, 141 with the repeat.
+    assert!(sequence_frames(96_000, window, 262_144, 16).unwrap() * 16 > 134_217_728);
+    let room = SimRoom::new(96_000, vec![vec![vec![1.0]]; 16], 0, f64::NEG_INFINITY, 1).unwrap();
+    let mut plan = plan_for(&room, 16);
+    plan.sample_rate = 96_000;
+    let estimator = SweepEstimator::new(96_000, 20.0, 20_000.0, 262_144, -20.0, 0.005).unwrap();
+    let sequence = secs_audio::measurement::sweep_sequence(&plan, &estimator).unwrap();
+    assert_eq!(sequence.sweep_starts.len(), 17);
+    assert!(sequence_fits(96_000, window, 262_144, 16, 16));
+    assert!(!sequence_fits(96_000, window, 524_288, 16, 16));
+}

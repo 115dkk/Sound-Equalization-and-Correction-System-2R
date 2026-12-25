@@ -133,13 +133,37 @@ pub fn sequence_frames(
     roles: usize,
 ) -> Option<usize> {
     let rate = f64::from(sample_rate);
-    let lead = lead_frames(rate, window);
+    let slots = roles.checked_add(usize::from(roles > 1))?;
+    lead_frames(rate, window)
+        .checked_add(slot_frames(rate, window, sweep_samples)?.checked_mul(slots)?)
+}
+
+/// Whether the sweeps of a position stay within 512 MiB of interleaved samples on
+/// `channels` outputs. The lead-in and the repeated sweep come on top, so that
+/// they refuse no plan that fits without them.
+pub fn sequence_fits(
+    sample_rate: u32,
+    window: MeasurementWindow,
+    sweep_samples: usize,
+    roles: usize,
+    channels: u16,
+) -> bool {
+    slot_frames(f64::from(sample_rate), window, sweep_samples)
+        .and_then(|frames| {
+            frames
+                .checked_mul(roles)?
+                .checked_mul(usize::from(channels))
+        })
+        .is_some_and(|samples| samples <= 134_217_728)
+}
+
+/// One sweep and its decay gap.
+fn slot_frames(rate: f64, window: MeasurementWindow, sweep_samples: usize) -> Option<usize> {
     let gap = (window.gap_seconds.max(
         window.post_onset_seconds + window.max_latency_seconds + 2.0 * window.pre_roll_seconds,
     ) * rate)
         .ceil() as usize;
-    let slots = roles.checked_add(usize::from(roles > 1))?;
-    lead.checked_add(sweep_samples.checked_add(gap)?.checked_mul(slots)?)
+    sweep_samples.checked_add(gap)
 }
 
 /// Impulcifer's leading silence + ordered sweeps + silence, with dither before the
@@ -205,8 +229,14 @@ pub fn sweep_sequence(
     let count = frames
         .checked_mul(usize::from(channels))
         .ok_or_else(|| invalid("sequence size overflow"))?;
-    // Bounded up front, before opening hardware (512 MiB interleaved transport).
-    if count > 134_217_728 {
+    // Bounded up front, before opening hardware.
+    if !sequence_fits(
+        plan.sample_rate,
+        w,
+        estimator.test_signal.len(),
+        plan.roles.len(),
+        channels,
+    ) {
         return Err(invalid("measurement sequence exceeds 512 MiB"));
     }
     let mut interleaved = vec![0.0; count];
