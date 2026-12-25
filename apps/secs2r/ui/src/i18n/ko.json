@@ -171,7 +171,7 @@
   "settings.updates.loading": "상태 확인 중",
   "settings.updates.check": "지금 확인",
   "settings.updates.download": "받아서 설치",
-  "settings.updates.portable": "포터블 판은 릴리스 페이지에서 새 판을 받아 직접 바꿔야 합니다.",
+  "settings.updates.portable": "지금 실행한 앱은 자동으로 업데이트할 수 없습니다. 릴리스 페이지에서 새 판을 받아 직접 바꾸십시오.",
   "settings.updates.failed.next": "'지금 확인'을 누르면 다시 시도합니다.",
   "settings.updates.meta": "현재 판 {version} · 마지막 확인 {time}",
   "settings.updates.meta.never": "현재 판 {version} · 확인 기록 없음",

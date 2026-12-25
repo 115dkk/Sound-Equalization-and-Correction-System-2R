@@ -171,7 +171,7 @@
   "settings.updates.loading": "Checking status",
   "settings.updates.check": "Check now",
   "settings.updates.download": "Download and install",
-  "settings.updates.portable": "Download the new portable version from the release page and replace your current copy.",
+  "settings.updates.portable": "This copy of the app cannot update itself. Download the new version from the release page and replace it.",
   "settings.updates.failed.next": "Select 'Check now' to try again.",
   "settings.updates.meta": "Version {version} · Last checked {time}",
   "settings.updates.meta.never": "Version {version} · Never checked",

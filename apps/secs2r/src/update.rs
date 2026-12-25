@@ -388,9 +388,10 @@ impl<R: Runtime> TauriUpdates<R> {
                 Ok(Some(mut update)) => {
                     update.timeout = Some(Duration::from_secs(10 * 60));
                     let release = found_release(&update);
-                    inner
-                        .machine
-                        .set_install(self.portable, install_mode(self.deb, access));
+                    inner.machine.set_install(
+                        self.portable || access == Access::No,
+                        install_mode(self.deb, access),
+                    );
                     let commands = inner
                         .machine
                         .step(UpdateEvent::CheckResult {
@@ -939,6 +940,24 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_replaced_offers_the_release_page() {
+        let mut fixture = Fixture::new("read-only");
+        fixture.updates.access = Arc::new(|| Access::No);
+        let generation = fixture.checking();
+        fixture
+            .updates
+            .finish_check(generation, Ok(Some(fixture.release())));
+        assert!(
+            matches!(
+                fixture.updates.status().phase,
+                UpdatePhase::Portable { ref version, .. } if version == "99.0.0"
+            ),
+            "{:?}",
+            fixture.updates.status().phase
+        );
     }
 
     #[test]
