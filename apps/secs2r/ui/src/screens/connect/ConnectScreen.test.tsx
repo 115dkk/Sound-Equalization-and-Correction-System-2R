@@ -505,6 +505,21 @@ describe("ConnectScreen", () => {
     expect(actions.skipLevels).toHaveBeenCalled();
   });
 
+  it("takes no check output that the native noise cannot reach without clipping (native_measure-07)", () => {
+    const actions = setup(nativeView);
+    const master = must("connect.level.master") as HTMLInputElement;
+    expect(master.getAttribute("aria-valuemax")).toBe("-13");
+    fireEvent.change(master, { target: { value: "-12.5" } });
+    fireEvent.keyDown(master, { key: "Enter" });
+    expect(actions.setMasterLevel).not.toHaveBeenCalled();
+    cleanupScreen();
+    setup(mockView);
+    expect(must("connect.level.master").getAttribute("aria-valuemax")).toBe("-13");
+    cleanupScreen();
+    setup(rewJavaView);
+    expect(must("connect.level.master").getAttribute("aria-valuemax")).toBe("0");
+  });
+
   it("holds the mic peak until it is cleared and names clipping", () => {
     const reading = (rms: number, peak: number): MeterReading => ({ rms_dbfs: rms, peak_dbfs: peak, spl_db: null, clipping: false });
     const view = (r: MeterReading) => ({ input: "입력 1 · UMIK-1", monitor: "receiving" as const, reading: r });

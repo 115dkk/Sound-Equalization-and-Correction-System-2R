@@ -21,7 +21,7 @@ import { TextBox } from "../export/fields";
 import { roleName } from "../system/text";
 import { MicCalibrationField } from "./MicCalibrationField";
 import { MicMeterPanel, type MicMeterView } from "./MicMeterPanel";
-import { isAsio, levelRoles, levelsPassed, missingLevels, pathReady } from "./state";
+import { isAsio, levelRoles, levelsPassed, masterLevelMax, missingLevels, pathReady } from "./state";
 import type { ConnectActions, ConnectPath, ConnectState, ConnectView, RewProblem } from "./types";
 import "./connect.css";
 
@@ -627,7 +627,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
               label={t("connect.level.master")}
               value={level.masterDbfs}
               min={-40}
-              max={0}
+              max={masterLevelMax(view.path)}
               step={0.5}
               digits={1}
               unit="dBFS"

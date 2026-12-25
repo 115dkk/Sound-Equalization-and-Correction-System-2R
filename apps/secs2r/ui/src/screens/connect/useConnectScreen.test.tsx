@@ -392,6 +392,20 @@ describe("useConnectScreen", () => {
     expect(mock.calls).toContainEqual({ method: "levels_fill_defaults" });
   });
 
+  it("keeps the output of a native or simulated burst below where its noise would clip, and leaves REW's alone (native_measure-07)", async () => {
+    await session.configure({ method: "native" });
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    // −5 dBFS was set while measuring with REW, which plays it.
+    await perform(() => { session.host.set({ path: "rew" }); result.current.actions.setMasterLevel(-5); });
+    expect(result.current.view?.level.masterDbfs).toBe(-5);
+    await perform(() => session.host.set({ path: "native" }));
+    expect(result.current.view?.level.masterDbfs).toBe(-13);
+    act(() => result.current.actions.playLevel("L"));
+    await waitFor(() => expect(mock.calls).toContainEqual({ method: "level_play", params: { role: "L", master_dbfs: -13 } }));
+    await act(async () => { ticks(5); });
+    await perform(() => {});
+  });
+
   it("moves on when the monitor reports the burst ended, and stop ends the wait", async () => {
     await session.configure({ method: "mock" });
     const plays = () => mock.calls.filter((call) => call.method === "level_play");

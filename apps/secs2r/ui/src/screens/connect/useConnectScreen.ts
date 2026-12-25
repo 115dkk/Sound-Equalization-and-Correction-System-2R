@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { IpcFailure } from "../../ipc/client";
 import { MEASURING_KINDS, isActiveJob, isMonitorJob } from "../../state/jobRetention";
 import { useHost, useLevelMonitor, useResource, useSession } from "../../state/react";
-import { isAsio, levelRoles, pathReady } from "./state";
+import { isAsio, levelRoles, masterLevelMax, pathReady } from "./state";
 import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem } from "./types";
 
 /** How long a started REW may take to answer before the card says so (upstream step1_devices.py LAUNCH_WAIT_S). */
@@ -12,6 +12,8 @@ const DEVICE_RETRY_MS = 2000;
 const DEVICE_RETRIES = 15;
 /** REW's audio drivers off Windows (REW's API help); this app talks only to a REW on the same computer. */
 const JAVA_ONLY = ["Java"] as const;
+/** The check output as this path plays it: the stored one can come from REW, which takes more. */
+const masterFor = (path: ConnectView["path"], dbfs: number) => Math.min(dbfs, masterLevelMax(path));
 
 /**
  * 연결·점검's state and actions. The level monitor's live fields are not in
@@ -129,7 +131,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
             });
             let failure: Record<string, string> | null;
             try {
-              await session.call({ method: "level_play", params: { role, master_dbfs: session.stores.monitor.getSnapshot().masterDbfs } });
+              await session.call({ method: "level_play", params: { role, master_dbfs: masterFor(session.host.getSnapshot().path, session.stores.monitor.getSnapshot().masterDbfs) } });
               if (ended()) break;
               failure = await burst;
             } finally { release(); }
@@ -237,7 +239,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
     rew: { launch: host.rewLaunch, problem: host.rewProblem, problemDetail: host.rewProblemDetail, readingSettings: host.readingRew, switchingDriver: host.switchingRewDriver, details, executableError: host.rewExecutableError },
     micCalibration: { status: micCalibration, busy: host.micCalBusy, error: host.micCalError },
     levels: levels?.levels ?? {},
-    level: { playing, playingAll, playFailure, masterDbfs },
+    level: { playing, playingAll, playFailure, masterDbfs: masterFor(host.path, masterDbfs) },
   } : null, actions };
 }
 
