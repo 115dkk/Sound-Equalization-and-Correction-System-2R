@@ -390,6 +390,22 @@ describe("ConnectScreen", () => {
     expect(must("connect.mic.input").textContent).toContain(ko("connect.device.default"));
   });
 
+  it("offers every channel the system's default input could have, which the list does not mark (ui_flow-09)", () => {
+    const input = (id: string, input_channels: number) => ({ id, name: id, input_channels, output_channels: 0 });
+    const view = (native_devices: ReturnType<typeof input>[], input_device = ""): ConnectView => ({
+      ...nativeView, methods: { ...nativeView.methods!, native_devices }, settings: { ...nativeView.settings!, input_device },
+    });
+    const offered = () => (must("connect.input_channel") as HTMLSelectElement).options.length;
+    setup(view([input("Webcam", 1), input("Interface", 16)]));
+    expect(offered()).toBe(16);
+    cleanupScreen();
+    setup(view([input("Webcam", 1), input("Interface", 16)], "Webcam"));
+    expect(offered()).toBe(1);
+    cleanupScreen();
+    setup(view([input("Webcam", 1)]));
+    expect(offered()).toBe(1);
+  });
+
   it("keeps automatic device sharing folded until requested", () => {
     setup(nativeView);
     expect(ui("connect.share_mode")).toBeNull();

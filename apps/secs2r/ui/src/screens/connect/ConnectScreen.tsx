@@ -323,9 +323,11 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
     const withDefault = rew ? options : [{ value: "", label: t("connect.device.default") }, ...options];
     return withDefault.some((o) => o.value === current) ? withDefault : [...withDefault, { value: current, label: missingDevice(t, current) }];
   };
-  const inputDevice = inputs.find((d) => d.id === inputId) ?? (inputId === "" ? inputs[0] : undefined);
+  const inputDevice = inputs.find((d) => d.id === inputId);
+  // The list does not say which input is the system's default: offer as many channels as the largest one has.
+  const inputChannels = inputDevice?.input_channels ?? (inputId === "" && inputs.length > 0 ? Math.max(...inputs.map((d) => d.input_channels)) : 8);
   const names = rew ? (view.rew.details.inputChannelNames ?? []) : [];
-  const channelCount = Math.max(names.length, inputDevice?.input_channels ?? 8, settings?.input_channel ?? 1, 1);
+  const channelCount = Math.max(names.length, inputChannels, settings?.input_channel ?? 1, 1);
   const channelOptions = Array.from({ length: channelCount }, (_, i) => ({ value: String(i + 1), label: inputLabel(t, i + 1, names) }));
   const cal = view.rew.details.micCalibration;
   // REW mode lists REW's own devices by name and opens the chosen one in REW; the input channel stays REW's (R7).
