@@ -57,7 +57,7 @@ export function modeName(t: Translate, number: FormatNumber, mode: Mode, ultraMs
 
 /** The room-correction filter details from `mode_spec`; MIMO has its own section. */
 export function modeSpecText(t: Translate, number: FormatNumber, spec: ModeSpecResult): string {
-  if (spec.fir_taps <= 0) return t("calibrate.mode.spec.iir");
+  if (spec.fir_taps <= 0) return spec.peq_bands === null ? t("calibrate.mode.spec.iir") : t("calibrate.mode.spec.iir.bands", { bands: number(spec.peq_bands) });
   return t("calibrate.mode.spec.fir", { taps: number(spec.fir_taps) });
 }
 

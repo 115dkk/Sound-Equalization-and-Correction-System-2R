@@ -5,9 +5,9 @@ import type { GuardCause } from "../../ipc/bindings/GuardCause";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import { ipcError } from "../../ipc/mock";
-import { baseSettings, lfNoteCases, lowProtectNotes, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
+import { baseSettings, lfNoteCases, lowProtectNotes, planViews, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
 import { rejectionPlace, type RangeRejection } from "./settingsView";
-import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
+import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, modeSpecText, noteLines, noticeText, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
 
 // The engine's typed notes (ADR 0042) and the service's own notices (a code
 // and scalar string params), turned into the verdict card's lines in both
@@ -30,6 +30,14 @@ const lowProtect = (note: Pick<LowProtect, "role"> & Partial<LowProtect>): LowPr
 const dips = (role: string, values: [number, number, number][]): Note[] => [{ code: "dip_limit", role, dips: values.map(([hz, depth_db, fill_db]) => ({ hz, depth_db, fill_db })) }];
 const pair = (a: string, b: string, bands: [string, string, string, string][]): Note[] =>
   [{ code: "pair_phase", a, b, bands: bands.map(([lo, hi, phase, loss]) => ({ lo_hz: Number(lo), hi_hz: Number(hi), phase_deg: Number(phase), loss_db: Number(loss) })) }];
+
+describe("mode words", () => {
+  it.each(["ko", "en"] as const)("says how many PEQ bands the mode without FIR uses, and to check them where it is recommended (%s)", (locale) => {
+    const { t, number } = words(locale);
+    expect(modeSpecText(t, number, { ...planViews.unmeasured.modeSpec, fir_taps: 0, peq_bands: 32 })).toContain("32");
+    for (const key of ["calibrate.mode.fir_over", "calibrate.mode.fir_over.rate"] as const) expect(t(key, {})).toContain("PEQ");
+  });
+});
 
 describe("target levels", () => {
   it("reads the lowest and highest points in any order, to a tenth, without a signed zero", () => {
