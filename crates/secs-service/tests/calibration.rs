@@ -326,8 +326,15 @@ fn rc_band_edits_store_sorted_clear_change_keys_and_mark_results_stale() {
     let service = service();
     open(&service, &path);
     let events = Arc::new(Events::default());
-    let job = start_calibration(&service, events.clone(), settings.clone());
+    let job = start_calibration(&service, events.clone(), settings);
     finished_result(events.wait(job, Duration::from_secs(120)));
+    let Response::CalibrationSettingsGet(settings) = call_ok(
+        &service,
+        Request::CalibrationSettingsGet,
+        Arc::new(NoEvents),
+    ) else {
+        panic!()
+    };
     let baseline_key = settings.engine_key();
 
     let Response::CalibrationSettingsEdit(edited) = call_ok(
@@ -375,6 +382,73 @@ fn rc_band_edits_store_sorted_clear_change_keys_and_mark_results_stale() {
     assert!(cleared.rc_bands.is_empty());
     assert_eq!(cleared.engine_key(), baseline_key);
     assert!(!read_results(&service).calibration.unwrap().stale);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_answered_old_crossover_sent_back_still_matches_the_result() {
+    use secs_types::settings_edit::SettingEdit;
+
+    let root = temp_root("old-xo-override");
+    fs::create_dir_all(&root).unwrap();
+    // The case keeps its crossovers at the top level, as older SECS 2 projects do.
+    let (path, _) = write_case(&root, "room_dba");
+    let service = service();
+    open(&service, &path);
+    let stored = |path: &Path| {
+        let project = MeasurementStore::open(path).unwrap();
+        secs_project::calibration_from_project(project.project())
+    };
+    assert!(stored(&path).xo.is_empty());
+    let Response::CalibrationSettingsEdit(shown) = call_ok(
+        &service,
+        Request::CalibrationSettingsEdit(secs_types::ipc::CalibrationSettingsEditParams {
+            edit: SettingEdit::MimoOn { on: true },
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!()
+    };
+    assert!(!shown.xo.is_empty());
+
+    // The project's own settings, then the same ones as the client got them.
+    let events = Arc::new(Events::default());
+    let Response::Calibrate(started) = call_ok(
+        &service,
+        Request::Calibrate(Default::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+    let events = Arc::new(Events::default());
+    let Response::Mimo(started) = call_ok(
+        &service,
+        Request::Mimo(MimoParams {
+            settings: Some(shown.clone()),
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    finished_result(events.wait(started.job, Duration::from_secs(120)));
+    call_ok(
+        &service,
+        Request::CalibrationSettingsSet(secs_types::ipc::CalibrationSettingsParams {
+            settings: shown.clone(),
+        }),
+        Arc::new(NoEvents),
+    );
+    let results = read_results(&service);
+    assert!(!results.calibration.unwrap().stale);
+    assert!(!results.mimo.unwrap().stale);
+
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&service, events.clone(), shown);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    assert!(!read_results(&service).calibration.unwrap().stale);
+    save_side_mdat(&service);
+    assert!(stored(&path).xo.is_empty());
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -121,6 +121,9 @@ impl AppSettingsStore {
     }
 
     fn writable(&self, state: &mut State) -> Result<(), IpcError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(reason) = state.read_only_reason {
             let reason = if reason == "newer_version" {
                 "app_settings_newer"
@@ -131,25 +134,34 @@ impl AppSettingsStore {
                 ErrorCode::Unsupported,
                 "existing settings cannot be overwritten",
             )
-            .with_param("reason", reason));
+            .with_param("reason", reason)
+            .with_param("path", path.to_string_lossy()));
         }
-        if self.path.as_deref().is_some_and(|path| {
-            crate::fs::read_small(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
-                .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
-        }) {
+        if crate::fs::read_small(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
+            .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
+        {
             state.read_only_reason = Some("newer_version");
             return Err(IpcError::new(
                 ErrorCode::Unsupported,
                 "existing settings cannot be overwritten",
             )
-            .with_param("reason", "app_settings_newer"));
+            .with_param("reason", "app_settings_newer")
+            .with_param("path", path.to_string_lossy()));
         }
         Ok(())
     }
 
     pub fn set(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
+        let revised = self.save(settings)?;
+        self.deliver(&revised);
+        Ok(revised)
+    }
+
+    /// The part of [`Self::set`] that stores and publishes. The caller passes the
+    /// result to [`Self::deliver`] once it holds no lock an effect could need.
+    pub(crate) fn save(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
         let (settings, bytes) = encoded(settings)?;
         let revision = {
             let mut state = lock(&self.state);
@@ -168,13 +180,20 @@ impl AppSettingsStore {
             revision
         };
 
+        Ok(RevisedAppSettings { revision, settings })
+    }
+
+    /// Runs the effects of a saved revision.
+    pub(crate) fn deliver(&self, revised: &RevisedAppSettings) {
         // One drainer delivers saved revisions in order. A re-entrant set only
         // queues its revision, so no store lock is held while an effect runs.
         let mut effects = lock(&self.effects);
-        effects.pending.insert(revision, settings.clone());
+        effects
+            .pending
+            .insert(revised.revision, revised.settings.clone());
         self.effects_changed.notify_all();
         if effects.delivering {
-            return Ok(RevisedAppSettings { revision, settings });
+            return;
         }
         effects.delivering = true;
         loop {
@@ -183,7 +202,7 @@ impl AppSettingsStore {
                 if effects.pending.is_empty() {
                     effects.delivering = false;
                     self.effects_changed.notify_all();
-                    return Ok(RevisedAppSettings { revision, settings });
+                    return;
                 }
                 effects = self
                     .effects_changed

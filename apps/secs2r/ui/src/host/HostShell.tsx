@@ -24,6 +24,7 @@ import {
   managedTargets,
   newestFirst,
   serviceView,
+  setupFailedNext,
   shortId,
   type Glyph,
   type HostState,
@@ -59,6 +60,7 @@ export function HostShellPage({ view, actions }: { view: HostShellView; actions:
   const t = useT();
   const service = serviceView(view.service, view.host);
   const [confirm, setConfirm] = useState<"stop" | "uninstall" | null>(null);
+  const alreadyOpen = view.failure?.action === "open" && view.failure.error.params.reason === "already_running";
   const running = service === "running" && view.host !== null;
   // One action at a time: the others wait while one is in flight.
   const busy = (action: HostShellAction) => ({ busy: view.busy === action, disabled: view.busy !== null && view.busy !== action });
@@ -75,8 +77,10 @@ export function HostShellPage({ view, actions }: { view: HostShellView; actions:
       </header>
       <div className="host-shell__body" data-ui="host.body">
         {view.readError && <ErrorNotice id="host.read_error" tone="warning" cause={t("host.shell.read_failed")} next={t("host.shell.read_failed.next")} detail={view.readError.detail} code={view.readError.code} />}
-        {view.failure && (
-          <ErrorNotice id="host.failure" cause={t(FAILURE_TEXT[view.failure.action].cause)} next={t(FAILURE_TEXT[view.failure.action].next)} detail={view.failure.error.detail} code={view.failure.error.code} />
+        {alreadyOpen ? (
+          <ErrorNotice id="host.failure" tone="warning" cause={t("host.shell.already_open")} next={t("host.shell.already_open.next")} />
+        ) : view.failure && (
+          <ErrorNotice id="host.failure" cause={t(FAILURE_TEXT[view.failure.action].cause)} next={t(view.failure.action === "install" || view.failure.action === "uninstall" ? setupFailedNext(view.failure.action, view.failure.error) : FAILURE_TEXT[view.failure.action].next)} detail={view.failure.error.detail} code={view.failure.error.code} />
         )}
         {running ? (
           <Managed

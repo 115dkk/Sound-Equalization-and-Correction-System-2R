@@ -304,7 +304,7 @@ fn result_display_matches_replayed_oracle() {
         }
         let mut settings: CalibrationSettings =
             serde_json::from_value(out["take_before"].clone()).unwrap();
-        take_values(&mut settings, &case.design);
+        take_values(&mut settings, case.design.signal_chain());
         let expected: CalibrationSettings =
             serde_json::from_value(out["take_after"].clone()).unwrap();
         for ((role, actual), (want_role, want)) in

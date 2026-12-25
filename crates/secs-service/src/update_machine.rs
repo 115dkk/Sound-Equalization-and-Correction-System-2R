@@ -111,8 +111,22 @@ impl UpdateMachine {
         }
     }
 
+    /// For an adapter that learns only with a release at hand whether and how
+    /// it can install one.
+    pub fn set_install(&mut self, portable: bool, install: UpdateInstall) {
+        self.portable = portable;
+        self.install = install;
+    }
+
     pub fn status(&self) -> &UpdateStatus {
         &self.status
+    }
+
+    /// Whether a command of this generation is still the one to carry out. The
+    /// adapter runs commands after letting go of the machine, so a newer event
+    /// can overtake them.
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -183,6 +197,8 @@ impl UpdateMachine {
             UpdateEvent::Check => {
                 if self.stopped || matches!(self.status.phase, UpdatePhase::Installing { .. }) {
                     Err(invalid("The app is closing"))
+                } else if matches!(self.status.phase, UpdatePhase::Ready { .. }) {
+                    Ok(Vec::new())
                 } else {
                     Ok(self.begin_check())
                 }
@@ -662,6 +678,17 @@ mod tests {
             machine.status().phase,
             UpdatePhase::Downloading { .. }
         ));
+    }
+
+    #[test]
+    fn a_check_keeps_a_downloaded_release() {
+        for install in [UpdateInstall::OnExit, UpdateInstall::OnRequest] {
+            let (mut machine, _) = ready(install);
+            let phase = machine.status().phase.clone();
+            let commands = machine.step(UpdateEvent::Check).unwrap();
+            assert!(commands.is_empty(), "{commands:?}");
+            assert_eq!(machine.status().phase, phase);
+        }
     }
 
     #[test]

@@ -871,6 +871,19 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
     for (i, role) in ["L", "R"].iter().enumerate() {
         if i == 0 {
             script.extend([
+                post("/application/blocking", json!(true)),
+                post("/audio/samplerate", json!({"value":48000.0,"unit":"Hz"})),
+                post(
+                    "/measure/sweep/configuration",
+                    json!({"startFrequency":20,"endFrequency":20000,"length":"64k"}),
+                ),
+                post("/measure/level", json!({"value":-20.0,"unit":"dBFS"})),
+                get("/measure/sweep/repetitions", json!(1), 5),
+                post("/measure/timing/reference", json!("None")),
+            ]);
+        }
+        if i == 0 {
+            script.extend([
                 get("/audio/driver", json!({"driver":"Java"}), 5),
                 get("/audio/java/input-device", json!("Demo USB Mic"), 5),
                 get("/audio/java/output-device", json!("Demo Speakers (2ch)"), 5),
@@ -885,19 +898,6 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
                 get("/audio/java/input-devices", json!(["Demo USB Mic"]), 5),
                 get("/audio/java/inputs", json!(["1: Demo In 1"]), 5),
                 get("/audio/java/input-device", json!("Demo USB Mic"), 5),
-            ]);
-        }
-        if i == 0 {
-            script.extend([
-                post("/application/blocking", json!(true)),
-                post("/audio/samplerate", json!({"value":48000.0,"unit":"Hz"})),
-                post(
-                    "/measure/sweep/configuration",
-                    json!({"startFrequency":20,"endFrequency":20000,"length":"64k"}),
-                ),
-                post("/measure/level", json!({"value":-20.0,"unit":"dBFS"})),
-                get("/measure/sweep/repetitions", json!(1), 5),
-                post("/measure/timing/reference", json!("None")),
             ]);
         }
         script.push(post(
@@ -943,6 +943,136 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
 
 fn rew_script() -> Vec<secs_rew::RecordedExchange> {
     rew_script_with_cal("")
+}
+
+#[derive(Clone, Default)]
+struct SwitchingRew {
+    output: Arc<Mutex<String>>,
+    calls: Arc<Mutex<Vec<secs_rew::Request>>>,
+    measured: Arc<Mutex<bool>>,
+    /// Answers with other samples, so a second take can be told from the first.
+    second_take: Arc<Mutex<bool>>,
+}
+
+impl secs_rew::Transport for SwitchingRew {
+    fn request(
+        &self,
+        request: &secs_rew::Request,
+    ) -> Result<secs_rew::Response, secs_rew::RewError> {
+        self.calls.lock().unwrap().push(request.clone());
+        let mut output = self.output.lock().unwrap();
+        let body = match request.path.as_str() {
+            "/audio/driver" => json!({"driver":"Java"}),
+            "/audio/java/output-devices" => json!(["X", "Y"]),
+            "/audio/java/output-channels" => json!(["L", "R"]),
+            "/audio/java/output-device" => {
+                if let Some(body) = &request.body {
+                    *output = body["device"].as_str().unwrap().into();
+                }
+                json!(*output)
+            }
+            "/measure/command" => {
+                *self.measured.lock().unwrap() = true;
+                json!({})
+            }
+            "/measurements" if std::mem::take(&mut *self.measured.lock().unwrap()) => {
+                json!({"1":{"uuid":"last"}})
+            }
+            "/measurements/last/impulse-response" => {
+                if *self.second_take.lock().unwrap() {
+                    json!({"data":"PwAAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.25})
+                } else {
+                    json!({"data":"P4AAAL6AAAA+AAAA","sampleRate":48000.0,"startTime":-0.125})
+                }
+            }
+            _ => json!({}),
+        };
+        Ok(secs_rew::Response::ok(body))
+    }
+}
+
+fn restarted_rew(path: &std::path::Path) -> (Service, SwitchingRew) {
+    let rew = SwitchingRew::default();
+    let copy = rew.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(copy.clone())),
+        ..Default::default()
+    });
+    new(&service, path);
+    call(
+        &service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            output_device: Some("X".into()),
+            timing: Some("none".into()),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(*rew.output.lock().unwrap(), "X");
+    *rew.output.lock().unwrap() = "Y".into();
+    rew.calls.lock().unwrap().clear();
+    (service, rew)
+}
+
+#[test]
+fn rew_level_monitor_opens_the_project_devices() {
+    let root = root("rew-level-device");
+    let (service, rew) = restarted_rew(&root.join("room.secs"));
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = ok(
+        &service,
+        Request::LevelMonitorStart(Default::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !rew
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.path == "/generator/command")
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    call(&service, Request::LevelMonitorStop);
+    events.wait(started.job, Duration::from_secs(2));
+    let calls = rew.calls.lock().unwrap();
+    let play = calls
+        .iter()
+        .position(|r| r.path == "/generator/command" && r.body == Some(json!({"command":"Play"})))
+        .unwrap();
+    assert!(calls[..play].iter().any(|r| r.path == "/audio/java/output-device" && r.body == Some(json!({"device":"X"}))), "missing device switch before Play");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_source_names_the_device_the_sweep_used() {
+    let root = root("rew-source-device");
+    let path = root.join("room.secs");
+    let (service, rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    succeeded(&events, job);
+    assert_eq!(*rew.output.lock().unwrap(), "X");
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let source = store.source_of("L", 1).unwrap();
+    let output = source
+        .strings
+        .iter()
+        .find(|(key, _)| key == "outputName")
+        .unwrap();
+    assert_eq!(output.1, "X, out 1");
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1325,6 +1455,62 @@ impl EventSink for CancelAfterRole {
     }
 }
 #[test]
+fn rew_failed_cancel_is_reported_even_if_the_job_is_cancelled() {
+    #[derive(Clone, Default)]
+    struct RefusingRew {
+        cancels: Arc<Mutex<usize>>,
+        gate: Arc<Gate>,
+    }
+    impl secs_rew::Transport for RefusingRew {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            if request.path == "/measure/command" {
+                if request.body == Some(json!({"command":"Cancel"})) {
+                    *self.cancels.lock().unwrap() += 1;
+                    return Ok(secs_rew::Response {
+                        status: 500,
+                        body: json!("cannot cancel"),
+                    });
+                }
+                self.gate.arrive_and_wait();
+            }
+            Ok(secs_rew::Response::ok(json!({})))
+        }
+    }
+    let root = root("rew-cancel-failure");
+    let rew = RefusingRew::default();
+    let copy = rew.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(copy.clone())),
+        ..Default::default()
+    });
+    new(&service, &root.join("room.secs"));
+    configure(&service, "rew");
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    assert!(rew.gate.wait_arrived(Duration::from_secs(3)));
+    call(&service, Request::JobCancel(JobCancelParams { job }));
+    rew.gate.release();
+    assert_eq!(
+        events.wait_finished(job, Duration::from_secs(4)),
+        JobStatus::Cancelled
+    );
+    assert!(
+        events
+            .values
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, JobEvent::Log {code,..} if code == "measurement_cancel_failed")),
+        "missing REW cancellation warning"
+    );
+    assert!(*rew.cancels.lock().unwrap() > 1, "Cancel must be repeated");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rew_cancel_keeps_already_recorded_role() {
     let root = root("rew-cancel");
     let path = root.join("room.secs");
@@ -1460,7 +1646,127 @@ impl secs_service::Host for RecordingLaunchHost {
     }
 }
 
-/// TD-221: a project may name the REW executable. The launch hands that path
+fn choose_rew(service: &Service, path: &str) -> MeasureConfigResult {
+    let Response::MeasureConfigure(result) = call(
+        service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            rew_executable: Some(path.into()),
+            ..Default::default()
+        }),
+    ) else {
+        panic!()
+    };
+    result
+}
+
+/// Whoever wrote a received project would choose the program that starts
+/// (sec_local-01).
+#[test]
+fn rew_launch_ignores_the_executable_a_project_names() {
+    let root = root("rew-project");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let service = Service::new(Deps {
+        host: host.clone(),
+        ..Default::default()
+    });
+    let absolute = root.join("portable.exe").to_string_lossy().into_owned();
+    for (index, value) in [absolute.as_str(), r"\\nas\apps\rew.exe", "portable/rew"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = root.join(format!("room-{index}.secs"));
+        let mut project = secs_project::Project::from_preset("2.0").unwrap();
+        secs_service::store_devices(
+            &mut project,
+            vec![
+                ("method".into(), secs_project::PyJson::Str("rew".into())),
+                (
+                    "rew_executable".into(),
+                    secs_project::PyJson::Str(value.into()),
+                ),
+            ],
+        );
+        fs::write(&path, project.save_text()).unwrap();
+        support::open(&service, &path);
+        let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+            panic!()
+        };
+        assert_eq!(config.rew_executable.as_deref(), Some(value));
+        // An edit of something else does not take the path over.
+        configure(&service, "rew");
+        call(&service, Request::RewLaunch);
+        let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+            panic!()
+        };
+        assert_ne!(info.executable_path.as_deref(), Some(value));
+        let Response::AppSettingsGet(settings) = call(&service, Request::AppSettingsGet) else {
+            panic!()
+        };
+        assert_eq!(settings.rew_executable, None);
+    }
+    assert_eq!(*host.0.lock().unwrap(), [None, None, None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_launch_keeps_the_local_choice_across_projects_and_settings_updates() {
+    let root = root("rew-local");
+    let host = Arc::new(RecordingLaunchHost::default());
+    let deps = || Deps {
+        host: host.clone(),
+        app_settings_path: Some(root.join("settings.json")),
+        ..Default::default()
+    };
+    let service = Service::new(deps());
+    let exe = root.join("rew.exe");
+    let exe_text = exe.to_string_lossy().into_owned();
+    new(&service, &root.join("first.secs"));
+    choose_rew(&service, &exe_text);
+    // Settings read before the choice, or naming another program.
+    for sent in [None, Some("/elsewhere/rew".to_owned())] {
+        let Response::AppSettingsSet(saved) = call(
+            &service,
+            Request::AppSettingsSet(AppSettingsParams {
+                settings: AppSettings {
+                    rew_executable: sent,
+                    ..AppSettings::default()
+                },
+            }),
+        ) else {
+            panic!()
+        };
+        assert_eq!(saved.rew_executable.as_ref(), Some(&exe_text));
+    }
+    let service = Service::new(deps());
+    new(&service, &root.join("second.secs"));
+    let Response::MeasureConfigGet(config) = call(&service, Request::MeasureConfigGet) else {
+        panic!()
+    };
+    assert_eq!(config.rew_executable, None);
+    assert_eq!(config.rew_executable_local.as_ref(), Some(&exe_text));
+    call(&service, Request::RewLaunch);
+    assert_eq!(choose_rew(&service, "").rew_executable_local, None);
+    call(&service, Request::RewLaunch);
+    assert_eq!(*host.0.lock().unwrap(), [Some(exe), None]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rew_info_names_the_configured_executable() {
+    let root = root("rew-info-local");
+    let service = Service::new(Deps::default());
+    new(&service, &root.join("room.secs"));
+    let exe = root.join("rew.exe").to_string_lossy().into_owned();
+    choose_rew(&service, &exe);
+    let Response::RewInfo(info) = call(&service, Request::RewInfo) else {
+        panic!()
+    };
+    assert_eq!(info.executable_path, Some(exe));
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// TD-221: a user may choose the REW executable. The launch hands that path
 /// to the host instead of the fixed install paths, an empty value clears it,
 /// and a relative path is refused before it is stored.
 #[test]
@@ -1993,4 +2299,576 @@ fn rew_driver_and_devices_stay_while_a_measurement_runs() {
     call(&service, Request::LevelMonitorStop);
     monitor_events.wait(monitor.job, Duration::from_secs(5));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mdat_suggestions_follow_the_open_project_without_reclassifying_rows() {
+    let root = root("mdat-plan");
+    let service = Service::new(Deps::default());
+    let scan = |path: &Path| {
+        let Response::MdatScan(scan) = call(
+            &service,
+            Request::MdatScan(MdatScanParams {
+                path: path.to_string_lossy().into_owned(),
+            }),
+        ) else {
+            panic!()
+        };
+        scan
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin");
+    let all = scan(&source);
+    assert_eq!(all.suggestions.len(), 3);
+    new(&service, &root.join("room.secs"));
+    let stereo = scan(&source);
+    assert_eq!(stereo.measurements, all.measurements);
+    assert_eq!(stereo.suggestions.len(), 1);
+    assert_eq!(stereo.suggestions[0].role, "L");
+
+    let mut impulse = vec![0.0; 4096];
+    impulse[100] = 1.0;
+    let centre = root.join("centre.mdat");
+    let row = secs_mdat::MeasurementInput {
+        title: "C".into(),
+        notes: String::new(),
+        sample_rate_hz: 48_000,
+        samples: impulse,
+        start_time_s: 0.0,
+        spl_offset_db: None,
+        source_info: None,
+        computed: false,
+    };
+    let mut uuid = 0;
+    fs::write(
+        &centre,
+        secs_mdat::build(
+            &[row],
+            secs_mdat::TEMPLATE,
+            None,
+            0,
+            &mut || {
+                uuid += 1;
+                uuid
+            },
+            &secs_compute::Context::serial(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let result = scan(&centre);
+    assert_eq!(result.measurements[0].role.as_deref(), Some("C"));
+    assert!(result.suggestions.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_sweep_lengths_fit_the_session_budget() {
+    let root = root("native-budget");
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("room.secs").to_string_lossy().into_owned(),
+            preset: "7.1.4".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+    );
+    let native = configure(&service, "native");
+    assert!(native.sweep_lengths.contains(&262144));
+    assert!(!native.sweep_lengths.contains(&1048576));
+    assert_eq!(configure(&service, "rew").sweep_lengths.len(), 7);
+    for share in ["auto", "exclusive"] {
+        let Response::MeasureConfigure(selected) = call(
+            &service,
+            Request::MeasureConfigure(MeasureConfigureParams {
+                method: "native".into(),
+                sweep_length: Some(1048576),
+                share_mode: Some(share.into()),
+                ..Default::default()
+            }),
+        ) else {
+            panic!()
+        };
+        assert!(selected.sweep_lengths.contains(&1048576));
+        let Envelope::Err(error) = service.call(
+            Request::MeasurePosition(MeasurePositionParams { position: 1 }),
+            Arc::new(NoEvents),
+        ) else {
+            panic!("oversized sweep accepted")
+        };
+        assert_eq!(error.code, ErrorCode::MeasurementInput);
+        assert_eq!(error.params["reason"], "sweep_too_long");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_sink_can_read_the_project_while_a_sample_loads() {
+    #[derive(Debug)]
+    struct Reader(std::sync::Weak<Service>, Events);
+    impl EventSink for Reader {
+        fn send(&self, event: JobEvent) {
+            if matches!(event, JobEvent::Progress { done: 1, .. }) {
+                call(&self.0.upgrade().unwrap(), Request::ProjectInfo);
+            }
+            self.1.send(event);
+        }
+    }
+    let root = root("sample-observer");
+    let service = Arc::new(Service::new(Deps::default()));
+    new(&service, &root.join("room.secs"));
+    let sink = Arc::new(Reader(Arc::downgrade(&service), Events::default()));
+    let Response::SampleLoad(started) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        sink.clone(),
+    ) else {
+        panic!()
+    };
+    let event = sink.1.try_wait(started.job, Duration::from_secs(20));
+    assert!(
+        matches!(
+            event,
+            Some(JobEvent::Finished {
+                status: JobStatus::Succeeded,
+                ..
+            })
+        ),
+        "sample completion: {event:?}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn recorded_room(name: &str) -> (PathBuf, Service) {
+    let path = root(name).join("room.secs");
+    let service = Service::new(Deps::default());
+    new(&service, &path);
+    configure(&service, "mock");
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    (path, service)
+}
+
+fn clear_first(service: &Service) -> Request {
+    let Response::PositionClear(result) = call(
+        service,
+        Request::PositionClear(PositionClearParams { position: 1 }),
+    ) else {
+        panic!()
+    };
+    Request::Undo(UndoParams {
+        token: result.token,
+    })
+}
+
+#[test]
+fn undo_takes_back_the_layout_change_with_the_measurements() {
+    let (path, service) = recorded_room("undo-full");
+    let mut store = secs_project::MeasurementStore::open(&path).unwrap();
+    store.project_mut().config.speakers[0].bands[0].out = 7;
+    store.save().unwrap();
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let before = fs::read(&path).unwrap();
+    let config = call(&service, Request::ConfigGet);
+    let layout = call(&service, Request::LayoutGet);
+    for req in [
+        Request::ConfigApplyPreset(ConfigPresetParams {
+            preset: "5.1".into(),
+            confirm: true,
+        }),
+        Request::ConfigApplyPreset(ConfigPresetParams {
+            preset: "custom".into(),
+            confirm: true,
+        }),
+        Request::ConfigSetSubCount(ConfigSubCountParams {
+            count: 2,
+            confirm: true,
+        }),
+        Request::LayoutSet(LayoutSetParams {
+            count: Some(17),
+            confirm: true,
+            ..Default::default()
+        }),
+    ] {
+        let token = match call(&service, req) {
+            Response::ConfigApplyPreset(v) | Response::ConfigSetSubCount(v) => {
+                v.undo_token.unwrap()
+            }
+            Response::LayoutSet(v) => v.undo_token.unwrap(),
+            _ => panic!(),
+        };
+        let Response::Undo(info) = call(&service, Request::Undo(UndoParams { token })) else {
+            panic!()
+        };
+        assert_eq!(info.positions, [1]);
+        assert_eq!(call(&service, Request::ConfigGet), config);
+        assert_eq!(call(&service, Request::LayoutGet), layout);
+        support::save_side_mdat(&service);
+        assert!(fs::read(&path).unwrap() == before);
+    }
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_undo_that_could_not_be_saved_can_be_tried_again() {
+    let (path, service) = recorded_room("undo-retry");
+    let before = fs::read(&path).unwrap();
+    let undo = clear_first(&service);
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        service.call(undo.clone(), Arc::new(NoEvents)),
+        Envelope::Err(_)
+    ));
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    call(&service, undo);
+    assert!(fs::read(&path).unwrap() == before);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_undo_token_ends_when_its_position_is_measured_again() {
+    let (path, service) = recorded_room("undo-expire");
+    let old = clear_first(&service);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let bytes = fs::read(&path).unwrap();
+    let fresh = clear_first(&service);
+    assert!(
+        matches!(service.call(old,Arc::new(NoEvents)),Envelope::Err(e) if e.code==ErrorCode::InvalidRequest)
+    );
+    call(&service, fresh);
+    assert!(fs::read(&path).unwrap() == bytes);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn configuration_changes_that_clear_measurements_wait_for_a_running_measurement() {
+    let (path, service) = recorded_room("undo-wait");
+    set_start_delay(&path, 60);
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let events = Arc::new(Events::default());
+    let preset = Request::ConfigApplyPreset(ConfigPresetParams {
+        preset: "2.0".into(),
+        confirm: true,
+    });
+    let start = || measure(&service, 1, events.clone());
+    let stop = |job| {
+        call(&service, Request::JobCancel(JobCancelParams { job }));
+        assert!(matches!(
+            events.wait(job, Duration::from_secs(5)),
+            JobEvent::Finished {
+                status: JobStatus::Cancelled,
+                ..
+            }
+        ));
+    };
+    let busy = |req| {
+        assert!(
+            matches!(service.call(req,Arc::new(NoEvents)),Envelope::Err(e) if e.code==ErrorCode::JobBusy && e.params["kind"]=="Measure")
+        )
+    };
+    let job = start();
+    busy(preset.clone());
+    busy(Request::ConfigSetSubCount(ConfigSubCountParams {
+        count: 2,
+        confirm: true,
+    }));
+    busy(Request::LayoutSet(LayoutSetParams {
+        count: Some(17),
+        confirm: true,
+        ..Default::default()
+    }));
+    call(
+        &service,
+        Request::LayoutSet(LayoutSetParams {
+            start_delay: Some("15 초".into()),
+            ..Default::default()
+        }),
+    );
+    stop(job);
+    let Response::ConfigApplyPreset(change) = call(&service, preset) else {
+        panic!()
+    };
+    let undo = Request::Undo(UndoParams {
+        token: change.undo_token.unwrap(),
+    });
+    let job = start();
+    busy(undo.clone());
+    stop(job);
+    let Response::Undo(info) = call(&service, undo) else {
+        panic!()
+    };
+    assert_eq!(info.positions, [1]);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_failed_role_keeps_the_previous_position() {
+    let (path, service) = recorded_room("failed-role");
+    let previous = fs::read(&path).unwrap();
+    let folder = path.with_extension("irs");
+    let wav = fs::read(folder.join("L_P1.wav")).unwrap();
+    fs::create_dir(folder.join("R_P1.src.json")).unwrap();
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    assert!(matches!(
+        events.wait(job, Duration::from_secs(20)),
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            ..
+        }
+    ));
+    assert!(
+        fs::read(&path).unwrap() == previous,
+        "position was partially overwritten"
+    );
+    assert_eq!(fs::read(folder.join("L_P1.wav")).unwrap(), wav);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Runs `job` while the project file, and only it, cannot be written.
+fn fails_to_save(path: &Path, events: &Events, job: impl FnOnce() -> JobId) {
+    let backup = path.with_extension("bak");
+    fs::rename(path, &backup).unwrap();
+    fs::create_dir(path).unwrap();
+    let finished = events.wait(job(), Duration::from_secs(180));
+    fs::remove_dir(path).unwrap();
+    fs::rename(backup, path).unwrap();
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Failed,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+}
+
+fn folder_files(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(path.with_extension("irs"))
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_rew_remeasurement_that_cannot_be_saved_keeps_the_previous_one() {
+    let path = root("rew-save-failed").join("room.secs");
+    let (service, rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let (entry, source) = (store.entry_for(1), store.source_of("L", 1));
+    assert_eq!(entry.as_ref().unwrap().ir.len(), 2);
+    assert!(source.is_some());
+
+    *rew.second_take.lock().unwrap() = true;
+    fails_to_save(&path, &events, || measure(&service, 1, events.clone()));
+
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    // The loss used to become final with the next save.
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.entry_for(1), entry);
+    assert_eq!(store.source_of("L", 1), source);
+
+    succeeded(&events, measure(&service, 1, events.clone()));
+    let mut store = secs_project::MeasurementStore::open(&path).unwrap();
+    for role in ["L", "R"] {
+        assert_eq!(&*store.ir_of(role, 1).unwrap().0, &[0.5, -0.25, 0.125]);
+        assert_eq!(store.t0_of(role, 1), -0.25);
+    }
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_sample_load_that_cannot_be_saved_keeps_the_measurements() {
+    let path = root("sample-save-failed").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    for position in [1, 2] {
+        succeeded(&events, measure(&service, position, events.clone()));
+    }
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+
+    for positions in [None, Some(3)] {
+        fails_to_save(&path, &events, || {
+            let Response::SampleLoad(job) = ok(
+                &service,
+                Request::SampleLoad(SampleLoadParams { positions }),
+                events.clone(),
+            ) else {
+                panic!()
+            };
+            job.job
+        });
+        assert_eq!(call(&service, Request::MeasurementRecords), records);
+        assert_eq!(folder_files(&path), files);
+        support::save_side_mdat(&service);
+        assert!(fs::read(&path).unwrap() == project, "{positions:?}");
+    }
+
+    // Loaded again, the samples replace every position that was measured.
+    sample_load(&service, None, events);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.done_positions(None), [1]);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_rew_remeasurement_that_cannot_be_saved_keeps_the_other_role() {
+    let path = root("rew-save-failed-partial").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    succeeded(&events, measure(&service, 1, events.clone()));
+    // Only R is left, as after a measurement that stopped halfway.
+    let mut project =
+        secs_project::Project::load_text(&fs::read_to_string(&path).unwrap()).unwrap();
+    let secs_project::PyJson::Array(entries) = &mut project.measurements else {
+        panic!()
+    };
+    for (_, value) in entries[0].object_mut().unwrap() {
+        if let Some(roles) = value.object_mut() {
+            roles.retain(|(role, _)| role != "L");
+        }
+    }
+    fs::write(&path, project.save_text()).unwrap();
+    let left = path.with_extension("irs").join("L_P1.wav");
+    fs::remove_file(secs_project::source_path(&left)).unwrap();
+    fs::remove_file(left).unwrap();
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    let (entry, source) = (store.entry_for(1), store.source_of("R", 1));
+    assert!(entry.as_ref().unwrap().ir.keys().eq(["R"]));
+    assert!(source.is_some());
+
+    fails_to_save(&path, &events, || measure(&service, 1, events.clone()));
+
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.entry_for(1), entry);
+    assert_eq!(store.source_of("R", 1), source);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_sample_load_that_fails_at_its_second_position_keeps_the_measurements() {
+    let path = root("sample-second-failed").join("room.secs");
+    let (service, _rew) = restarted_rew(&path);
+    let events = Arc::new(Events::default());
+    for position in [1, 3] {
+        succeeded(&events, measure(&service, position, events.clone()));
+    }
+    let project = fs::read(&path).unwrap();
+    let files = folder_files(&path);
+    let records = call(&service, Request::MeasurementRecords);
+    // A folder where the source of its last role would be.
+    let blocked = path.with_extension("irs").join("R_P2.src.json");
+    fs::create_dir(&blocked).unwrap();
+
+    let Response::SampleLoad(job) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.wait(job.job, Duration::from_secs(180));
+    assert!(
+        matches!(
+            finished,
+            JobEvent::Finished {
+                status: JobStatus::Failed,
+                ..
+            }
+        ),
+        "{finished:?}"
+    );
+
+    fs::remove_dir(blocked).unwrap();
+    assert_eq!(call(&service, Request::MeasurementRecords), records);
+    assert_eq!(folder_files(&path), files);
+    support::save_side_mdat(&service);
+    assert!(fs::read(&path).unwrap() == project);
+    let store = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(store.source_of("L", 1).is_some() && store.source_of("R", 3).is_some());
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn native_measurement_logs_clipping_for_the_overloaded_role() {
+    let dir = std::env::temp_dir().join(format!("secs-clip-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let service = Service::new(Deps {
+        audio_backend: Arc::new(|| {
+            Box::new(
+                secs_audio::SimRoom::new(
+                    48_000,
+                    vec![vec![vec![14.0]], vec![vec![0.5]]],
+                    120,
+                    -80.0,
+                    19,
+                )
+                .unwrap(),
+            )
+        }),
+        ..Default::default()
+    });
+    new(&service, &dir.join("room.secs"));
+    configure(&service, "native");
+    let events = Arc::new(Events::default());
+    let job = measure(&service, 1, events.clone());
+    succeeded(&events, job);
+    let values = events.values.lock().unwrap();
+    let roles: Vec<_> = values
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::Log { code, params, .. } if code == "measurement_clipped" => {
+                Some(params["role"].as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(roles, ["L"]);
 }

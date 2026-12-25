@@ -108,7 +108,7 @@ it("covers settings, results, export and explicit mutations without timers", () 
 it("has a table test row for every stable rule name", () => {
   expect(RULES.map((rule) => rule.name).sort()).toEqual([
     ...reloadCases.map(([key]) => `reload.${key}`), ...responseCases.map(({ name }) => name),
-    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.low-snr", "compute.gpu_fallback",
+    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.position", "compute.gpu_fallback",
   ].sort());
 });
 
@@ -244,7 +244,9 @@ it("settled waits for disposal scheduled by the session", async () => {
 });
 
 it("records low-SNR logs for the active measurement position through its rule", async () => {
-  expect(effectsOf({ log: "measurement_low_snr" }).rules.map((rule) => rule.name)).toEqual(["warnings.low-snr"]);
+  for (const log of ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"]) {
+    expect(effectsOf({ log }).rules.map((rule) => rule.name), log).toEqual(["warnings.position"]);
+  }
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
   try {
@@ -361,6 +363,24 @@ it("xo.recalibrate reports compute_unavailable instead of silently dropping when
     mock.drain(); await session.settled();
     expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
     expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "compute_unavailable", params: { reason: "no_device" } });
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("marks the project as changed when the recommendation is stored", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    await session.call({ method: "project_save", params: { path: "/room.secs" } });
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+    await session.call({ method: "recommend_xo" });
+    // No calculation follows on a blocked GPU, so nothing else reads the project again.
+    session.stores.appSettings.set({ ...session.stores.appSettings.getSnapshot()!, compute: "gpu" });
+    mock.drain(); await session.settled();
+    expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(true);
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 

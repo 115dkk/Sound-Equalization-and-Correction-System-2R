@@ -5,9 +5,9 @@ import type { GuardCause } from "../../ipc/bindings/GuardCause";
 import type { Note } from "../../ipc/bindings/Note";
 import type { Notice } from "../../ipc/bindings/Notice";
 import { ipcError } from "../../ipc/mock";
-import { baseSettings, lfNoteCases, lowProtectNotes, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
+import { baseSettings, lfNoteCases, lowProtectNotes, planViews, rcBandsNotes, rcLimitNotes, refusedBandEdit } from "./fixtures";
 import { rejectionPlace, type RangeRejection } from "./settingsView";
-import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, noteLines, noticeText, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
+import { LOW_PROTECT_NEXT, POLARITY_NEXT, lowProtectFailures, polarityWarnings, modeSpecText, noteLines, noticeText, rangeRejectionText, targetLevels, type FormatNumber } from "./text";
 
 // The engine's typed notes (ADR 0042) and the service's own notices (a code
 // and scalar string params), turned into the verdict card's lines in both
@@ -30,6 +30,14 @@ const lowProtect = (note: Pick<LowProtect, "role"> & Partial<LowProtect>): LowPr
 const dips = (role: string, values: [number, number, number][]): Note[] => [{ code: "dip_limit", role, dips: values.map(([hz, depth_db, fill_db]) => ({ hz, depth_db, fill_db })) }];
 const pair = (a: string, b: string, bands: [string, string, string, string][]): Note[] =>
   [{ code: "pair_phase", a, b, bands: bands.map(([lo, hi, phase, loss]) => ({ lo_hz: Number(lo), hi_hz: Number(hi), phase_deg: Number(phase), loss_db: Number(loss) })) }];
+
+describe("mode words", () => {
+  it.each(["ko", "en"] as const)("says how many PEQ bands the mode without FIR uses, and to check them where it is recommended (%s)", (locale) => {
+    const { t, number } = words(locale);
+    expect(modeSpecText(t, number, { ...planViews.unmeasured.modeSpec, fir_taps: 0, peq_bands: 32 })).toContain("32");
+    for (const key of ["calibrate.mode.fir_over", "calibrate.mode.fir_over.rate"] as const) expect(t(key, {})).toContain("PEQ");
+  });
+});
 
 describe("target levels", () => {
   it("reads the lowest and highest points in any order, to a tenth, without a signed zero", () => {
@@ -230,6 +238,19 @@ describe("calculation notes", () => {
     expect(lines("en", [better, kept])).toEqual(["BA score with the sub-bus PEQ 1.50 → 1.25 (lower is better)", "BA score with the sub-bus PEQ 1.50 → 1.50 (lower is better; first result kept)"]);
   });
 
+  it("says the sub level was not matched to the mains when a gain is fixed", () => {
+    expect(lines("ko", [{ code: "bus_gain_anchored", value: 12.3 }])).toEqual(["게인을 고정한 서브가 있어 서브 레벨을 메인에 맞추지 않았습니다. 메인과의 차이: +12.3 dB"]);
+    expect(lines("en", [{ code: "bus_gain_anchored", value: 12.3 }])).toEqual(["A sub gain is fixed, so the sub level was not matched to the mains. Difference from the mains: +12.3 dB"]);
+  });
+
+  it("counts a room mode once, however many speakers and phase candidates note it", () => {
+    const mode = (hz: number, t60_s: number): Note => ({ code: "long_mode_boost", cap_db: 3, modes: [{ hz, t60_s }] });
+    // One mode in two mains (numbers-10), then the same note from both phase candidates (engine_rc-07).
+    expect(lines("ko", [mode(32.96, 2.5598), mode(32.96, 2.5569)])).toEqual(["울림이 오래 남는 룸 모드 1곳(33 Hz)의 부스트를 3.0 dB로 제한했습니다."]);
+    expect(lines("ko", [mode(40, 2), mode(40, 2)])[0]).toContain("1곳(40 Hz)");
+    expect(lines("en", [mode(63.4, 1.2), mode(40, 2), mode(63.4, 1.1)])[0]).toContain("40 Hz, 63 Hz");
+  });
+
   it("keeps adjacent room-mode, GD-cut and two-way notes on their existing shared lines", () => {
     const notes: Note[] = [
       { code: "long_mode_boost", cap_db: 3, modes: [{ hz: 40, t60_s: 2 }] },
@@ -423,4 +444,18 @@ describe("extra correction bands (ADR 0024)", () => {
     expect(text("ko", refusal({ kind: "rc_bands", bands: [] }, { reason: "rc_band_range", index: "2", lo_hz: "15000", hi_hz: "25000" }))).toBe("20–20000 Hz 사이의 값을 넣으십시오.");
     expect(text("ko", refusal({ kind: "rc_bands", bands: [] }, { reason: "rc_band_range", index: "3", lo_hz: "10", hi_hz: "50" }))).toBe("하한이 상한보다 낮고 20–20000 Hz 안에 드는 구간을 넣으십시오.");
   });
+});
+
+it("names level differences and mixed measurements in both languages", () => {
+  for (const locale of ["ko", "en"] as const) {
+    const notes = lines(locale, [
+      n("calibration_position_levels", { positions: "1,3", difference_db: "20" }),
+      n("calibration_mixed_sources", { position: "2", roles: "R,Tfl" }),
+    ]);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toContain("1,3");
+    expect(notes[0]).toContain("20 dB");
+    expect(notes[1]).toContain("2");
+    expect(notes[1]).toContain("R·Ltf");
+  }
 });

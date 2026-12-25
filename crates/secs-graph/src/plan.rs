@@ -4,6 +4,7 @@
 //! `headroom_db`).
 
 use crate::emit::guard::find_ops;
+use crate::emit::pyfmt::round_ndigits;
 use crate::validate::non_negative_delay;
 use crate::{GraphError, LfeChoice, SAMPLE_RATE};
 use secs_dsp::Complex64;
@@ -258,6 +259,64 @@ impl FilterPlan {
         out
     }
 
+    fn channels(&self) -> impl Iterator<Item = (Cow<'_, str>, &Vec<Op>)> {
+        self.input_ops
+            .iter()
+            .chain(&self.main_ops)
+            .chain(&self.send_ops)
+            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
+            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
+            .chain(
+                self.subs
+                    .iter()
+                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
+            )
+            .chain(self.mimo.iter().map(|feed| {
+                (
+                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
+                    &feed.ops,
+                )
+            }))
+    }
+
+    /// A valid 48 kHz design can still exceed a lower output Nyquist.
+    pub fn check_output_rate(&self, rate: u32) -> Result<(), GraphError> {
+        self.check_emitted_rate(rate, |_, hz| hz)
+    }
+
+    /// Include a text writer's frequency rounding in the Nyquist check.
+    pub fn check_emitted_rate(
+        &self,
+        rate: u32,
+        emitted: impl Fn(&Op, f64) -> f64,
+    ) -> Result<(), GraphError> {
+        for (channel, ops) in self.channels() {
+            for (index, op) in ops.iter().enumerate() {
+                let (kind, frequency) = match op {
+                    Op::Peq { frequency, .. } => ("peq", frequency),
+                    Op::Ap { frequency, .. } => ("ap", frequency),
+                    Op::Hp { frequency, .. } => ("hp", frequency),
+                    Op::Lp { frequency, .. } => ("lp", frequency),
+                    _ => continue,
+                };
+                let hz = emitted(op, *frequency);
+                if hz >= f64::from(rate) / 2.0 {
+                    let prefix = if self.main_ops.iter().any(|(role, _)| role == &channel) {
+                        "main."
+                    } else {
+                        ""
+                    };
+                    return Err(GraphError::AboveNyquist {
+                        field: format!("{prefix}{channel}.{kind}[{index}]"),
+                        hz: round_ndigits(hz, 2).to_string(),
+                        rate,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Check a plan before a writer traverses it: its references, its FIR
     /// stems, and every delay by the export graph's rule
     /// ([`is_negative_delay`](crate::is_negative_delay)). A plan from
@@ -313,25 +372,7 @@ impl FilterPlan {
         }
 
         let firs = self.firs();
-        let channels = self
-            .input_ops
-            .iter()
-            .chain(&self.main_ops)
-            .chain(&self.send_ops)
-            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
-            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
-            .chain(
-                self.subs
-                    .iter()
-                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
-            )
-            .chain(self.mimo.iter().map(|feed| {
-                (
-                    Cow::Owned(format!("{}->{}", feed.input, feed.support)),
-                    &feed.ops,
-                )
-            }));
-        for (channel, ops) in channels {
+        for (channel, ops) in self.channels() {
             for op in ops {
                 if let Op::Delay { ms, .. } = op {
                     non_negative_delay(&format!("{channel}.delay_ms"), &channel, *ms)?;
@@ -625,6 +666,21 @@ fn multiply(out: &mut [Complex64], values: impl IntoIterator<Item = Complex64>) 
     }
 }
 
+// At the FFT bins, delays that differ by a whole period have the same phase.
+fn fir_on_grid(taps: &[f64], bins: usize) -> Vec<Complex64> {
+    let n = 2 * bins.saturating_sub(1);
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut padded = vec![0.; n];
+    for chunk in taps.chunks(n) {
+        for (value, tap) in padded.iter_mut().zip(chunk) {
+            *value += tap;
+        }
+    }
+    fft::rfft(&padded)
+}
+
 fn op_response(op: &Op, f: &[f64], skip_fixed: bool) -> Result<Vec<Complex64>, GraphError> {
     if skip_fixed && op.is_fixed() {
         return Ok(vec![Complex64::new(1.0, 0.0); f.len()]);
@@ -636,29 +692,13 @@ fn op_response(op: &Op, f: &[f64], skip_fixed: bool) -> Result<Vec<Complex64>, G
             gain_db,
             ..
         } => peaking_response(f, *frequency, *q, *gain_db, f64::from(SAMPLE_RATE)),
-        Op::Fir { taps, .. } => {
-            let n = 2 * f.len().saturating_sub(1);
-            if n == 0 {
-                return Ok(Vec::new());
-            }
-            let mut padded = vec![0.0; n];
-            let count = n.min(taps.len());
-            padded[..count].copy_from_slice(&taps[..count]);
-            fft::rfft(&padded)
-        }
+        Op::Fir { taps, .. } => fir_on_grid(taps, f.len()),
         Op::FirLowRate {
             taps_low, fs_low, ..
         } => {
             FirView::LowRate(taps_low, *fs_low).validate()?;
             let taps = secs_dsp::fir::lowrate_to_48k(taps_low, *fs_low);
-            let n = 2 * f.len().saturating_sub(1);
-            if n == 0 {
-                return Ok(Vec::new());
-            }
-            let mut padded = vec![0.0; n];
-            let count = n.min(taps.len());
-            padded[..count].copy_from_slice(&taps[..count]);
-            fft::rfft(&padded)
+            fir_on_grid(&taps, f.len())
         }
         Op::Gain { db, .. } => vec![Complex64::new(10_f64.powf(db / 20.0), 0.0); f.len()],
         Op::Invert { .. } => vec![Complex64::new(-1.0, 0.0); f.len()],
@@ -873,6 +913,43 @@ mod tests {
             .unwrap()
             .plan()
             .clone()
+    }
+
+    #[test]
+    fn fir_responses_on_a_short_grid_fold_the_tail() {
+        let frequencies = (0..=8).map(|k| f64::from(k) * 3000.).collect::<Vec<_>>();
+        let mut delay = vec![0.; 17];
+        delay[16] = 1.;
+        let mut echoes = vec![0.; 36];
+        echoes[3] = 0.25;
+        echoes[35] = -0.75;
+        for op in [
+            Op::Fir {
+                name: "delay".into(),
+                taps: delay,
+                fixed: false,
+            },
+            Op::Fir {
+                name: "echoes".into(),
+                taps: echoes,
+                fixed: false,
+            },
+            Op::FirLowRate {
+                name: "low".into(),
+                taps_low: vec![0.3, -0.1, 0.4],
+                fs_low: 600.,
+                fixed: false,
+            },
+        ] {
+            let taps = fir_of(&op).unwrap().1.materialize_at(48000).unwrap();
+            let expected = secs_dsp::rate::fir_response(&taps, 48000, &frequencies);
+            let mut plan = plan();
+            plan.input_ops[0].1 = vec![op];
+            let actual = plan_responses(&plan, &frequencies, "L", false).unwrap();
+            for (got, want) in actual[0].1.iter().zip(expected) {
+                assert!((*got - want).norm() < 1e-12, "{got} vs {want}");
+            }
+        }
     }
 
     #[test]

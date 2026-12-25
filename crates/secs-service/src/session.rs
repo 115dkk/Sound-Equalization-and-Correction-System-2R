@@ -68,6 +68,7 @@ impl OpenProject {
         StoreEdit {
             store: &mut self.store,
             dirty: &mut self.dirty,
+            undo: &mut self.undo,
             save_count,
             pending_change: false,
             saved: false,
@@ -91,6 +92,15 @@ impl OpenProject {
         token
     }
 
+    /// The payload of a token that stays valid: an undo that is refused or
+    /// cannot be saved must leave it for another try.
+    pub(crate) fn undo_payload(&self, token: &str) -> Option<&UndoPayload> {
+        self.undo
+            .iter()
+            .find(|entry| entry.token == token)
+            .map(|entry| &entry.payload)
+    }
+
     pub(crate) fn take_undo(&mut self, token: &str) -> Option<UndoPayload> {
         let index = self.undo.iter().position(|entry| entry.token == token)?;
         self.undo.remove(index).map(|entry| entry.payload)
@@ -109,9 +119,7 @@ impl OpenProject {
 ///
 /// | Method | Changes project memory | Saves project file | Side file only |
 /// | --- | --- | --- | --- |
-/// | `start_position` | yes | no | no |
-/// | `clear_position` | when it returns `true` | no | no |
-/// | `record` | on `Ok` or `SaveFailed` | on `Ok` | no |
+/// | `record`, `record_position`, `replace_positions` | on `Ok` or `SaveFailed` | on `Ok` | no |
 /// | `remove_position` | when it returns `Some` | no | no |
 /// | `restore_position` | on `Ok` | no | no |
 /// | `replace_source` | no persisted state | no | yes |
@@ -124,6 +132,7 @@ impl OpenProject {
 pub(crate) struct StoreEdit<'a> {
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
+    undo: &'a mut std::collections::VecDeque<UndoEntry>,
     save_count: u64,
     pending_change: bool,
     saved: bool,
@@ -140,30 +149,63 @@ impl StoreEdit<'_> {
         self.save_count = save_count;
     }
 
-    pub(crate) fn start_position(&mut self, pos: i64) -> secs_project::MeasurementRecord {
-        let record = self.store.start_position(pos);
-        self.finish_call(true);
-        record
-    }
-
-    pub(crate) fn clear_position(&mut self, pos: i64) -> bool {
-        let changed = self.store.clear_position(pos);
-        self.finish_call(changed);
-        changed
-    }
-
     pub(crate) fn record(
         &mut self,
         result: secs_project::MeasurementResult,
         plan_roles: Option<&[String]>,
     ) -> Result<secs_project::MeasurementRecord, secs_project::RecordError> {
+        let pos = result.pos;
         let result = self.store.record(result, plan_roles);
         let changed = matches!(
             &result,
             Ok(_) | Err(secs_project::RecordError::SaveFailed(_))
         );
-        self.finish_call(changed);
+        self.finish_record(&[pos], changed);
         result
+    }
+
+    pub(crate) fn record_position(
+        &mut self,
+        pos: i64,
+        results: Vec<secs_project::MeasurementResult>,
+        roles: &[String],
+    ) -> Result<(), secs_project::RecordError> {
+        let result = self.store.record_position(pos, results, roles);
+        self.finish_record(
+            &[pos],
+            !matches!(result, Err(secs_project::RecordError::Invalid(_))),
+        );
+        result
+    }
+
+    pub(crate) fn replace_positions(
+        &mut self,
+        positions: Vec<(i64, Vec<secs_project::MeasurementResult>)>,
+        roles: &[String],
+    ) -> Result<(), secs_project::RecordError> {
+        let recorded = positions
+            .iter()
+            .filter(|(_, results)| !results.is_empty())
+            .map(|(pos, _)| *pos)
+            .collect::<Vec<_>>();
+        let result = self.store.replace_positions(positions, roles);
+        self.finish_record(
+            &recorded,
+            !matches!(result, Err(secs_project::RecordError::Invalid(_))),
+        );
+        result
+    }
+
+    fn finish_record(&mut self, recorded: &[i64], changed: bool) {
+        if changed {
+            // The new WAV is under the name the removed entry points at, so
+            // its time and level must not come back.
+            self.undo.retain(|entry| match &entry.payload {
+                UndoPayload::Position(removed) => !recorded.contains(&removed.position()),
+                UndoPayload::Measurements { .. } => recorded.is_empty(),
+            });
+        }
+        self.finish_call(changed);
     }
 
     pub(crate) fn remove_position(&mut self, pos: i64) -> Option<RemovedPosition> {
@@ -329,7 +371,26 @@ pub(crate) struct UndoEntry {
 #[derive(Debug, Clone)]
 pub(crate) enum UndoPayload {
     Position(RemovedPosition),
-    Measurements(PyJson),
+    /// What a preset, subwoofer count or arrangement change replaces.
+    Measurements {
+        measurements: PyJson,
+        config: secs_project::SpeakerConfig,
+        /// The project's `array` entry, `None` when it had none.
+        array: Option<PyJson>,
+    },
+}
+
+impl UndoEntry {
+    /// The measurement entries the undo would bring back.
+    fn entries_mut(&mut self) -> Box<dyn Iterator<Item = &mut PyJson> + '_> {
+        match &mut self.payload {
+            UndoPayload::Position(removed) => Box::new(removed.entries_mut()),
+            UndoPayload::Measurements { measurements, .. } => match measurements {
+                PyJson::Array(entries) => Box::new(entries.iter_mut()),
+                _ => Box::new(std::iter::empty()),
+            },
+        }
+    }
 }
 
 impl Session {
@@ -404,6 +465,10 @@ impl Session {
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
         if !tutorial {
+            crate::cache::remove(&path).map_err(|source| ServiceError::ProjectWrite {
+                path: path.clone(),
+                source: source.into(),
+            })?;
             store.save().map_err(|source| ServiceError::ProjectWrite {
                 path: path.clone(),
                 source,
@@ -423,10 +488,14 @@ impl Session {
     }
 
     pub fn open(&mut self, path: PathBuf) -> Result<ProjectInfo, ServiceError> {
-        let store = MeasurementStore::open(&path).map_err(|source| ServiceError::ProjectOpen {
-            path: path.clone(),
-            source,
-        })?;
+        let mut store =
+            MeasurementStore::open(&path).map_err(|source| ServiceError::ProjectOpen {
+                path: path.clone(),
+                source,
+            })?;
+        // As upstream's wizard does while it has no bi-amp screens. Not an
+        // unsaved change: the next opening does the same.
+        store.project_mut().single_amp();
         let cached = crate::cache::load(&path);
         self.open = Some(OpenProject {
             path,
@@ -569,38 +638,27 @@ impl Service {
         let destination = originals.path.with_extension("mdat");
         let work = SideMdatWork {
             originals,
-            destination: destination.clone(),
+            destination,
+            session: self.session.clone(),
             uuid: self.deps.uuid.clone(),
             now_ms: (self.deps.unix_ms)(),
         };
-        drop(session);
-        save_as::remove_replaced(&replaced, &self.deps.log);
-
         let queue = self.side_mdat_queue.clone();
-        let (side_mdat_job, admitted) = {
-            let mut queue = lock(&queue);
-            queue.next_generation = queue.next_generation.saturating_add(1);
-            let generation = queue.next_generation;
-            queue.pending.insert(destination, (generation, work));
-            if let Some(job) = queue.running {
-                (job, None)
-            } else {
-                // On the job list before the lock goes, so that a save which
-                // joins this job answers with a number its caller can wait for.
-                let admitted = self.jobs.admit_side_mdat();
-                queue.running = Some(admitted.id());
-                (admitted.id(), Some(admitted))
-            }
-        };
-        if let Some(admitted) = admitted {
+        // With the session still locked: the queue takes the last save for the
+        // newest, so saves have to reach it in the order they were made.
+        let (side_mdat_job, admitted) = lock(&queue).add(work, || self.jobs.admit_side_mdat());
+        drop(session);
+        let launched = admitted.map_or(Ok(()), |admitted| {
             let worker_queue = queue.clone();
-            if let Err(error) = self.launch_side_mdat_job(admitted, events, move |job| {
+            self.launch_side_mdat_job(admitted, events, move |job| {
                 write_side_mdat_queue(worker_queue, job)
-            }) {
-                lock(&queue).running = None;
-                return Err(error);
-            }
-        }
+            })
+            .map(|_| ())
+            .inspect_err(|_| lock(&queue).job_ended(side_mdat_job))
+        });
+        // Last, because it can take long on a slow disk.
+        save_as::remove_replaced(&replaced, &self.deps.log);
+        launched?;
         Ok(ProjectSaved {
             project: info,
             side_mdat_job: Some(side_mdat_job),
@@ -709,7 +767,16 @@ pub(crate) fn push_position_undo(open: &mut OpenProject, removed: RemovedPositio
 }
 
 pub(crate) fn push_measurements_undo(open: &mut OpenProject, measurements: PyJson) -> String {
-    open.record_undo(UndoPayload::Measurements(measurements))
+    let project = open.project();
+    open.record_undo(UndoPayload::Measurements {
+        measurements,
+        config: project.config.clone(),
+        array: project
+            .extra
+            .iter()
+            .find(|(name, _)| name == "array")
+            .map(|(_, value)| value.clone()),
+    })
 }
 
 pub(crate) fn info(open: &OpenProject) -> ProjectInfo {
@@ -781,6 +848,40 @@ impl ProjectSnapshot {
 }
 
 impl ProjectSnapshot {
+    /// The project as it is now, when a measurement this snapshot names has
+    /// been recorded again: the file under its name then holds the new samples,
+    /// which must not meet the old time and level. `None` as well once another
+    /// project or path is open, since recordings no longer go to this folder.
+    pub(crate) fn recorded_again(&self, session: &Mutex<Session>) -> Option<Self> {
+        let session = lock(session);
+        let open = session.require().ok()?;
+        if open.identity != self.ticket.0 || open.path != self.path {
+            return None;
+        }
+        // `None` for a role without a file; clearing one leaves its file as it was.
+        let recording = |record: &secs_project::MeasurementRecord, role: &str| {
+            let path = record.ir.get(role).filter(|path| !path.is_empty())?;
+            Some((
+                path.clone(),
+                record.uuid.get(role).cloned(),
+                record.t0.get(role).map(|value| value.to_bits()),
+                record.spl_offset.get(role).map(|value| value.to_bits()),
+            ))
+        };
+        let now = open.store.records();
+        let changed = self.records().iter().any(|then| {
+            let now = now.iter().find(|record| record.pos == then.pos);
+            now.is_some_and(|now| {
+                then.ir.keys().any(|role| {
+                    recording(then, role)
+                        .zip(recording(now, role))
+                        .is_some_and(|(then, now)| then != now)
+                })
+            })
+        });
+        changed.then(|| Self::of(self.ticket, open))
+    }
+
     pub(crate) fn log_source_warnings(&self, job: &JobContext) {
         for warning in &self.source_warnings {
             job.log(warning.clone());
@@ -792,16 +893,77 @@ impl ProjectSnapshot {
 struct SideMdatWork {
     originals: ProjectSnapshot,
     destination: PathBuf,
+    session: Arc<Mutex<Session>>,
     uuid: crate::UuidSource,
     now_ms: i64,
 }
 
+/// A save whose side mdat is to be written.
+struct SideMdatSave {
+    generation: u64,
+    /// The job the save answered with. `None` once that job ended without
+    /// being able to write the file.
+    job: Option<JobId>,
+    work: SideMdatWork,
+}
+
 #[derive(Default)]
 pub(crate) struct SideMdatQueue {
-    pending: BTreeMap<PathBuf, (u64, SideMdatWork)>,
+    pending: BTreeMap<PathBuf, SideMdatSave>,
     next_generation: u64,
+    /// The generation of the last save to each path.
+    newest: BTreeMap<PathBuf, u64>,
     /// The job that writes the pending files, while there is one.
-    running: Option<JobId>,
+    running: Option<(JobId, secs_compute::CancelToken)>,
+}
+
+impl SideMdatQueue {
+    /// Adds a save for the running job, or for the one `admit` puts on the job
+    /// list. A job that was cancelled writes nothing more, so a save made after
+    /// that needs another one.
+    fn add(
+        &mut self,
+        work: SideMdatWork,
+        admit: impl FnOnce() -> crate::jobs::Admitted,
+    ) -> (JobId, Option<crate::jobs::Admitted>) {
+        let (job, admitted) = match &self.running {
+            Some((job, cancel)) if !cancel.is_cancelled() => (*job, None),
+            running => {
+                if let Some((cancelled, _)) = running {
+                    let cancelled = *cancelled;
+                    self.forget_saves_of(cancelled);
+                }
+                // On the job list before the lock goes, so that a save which
+                // joins this job answers with a number its caller can wait for.
+                let admitted = admit();
+                self.running = Some((admitted.id(), admitted.cancel().clone()));
+                (admitted.id(), Some(admitted))
+            }
+        };
+        self.next_generation = self.next_generation.saturating_add(1);
+        let generation = self.next_generation;
+        let destination = work.destination.clone();
+        self.newest.insert(destination.clone(), generation);
+        self.pending.insert(
+            destination,
+            SideMdatSave {
+                generation,
+                job: Some(job),
+                work,
+            },
+        );
+        (job, admitted)
+    }
+
+    /// The user cancelled `job`, and with it the files it had yet to write.
+    fn forget_saves_of(&mut self, job: JobId) {
+        self.pending.retain(|_, save| save.job != Some(job));
+    }
+
+    /// `job` takes no more saves. A newer job may have taken its place already.
+    fn job_ended(&mut self, job: JobId) {
+        self.running.take_if(|(running, _)| *running == job);
+    }
 }
 
 impl std::fmt::Debug for SideMdatQueue {
@@ -810,7 +972,7 @@ impl std::fmt::Debug for SideMdatQueue {
             .debug_struct("SideMdatQueue")
             .field("pending", &self.pending.keys().collect::<Vec<_>>())
             .field("next_generation", &self.next_generation)
-            .field("running", &self.running)
+            .field("running", &self.running.as_ref().map(|(job, _)| job))
             .finish()
     }
 }
@@ -819,18 +981,20 @@ impl std::fmt::Debug for SideMdatQueue {
 /// empty, so a save made after that finds no job running and starts its own.
 struct SideMdatRun {
     queue: Arc<Mutex<SideMdatQueue>>,
+    job: JobId,
     /// Saves whose file could not be written. They go back only when the run
     /// ends, for the next job to try again: back in the queue at once, a file
     /// that cannot be written would keep this job from ever ending.
-    failed: BTreeMap<PathBuf, (u64, SideMdatWork, IpcError)>,
+    failed: BTreeMap<PathBuf, (SideMdatSave, IpcError)>,
     errors: Vec<IpcError>,
     ended: bool,
 }
 
 impl SideMdatRun {
-    fn new(queue: Arc<Mutex<SideMdatQueue>>) -> Self {
+    fn new(queue: Arc<Mutex<SideMdatQueue>>, job: JobId) -> Self {
         Self {
             queue,
+            job,
             failed: BTreeMap::new(),
             errors: Vec::new(),
             ended: false,
@@ -839,14 +1003,16 @@ impl SideMdatRun {
 
     /// Takes the next save to write, or ends the run when there is none or the
     /// job was cancelled.
-    fn next(&mut self, cancelled: bool) -> Option<(PathBuf, u64, SideMdatWork)> {
+    fn next(&mut self, cancelled: bool) -> Option<(PathBuf, SideMdatSave)> {
         let queue = self.queue.clone();
         let mut queue = lock(&queue);
-        if !cancelled && let Some((destination, (generation, work))) = queue.pending.pop_first() {
+        if cancelled {
+            queue.forget_saves_of(self.job);
+        } else if let Some((destination, save)) = queue.pending.pop_first() {
             // A save made after one that failed replaces it: how the newest
             // version ends is what the job reports.
             self.failed.remove(&destination);
-            return Some((destination, generation, work));
+            return Some((destination, save));
         }
         self.end(&mut queue);
         None
@@ -857,15 +1023,16 @@ impl SideMdatRun {
             return;
         }
         self.ended = true;
-        for (destination, (generation, work, error)) in std::mem::take(&mut self.failed) {
-            // A save already waiting for this file was made after the failed one.
-            queue
-                .pending
-                .entry(destination)
-                .or_insert((generation, work));
+        for (destination, (save, error)) in std::mem::take(&mut self.failed) {
+            // A later save of this file is waiting, written or cancelled.
+            if queue.newest.get(&destination) == Some(&save.generation) {
+                queue
+                    .pending
+                    .insert(destination, SideMdatSave { job: None, ..save });
+            }
             self.errors.push(error);
         }
-        queue.running = None;
+        queue.job_ended(self.job);
     }
 
     /// What the ended run could not write. A job reports one error, so the
@@ -893,15 +1060,17 @@ fn write_side_mdat_queue(
     queue: Arc<Mutex<SideMdatQueue>>,
     job: JobContext,
 ) -> Result<secs_types::ipc::JobResult, IpcError> {
-    let mut run = SideMdatRun::new(queue);
+    let mut run = SideMdatRun::new(queue, job.id());
     let mut completed = None;
-    while let Some((destination, generation, work)) = run.next(job.cancel().is_cancelled()) {
+    while let Some((destination, save)) = run.next(job.cancel().is_cancelled()) {
         job.end_commit();
-        match write_side_mdat_entry(&run.queue, generation, &work, &job) {
+        match write_side_mdat_entry(&run.queue, save.generation, &save.work, &job) {
             Ok(Some(result)) => completed = Some(result),
             Ok(None) => {}
+            // Not to be tried again: only the next save of the project writes it.
+            Err(error) if error.code == ErrorCode::Cancelled => {}
             Err(error) => {
-                run.failed.insert(destination, (generation, work, error));
+                run.failed.insert(destination, (save, error));
             }
         }
     }
@@ -934,14 +1103,15 @@ fn write_side_mdat_entry(
             Vec::new(),
         )));
     }
-    let must_keep =
-        || crate::side_mdat::must_keep(&work.destination, &records, &work.originals.sources);
+    let must_keep = |project: &ProjectSnapshot| {
+        crate::side_mdat::must_keep(&work.destination, &project.records(), &project.sources)
+    };
     let checked = crate::fs::file_identity(&work.destination);
-    if must_keep() {
+    if must_keep(&work.originals) {
         return Ok(Some(side_mdat_kept(&work.destination, job)));
     }
     let context = super::calibration::compute_context(job, false);
-    let originals = work.originals.load_originals(job, context.budget())?;
+    let (project, originals) = load_side_mdat(work, job, context.budget())?;
     let LoadedOriginals { values, _permit } = originals;
     let inputs = values
         .into_iter()
@@ -956,13 +1126,13 @@ fn write_side_mdat_entry(
     let superseded = lock(queue)
         .pending
         .get(&work.destination)
-        .is_some_and(|(pending_generation, _)| *pending_generation > generation);
+        .is_some_and(|save| save.generation > generation);
     if superseded {
         return Ok(None);
     }
     // REW may have saved to this name since the check: reading every
     // measurement and building the file takes seconds.
-    if crate::fs::file_identity(&work.destination) != checked && must_keep() {
+    if crate::fs::file_identity(&work.destination) != checked && must_keep(&project) {
         return Ok(Some(side_mdat_kept(&work.destination, job)));
     }
     job.begin_commit()?;
@@ -975,6 +1145,28 @@ fn write_side_mdat_entry(
         vec![work.destination.to_string_lossy().into_owned()],
         Vec::new(),
     )))
+}
+
+/// Reads the measurements of a save, and again from the project as it is then
+/// when one of them was recorded anew meanwhile. The permit of a read goes back
+/// before the next one asks for its own.
+fn load_side_mdat<'a>(
+    work: &SideMdatWork,
+    job: &JobContext,
+    budget: &'a secs_compute::MemoryBudget,
+) -> Result<(ProjectSnapshot, LoadedOriginals<'a>), IpcError> {
+    let mut project = work.originals.clone();
+    for _ in 0..3 {
+        let loaded = project.load_originals(job, budget)?;
+        match project.recorded_again(&work.session) {
+            None => return Ok((project, loaded)),
+            Some(newer) => project = newer,
+        }
+    }
+    Err(side_mdat_error(
+        &work.destination,
+        "the measurements kept changing while they were read",
+    ))
 }
 
 /// Reports a file the save left alone because it is not this project's.
@@ -1275,22 +1467,48 @@ mod commit_tests {
     }
 
     #[test]
-    fn store_edit_start_position_marks_the_project_dirty() {
-        let mut fixture = StoreEditFixture::new("start-position");
-        fixture.open.store_mut().start_position(1);
-        assert!(fixture.open.is_dirty());
-    }
-
-    #[test]
-    fn store_edit_clear_position_marks_the_project_dirty_only_when_it_changes() {
-        let mut fixture = StoreEditFixture::new("clear-position");
-        fixture.record_direct("L", 1);
-
-        assert!(fixture.open.store_mut().clear_position(1));
-        assert!(fixture.open.is_dirty());
+    fn store_edit_replace_positions_changes_the_project_only_when_it_saves() {
+        let mut fixture = StoreEditFixture::new("replace-positions");
+        for pos in [1, 2, 3] {
+            fixture.record_direct("L", pos);
+        }
+        let mut tokens = Vec::new();
+        for pos in [1, 3] {
+            let removed = fixture.open.store.remove_position(pos).unwrap();
+            tokens.push(push_position_undo(&mut fixture.open, removed));
+        }
         fixture.open.mark_saved();
-        assert!(!fixture.open.store_mut().clear_position(99));
+        let samples = || vec![(1, vec![measurement("L", 1)])];
+        let path = fixture.open.path.clone();
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        let error = fixture
+            .open
+            .store_mut()
+            .replace_positions(samples(), &["L".into()])
+            .unwrap_err();
+        assert!(matches!(error, secs_project::RecordError::Invalid(_)));
         assert!(!fixture.open.is_dirty());
+        assert!(
+            tokens
+                .iter()
+                .all(|token| fixture.open.undo_payload(token).is_some())
+        );
+
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        fixture.open.edit(|project| project.name = "pending".into());
+        fixture
+            .open
+            .store_mut()
+            .replace_positions(samples(), &["L".into()])
+            .unwrap();
+        assert!(!fixture.open.is_dirty());
+        assert_eq!(fixture.open.store.done_positions(None), [1]);
+        // The WAV of position 1 is another one now; that of 3 is still there.
+        assert!(fixture.open.undo_payload(&tokens[0]).is_none());
+        assert!(fixture.open.undo_payload(&tokens[1]).is_some());
     }
 
     #[test]
@@ -1326,6 +1544,9 @@ mod commit_tests {
 
         assert!(fixture.open.store_mut().remove_position(1).is_some());
         assert!(fixture.open.is_dirty());
+        fixture.open.mark_saved();
+        assert!(fixture.open.store_mut().remove_position(99).is_none());
+        assert!(!fixture.open.is_dirty());
     }
 
     #[test]
@@ -1381,9 +1602,11 @@ mod commit_tests {
     #[test]
     fn store_edit_save_clears_earlier_changes_but_not_later_ones() {
         let mut fixture = StoreEditFixture::new("save-order");
+        fixture.record_direct("L", 1);
+        fixture.record_direct("L", 2);
         {
             let mut store = fixture.open.store_mut();
-            store.start_position(1);
+            store.remove_position(1).unwrap();
             store.save().unwrap();
         }
         assert!(!fixture.open.is_dirty());
@@ -1391,7 +1614,7 @@ mod commit_tests {
         {
             let mut store = fixture.open.store_mut();
             store.save().unwrap();
-            store.start_position(2);
+            store.remove_position(2).unwrap();
         }
         assert!(fixture.open.is_dirty());
     }
@@ -1503,19 +1726,54 @@ mod commit_tests {
     }
 
     #[test]
+    fn a_recording_ends_the_undo_of_its_own_position_only() {
+        let folder = std::env::temp_dir().join(format!("secs-undo-record-{}", std::process::id()));
+        let mut open = project();
+        open.path = folder.join("room.secs");
+        open.store = MeasurementStore::new(&open.path, Project::default());
+        let result = |pos| secs_project::MeasurementResult {
+            role: "L".into(),
+            pos,
+            ir: vec![1.0, 0.5],
+            sample_rate: 48_000,
+            t0_s: 0.0,
+            spl_db: None,
+            spl_offset_db: None,
+            snr_db: None,
+            uuid: None,
+            source: None,
+            source_info: None,
+        };
+        let token = |open: &mut OpenProject, pos| {
+            open.store_mut().record(result(pos), None).unwrap();
+            let removed = open.store_mut().remove_position(pos).unwrap();
+            push_position_undo(open, removed)
+        };
+        let second = token(&mut open, 2);
+        assert!(open.undo_payload(&second).is_some());
+        let first = token(&mut open, 1);
+        let layout = push_measurements_undo(&mut open, PyJson::Array(Vec::new()));
+        open.store_mut().record(result(1), None).unwrap();
+        assert!(open.undo_payload(&second).is_some());
+        assert!(open.undo_payload(&first).is_none());
+        assert!(open.undo_payload(&layout).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn record_undo_hands_the_payload_back_once_and_caps_at_sixteen() {
         let mut open = project();
-        let first = open.record_undo(UndoPayload::Measurements(PyJson::Int("0".into())));
+        let first = push_measurements_undo(&mut open, PyJson::Int("0".into()));
         assert!(first.starts_with(&format!("{}-", open.identity)));
         for value in 1..=16 {
-            open.record_undo(UndoPayload::Measurements(PyJson::Int(value.to_string())));
+            push_measurements_undo(&mut open, PyJson::Int(value.to_string()));
         }
         assert!(open.take_undo(&first).is_none());
 
-        let token = open.record_undo(UndoPayload::Measurements(PyJson::Int("once".into())));
+        let token = push_measurements_undo(&mut open, PyJson::Int("once".into()));
         assert!(matches!(
             open.take_undo(&token),
-            Some(UndoPayload::Measurements(PyJson::Int(value))) if value == "once"
+            Some(UndoPayload::Measurements { measurements: PyJson::Int(value), .. }) if value == "once"
         ));
         assert!(open.take_undo(&token).is_none());
     }

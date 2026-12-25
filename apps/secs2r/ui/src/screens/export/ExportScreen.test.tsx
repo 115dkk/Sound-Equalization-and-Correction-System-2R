@@ -733,6 +733,17 @@ describe("내보내기", () => {
     }
   });
 
+  it("counts the subs without saying they stay as measured, which holds for the REW mdat alone", () => {
+    for (const [locale, subs, measured] of [["ko", "서브3개", "측정 그대로"], ["en", "Subs3", "as measured"]] as const) {
+      const result = { ...exportReady.results.calibration!, sub_roles: ["SW1", "SW2", "SW3"] };
+      const { unmount } = renderWith(<Mounted view={{ ...exportReady, results: { ...exportReady.results, calibration: result } }} act={actions()} />, { locale });
+      const facts = [...ui("export.result.summary")!.querySelectorAll(".export-fact")].map((fact) => fact.textContent);
+      expect(facts).toContain(subs);
+      expect(facts.join()).not.toContain(measured);
+      unmount();
+    }
+  });
+
   it("writes the RC notices as phrases with whole numbers", () => {
     const t = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("ko", key, params);
     const n = (value: number) => String(Math.round(value));
@@ -763,11 +774,16 @@ describe("내보내기", () => {
     expect(ui("export.design_name.hint")?.textContent).toBe("이름을 비워 두면 내보낼 때마다 저장 시각이 붙은 새 폴더를 만듭니다.");
     expect(input.getAttribute("aria-describedby")).toBe("export.design_name-hint");
     expect(input.getAttribute("aria-invalid")).toBeNull();
+    expect(ui("export.kind.camilla_dsp")?.querySelector(".export-item__where")?.textContent).toBe("SECS_camilla_RC_BA_mixed_<저장 시각>/camilladsp 폴더 · configs와 coeffs");
     // Unnamed, the rows keep their timestamped folders.
     fireEvent.change(input, { target: { value: "거실 영화" } });
     expect(act.setDesignName.mock.calls).toEqual([["거실 영화"]]);
     show("filter_text");
     expect(ui("export.kind.filter_text")?.querySelector(".export-item__where")?.textContent).toBe("SECS_text_RC_BA_mixed_<저장 시각> 폴더");
+    // The staged mdat gets a folder of its own, as the REW mdat does (`export_folder.rs` `kind_folder`).
+    show("staged_mdat");
+    fireEvent.click(ui("export.advanced")!);
+    expect(ui("export.kind.staged_mdat")?.querySelector(".export-item__where")?.textContent).toBe("SECS_mdat_RC_BA_mixed_<저장 시각> 폴더");
     unmount();
     // Named: the one sentence before any export, and each filter row names its folder.
     renderWith(<Mounted view={{ ...exportNamed, designName: "  거실 영화 " }} act={actions()} />);
@@ -1121,6 +1137,16 @@ describe("내보내기", () => {
     renderWith(<Mounted view={{ ...exportRate96k, runs: { camilla_dsp: { ...run, rate: 96000, notes: [] } } }} act={actions()} />);
     expect(ui("export.outcome.camilla_dsp.rate")).toBeNull();
     expect(ui("export.outcome.camilla_dsp.rate_fallback")).toBeNull();
+  });
+
+  it("shows the PEQ change at the exported rate", () => {
+    const run = exportRateFallback.runs.camilla_dsp!;
+    if (run.status !== "done") throw new Error("the fixture's run is done");
+    const notes = [{ code: "output_rate_peq", params: { role: "L", db: "2.33", hz: "17500", rate: "96000" } }];
+    renderWith(<Mounted view={{ ...exportRateFallback, runs: { camilla_dsp: { ...run, rate: 96000, notes } } }} act={actions()} />);
+    const text = ui("export.outcome.camilla_dsp.rate_peq.96000")?.textContent;
+    expect(text).toContain(translate("ko", "export.rate.peq", { rate: "96 kHz", role: "L", hz: "17,500", db: "2.3" }));
+    expect(text).toContain(translate("ko", "export.rate.peq.next"));
   });
 
   it("computes tabState for every export kind without marking another destination", () => {

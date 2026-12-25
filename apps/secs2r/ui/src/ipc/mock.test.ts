@@ -13,6 +13,23 @@ import type { Request } from "./bindings/Request";
 import { NEW_PROJECT_DIP_LIMIT } from "./bindings/rules";
 import { umikFile } from "../screens/connect/fixtures";
 
+it.each([["mock", 0], ["native", 3], ["rew", 3]] as const)("the level monitor on the %s method sends %i readings between plays, as monitor.rs does (uirest-03)", async (method, readings) => {
+  const mock = createMockService({ tickMs: 0 });
+  try {
+    const events: JobEvent[] = [];
+    mock.events.subscribe((event) => events.push(event));
+    await mock.request({ method: "measure_configure", params: { method, input_device: null, output_device: null, input_channel: null, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
+    await mock.request({ method: "level_monitor_start", params: { role: null } });
+    const meters = () => events.filter((event) => event.event === "meter").length;
+    for (let tick = 0; tick < 3; tick++) mock.tick();
+    expect(meters()).toBe(readings);
+    // Every method reads while a check sound plays.
+    await mock.request({ method: "level_play", params: { role: "L", master_dbfs: -20 } });
+    mock.tick();
+    expect(meters()).toBe(readings + 1);
+  } finally { mock.dispose(); }
+});
+
 describe("mock MIMO early interval", () => {
   it("defaults to 60 ms from recorded settings and persists edits when reopening a saved project", async () => {
     const mock = createMockService({ tickMs: 0 });

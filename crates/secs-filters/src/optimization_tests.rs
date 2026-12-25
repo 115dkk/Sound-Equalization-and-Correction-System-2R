@@ -369,3 +369,23 @@ fn convolution_routes_into_an_inverted_output_are_negated() {
         }
     }
 }
+
+#[test]
+fn a_support_without_the_main_inversion_keeps_its_own_polarity() {
+    let (_, mut plan) = polarity_plans();
+    let support = plan
+        .mimo
+        .iter_mut()
+        .find(|p| p.input == "L" && p.support == "R")
+        .unwrap();
+    support.ops.retain(|op| !matches!(op, Op::Invert { .. }));
+    let names = plan
+        .firs()
+        .iter()
+        .map(|(name, _)| (name.to_string(), format!("{name}.wav")))
+        .collect::<Vec<_>>();
+    let text = eqapo_filters(&plan, &names, "").unwrap();
+    let merge = text.find("Copy: VMR=VMR+VG").unwrap();
+    let invert = text.find("Copy: VMR=-1.0*VMR").unwrap();
+    assert!(invert < merge, "main inversion followed the support sum");
+}

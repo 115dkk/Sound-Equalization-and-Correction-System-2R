@@ -35,6 +35,7 @@ fn with_stem(stem: &str, error: GraphError) -> GraphError {
     match error {
         GraphError::NonAscii(detail) => GraphError::NonAscii(format!("{stem}: {detail}")),
         GraphError::NonFinite(detail) => GraphError::NonFinite(format!("{stem}: {detail}")),
+        GraphError::AboveNyquist { .. } => error,
         GraphError::Invalid(detail) => GraphError::Invalid(format!("{stem}: {detail}")),
     }
 }

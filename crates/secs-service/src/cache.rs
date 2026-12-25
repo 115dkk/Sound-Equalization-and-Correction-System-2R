@@ -171,6 +171,13 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
     (!has_lowrate_fir(&cache.results)).then_some(cache.results)
 }
 
+pub(crate) fn remove(project_path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path(project_path)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub(crate) fn save(project_path: &Path, results: &CachedResults) -> Result<(), std::io::Error> {
     save_with_limit(project_path, results, MAX_CACHE_BYTES)
 }

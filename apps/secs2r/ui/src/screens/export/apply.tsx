@@ -14,7 +14,7 @@
 // the target now, and the quiet 관리 끄기 with its one confirm sentence).
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { errorText } from "../../app/jobs/jobText";
-import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, type HostState, type ServiceView } from "../../host/model";
+import { CAMILLA_TEXT, SERVICE_TEXT, camillaDetail, camillaManaged, clockText, managedTargets, serviceView, setupFailedNext, type HostState, type ServiceView } from "../../host/model";
 import { StopManagingConfirm } from "../../host/parts";
 import type { MessageKey } from "../../i18n";
 import { useLocale, useNumber, useT, type Translate } from "../../i18n/react";
@@ -28,13 +28,13 @@ import { describedBy } from "../../ui/Field";
 import { TextBox } from "./fields";
 import {
   APPLY_LEVELS,
-  addressProblem,
   addressText,
   applyLevel,
   applyProblem,
   eqapoDesign,
   exeText,
   exportGroupBusy,
+  hostFailureStands,
   isLoopback,
   type AddressProblem,
   type ApplyRun,
@@ -60,6 +60,7 @@ const LEVEL_TEXT: Record<ScreenApplyLevel, MessageKey> = { files: "export.apply.
 const ADDRESS_PROBLEM_TEXT: Record<AddressProblem, MessageKey> = {
   format: "export.apply.camilla.address.format",
   port: "export.apply.camilla.address.port",
+  remote: "export.apply.camilla.address.local_only",
 };
 
 /** CamillaDSP's `ProcessingState` names (`GetState`), lower-cased. Anything else shows as CamillaDSP wrote it. */
@@ -218,16 +219,16 @@ function LevelField({ target, view, actions }: { target: ApplyTarget; view: Expo
 function CamillaApply({ view, actions, managed }: { view: ExportView; actions: ExportActions; managed: boolean }) {
   const t = useT();
   const devices = view.camillaDevices;
-  const placeholders = devices.capture.type === "file" && devices.playback.type === "file";
+  const placeholders = devices.capture.type === "file" || devices.playback.type === "file";
   return (
     <>
       <AddressField view={view} actions={actions} />
       {managed && <ExeField view={view} actions={actions} />}
       {placeholders && (
-        // File placeholders read and write files, not sound: said where 적용 is chosen.
+        // File placeholders hold 적용 off: CamillaDSP would read and write files that are not there. WASAPI and ASIO, the choices here, exist in its Windows builds only.
         <p className="export-apply__note export-apply__value" data-ui="export.apply.camilla.devices_note">
           <Icon name="info" size={18} />
-          <span>{t("export.apply.camilla.placeholders")}</span>
+          <span>{t(view.apply.windows ? "export.apply.camilla.placeholders" : "export.apply.camilla.placeholders.not_windows")}</span>
         </p>
       )}
       <dl className="export-apply__facts">
@@ -247,7 +248,8 @@ function AddressField({ view, actions }: { view: ExportView; actions: ExportActi
   const t = useT();
   const draft = view.apply.addressDraft;
   const text = addressText(view);
-  const problem = draft === null ? null : addressProblem(draft);
+  const issue = applyProblem(view, "camilla");
+  const problem = issue?.field === "address" ? issue.problem : null;
   const error = problem ? t(ADDRESS_PROBLEM_TEXT[problem]) : null;
   const remote = !problem && !isLoopback(text);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -577,7 +579,7 @@ const SERVICE_REASON: Partial<Record<ServiceView, MessageKey>> = {
  * 관리's facts under a row: the service (with 서비스 설치 while it is not
  * installed), and while it runs what it does with this target, with the
  * quiet 관리 끄기 after it. A host action that failed from this row says so
- * under them.
+ * under them while it still holds.
  */
 function ManageFacts({ target, view, actions }: { target: ApplyTarget; view: ExportView; actions: ExportActions }) {
   const host = view.apply.host;
@@ -588,7 +590,7 @@ function ManageFacts({ target, view, actions }: { target: ApplyTarget; view: Exp
         <ServiceEntry target={target} service={service} view={view} actions={actions} />
         {service === "running" && host.status && (target === "camilla" ? <CamillaManagedEntry status={host.status} view={view} actions={actions} /> : <EqApoManagedEntries status={host.status} view={view} actions={actions} />)}
       </dl>
-      {host.failure?.target === target && <HostFailureNotice failure={host.failure} />}
+      {host.failure?.target === target && hostFailureStands(host) && <HostFailureNotice failure={host.failure} />}
     </>
   );
 }
@@ -697,7 +699,7 @@ function StopManaging({ target, view, actions }: { target: ApplyTarget; view: Ex
 
 function HostFailureNotice({ failure }: { failure: HostFailure }) {
   const t = useT();
-  const text = failure.action === "install" ? { cause: t("host.install.failed"), next: t("host.install.failed.next") } : { cause: t("host.stop.failed"), next: t("host.stop.failed.next") };
+  const text = failure.action === "install" ? { cause: t("host.install.failed"), next: t(setupFailedNext("install", failure.error)) } : { cause: t("host.stop.failed"), next: t("host.stop.failed.next") };
   return (
     <div className="export-apply__full" data-ui={`export.manage.${failure.target}.failure`}>
       <ErrorNotice cause={text.cause} next={text.next} detail={failure.error.detail} code={failure.error.code} />
@@ -718,7 +720,7 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
     return (
       <div className="export-apply__full export-outcome" data-ui={id} data-outcome={run.handedOver ? "handed_over" : "applied"} role="status">
         <Icon name="check" size={18} weight="semibold" className="export-outcome__icon" />
-        <p className="export-outcome__text">{t(run.handedOver ? "export.manage.camilla.handed_over" : applyLevel(view, target) === "manage" ? MANAGED_TEXT[target] : APPLIED_TEXT[target])}</p>
+        <p className="export-outcome__text">{t(run.handedOver ? "export.manage.camilla.handed_over" : run.managed ? MANAGED_TEXT[target] : APPLIED_TEXT[target])}</p>
         <Button size="sm" variant="quiet" icon="folder" data-ui={`${id}.open`} onClick={() => actions.openFolder(run.folder)}>
           {t("export.folder.open")}
         </Button>
@@ -756,7 +758,7 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
   }
   const text = failureText(t, target, run.error);
   // The folder that could not be written, as the service named it, or Equalizer APO's config folder.
-  const path = run.error.params.path ?? (target === "eqapo" && run.error.code === "permission_denied" ? view.apply.status?.eqapo.config_path ?? null : null);
+  const path = run.error.params.path ?? (target === "eqapo" && run.error.code === "permission_denied" && !remoteSession(run.error) ? view.apply.status?.eqapo.config_path ?? null : null);
   return (
     <div className="export-apply__full" data-ui={id}>
       <ErrorNotice
@@ -781,14 +783,21 @@ export function ApplyOutcome({ target, run, view, actions }: { target: ApplyTarg
   );
 }
 
-/** A failed apply in the row's words: write access to Equalizer APO's folder, else what the code says. */
+/** The service takes changes from the session at the PC's own screen only. One without the reason names the session that asked. */
+const remoteSession = (error: IpcError) => error.code === "permission_denied" && (error.params.reason === "console_session" || error.params.client_session !== undefined);
+
+/** A failed apply in the row's words: a remote session the service refuses, write access to Equalizer APO's folder, else what the code says. */
 export function failureText(t: Translate, target: ApplyTarget, error: IpcError): { cause: string; next: string } {
+  // The design was applied before the service was asked to take it over.
+  if (remoteSession(error)) return { cause: t("export.manage.remote_session"), next: t(target === "eqapo" ? "export.manage.eqapo.remote_session.next" : "export.manage.camilla.remote_session.next") };
   if (error.code === "permission_denied") {
     return target === "eqapo"
       ? { cause: t("export.apply.eqapo.permission"), next: t("export.apply.eqapo.permission.next") }
       : { cause: t("export.apply.camilla.permission"), next: t("export.apply.camilla.permission.next") };
   }
   if (target === "eqapo" && error.code === "unsupported" && !error.params.reason) return { cause: t("export.apply.eqapo.not_installed.cause"), next: t("export.apply.eqapo.not_installed.next") };
+  // The service (SYSTEM) opens no network path for a request.
+  if (error.params.reason === "not_local_drive" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.not_local.cause"), next: t("export.manage.camilla.exe.not_local.next") };
   // 관리 without camilladsp.exe (the service checks before any job starts).
   if (error.code === "invalid_request" && error.params.field === "apply.camilla.exe_path") return { cause: t("export.manage.camilla.exe.missing.cause"), next: t("export.manage.camilla.exe.missing.next") };
   const text = errorText(t, error);

@@ -79,8 +79,13 @@ pub enum Request {
     /// That needs `mimo_on` in the settings and three measured positions
     /// (`engine_input` at once). When it designs FIR supports and
     /// [`AppSettings::compute`] demands a GPU, it also needs one that works
-    /// (`compute_unavailable` at once, with a `params.reason`). A setting out of
-    /// its range fails with `invalid_request` and its name in `params.field`.
+    /// (`compute_unavailable` at once, with a `params.reason`). `rc_hi`,
+    /// `low_limit`, `rc_hi_transition`, `rc_bands`, `mimo_early_ms` and the filter
+    /// frequencies of `subs_manual` fail with `invalid_request` and the setting's
+    /// name in `params.field` when they are out of range. Other numeric settings are
+    /// moved to the nearest end of their range, and a `room_volume_m3` at or below
+    /// the lower end counts as not set. [`Request::CalibrationSettingsSet`] answers
+    /// with the values it stored.
     Calibrate(CalibrateParams),
     /// Scores the crossover candidates of each speaker group and stores the best
     /// ones in the project's settings. The job ends with [`JobResult::Xo`], the
@@ -1942,7 +1947,8 @@ pub struct VerdictSummary {
     pub low_band_time_spread_after_ms: f64,
     /// Delay added by correction, in milliseconds.
     pub added_delay_ms: f64,
-    /// Across-position level spread after correction, in dB.
+    /// Across-position level spread after correction, in dB. 0 when it was not
+    /// computed: it needs two subs, and two positions with all of them.
     pub position_spread_db: f64,
 }
 /// Before-and-after scorecard metrics for one speaker role.
@@ -2613,7 +2619,9 @@ pub struct MeasureConfigureParams {
     /// Optional share preference: auto, exclusive, or shared.
     pub share_mode: Option<String>,
     /// Optional absolute path of the REW executable to start instead of the
-    /// installed one; an empty string clears it (audit #186 TD-221).
+    /// installed one; an empty string clears it (audit #186 TD-221). It is
+    /// stored in this computer's app settings, which alone decide what starts,
+    /// and noted in the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
@@ -2642,7 +2650,7 @@ pub struct MeasureConfigResult {
     pub repetitions: u8,
     /// Sweep sample rate in Hz.
     pub sample_rate: u32,
-    /// Supported sweep lengths in samples.
+    /// Supported sweep lengths in samples, including the stored choice even if it exceeds the native playback budget.
     pub sweep_lengths: Vec<usize>,
     /// Timing-reference mode.
     pub timing: String,
@@ -2652,10 +2660,16 @@ pub struct MeasureConfigResult {
     pub timing_ref_output: Option<u16>,
     /// Share preference: auto, exclusive, or shared.
     pub share_mode: String,
-    /// The REW executable the project names, when it names one.
+    /// The REW executable the project names, when it names one. Never started:
+    /// a project file can come from someone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
+    /// The REW executable chosen on this computer, the one `rew_launch` starts
+    /// instead of the installed REW.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable_local: Option<String>,
 }
 /// Recording status and upstream source values for one arranged position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2739,6 +2753,7 @@ pub struct RewDriverSetParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
 pub struct RewInfoResult {
+    /// The file `rew_launch` starts: the one chosen on this computer, else the installed REW.
     pub executable_path: Option<String>,
     pub running: bool,
     pub reachable: bool,
@@ -3668,6 +3683,11 @@ pub struct AppSettings {
     pub recent_projects: Vec<String>,
     /// Last window size in logical pixels.
     pub last_window_size: Option<(u32, u32)>,
+    /// REW executable to start instead of the installed one. Only
+    /// `measure_configure` changes it; `app_settings_set` keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable: Option<String>,
 }
 impl Default for AppSettings {
     fn default() -> Self {
@@ -3683,6 +3703,7 @@ impl Default for AppSettings {
             auto_refresh: false,
             recent_projects: Vec::new(),
             last_window_size: None,
+            rew_executable: None,
         }
     }
 }

@@ -1,8 +1,19 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { IpcFailure } from "../../ipc/client";
+import { MEASURING_KINDS, isActiveJob, isMonitorJob } from "../../state/jobRetention";
 import { useHost, useLevelMonitor, useResource, useSession } from "../../state/react";
-import { levelRoles, pathReady } from "./state";
+import { isAsio, levelRoles, masterLevelMax, pathReady } from "./state";
 import type { ConnectActions, ConnectState, ConnectView, LiveLevel, RewProblem } from "./types";
+
+/** How long a started REW may take to answer before the card says so (upstream step1_devices.py LAUNCH_WAIT_S). */
+const LAUNCH_WAIT_MS = 40_000;
+/** REW answers before it has listed its audio devices: how often and how many times to read it again (upstream step1_devices.py). */
+const DEVICE_RETRY_MS = 2000;
+const DEVICE_RETRIES = 15;
+/** REW's audio drivers off Windows (REW's API help); this app talks only to a REW on the same computer. */
+const JAVA_ONLY = ["Java"] as const;
+/** The check output as this path plays it: the stored one can come from REW, which takes more. */
+const masterFor = (path: ConnectView["path"], dbfs: number) => Math.min(dbfs, masterLevelMax(path));
 
 /**
  * 연결·점검's state and actions. The level monitor's live fields are not in
@@ -15,25 +26,42 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   const host = useHost();
   const playing = useLevelMonitor((level) => level.playing);
   const playingAll = useLevelMonitor((level) => level.playingAll);
+  const playFailure = useLevelMonitor((level) => level.playFailure);
   const masterDbfs = useLevelMonitor((level) => level.masterDbfs);
+  const bootstrap = useResource("bootstrap");
   const config = useResource("config");
   const methods = useResource("methods");
   const settings = useResource("measurementSettings");
   const levels = useResource("levels");
   const rew = useResource("rew");
   const micCalibration = useResource("micCalibration");
+  const reachable = methods?.rew.reachable ?? false;
+  const noDevices = reachable && rew !== null && rew.reachable && !(rew.input_devices?.length && rew.output_devices?.length);
+  const retries = useRef(0);
   const queue = useRef(0);
   const cancelWait = useRef<(() => void) | null>(null);
   const ready = host.path !== "mdat" && settings !== null && pathReady({ path: host.path, methods });
   useEffect(() => () => { queue.current++; cancelWait.current?.(); }, []);
+  // On opening, and when REW starts or stops answering: the status watch says no more than that.
   useEffect(() => {
+    retries.current = 0;
     if (active) session.run(() => session.stores.rew.load());
-  }, [active, session]);
+  }, [active, reachable, session]);
+  // `rew` is a dependency because every answer, also an empty one, is a new value.
+  useEffect(() => {
+    if (!active || !noDevices || retries.current >= DEVICE_RETRIES) return;
+    const timer = setTimeout(() => { retries.current++; session.run(() => session.stores.rew.load()); }, DEVICE_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [active, noDevices, rew, session]);
   useEffect(() => {
     if (active && host.path === "native") session.run(() => session.stores.micCalibration.load());
   }, [active, host.path, session]);
+  // A measurement or an import holds the device: the service would refuse the monitor, which starts when that job has ended.
+  // One boolean, so a progress event does not run the hook again (TD-176).
+  const deviceBusy = useSyncExternalStore(session.jobs.subscribe, () => session.jobs.getSnapshot().jobs
+    .some((job) => MEASURING_KINDS.includes(job.kind) && !isMonitorJob(job.kind) && isActiveJob(job.status)));
   useEffect(() => {
-    if (!active || !ready) return;
+    if (!active || !ready || deviceBusy) return;
     session.run(() => session.monitor(true));
     return () => {
       queue.current++;
@@ -45,15 +73,25 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         session.monitor(false),
       ]));
     };
-  }, [active, ready, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
+  }, [active, ready, deviceBusy, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
   useEffect(() => {
     if (methods?.rew.reachable && host.rewLaunch !== "idle") session.host.set({ rewLaunch: "idle", rewProblem: null, rewProblemDetail: null });
   }, [methods?.rew.reachable, host.rewLaunch, session]);
+  // A launch that failed or took too long is over once REW answers.
+  useEffect(() => {
+    if (reachable) session.host.set({ rewProblem: null, rewProblemDetail: null });
+  }, [reachable, session]);
+  // The frame always runs this hook, so the wait goes on while another screen is open.
+  useEffect(() => {
+    if (host.rewLaunch !== "launching") return;
+    const timer = setTimeout(() => session.host.set({ rewLaunch: "idle", rewProblem: "timed_out", rewProblemDetail: null }), LAUNCH_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [host.rewLaunch, session]);
   const actions = useMemo<ConnectActions>(() => {
     const stop = async () => {
       queue.current++;
       cancelWait.current?.();
-      session.stores.monitor.set({ playing: null, playingAll: false });
+      session.stores.monitor.set({ playing: null, playingAll: false, playFailure: null });
       await session.call({ method: "level_stop" });
     };
     const play = (roles: string[], all: boolean) => {
@@ -63,7 +101,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       // failure stays on the mic panel until the monitor starts again.
       const ended = () => epoch !== queue.current || session.stores.monitor.getSnapshot().monitorError !== null;
       session.run(async () => {
-        session.stores.monitor.set({ playingAll: all });
+        session.stores.monitor.set({ playingAll: all, playFailure: null });
         try {
           await session.call({ method: "level_stop" });
           if (epoch !== queue.current) return;
@@ -77,25 +115,30 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
             // before asking, and give up after 8 s so a lost event cannot stall the queue.
             // A failed monitor sends no end: its failure ends the wait.
             let release = () => {};
-            const burst = new Promise<void>((resolve) => {
+            const burst = new Promise<Record<string, string> | null>((resolve) => {
               let timer: ReturnType<typeof setTimeout> | undefined;
               let off = () => {};
               let offFailure = () => {};
-              const finish = () => { off(); offFailure(); clearTimeout(timer); if (cancelWait.current === finish) cancelWait.current = null; resolve(); };
+              const end = (failure: Record<string, string> | null) => { off(); offFailure(); clearTimeout(timer); if (cancelWait.current === finish) cancelWait.current = null; resolve(failure); };
+              const finish = () => end(null);
               release = finish;
               off = session.ipc.events.subscribe((event) => {
-                if (event.event === "log" && event.code === "level_play_end" && event.params.role === role) finish();
+                if (event.event === "log" && event.code === "level_play_end" && event.params.role === role) end(event.params.outcome === "failed" ? event.params : null);
               });
               offFailure = session.stores.monitor.subscribe(() => { if (session.stores.monitor.getSnapshot().monitorError !== null) finish(); });
               timer = setTimeout(finish, 8000);
               cancelWait.current = finish;
             });
+            let failure: Record<string, string> | null;
             try {
-              await session.call({ method: "level_play", params: { role, master_dbfs: session.stores.monitor.getSnapshot().masterDbfs } });
+              await session.call({ method: "level_play", params: { role, master_dbfs: masterFor(session.host.getSnapshot().path, session.stores.monitor.getSnapshot().masterDbfs) } });
               if (ended()) break;
-              await burst;
+              failure = await burst;
             } finally { release(); }
             if (ended()) break;
+            // Every channel plays on the same output: the first failure ends the queue and is said once.
+            // A sound REW did not stop is the session's notice, which outlives this screen.
+            if (failure) { if (failure.reason !== "stop") session.stores.monitor.set({ playFailure: failure }); break; }
             await Promise.all([session.stores.levels.load(), session.stores.project.load()]);
           }
         } finally {
@@ -103,6 +146,8 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         }
       });
     };
+    // REW opens one ASIO device for both directions, so a choice for one is stored for both: the last choice wins.
+    const rewAsio = () => session.host.getSnapshot().path === "rew" && isAsio(session.stores.rew.getSnapshot()?.driver);
     const micCal = (busy: NonNullable<ConnectView["micCalibration"]["busy"]>, work: (guard: ReturnType<typeof session.projectGuard>) => Promise<unknown>) => session.run(async () => {
       if (session.host.getSnapshot().micCalBusy !== null) return;
       const guard = session.projectGuard();
@@ -129,10 +174,14 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
       }),
       refreshMethods: () => session.run(() => session.stores.methods.load()),
       launchRew: () => session.run(async () => {
+        // The service starts nothing while a REW runs: one open without its API is only looked at again, so there is no start to wait for.
+        const open = session.stores.methods.getSnapshot()?.rew;
+        const starts = !(open?.running && !open.reachable);
         session.host.set({ rewLaunch: "checking", rewProblem: null, rewProblemDetail: null });
         try {
-          const status = await session.call({ method: "rew_launch" });
-          session.host.set({ rewLaunch: status.reachable ? "idle" : "launching" });
+          // The card says what failed and what to do next.
+          const status = await session.call({ method: "rew_launch" }, { ownsFailure: () => true });
+          session.host.set({ rewLaunch: starts && !status.reachable ? "launching" : "idle" });
         } catch (error) {
           const reason = error instanceof IpcFailure ? error.error.params.reason : null;
           const problem: RewProblem = reason === "exe_not_found" || reason === "cannot_launch" || reason === "timed_out" ? reason : "launch_failed";
@@ -151,15 +200,18 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         finally { session.host.set({ switchingRewDriver: false }); }
       }),
       // The method the service holds, with the path ("" for the installed REW); a refusal stays at the field.
-      setRewExecutable: (rew_executable) => session.run(() => session.writers.measurement.edit({ rew_executable })),
+      // REW's details name the executable that would start, so they are read again.
+      setRewExecutable: (rew_executable) => session.run(async () => {
+        if (await session.writers.measurement.edit({ rew_executable })) await session.stores.rew.load();
+      }),
       // On the REW path measure_configure also opens the device in REW; read REW again for its channels.
       setInputDevice: (input_device) => session.run(async () => {
-        if (!await session.writers.measurement.edit({ input_device })) return;
+        if (!await session.writers.measurement.edit(rewAsio() ? { input_device, output_device: input_device } : { input_device })) return;
         if (session.host.getSnapshot().path === "rew") await session.stores.rew.load();
       }),
       setInputChannel: (input_channel) => session.run(() => session.writers.measurement.edit({ input_channel })),
       setOutputDevice: (output_device) => session.run(async () => {
-        if (!await session.writers.measurement.edit({ output_device })) return;
+        if (!await session.writers.measurement.edit(rewAsio() ? { input_device: output_device, output_device } : { output_device })) return;
         if (session.host.getSnapshot().path === "rew") await session.stores.rew.load();
       }),
       setShareMode: (share_mode) => session.run(() => session.writers.measurement.edit({ share_mode })),
@@ -176,6 +228,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   }, [session]);
   const details: ConnectView["rew"]["details"] = rew ? {
     executable: rew.executable_path, version: rew.version, driver: rew.driver, blocking: rew.blocking,
+    drivers: !bootstrap ? undefined : bootstrap.platform.os === "windows" ? ["ASIO", "Java"] : JAVA_ONLY,
     micCalibration: rew.input_calibration_file,
     inputs: rew.input_devices?.map((device) => ({ id: device.id, name: device.name, input_channels: device.channels, output_channels: 0 })),
     outputs: rew.output_devices?.map((device) => ({ id: device.id, name: device.name, input_channels: 0, output_channels: device.channels })),
@@ -184,11 +237,11 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
     settings: rew.sample_rate !== null && rew.sweep?.length != null ? { sample_rate: rew.sample_rate, sweep_length: rew.sweep.length, level_dbfs: rew.level_dbfs } : null,
   } : {};
   return { view: config ? {
-    path: host.path, methods, settings, config, sampleRate: settings?.sample_rate ?? 48000,
+    path: host.path, methods, settings, config, sampleRate: settings?.sample_rate ?? 48000, shareModes: bootstrap?.platform.os === "windows",
     rew: { launch: host.rewLaunch, problem: host.rewProblem, problemDetail: host.rewProblemDetail, readingSettings: host.readingRew, switchingDriver: host.switchingRewDriver, details, executableError: host.rewExecutableError },
     micCalibration: { status: micCalibration, busy: host.micCalBusy, error: host.micCalError },
     levels: levels?.levels ?? {},
-    level: { playing, playingAll, masterDbfs },
+    level: { playing, playingAll, playFailure, masterDbfs: masterFor(host.path, masterDbfs) },
   } : null, actions };
 }
 

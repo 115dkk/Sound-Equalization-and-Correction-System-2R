@@ -536,3 +536,18 @@ fn test_changes_update_extra_plan_and_step1_combo() {
         1
     );
 }
+
+#[test]
+fn choosing_the_default_output_again_clears_the_stored_device() {
+    let mut project = project();
+    project.config.device = "legacy".into();
+    let output = |project: &Project| plan_for(project, &Default::default()).output_device;
+    assert_eq!(output(&project), "legacy");
+    for name in ["dev-b", ""] {
+        store_devices(
+            &mut project,
+            vec![("output".into(), PyJson::Str(name.into()))],
+        );
+        assert_eq!(output(&project), name);
+    }
+}

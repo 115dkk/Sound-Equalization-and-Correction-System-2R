@@ -57,6 +57,7 @@ const ENGINE_INPUT_TEXT = {
   duplicate_measurement: { cause: "error.engine_input.duplicate_measurement", next: "error.engine_input.duplicate_measurement.next", required: ["position", "role"] },
   missing_reference_position: { cause: "error.engine_input.missing_reference_position", next: "error.engine_input.missing_reference_position.next", required: ["position"] },
   missing_main_measurement: { cause: "error.engine_input.missing_main_measurement", next: "error.engine_input.missing_main_measurement.next", required: ["position"] },
+  missing_sub_measurement: { cause: "error.engine_input.missing_sub_measurement", next: "error.engine_input.missing_sub_measurement.next", required: ["position", "role"] },
   // The RC upper limit's agreement basis below its positions (secs-service `check_rc_agreement`, ADR 0021).
   rc_agreement_positions: { cause: "error.engine_input.rc_agreement_positions", next: "error.engine_input.rc_agreement_positions.next", required: ["measured", "required"] },
   // Too few positions have every channel; the first gap is named (secs-engine `IncompletePositions`).
@@ -69,18 +70,28 @@ const ENGINE_INPUT_TEXT = {
  * arrive reads as its code's sentence.
  */
 const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey; required: readonly string[] }>> = {
+  // A design the chosen format or output rate cannot hold (secs-service `export.rs`).
+  "export_failed.above_nyquist": { cause: "error.export_failed.above_nyquist", next: "error.export_failed.above_nyquist.next", required: ["hz", "rate"] },
+  "export_failed.invalid_design": { cause: "error.export_failed.invalid_design", next: "error.export_failed.invalid_design.next", required: [] },
+  "rew_failed.stop": { cause: "error.rew_failed.stop", next: "error.rew_failed.stop.next", required: [] },
+  "rew_failed.cancel": { cause: "error.rew_failed.cancel", next: "error.rew_failed.cancel.next", required: [] },
   // Opening a project (secs-service `project_open_ipc`).
   "project_io.not_found": { cause: "error.project_io.not_found", next: "error.project_io.not_found.next", required: ["path"] },
   "project_io.io": { cause: "error.project_io.io", next: "error.project_io.io.next", required: ["path"] },
   "project_io.json": { cause: "error.project_io.json", next: "error.project_io.json.next", required: ["path"] },
   "project_io.invalid": { cause: "error.project_io.invalid", next: "error.project_io.invalid.next", required: ["path"] },
   "project_io.wav": { cause: "error.project_io.wav", next: "error.project_io.wav.next", required: ["path"] },
+  "project_io.measurement_folder_exists": { cause: "error.project_io.measurement_folder_exists", next: "error.project_io.measurement_folder_exists.next", required: ["path"] },
+  // A file the user chose beside the project (secs-service `project_edit.rs`).
+  "project_io.target_file": { cause: "error.project_io.target_file", next: "error.project_io.target_file.next", required: ["path"] },
+  "project_io.file_write": { cause: "error.project_io.file_write", next: "error.project_io.file_write.next", required: ["path"] },
+  "permission_denied.file_write": { cause: "error.project_io.file_write", next: "error.project_io.file_write.next", required: ["path"] },
   "project_io.ir_path": { cause: "error.project_io.ir_path", next: "error.project_io.ir_path.next", required: ["path"] },
   // Saving over a project (secs-service `save_as.rs`): `backup` names what was set aside and could not be put back.
   "project_io.save_rollback": { cause: "error.project_io.save_rollback", next: "error.project_io.save_rollback.next", required: ["path", "backup"] },
   "permission_denied.permission_denied": { cause: "error.permission_denied.permission_denied", next: "error.permission_denied.permission_denied.next", required: ["path"] },
-  // The app settings file (secs-service project_edit.rs).
-  "unsupported.newer_version": { cause: "error.unsupported.newer_version", next: "error.unsupported.newer_version.next", required: ["path"] },
+  // The app settings file (secs-service app_settings.rs).
+  "unsupported.app_settings_newer": { cause: "error.unsupported.newer_version", next: "error.unsupported.newer_version.next", required: ["path"] },
   "unsupported.settings_unreadable": { cause: "error.unsupported.settings_unreadable", next: "error.unsupported.settings_unreadable.next", required: ["path"] },
   // Equalizer APO's configuration (secs-service apply.rs).
   "unsupported.eqapo_config_path": { cause: "error.unsupported.eqapo_config_path", next: "error.unsupported.eqapo_config_path.next", required: ["path"] },
@@ -89,10 +100,19 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   "apply_failed.host_release": { cause: "error.apply_failed.host_release", next: "error.apply_failed.host_release.next", required: [] },
   "apply_failed.host_outdated": { cause: "error.apply_failed.host_outdated", next: "error.apply_failed.host_outdated.next", required: [] },
   "apply_failed.host_unreachable": { cause: "error.apply_failed.host_unreachable", next: "error.apply_failed.host_unreachable.next", required: [] },
+  "invalid_request.other_copy_running": { cause: "error.invalid_request.other_copy_running", next: "error.invalid_request.other_copy_running.next", required: [] },
   // The export folder (`field: folder`).
   "invalid_request.relative_folder": { cause: "error.invalid_request.relative_folder", next: "error.invalid_request.relative_folder.next", required: [] },
   // A sub's fixed filters; not among `ENGINE_INPUT_TEXT`, whose numbers are whole (secs-engine `check_config`).
   "engine_input.sub_filter_order": { cause: "error.engine_input.sub_filter_order", next: "error.engine_input.sub_filter_order.next", required: ["role", "hp_hz", "lp_hz"] },
+  "measurement_input.file_format": { cause: "error.measurement_input.file_format", next: "error.measurement_input.file_format.next", required: ["path"] },
+  "measurement_input.file_unreadable": { cause: "error.measurement_input.file_unreadable", next: "error.measurement_input.file_unreadable.next", required: ["path"] },
+  "measurement_input.file_too_large": { cause: "error.measurement_input.file_too_large", next: "error.measurement_input.file_too_large.next", required: ["path"] },
+  "measurement_input.no_measurements": { cause: "error.measurement_input.no_measurements", next: "error.measurement_input.no_measurements.next", required: ["path"] },
+  "measurement_input.sweep_too_long": { cause: "error.measurement_input.sweep_too_long", next: "error.measurement_input.sweep_too_long.next", required: [] },
+  // A recording that holds no usable sound (secs-audio `RecordingIssue`).
+  "recording_failed.silent": { cause: "error.recording_failed.silent", next: "error.recording_failed.silent.next", required: [] },
+  "recording_failed.late": { cause: "error.recording_failed.late", next: "error.recording_failed.late.next", required: [] },
   // A measurement's samples (secs-service `validate_samples`).
   "measurement_input.empty": { cause: "error.measurement_input.empty", next: "error.measurement_input.empty.next", required: ["row"] },
   "measurement_input.non_finite": { cause: "error.measurement_input.non_finite", next: "error.measurement_input.non_finite.next", required: ["row"] },
@@ -206,8 +226,11 @@ export function logText(t: Translate, code: string, params: Record<string, strin
   const key = `jobs.log.${code}`;
   const values: MessageParams = { ...params };
   if (typeof params.role === "string") values.code = roleCode(params.role);
+  // Sent with every digit of the calculation; the measurement screen shows one decimal too.
+  if (params.snr_db && Number.isFinite(Number(params.snr_db))) values.snr_db = Number(params.snr_db).toFixed(1);
   // A level check burst that failed names its error code; the sentence is the code's, not the raw detail.
   if (code === "level_play_end" && params.outcome === "failed") {
+    if (params.reason === "stop") return { text: `${t("error.rew_failed.stop")} ${t("error.rew_failed.stop.next")}`, known: true };
     const failed = ERROR_TEXT[params.error_code as ErrorCode] ?? ERROR_TEXT.internal;
     return { text: t("jobs.log.level_play_end.failed", { code: values.code ?? "", cause: t(failed.cause) }), known: true };
   }
@@ -217,7 +240,7 @@ export function logText(t: Translate, code: string, params: Record<string, strin
 
 /** Log codes that are warnings (the rest are notes). */
 export const WARNING_LOGS = new Set([
-  "measurement_low_snr", "mdat_duplicate_roles", "mdat_nothing_selected",
-  "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
+  "measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable", "mdat_duplicate_roles", "mdat_nothing_selected",
+  "measurement_cancel_failed", "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing",
   "measurement.source.skipped", "measurement.source.budget", "side_mdat_kept", "compute_fallback",
 ]);

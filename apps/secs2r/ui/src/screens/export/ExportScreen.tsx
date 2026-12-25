@@ -162,6 +162,7 @@ const HOST_STATUS: Record<HostProblem, { text: MessageKey; tone: PillTone }> = {
 function problemStatus(problem: InputProblem | ApplyProblem): { text: MessageKey; tone: PillTone } | null {
   if (problem.field === "eqapo") return null;
   if (problem.field === "host") return HOST_STATUS[problem.problem];
+  if (problem.problem === "file") return { text: "export.status.devices", tone: "warning" };
   return { text: PROBLEM_STATUS[problem.field], tone: "warning" };
 }
 
@@ -607,13 +608,12 @@ function FolderRow({ view, actions }: { view: ExportView; actions: ExportActions
 function whereText(t: Translate, kind: ExportKind, view: ExportView): string {
   const name = isFilterKind(kind) ? designNameFor(view) : null;
   if (name !== null) return kind === "camilla_dsp" ? t("export.kind.camilla_dsp.where.named", { name }) : t("export.kind.where.named", { kind, name });
-  if (kind === "camilla_dsp") return t("export.kind.camilla_dsp.where");
-  if (kind === "staged_mdat") return t("export.kind.staged_mdat.where");
   if (kind === "filter_text") return t("export.kind.filter_text.where", { mode: view.settings.mode });
   if (kind === "before_after_mdat" && mdatScopeFor(view.results.calibration, view.mdatScope) === "measurements") {
     return t("export.kind.before_after_mdat.where.measurements");
   }
   const what = view.results.mimo_export === "included" ? "RC_BA_MIMO" : "RC_BA";
+  if (kind === "camilla_dsp") return t("export.kind.camilla_dsp.where", { what, mode: view.settings.mode });
   if (kind === "equalizer_apo") return t("export.kind.equalizer_apo.where", { what, mode: view.settings.mode });
   if (kind === "convolution") return t("export.kind.convolution.where", { what, mode: view.settings.mode });
   return t("export.kind.before_after_mdat.where", { what, mode: view.settings.mode });
@@ -706,7 +706,7 @@ function ExportItem({
   const off = !canExport(view, kind) || block !== null || problem !== null;
   // Where the screen says why: the format's sentence, the name field's message, the header's pill, else what holds every action.
   const exportReason = blocked ? blockedId : problem?.field === "design_name" ? `${DESIGN_NAME_ID}-error` : problem ? HEADER_STATUS_ID : off && !running ? heldReasonId(view, kind) : undefined;
-  // The export folder stands in a tab's main export; the tutorial has none, and the staged mdat goes straight into it.
+  // The export folder stands in a tab's main export; the tutorial has none, and the staged mdat under 고급 does not repeat it.
   const placed = main && !view.tutorial;
   // How the last apply ended, while the target is set beyond 파일만.
   const applied = target !== undefined && level !== "files" ? view.apply.runs[target] : undefined;
@@ -877,6 +877,16 @@ function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRu
           {t("export.rate.written", { rate: rateText(number, run.rate) })}
         </p>
       ) : null}
+      {run.notes.filter((note) => note.code === "output_rate_peq").map(({ params: p }) => (
+        // The PEQ rebuilt at another rate bends the treble; the convolution IR has one note per rate.
+        <ErrorNotice
+          key={p.rate}
+          id={`${id}.rate_peq.${p.rate}`}
+          tone="warning"
+          cause={t("export.rate.peq", { rate: rateText(number, Number(p.rate)), role: roleCode(p.role ?? ""), hz: number(Number(p.hz)), db: number(Number(p.db), 1) })}
+          next={t("export.rate.peq.next")}
+        />
+      ))}
       {indexFailed && (
         // The files are all there; only designs.json beside them is missing until the next export.
         <ErrorNotice

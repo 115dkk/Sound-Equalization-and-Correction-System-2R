@@ -888,6 +888,214 @@ fn rew_level_play_ends_once_after_its_duration() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[derive(Clone, Default)]
+struct StubbornStopRew {
+    recording: RecordingRew,
+    playing: Arc<AtomicBool>,
+    refusals: Arc<AtomicU64>,
+}
+
+impl secs_rew::Transport for StubbornStopRew {
+    fn request(
+        &self,
+        request: &secs_rew::Request,
+    ) -> Result<secs_rew::Response, secs_rew::RewError> {
+        let response = self.recording.request(request)?;
+        if request.path == "/generator/command" {
+            if request.body.as_ref().unwrap()["command"] == "Play" {
+                self.playing.store(true, Ordering::SeqCst);
+            } else if self
+                .refusals
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(secs_rew::RewError::Connection {
+                    path: request.path.clone(),
+                    message: "stop refused".into(),
+                });
+            } else {
+                self.playing.store(false, Ordering::SeqCst);
+            }
+        }
+        Ok(response)
+    }
+}
+
+fn play_on_rew(
+    transport: impl secs_rew::Transport + Clone + 'static,
+) -> (PathBuf, Service, Arc<Events>, JobId) {
+    let root = root();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(transport.clone())),
+        ..Default::default()
+    });
+    configure(&service, &root.join("room.secs"), "rew");
+    let events = Arc::new(Events::default());
+    let Response::LevelMonitorStart(started) = call(
+        &service,
+        Request::LevelMonitorStart(Default::default()),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::LevelPlay(LevelPlayParams {
+            role: "L".into(),
+            master_dbfs: -30.0,
+        }),
+        Arc::new(NoEvents),
+    );
+    (root, service, events, started.job)
+}
+
+fn wait_playing(transport: &StubbornStopRew, expected: bool) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while transport.playing.load(Ordering::SeqCst) != expected {
+        assert!(Instant::now() < deadline, "expected playing = {expected}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn rew_level_play_ends_only_after_rew_took_the_stop() {
+    for outcome in ["stopped", "done"] {
+        let transport = StubbornStopRew::default();
+        transport.refusals.store(1, Ordering::SeqCst);
+        let (root, service, events, job) = play_on_rew(transport.clone());
+        wait_playing(&transport, true);
+        if outcome == "stopped" {
+            call(&service, Request::LevelStop, Arc::new(NoEvents));
+        }
+        events.wait_play_end(job, "L", outcome, Duration::from_secs(5));
+        assert!(
+            !transport.playing.load(Ordering::SeqCst),
+            "REW still playing after {outcome}"
+        );
+        call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+        events.wait_finished(job, Duration::from_secs(1));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn a_stop_rew_never_takes_fails_the_play_and_is_sent_again() {
+    for cleanup in [false, true] {
+        let transport = StubbornStopRew::default();
+        transport.refusals.store(u64::MAX, Ordering::SeqCst);
+        let (root, service, events, job) = play_on_rew(transport.clone());
+        wait_playing(&transport, true);
+        call(
+            &service,
+            if cleanup {
+                Request::LevelMonitorStop
+            } else {
+                Request::LevelStop
+            },
+            Arc::new(NoEvents),
+        );
+        events.wait_until(Duration::from_secs(4), |events| {
+            events
+                .iter()
+                .any(|event| matches!(event, JobEvent::Log {code, ..} if code == "level_play_end"))
+        });
+        {
+            let values = events.values.lock().unwrap();
+            let Some(JobEvent::Log { params, .. }) = values.iter().find(
+                |event| matches!(event, JobEvent::Log {code, ..} if code == "level_play_end"),
+            ) else {
+                panic!()
+            };
+            assert_eq!(params["outcome"], "failed");
+            assert_eq!(params["reason"], "stop");
+        }
+        if !cleanup {
+            // The next play must not wait for that Stop without an answer.
+            call(
+                &service,
+                Request::LevelPlay(LevelPlayParams {
+                    role: "R".into(),
+                    master_dbfs: -30.0,
+                }),
+                Arc::new(NoEvents),
+            );
+            events.wait_play_end(job, "R", "failed", Duration::from_secs(1));
+            transport.refusals.store(0, Ordering::SeqCst);
+            wait_playing(&transport, false);
+            call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+        }
+        events.wait_finished(job, Duration::from_secs(1));
+        assert_eq!(events.values.lock().unwrap().iter().filter(|event| matches!(event, JobEvent::Log {code, params, ..} if code == "level_play_end" && params["role"] == "L")).count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn rew_level_stop_during_setup_never_plays() {
+    #[derive(Clone)]
+    struct PausedRew {
+        recording: RecordingRew,
+        arrived: std::sync::mpsc::Sender<()>,
+        release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+    }
+    impl secs_rew::Transport for PausedRew {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            if request.path == "/generator/level" {
+                self.arrived.send(()).unwrap();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap();
+            }
+            self.recording.request(request)
+        }
+    }
+    for cancel_job in [false, true] {
+        let (arrived, wait) = std::sync::mpsc::channel();
+        let (release, paused) = std::sync::mpsc::channel();
+        let recording = RecordingRew::default();
+        let (root, service, events, job) = play_on_rew(PausedRew {
+            recording: recording.clone(),
+            arrived,
+            release: Arc::new(Mutex::new(paused)),
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        call(
+            &service,
+            if cancel_job {
+                Request::JobCancel(JobCancelParams { job })
+            } else {
+                Request::LevelStop
+            },
+            Arc::new(NoEvents),
+        );
+        release.send(()).unwrap();
+        events.wait_play_end(job, "L", "stopped", Duration::from_secs(2));
+        if !cancel_job {
+            call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+        }
+        assert_eq!(
+            events.wait_finished(job, Duration::from_secs(1)),
+            JobStatus::Cancelled
+        );
+        assert_eq!(
+            recording
+                .calls()
+                .iter()
+                .filter(|r| r.path == "/generator/command"
+                    && r.body == Some(serde_json::json!({"command":"Play"})))
+                .count(),
+            0,
+            "Play after cancellation"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[test]
 fn rew_level_stop_stops_generator_but_keeps_subscription_alive() {
     let root = root();

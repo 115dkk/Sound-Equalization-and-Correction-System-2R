@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 /// The `dsp` object [`DspProfile::to_json`] writes (F16).
 pub(crate) static DSP_SHAPE: Shape = Shape::Record {
-    optional: &[],
+    // Omitted at the preset rate. Do not restore a previous override from disk.
+    optional: &["output_rate"],
     nested: &[],
 };
 

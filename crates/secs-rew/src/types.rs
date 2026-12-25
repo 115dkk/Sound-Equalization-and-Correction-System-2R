@@ -294,6 +294,8 @@ pub struct RoleOutcome {
     pub result: Result<Option<MeasurementResult>, RewError>,
     /// Why subscribing to REW's progress failed; the sweep still ran.
     pub subscribe_error: Option<String>,
+    /// Why REW took no Cancel although its sweep may still be running.
+    pub cancel_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -13,8 +13,9 @@ pub trait DeviceLister {
 pub trait LevelMonitor {
     fn start(&mut self, on_level: LevelCallback) -> Result<(), RewError>;
     fn stop(&mut self);
-    fn play_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError>;
-    fn stop_generator(&mut self);
+    fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError>;
+    fn start_generator(&mut self) -> Result<(), RewError>;
+    fn stop_generator(&mut self) -> Result<(), RewError>;
 }
 pub trait MeasurementEnvironment {
     fn input_calibration_file(&mut self) -> Result<Option<String>, RewError>;
@@ -59,11 +60,14 @@ impl<T: Transport> LevelMonitor for RewClient<T> {
     fn stop(&mut self) {
         RewClient::stop(self);
     }
-    fn play_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
-        RewClient::play_pink(self, role, output, level_db)
+    fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
+        RewClient::prepare_pink(self, role, output, level_db)
     }
-    fn stop_generator(&mut self) {
-        RewClient::stop_generator(self);
+    fn start_generator(&mut self) -> Result<(), RewError> {
+        RewClient::start_generator(self)
+    }
+    fn stop_generator(&mut self) -> Result<(), RewError> {
+        RewClient::stop_generator(self)
     }
 }
 impl<T: Transport> MeasurementEnvironment for RewClient<T> {
@@ -114,12 +118,17 @@ impl<S: IrSource> LevelMonitor for FakeRew<S> {
     fn stop(&mut self) {
         FakeRew::stop(self);
     }
-    fn play_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
-        FakeRew::play_pink(self, role, output, level_db);
+    fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
+        FakeRew::prepare_pink(self, role, output, level_db);
         Ok(())
     }
-    fn stop_generator(&mut self) {
+    fn start_generator(&mut self) -> Result<(), RewError> {
+        FakeRew::start_generator(self);
+        Ok(())
+    }
+    fn stop_generator(&mut self) -> Result<(), RewError> {
         FakeRew::stop_generator(self);
+        Ok(())
     }
 }
 impl<S: IrSource> MeasurementEnvironment for FakeRew<S> {

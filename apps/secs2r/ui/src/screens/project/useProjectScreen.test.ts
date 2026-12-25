@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockService } from "../../ipc/mock";
 import { resultsSummary } from "../../ipc/fixtures";
 import { createSession } from "../../state/session";
@@ -284,4 +284,286 @@ it("raises the global notice when an open fails after its dialog was cancelled (
     expect(hook.result.current.view.dialog).toBeNull();
     expect(session.errors.getSnapshot()?.error.detail).toBe("missing file");
   } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("saves in place while the Save As answer is pending", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    const response = await mock.request(request);
+    if (request.method === "project_save" && mock.calls.filter((sent) => sent.method === "project_save").length === 1) await delayed;
+    return response;
+  } });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_open", params: { path: "C:/room.secs" } });
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  const saves = () => mock.calls.filter((req) => req.method === "project_save");
+  try {
+    mock.queueDialog("dialog_save_project", "C:/copy.secs");
+    act(() => hook.result.current.menu.onSaveAs());
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    act(() => hook.result.current.menu.onSave());
+    await waitFor(() => expect(saves()).toHaveLength(2));
+    expect(saves()[1]?.params.path).toBeNull();
+  } finally {
+    await act(async () => { release(); await session.settled(); });
+    hook.unmount(); session.dispose(); mock.dispose();
+  }
+});
+
+/** A session over a saved project whose requests wait for each other, as on the service's session lock. `hold(method)` stops at that request until `release()`. */
+async function lockedScreen() {
+  const mock = createMockService({ tickMs: 0 });
+  let held: string | null = null;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let lock: Promise<unknown> = Promise.resolve();
+  const request: typeof mock.request = (sent) => {
+    // The app answers a file dialog itself; the service's lock is not involved.
+    if (sent.method.startsWith("dialog_")) return mock.request(sent);
+    const answer = lock.then(async () => {
+      if (sent.method === held) await released;
+      return mock.request(sent);
+    });
+    lock = answer.catch(() => {});
+    return answer;
+  };
+  const session = createSession({ ...mock, request });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_save", params: { path: "C:/rooms/A.secs" } });
+  const close = vi.fn(async () => {});
+  const hook = renderHook(() => useProjectScreen(close), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  return {
+    mock, session, hook, close, release, hold: (method: string) => { held = method; },
+    end: async () => { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); },
+  };
+}
+
+it.each(["saveAndContinue", "discardAndContinue", "cancel", "saveAs"] as const)("keeps the previous project's file when a save is pressed while the next one opens (%s)", async (way) => {
+  const { mock, session, hook, release, hold, end } = await lockedScreen();
+  const { actions, menu } = hook.result.current;
+  try {
+    await act(async () => {
+      for (const [path, preset] of [["C:/rooms/B.secs", "5.1"], ["C:/rooms/A.secs", "2.0"]] as const) {
+        await session.call({ method: "project_new", params: { path, preset, sub_count: 0, sample: false, tutorial: false } });
+        await session.call({ method: "project_save", params: { path: null } });
+      }
+      if (way === "saveAndContinue" || way === "discardAndContinue") await session.configure({ method: "mock" });
+      await session.settled();
+    });
+    hold("project_open");
+    act(() => menu.onOpen());
+    await act(async () => { actions.openRecent("C:/rooms/B.secs"); });
+    await act(async () => { if (way !== "saveAs") actions[way](); });
+    mock.queueDialog("dialog_save_project", "C:/rooms/A.secs");
+    await act(async () => {
+      if (way === "saveAs") menu.onSaveAs(); else menu.onSave();
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    await act(async () => { release(); await session.settled(); });
+    expect(session.stores.project.getSnapshot()).toMatchObject({ path: "C:/rooms/B.secs", preset: "5.1" });
+    expect(await mock.request({ method: "project_open", params: { path: "C:/rooms/A.secs" } })).toMatchObject({ preset: "2.0" });
+  } finally { await end(); }
+});
+
+describe("an edit made while another project opens", () => {
+  it.each(["project_open", "project_new"] as const)("does not reach the next project (%s, uistate-x01)", async (method) => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    const { actions, menu } = hook.result.current;
+    try {
+      hold(method);
+      if (method === "project_open") act(() => menu.onOpen());
+      else { act(() => menu.onNew()); mock.queueDialog("dialog_save_project", "C:/rooms/B.secs"); }
+      await act(async () => {
+        if (method === "project_open") actions.openRecent("C:/rooms/B.secs");
+        else actions.createProject({ preset: "5.1", subCount: 0, sample: false });
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(session.stores.project.getSnapshot()?.path).toBe("C:/rooms/A.secs");
+      act(() => actions.cancel());
+      mock.calls.length = 0;
+      await act(async () => {
+        // A bundle's writer, a direct edit, a job and a file dialog's follow-up, all from the previous project's screens.
+        session.run(() => session.writers.dsp.edit({ fir_taps: 4096 }));
+        session.run(() => session.call({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } }));
+        session.run(() => session.call({ method: "measure_position", params: { position: 1 } }));
+        session.run(() => session.call({ method: "mic_calibration_attach" }));
+        await new Promise((resolve) => setTimeout(resolve));
+        release(); await session.settled();
+      });
+      expect(session.stores.project.getSnapshot()).toMatchObject({ path: "C:/rooms/B.secs", dirty: false });
+      const sent = mock.calls.map((call) => call.method);
+      for (const edit of ["dsp_set", "target_set_points", "measure_position", "mic_calibration_attach"]) expect(sent, edit).not.toContain(edit);
+      expect(session.jobs.getSnapshot().jobs.filter((job) => job.kind === "measure")).toEqual([]);
+      expect(session.errors.getSnapshot()).toBeNull();
+      // The next project takes edits as usual.
+      await act(async () => { expect(await session.writers.dsp.edit({ fir_taps: 4096 })).toBe(true); });
+    } finally { await end(); }
+  });
+
+  it("reaches the previous project when the next one cannot be opened (uistate-x01)", async () => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    const { actions, menu } = hook.result.current;
+    try {
+      hold("project_open");
+      act(() => menu.onOpen());
+      mock.failNext("project_open", "project_io", "missing file");
+      await act(async () => { actions.openRecent("C:/rooms/gone.secs"); });
+      act(() => actions.cancel());
+      let edit!: Promise<boolean>;
+      await act(async () => {
+        edit = session.writers.dsp.edit({ fir_taps: 4096 });
+        await new Promise((resolve) => setTimeout(resolve));
+        release(); await session.settled();
+      });
+      expect(await edit).toBe(true);
+      expect(session.stores.project.getSnapshot()).toMatchObject({ path: "C:/rooms/A.secs", dirty: true });
+      expect(session.stores.dsp.getSnapshot()?.fields.fir_taps).toBe(4096);
+    } finally { await end(); }
+  });
+});
+
+describe("a second project opened before the first one is there (uirest-02)", () => {
+  it.each(["opens", "fails"] as const)("ends on the project the service holds when the second %s", async (outcome) => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    const { actions, menu } = hook.result.current;
+    const opened = session.host.getSnapshot().opened;
+    try {
+      hold("project_open");
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/B.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      act(() => actions.cancel());
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/C.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      act(() => actions.cancel());
+      if (outcome === "fails") {
+        const request = mock.request;
+        vi.spyOn(mock, "request").mockImplementation((sent) => {
+          if (sent.method === "project_open" && sent.params.path.endsWith("C.secs")) mock.failNext("project_open", "project_io", "missing file");
+          return request(sent);
+        });
+      }
+      await act(async () => { release(); await session.settled(); });
+      const held = await mock.request({ method: "project_info" });
+      expect(held.path).toBe(outcome === "opens" ? "C:/rooms/C.secs" : "C:/rooms/B.secs");
+      expect(session.stores.project.getSnapshot()?.path).toBe(held.path);
+      expect(session.stores.config.getSnapshot()).not.toBeNull();
+      expect(session.host.getSnapshot().opened).toBe(opened + (outcome === "opens" ? 2 : 1));
+      expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "opens" ? undefined : "missing file");
+    } finally { vi.restoreAllMocks(); await end(); }
+  });
+});
+
+it("goes back to the project before the tutorial when the tutorial was started again inside it (uistate-x02)", async () => {
+  const { session, hook, end } = await lockedScreen();
+  try {
+    for (let time = 0; time < 2; time++) {
+      await act(async () => { hook.result.current.offerTutorial(); });
+      await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+      expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: true, path: "" });
+    }
+    await act(async () => { hook.result.current.finishTutorial(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: false, path: "C:/rooms/A.secs" });
+    // A tutorial that starts from a project without a file has none to go back to.
+    await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path: "" }); });
+    await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+    await act(async () => { hook.result.current.finishTutorial(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toEqual({ kind: "new" });
+  } finally { await end(); }
+});
+
+it.each(["seen", "cancelled"] as const)("a refused edit from before does not cancel the next save (%s)", async (when) => {
+  const { mock, session, hook, end } = await lockedScreen();
+  try {
+    if (when === "cancelled") {
+      await act(async () => { await session.configure({ method: "mock" }); });
+      act(() => hook.result.current.requestClose());
+      expect(hook.result.current.view.dialog?.kind).toBe("unsaved");
+    }
+    mock.failNext("dsp_set", "invalid_request");
+    await act(async () => { expect(await session.writers.dsp.edit({ fir_taps: 4096 })).toBe(false); });
+    if (when === "cancelled") act(() => hook.result.current.actions.cancel());
+    mock.calls.length = 0;
+    await act(async () => { hook.result.current.menu.onSave(); await session.settled(); });
+    expect(mock.calls.filter((r) => r.method === "project_save")).toHaveLength(1);
+  } finally { await end(); }
+});
+
+it("stays busy while the browsed project opens", async () => {
+  const { mock, session, hook, release, hold, end } = await lockedScreen();
+  try {
+    hold("project_open");
+    mock.queueDialog("dialog_open_project", "C:/rooms/B.secs");
+    act(() => hook.result.current.menu.onOpen());
+    await act(async () => {
+      hook.result.current.actions.browseProject();
+      await new Promise((resolve) => setTimeout(resolve));
+    });
+    expect(hook.result.current.view).toMatchObject({ dialog: { kind: "open" }, busy: true });
+    await act(async () => { release(); await session.settled(); });
+    expect(hook.result.current.view).toMatchObject({ dialog: null, busy: false });
+    expect(session.stores.project.getSnapshot()?.path).toBe("C:/rooms/B.secs");
+  } finally { await end(); }
+});
+
+it("asks nothing about a tutorial, which cannot be saved, and says so before a file is chosen", async () => {
+  const { mock, session, hook, close, end } = await lockedScreen();
+  try {
+    await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+    expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: true, dirty: true });
+    for (const save of ["onSave", "onSaveAs"] as const) {
+      mock.calls.length = 0;
+      await act(async () => { hook.result.current.menu[save](); await session.settled(); });
+      expect(mock.calls.some((r) => r.method === "dialog_save_project")).toBe(false);
+      expect(session.errors.getSnapshot()?.error.code).toBe("tutorial_blocked");
+      session.errors.set(null);
+    }
+    await act(async () => { hook.result.current.requestClose(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    expect(close).toHaveBeenCalledOnce();
+  } finally { await end(); }
+});
+
+describe("a dialog that was cancelled while its request ran", () => {
+  it.each(["fails", "succeeds"] as const)("leaves the dialog opened since alone when the open %s", async (outcome) => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    try {
+      hold("project_open");
+      act(() => hook.result.current.menu.onOpen());
+      if (outcome === "fails") mock.failNext("project_open", "project_io", "missing file");
+      await act(async () => { hook.result.current.actions.openRecent("C:/rooms/B.secs"); });
+      act(() => hook.result.current.actions.cancel());
+      act(() => hook.result.current.menu.onNew());
+      await act(async () => { release(); await session.settled(); });
+      expect(hook.result.current.view).toEqual({ dialog: { kind: "new" }, busy: false, error: null });
+      expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "fails" ? "missing file" : undefined);
+      expect(session.stores.project.getSnapshot()?.path).toBe(outcome === "fails" ? "C:/rooms/A.secs" : "C:/rooms/B.secs");
+    } finally { await end(); }
+  });
+
+  it("does not answer the next unsaved question", async () => {
+    const { mock, session, hook, release, hold, end } = await lockedScreen();
+    try {
+      await act(async () => { await session.configure({ method: "mock" }); });
+      hold("project_save");
+      act(() => hook.result.current.actions.openRecent("C:/rooms/B.secs"));
+      await act(async () => { hook.result.current.actions.saveAndContinue(); });
+      act(() => hook.result.current.actions.cancel());
+      act(() => hook.result.current.menu.onNew());
+      await act(async () => { release(); await session.settled(); });
+      expect(hook.result.current.view.dialog).toMatchObject({ kind: "unsaved", reason: "new" });
+      expect(mock.calls.some((r) => r.method === "project_open")).toBe(false);
+    } finally { await end(); }
+  });
+});
+
+it("names the file in the unsaved question, not the name stored in the project", async () => {
+  const { session, hook, end } = await lockedScreen();
+  try {
+    await act(async () => { session.stores.project.set({ ...session.stores.project.getSnapshot()!, path: "C:/rooms/new.SECS", name: "old", dirty: true }); });
+    act(() => hook.result.current.requestClose());
+    expect(hook.result.current.view.dialog).toMatchObject({ kind: "unsaved", fileName: "new" });
+  } finally { await end(); }
 });

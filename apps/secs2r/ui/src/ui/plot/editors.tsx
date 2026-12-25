@@ -16,6 +16,13 @@ import type { PlotScale } from "./LogPlot";
 import { canRemove, movePoint, nudgePoint, removePoint, targetAt, type TargetPoint } from "./targetEdit";
 import { formatHz } from "./ticks";
 
+/** Half of the coarsest rounding of a reported point (0.1 Hz), so that a drag ending on the edge still counts as inside. */
+const EDGE = 0.05;
+/** Whether a value lies on an axis of the plot; outside it an editor would sit over the page around the graph. */
+const onAxis = (value: number, [lo, hi]: readonly [number, number]) => value >= lo - EDGE && value <= hi + EDGE;
+/** A dragged value kept on its axis: dropped beyond it, the editor would disappear with the release. */
+const toAxis = (value: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, value));
+
 /* ── Target points ──────────────────────────────────────────────────────── */
 
 export function TargetHandles({
@@ -38,6 +45,8 @@ export function TargetHandles({
   const t = useT();
   const number = useNumber();
   const [dragging, setDragging] = useState<number | null>(null);
+  // Points outside the axes are not drawn, but the one in use stays: unmounted, it could not commit its keys on release.
+  const [focused, setFocused] = useState<number | null>(null);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   // The points the running gesture last reported; committed when it ends.
   const pending = useRef<TargetPoint[] | null>(null);
@@ -69,7 +78,7 @@ export function TargetHandles({
   const move = (index: number, event: ReactPointerEvent<HTMLButtonElement>) => {
     const rect = (event.currentTarget.offsetParent as HTMLElement | null)?.getBoundingClientRect();
     if (!rect) return;
-    report(movePoint(points, index, { hz: scale.pxToX(event.clientX - rect.left), db: scale.pxToY(event.clientY - rect.top) }));
+    report(movePoint(points, index, { hz: toAxis(scale.pxToX(event.clientX - rect.left), scale.x), db: toAxis(scale.pxToY(event.clientY - rect.top), scale.y) }));
   };
   const endDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -101,7 +110,7 @@ export function TargetHandles({
       <svg className="plot-target__line" width={scale.width} height={scale.height} aria-hidden="true">
         <path d={path.join("")} />
       </svg>
-      {points.map((point, index) => (
+      {points.map((point, index) => (dragging === index || focused === index || (onAxis(point.hz, scale.x) && onAxis(point.db, scale.y))) && (
         <button
           key={index}
           ref={(node) => {
@@ -131,7 +140,11 @@ export function TargetHandles({
           }}
           onKeyDown={(event) => onKey(index, event)}
           onKeyUp={commit}
-          onBlur={commit}
+          onFocus={() => setFocused(index)}
+          onBlur={() => {
+            setFocused(null);
+            commit();
+          }}
         />
       ))}
       <p id={`${id}-help`} className="visually-hidden">
@@ -168,6 +181,7 @@ export function XoLine({
 }) {
   const t = useT();
   const [dragging, setDragging] = useState(false);
+  const [focused, setFocused] = useState(false);
   const pending = useRef<number | null>(null);
   const snap = (value: number) => Math.min(max, Math.max(min, Math.round(value / step) * step));
   const x = scale.xToPx(hz);
@@ -187,6 +201,7 @@ export function XoLine({
     setDragging(false);
     commit();
   };
+  if (!dragging && !focused && !onAxis(hz, scale.x)) return null;
   return (
     <div
       className={["plot-xo", dragging && "plot-xo--active", disabled && "plot-xo--disabled"].filter(Boolean).join(" ")}
@@ -216,13 +231,17 @@ export function XoLine({
         onPointerMove={(event) => {
           if (!dragging) return;
           const parent = (event.currentTarget.parentElement?.offsetParent as HTMLElement | null)?.getBoundingClientRect();
-          if (parent) set(scale.pxToX(event.clientX - parent.left));
+          if (parent) set(toAxis(scale.pxToX(event.clientX - parent.left), scale.x));
         }}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onDoubleClick={(event) => event.stopPropagation()}
         onKeyUp={commit}
-        onBlur={commit}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          commit();
+        }}
         onKeyDown={(event) => {
           const keys: Record<string, number> = {
             ArrowLeft: hz - step,

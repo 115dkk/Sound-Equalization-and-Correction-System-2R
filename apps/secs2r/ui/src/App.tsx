@@ -74,6 +74,21 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
     shownKeptMdat.current = host.sideMdatKept;
     if (host.sideMdatKept !== null) toast.show({ id: "project.side_mdat_kept", tone: "warning", duration: 0, message: t("jobs.log.side_mdat_kept", { path: host.sideMdatKept }) });
   }, [host.sideMdatKept, toast, t]);
+  const shownRewStopFailure = useRef<number | null>(null);
+  const rewStopFailureToastId = useRef<number | null>(null);
+  useEffect(() => {
+    const failure = host.rewStopFailure;
+    if (failure === null || shownRewStopFailure.current === failure.id) return;
+    shownRewStopFailure.current = failure.id;
+    if (rewStopFailureToastId.current !== null) toast.dismiss(rewStopFailureToastId.current);
+    const text = errorText(t, failure.error);
+    rewStopFailureToastId.current = toast.show({
+      id: `rew.failed.${failure.reason}`,
+      tone: "danger",
+      duration: 0,
+      message: `${text.cause} ${text.next}`,
+    });
+  }, [host.rewStopFailure, toast, t]);
   const info = useResource("bootstrap");
   const project = useResource("project");
   const failure = useSyncExternalStore(session.errors.subscribe, session.errors.getSnapshot);
@@ -175,8 +190,11 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   }, [project?.tutorial, prefs]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
-      if ((event.ctrlKey || event.metaKey) && (event.code === "KeyM" || event.key.toLowerCase() === "m")) {
+      // Ctrl on macOS too: ⌘M minimises the window there.
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || event.metaKey) return;
+      // A modal dialog owns the keyboard, as for the frame's shortcuts.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.ctrlKey && (event.code === "KeyM" || event.key.toLowerCase() === "m")) {
         event.preventDefault(); setMeterOpen((open) => !open);
       }
     };

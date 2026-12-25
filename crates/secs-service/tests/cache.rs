@@ -1073,6 +1073,68 @@ fn reopened_fresh_cache_keeps_mimo_in_mdat() {
 }
 
 #[test]
+fn reopened_results_keep_the_scorecard_and_sub_values() {
+    let root = temp_root("reopened-lines");
+    fs::create_dir_all(&root).unwrap();
+    let (source, mut settings) = write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_max_supports = 1;
+    let mut store = secs_project::MeasurementStore::open(&source).unwrap();
+    let mut project_settings = secs_project::calibration_from_project(store.project());
+    project_settings.mimo_on = true;
+    project_settings.mimo_max_supports = 1;
+    secs_project::store_calibration(store.project_mut(), &project_settings);
+    store.save().unwrap();
+    let lines = |service: &Service| {
+        let Response::ResultLines(lines) =
+            call_ok(service, Request::ResultLines, Arc::new(NoEvents))
+        else {
+            panic!()
+        };
+        lines
+    };
+    let running = deterministic_service();
+    open(&running, &source);
+    calibrate_and_run_mimo(&running, &settings);
+    let live = lines(&running);
+    assert!(!live.channels.is_empty());
+    assert!(
+        live.channels
+            .iter()
+            .any(|line| line.mimo_support_count.is_some_and(|count| count > 0))
+    );
+    let Response::SubTakeValues(taken) =
+        call_ok(&running, Request::SubTakeValues, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+
+    let reopened = deterministic_service();
+    open(&reopened, &source);
+    assert!(read_results(&reopened).calibration.unwrap().cached);
+    let cached = lines(&reopened);
+    assert_eq!(cached.channels, live.channels);
+    assert_eq!(cached.total_delay_ms, live.total_delay_ms);
+    assert!(!cached.stale);
+    let Response::SubTakeValues(from_cache) =
+        call_ok(&reopened, Request::SubTakeValues, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert_eq!(from_cache.subs_manual, taken.subs_manual);
+    assert_eq!(from_cache.sub_main_delay_ms, taken.sub_main_delay_ms);
+    call_ok(
+        &reopened,
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    );
+    let behind = lines(&reopened);
+    assert!(behind.stale);
+    assert_eq!(behind.channels.len(), live.channels.len());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reopened_stale_cache_blocks_mdat_but_allows_camilla() {
     let root = temp_root("stale-cached-mdat");
     fs::create_dir_all(&root).unwrap();
@@ -1532,5 +1594,37 @@ fn commit_results_saves_the_cache_outside_the_lock_and_reports_a_failed_save_onc
             .iter()
             .all(|notice| notice.code != "cache_save_failed")
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_new_project_over_a_calibrated_one_starts_without_its_results() {
+    let root = temp_root("create-over-cache");
+    fs::create_dir_all(&root).unwrap();
+    let (path, settings) = write_case(&root, "room");
+    let service = deterministic_service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    assert!(
+        path.with_extension("irs")
+            .join("secs_run_cache.json")
+            .is_file()
+    );
+    call_ok(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+    let fresh = deterministic_service();
+    open(&fresh, &path);
+    assert!(read_results(&fresh).calibration.is_none());
     fs::remove_dir_all(root).unwrap();
 }

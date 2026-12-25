@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ipcError } from "../../ipc/mock";
 import { baseSettings, refusedBandEdit } from "./fixtures";
-import { infraState, nextBand, normalizeSub, rangeRejection, rejectionPlace, roomVolume, subOf, upperChoice, upperEdits, withBandEdge, xoDiffering, xoRecOffByEdit, type RangeRejection } from "./settingsView";
+import { infraState, nextBand, normalizeSub, rangeRejection, rejectionPlace, roomVolume, subOf, upperChoice, upperEdits, withBandEdge, xoDiffering, xoPeqBand, xoRecOffByEdit, type RangeRejection } from "./settingsView";
 
 // The edit rules themselves live in the service (calibration_settings_edit,
 // checked against upstream by the service_settings_edit oracle); these are the
@@ -32,6 +32,14 @@ describe("calibration settings view helpers", () => {
 
   it("reads the infra sub from the filters: none without a lone low-pass", () => {
     expect(infraState(baseSettings, ["SW1", "SW2"]).role).toBeNull();
+  });
+
+  it("reads the band the crossover PEQ works in: half to four times the crossover where a limit is 0", () => {
+    const band = (xo_peq_lo: number, xo_peq_hi: number, hz = 80) => xoPeqBand({ ...baseSettings, xo: { 프론트: hz }, xo_peq_lo, xo_peq_hi }, "프론트");
+    expect(band(0, 0)).toEqual([40, 320]);
+    expect(band(400, 0)).toEqual([400, 320]);
+    expect(band(0, 30)).toEqual([40, 30]);
+    expect(band(400, 0, 120)).toEqual([400, 480]);
   });
 
   it("chooses the RC upper limit's basis with the edits the service takes (ADR 0021)", () => {

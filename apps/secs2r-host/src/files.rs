@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use secs_types::ipc::{ErrorCode, HostLogLine, HostManaged, IpcError};
 
-use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject};
+use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject, local_drive_path};
 
 pub const LOG_LIMIT: u64 = 256 * 1024;
 
@@ -29,12 +29,7 @@ fn metadata_is_link_or_reparse(metadata: &fs::Metadata) -> bool {
 /// (SYSTEM) would otherwise open on the caller's behalf.
 pub fn validate_update_source(from_dir: &Path) -> Result<(), UpdateReject> {
     let text = from_dir.to_string_lossy();
-    let bytes = text.as_bytes();
-    let drive_absolute = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    if !drive_absolute {
+    if !local_drive_path(&text) {
         return Err(UpdateReject::Io(format!(
             "the update folder must be a local absolute path: {text}"
         )));
@@ -271,6 +266,28 @@ pub fn save_state(path: &Path, managed: &HostManaged) -> Result<(), IpcError> {
             format!("write {}: {error}", path.display()),
         )
     })
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Forgets what the service managed, so that a later installation does not go
+/// on with it. An update keeps the file.
+pub fn remove_state(path: &Path) -> std::io::Result<()> {
+    remove_if_present(path)
+}
+
+/// Removes everything the service reads from a state folder that others could
+/// write to.
+pub fn discard_state_directory(directory: &Path) -> std::io::Result<()> {
+    for name in ["host.json", "host.log", "host.log.1"] {
+        remove_if_present(&directory.join(name))?;
+    }
+    Ok(())
 }
 
 pub fn load_logs(path: &Path, maximum: usize) -> Vec<HostLogLine> {
@@ -590,6 +607,39 @@ mod tests {
             files.operations.last().map(String::as_str),
             Some("rename:secs2r-host.old.exe:secs2r-host.exe")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_removed_state_leaves_nothing_to_resume() {
+        let root = root("remove-state");
+        let path = root.join("host.json");
+        save_state(&path, &managed()).unwrap();
+        fs::write(root.join("host.log"), b"{}\n").unwrap();
+        remove_state(&path).unwrap();
+        assert_eq!(load_state(&path).unwrap(), HostManaged::default());
+        assert!(root.join("host.log").exists());
+        remove_state(&path).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_state_folder_keeps_nothing_the_service_reads() {
+        let root = root("discard-state");
+        discard_state_directory(&root).unwrap();
+        for name in ["host.json", "host.log", "host.log.1", "other.txt"] {
+            fs::write(root.join(name), b"planted").unwrap();
+        }
+        discard_state_directory(&root).unwrap();
+        assert_eq!(
+            load_state(&root.join("host.json")).unwrap(),
+            HostManaged::default()
+        );
+        assert!(load_logs(&root.join("host.log"), 10).is_empty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        // What cannot be removed is an error, not a trusted state.
+        fs::create_dir(root.join("host.json")).unwrap();
+        assert!(discard_state_directory(&root).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

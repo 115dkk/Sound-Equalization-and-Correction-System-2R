@@ -1,5 +1,5 @@
-use crate::ProjectError;
 use crate::pyjson::{Shape, field, python_repr_str};
+use crate::{Project, ProjectError, PyJson};
 use secs_types::ipc::Notice;
 use secs_types::role::{PRESETS, ROLES, RoleKind, SUB_ROLES, role_group, role_kind, role_order};
 use serde::{Deserialize, Serialize};
@@ -265,6 +265,30 @@ impl SpeakerConfig {
             biamp_default: biamp,
         })
     }
+    /// Gives every speaker one full-range band on the output its LF band has
+    /// (the first band's if it has no LF), and turns bi-amping off for new
+    /// ones. The other outputs are not renumbered: a full-range sweep could end
+    /// up on a tweeter's amplifier. `true` when a speaker was split.
+    fn single_amp(&mut self) -> bool {
+        self.biamp_default = false;
+        let mut split = false;
+        for speaker in &mut self.speakers {
+            if speaker.bands.len() <= 1 {
+                continue;
+            }
+            let low = speaker.bands.iter().position(|band| band.band == "LF");
+            let mut keep = speaker.bands.swap_remove(low.unwrap_or(0));
+            keep.band = if role_kind(&speaker.role) == RoleKind::Sub {
+                "SUB"
+            } else {
+                "FULL"
+            }
+            .into();
+            speaker.bands = vec![keep];
+            split = true;
+        }
+        split
+    }
     pub fn roles(&self) -> Vec<&str> {
         self.speakers.iter().map(|s| s.role.as_str()).collect()
     }
@@ -347,9 +371,11 @@ impl SpeakerConfig {
         out: Option<i64>,
         pol: Option<String>,
     ) -> Result<(), ProjectError> {
-        let speaker = self
+        // Edited as a copy, so that a refused band leaves the role as it was.
+        let mut speaker = self
             .speakers
-            .get_mut(index)
+            .get(index)
+            .cloned()
             .ok_or_else(|| ProjectError::Invalid("speaker index out of range".into()))?;
         if let Some(role) = role {
             let was_sub = role_kind(&speaker.role) == RoleKind::Sub;
@@ -374,12 +400,9 @@ impl SpeakerConfig {
             speaker.size = size;
         }
         if out.is_some() || pol.is_some() {
-            let band_index = band_index.ok_or_else(|| {
-                ProjectError::Invalid("band index is required for band fields".into())
-            })?;
             let band = speaker
                 .bands
-                .get_mut(band_index)
+                .get_mut(band_index.unwrap_or(0))
                 .ok_or_else(|| ProjectError::Invalid("band index out of range".into()))?;
             if let Some(out) = out {
                 band.out = out;
@@ -392,6 +415,7 @@ impl SpeakerConfig {
                 "band index without a band field".into(),
             ));
         }
+        self.speakers[index] = speaker;
         self.preset = "custom".into();
         Ok(())
     }
@@ -453,13 +477,18 @@ impl SpeakerConfig {
         let mut outs = BTreeMap::new();
         for speaker in &self.speakers {
             for band in &speaker.bands {
-                if band.out < 1 {
+                if !(1..=MAX_OUTPUT_NUMBER).contains(&band.out) {
+                    let range = if band.out < 1 {
+                        "1 이상 정수"
+                    } else {
+                        "1–256 정수"
+                    };
                     let out = band.out.to_string();
                     rows.push(validation_row(
                         "out_invalid",
                         [("role", speaker.role.as_str()), ("out", out.as_str())],
                         format!(
-                            "{}: 출력 채널 번호가 잘못되었습니다({}, 1 이상 정수)",
+                            "{}: 출력 채널 번호가 잘못되었습니다({}, {range})",
                             speaker.role, band.out
                         ),
                     ));
@@ -584,6 +613,45 @@ fn validation_row<const N: usize>(
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
         message,
+    }
+}
+
+impl Project {
+    /// Turns a bi-amped project into a single-amp one (`secs.wizard.single_amp`
+    /// of upstream SECS 2, GPL-3.0-only). The measurements stay; a position is
+    /// done when it has every speaker of the new configuration, and a timing
+    /// reference that named a band names its speaker.
+    pub fn single_amp(&mut self) {
+        if !self.config.single_amp() {
+            return;
+        }
+        let roles = self.config.roles();
+        if let PyJson::Array(records) = &mut self.measurements {
+            for record in records {
+                let Some(fields) = record.object_mut() else {
+                    continue;
+                };
+                let irs = field(fields, "ir").and_then(PyJson::object).unwrap_or(&[]);
+                let done = !roles.is_empty()
+                    && roles
+                        .iter()
+                        .all(|role| field(irs, role).is_some_and(PyJson::is_truthy));
+                match fields.iter_mut().find(|(key, _)| key == "done") {
+                    Some((_, value)) => *value = PyJson::Bool(done),
+                    None => fields.push(("done".into(), PyJson::Bool(done))),
+                }
+            }
+        }
+        let devices = self.extra.iter_mut().find(|(key, _)| key == "devices");
+        let reference = devices
+            .and_then(|(_, devices)| devices.object_mut())
+            .and_then(|devices| devices.iter_mut().find(|(key, _)| key == "timing_ref_role"));
+        if let Some((_, PyJson::Str(reference))) = reference
+            && let Some((speaker, _)) = reference.split_once(':')
+            && roles.contains(&speaker)
+        {
+            *reference = speaker.to_owned();
+        }
     }
 }
 

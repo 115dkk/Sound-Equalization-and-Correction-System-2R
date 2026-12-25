@@ -2,7 +2,7 @@
 // src/secs/wizard/step8_mdat.py (the export step) and the hidden export card
 // of step_calibration.py (staged mdat, U3).
 import type { StepState } from "../../app/model";
-import { serviceView, type HostState } from "../../host/model";
+import { managedTargets, serviceView, type HostState } from "../../host/model";
 import type { ApplyLevel } from "../../ipc/bindings/ApplyLevel";
 import type { ApplySettings } from "../../ipc/bindings/ApplySettings";
 import type { ApplyStatus } from "../../ipc/bindings/ApplyStatus";
@@ -183,14 +183,35 @@ export type ApplyRun =
    * `ApplyResult` with `outcome: applied`: the design now runs there, its
    * files in `folder`. `handedOver`: 관리 found no CamillaDSP running
    * (`outcome: handed_over`), so the service starts one with the design.
+   * `managed`: the service keeps it, until a status says it let go.
    */
-  | { status: "applied"; designId: string; folder: string; handedOver?: true }
+  | { status: "applied"; designId: string; folder: string; handedOver?: true; managed?: true }
   /** CamillaDSP refused the new configuration and went back to the previous one (`outcome: rolled_back`). */
   | { status: "rolled_back"; error: IpcError }
   /** The job failed, or the service refused the call before a job started (`permission_denied`, `apply_failed`, `unsupported`, …). */
   | { status: "failed"; error: IpcError }
   /** `revert_eqapo` took SECS 2R's lines out of `config.txt`. */
   | { status: "reverted" };
+
+/**
+ * The runs after a status read. Once the service has let a target go it no
+ * longer keeps the run: it ended CamillaDSP, so that run is over; Equalizer
+ * APO's line stays in config.txt, so that one is a plain 적용.
+ */
+export function runsAfterStatus(runs: ApplyView["runs"], status: ApplyStatus): ApplyView["runs"] {
+  // A service that is stopped or does not answer says nothing about its targets.
+  if (!status.host_status && status.host !== "not_installed") return runs;
+  const managed = managedTargets(status.host_status ?? null);
+  const { camilla, eqapo, ...rest } = runs;
+  const camillaOver = camilla?.status === "applied" && camilla.managed && !managed.camilla;
+  const eqapoPlain = eqapo?.status === "applied" && eqapo.managed && !managed.eqapo;
+  if (!camillaOver && !eqapoPlain) return runs;
+  return {
+    ...rest,
+    ...(camilla && !camillaOver ? { camilla } : {}),
+    ...(eqapo ? { eqapo: eqapoPlain ? { status: "applied", designId: eqapo.designId, folder: eqapo.folder } : eqapo } : {}),
+  };
+}
 
 export type ApplyView = {
   /** `AppSettings.apply`: each target's level, CamillaDSP's websocket address and, for 관리, its executable. */
@@ -203,7 +224,7 @@ export type ApplyView = {
   host: HostView;
   /** `apply_status`, read while a target is set to 적용; null until the first answer. */
   status: ApplyStatus | null;
-  /** `apply_status` is being read. */
+  /** `apply_status` is being read for the first time, or again with 다시 확인; a poll in the background does not count. */
   checking: boolean;
   /** Equalizer APO runs on Windows only (`bootstrap.platform.os`). */
   windows: boolean;
@@ -217,6 +238,13 @@ export type ApplyView = {
 
 /** A host action that failed, shown in the service block of the row it was started from. */
 export type HostFailure = { action: "install" | "stop"; target: ApplyTarget; error: IpcError };
+
+/** Whether a failed host action still says something: not once the service runs (서비스 설치), nor once it has let the target go (관리 끄기). */
+export function hostFailureStands({ failure, service, status }: HostView): boolean {
+  if (!failure) return false;
+  if (failure.action === "install") return service !== "running";
+  return service !== "not_installed" && (status === null || managedTargets(status)[failure.target]);
+}
 
 export type HostView = {
   /** `apply_status.host`; null until the first answer. */
@@ -279,7 +307,7 @@ export function hostProblem(host: HostView): HostProblem | null {
  * text like the service's `validate_address` (crates/secs-service/src/apply.rs):
  * `host:port`, or `[host]:port` for IPv6, with a host and a port 1–65535.
  */
-export type AddressProblem = "format" | "port";
+export type AddressProblem = "format" | "port" | "remote";
 
 /** Rust's `u16::from_str`: ASCII digits after an optional `+`. */
 const PORT = /^\+?\d+$/;
@@ -322,15 +350,16 @@ export function addressText(view: Pick<ExportView, "apply">): string {
 
 /**
  * What holds `target`'s 적용 or 관리 off, or null when nothing on this
- * screen does. CamillaDSP: the address field, then an ASIO side without a
- * driver (the design name does not matter: 적용 writes to its own folder).
+ * screen does. CamillaDSP: the address field, then a side it cannot open,
+ * an ASIO one without a driver or a file placeholder (the design name does
+ * not matter: 적용 writes to its own folder).
  * Equalizer APO: Windows only, then the install, while the status is unknown
  * or says it is missing. 관리 then needs Windows, CamillaDSP's executable,
  * and a running service.
  */
 export type ApplyProblem =
   | { field: "address"; problem: AddressProblem }
-  | { field: DeviceSide; problem: DeviceProblem }
+  | { field: DeviceSide; problem: DeviceProblem | "file" }
   | { field: "eqapo"; problem: "windows" | "checking" | "not_installed" }
   | { field: "manage"; problem: "windows" }
   | { field: "exe_path"; problem: "missing" }
@@ -340,8 +369,11 @@ export function applyProblem(view: ExportView, target: ApplyTarget): ApplyProble
   if (target === "camilla") {
     const address = view.apply.addressDraft === null ? null : addressProblem(view.apply.addressDraft);
     if (address) return { field: "address", problem: address };
+    // The service starts CamillaDSP on this PC.
+    if (applyLevel(view, target) === "manage" && !isLoopback(addressText(view))) return { field: "address", problem: "remote" };
     for (const side of ["capture", "playback"] as const) {
-      const problem = deviceProblem(view.camillaDevices[side]);
+      const device = view.camillaDevices[side];
+      const problem = deviceProblem(device) ?? (device.type === "file" ? "file" : null);
       if (problem) return { field: side, problem };
     }
     return manageProblem(view, target);

@@ -86,10 +86,11 @@ const base: ConnectView = {
   settings: null,
   config: sampleView.config,
   sampleRate: 48000,
+  shareModes: true,
   rew: { launch: "idle", problem: null, problemDetail: null, readingSettings: false, switchingDriver: false, details: {}, executableError: null },
   micCalibration: { status: { file: null, attached: 0, attachable: 0 }, busy: null, error: null },
   levels: {},
-  level: { monitor: "off", error: null, reading: null, playing: null, playingAll: false, masterDbfs: -20 },
+  level: { monitor: "off", error: null, reading: null, playing: null, playingAll: false, playFailure: null, masterDbfs: -20 },
 };
 
 /** Nothing chosen yet: REW is not running, native devices are there. */
@@ -155,11 +156,17 @@ export const rewJavaView: ConnectView = {
 /** REW switching from Java to ASIO: the fields wait until it has reopened its devices. */
 export const rewSwitchingView: ConnectView = { ...rewJavaView, rew: { ...rewJavaView.rew, switchingDriver: true } };
 
-/** A portable REW the project names instead of the installed one (TD-221). */
+/** A portable REW chosen on this computer instead of the installed one (TD-221). */
 export const rewExecutableView: ConnectView = {
   ...rewJavaView,
-  settings: { ...rewJavaView.settings!, rew_executable: "D:/Tools/REW/roomeqwizard.exe" },
+  settings: { ...rewJavaView.settings!, rew_executable: "D:/Tools/REW/roomeqwizard.exe", rew_executable_local: "D:/Tools/REW/roomeqwizard.exe" },
   rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, executable: "D:/Tools/REW/roomeqwizard.exe" } },
+};
+
+/** A received project that names a program: shown as text, never started (sec_local-01). */
+export const rewForeignExecutableView: ConnectView = {
+  ...rewJavaView,
+  settings: { ...rewJavaView.settings!, rew_executable: "//nas/share/rew.exe" },
 };
 
 /** A relative path typed into REW 실행 파일: the service's refusal at the field, the stored path kept. */
@@ -222,7 +229,7 @@ export const nativeErrorView: ConnectView = {
 export const levelHalfView: ConnectView = {
   ...nativeView,
   levels: halfLevels,
-  level: { monitor: "receiving", error: null, reading: { rms_dbfs: -24.6, peak_dbfs: -13.9, spl_db: 76.8, clipping: false }, playing: "Rs", playingAll: true, masterDbfs: -20 },
+  level: { monitor: "receiving", error: null, reading: { rms_dbfs: -24.6, peak_dbfs: -13.9, spl_db: 76.8, clipping: false }, playing: "Rs", playingAll: true, playFailure: null, masterDbfs: -20 },
 };
 
 /**

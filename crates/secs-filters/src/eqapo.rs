@@ -555,6 +555,31 @@ fn share_delay(
     Ok((true, common_delays))
 }
 
+// Only identical physical filters commute with the support sum. Graphs
+// satisfy this by construction, but writers also accept hand-built plans.
+fn shared_fixed(plan: &FilterPlan, role: &str, ops: &[Op]) -> Vec<Op> {
+    let filters = ops
+        .iter()
+        .filter(|op| op.is_fixed())
+        .cloned()
+        .collect::<Vec<_>>();
+    if plan
+        .mimo
+        .iter()
+        .filter(|path| path.support == role)
+        .all(|path| {
+            path.ops
+                .iter()
+                .filter(|op| op.is_fixed())
+                .eq(filters.iter())
+        })
+    {
+        filters
+    } else {
+        Vec::new()
+    }
+}
+
 fn move_fixed(
     plan: &FilterPlan,
     path: &MimoFeed,
@@ -739,20 +764,16 @@ pub fn eqapo_filters(
     let main_fixed = plan
         .main_ops
         .iter()
-        .map(|(role, ops)| {
-            (
-                role.as_str(),
-                ops.iter()
-                    .filter(|op| op.is_fixed())
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        })
+        .map(|(role, ops)| (role.as_str(), shared_fixed(plan, role, ops)))
         .collect::<Vec<_>>();
     lines.extend([String::new(), "# 3) main output paths".into()]);
-    for (role, ops) in &plan.main_ops {
+    for ((role, ops), (_, hoisted)) in plan.main_ops.iter().zip(&main_fixed) {
         let channel = virtual_channel("main", role);
-        let body = eqapo_ops(ops.iter().filter(|op| !op.is_fixed()), &channel, firs)?;
+        let body = eqapo_ops(
+            ops.iter().filter(|op| hoisted.is_empty() || !op.is_fixed()),
+            &channel,
+            firs,
+        )?;
         if !body.is_empty() {
             lines.push(format!("Channel: {channel}"));
             lines.extend(body);
@@ -767,35 +788,10 @@ pub fn eqapo_filters(
         lines.extend(eqapo_ops(&plan.lfe_ops, "VLFE", firs)?);
     }
 
-    // Fixed sub filters can move past the final sum only if every contributing
-    // support uses the same filters. make_plan establishes this invariant;
-    // the check keeps the public writer safe for independently built plans.
     let fixed: Vec<Vec<Op>> = plan
         .subs
         .iter()
-        .map(|(role, feed)| {
-            let filters = feed
-                .ops
-                .iter()
-                .filter(|op| op.is_fixed())
-                .cloned()
-                .collect::<Vec<_>>();
-            if plan
-                .mimo
-                .iter()
-                .filter(|path| path.support == *role)
-                .all(|path| {
-                    path.ops
-                        .iter()
-                        .filter(|op| op.is_fixed())
-                        .eq(filters.iter())
-                })
-            {
-                filters
-            } else {
-                Vec::new()
-            }
-        })
+        .map(|(role, feed)| shared_fixed(plan, role, &feed.ops))
         .collect();
     bass_buses(plan, firs, &sends, &fixed, &mut lines)?;
 
@@ -1144,6 +1140,11 @@ pub fn prepare_eqapo(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
+    graph
+        .plan()
+        .check_emitted_rate(options.output_rate, |_, hz| {
+            secs_graph::emit::pyfmt::round_ndigits(hz, 2)
+        })?;
     if let Some(block) = filter_export_block(
         ExportKind::EqualizerApo,
         !graph.chain().subs.is_empty(),
