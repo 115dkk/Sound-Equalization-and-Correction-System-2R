@@ -944,12 +944,27 @@ impl Service {
         let reader = read_file(path, &roles, None, 1)
             .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?;
         let rows = reader.rows();
+        // Classify against all roles first: an unplanned centre must not
+        // become the first channel of a stereo project by file order.
+        let layout = lock(&self.session).require().ok().map(|open| {
+            let project = open.project();
+            (
+                plan_for(project, &Default::default()).roles,
+                measure::position_count(project),
+            )
+        });
         let result = MdatScanResult {
             suggestions: rows
                 .iter()
                 .enumerate()
                 .filter_map(|(index, row)| {
-                    row.role.as_ref().map(|role| MdatAssignment {
+                    let role = row.role.as_ref()?;
+                    if layout.as_ref().is_some_and(|(roles, count)| {
+                        !roles.contains(role) || !(1..=*count).contains(&row.position)
+                    }) {
+                        return None;
+                    }
+                    Some(MdatAssignment {
                         measurement: row.title.clone(),
                         role: role.clone(),
                         index: Some(index),
@@ -1042,11 +1057,15 @@ impl Service {
                     || assignments[index].role.is_some()
                     || !plan.roles.contains(&a.role)
                 {
-                    return Err(input("assignments", "invalid row or role"));
+                    return Err(input("assignments", "invalid row or role")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 let position = a.position.unwrap_or(params.position);
                 if !(1..=measure::position_count(&project)).contains(&position) {
-                    return Err(input("position", "position outside layout"));
+                    return Err(input("position", "position outside layout")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 assignments[index] = measurement_file::Assignment {
                     role: Some(a.role),

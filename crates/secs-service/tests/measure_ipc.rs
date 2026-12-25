@@ -1996,6 +1996,67 @@ fn rew_driver_and_devices_stay_while_a_measurement_runs() {
 }
 
 #[test]
+fn mdat_suggestions_follow_the_open_project_without_reclassifying_rows() {
+    let root = root("mdat-plan");
+    let service = Service::new(Deps::default());
+    let scan = |path: &Path| {
+        let Response::MdatScan(scan) = call(
+            &service,
+            Request::MdatScan(MdatScanParams {
+                path: path.to_string_lossy().into_owned(),
+            }),
+        ) else {
+            panic!()
+        };
+        scan
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../oracle/goldens/mdat/build_3_real_48000_bytes.bin");
+    let all = scan(&source);
+    assert_eq!(all.suggestions.len(), 3);
+    new(&service, &root.join("room.secs"));
+    let stereo = scan(&source);
+    assert_eq!(stereo.measurements, all.measurements);
+    assert_eq!(stereo.suggestions.len(), 1);
+    assert_eq!(stereo.suggestions[0].role, "L");
+
+    let mut impulse = vec![0.0; 4096];
+    impulse[100] = 1.0;
+    let centre = root.join("centre.mdat");
+    let row = secs_mdat::MeasurementInput {
+        title: "C".into(),
+        notes: String::new(),
+        sample_rate_hz: 48_000,
+        samples: impulse,
+        start_time_s: 0.0,
+        spl_offset_db: None,
+        source_info: None,
+        computed: false,
+    };
+    let mut uuid = 0;
+    fs::write(
+        &centre,
+        secs_mdat::build(
+            &[row],
+            secs_mdat::TEMPLATE,
+            None,
+            0,
+            &mut || {
+                uuid += 1;
+                uuid
+            },
+            &secs_compute::Context::serial(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let result = scan(&centre);
+    assert_eq!(result.measurements[0].role.as_deref(), Some("C"));
+    assert!(result.suggestions.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn native_sweep_lengths_fit_the_session_budget() {
     let root = root("native-budget");
     let service = Service::new(Deps::default());
