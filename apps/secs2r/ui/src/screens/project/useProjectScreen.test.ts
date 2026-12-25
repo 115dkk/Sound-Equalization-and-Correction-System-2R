@@ -374,3 +374,21 @@ it("stays busy while the browsed project opens", async () => {
     expect(session.stores.project.getSnapshot()?.path).toBe("C:/rooms/B.secs");
   } finally { await end(); }
 });
+
+it("asks nothing about a tutorial, which cannot be saved, and says so before a file is chosen", async () => {
+  const { mock, session, hook, close, end } = await lockedScreen();
+  try {
+    await act(async () => { hook.result.current.actions.startTutorial(); await session.settled(); });
+    expect(session.stores.project.getSnapshot()).toMatchObject({ tutorial: true, dirty: true });
+    for (const save of ["onSave", "onSaveAs"] as const) {
+      mock.calls.length = 0;
+      await act(async () => { hook.result.current.menu[save](); await session.settled(); });
+      expect(mock.calls.some((r) => r.method === "dialog_save_project")).toBe(false);
+      expect(session.errors.getSnapshot()?.error.code).toBe("tutorial_blocked");
+      session.errors.set(null);
+    }
+    await act(async () => { hook.result.current.requestClose(); await session.settled(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    expect(close).toHaveBeenCalledOnce();
+  } finally { await end(); }
+});

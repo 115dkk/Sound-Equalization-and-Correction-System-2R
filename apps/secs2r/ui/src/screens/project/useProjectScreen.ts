@@ -31,7 +31,9 @@ export function useProjectScreen(close: () => Promise<void>) {
   };
   /** Asks about unsaved changes when there are any: the answer goes on with `work`. */
   const asksFirst = (reason: UnsavedReason, work: () => Promise<void>): boolean => {
-    if (!session.hasPendingProjectEdits() && !session.stores.project.getSnapshot()?.dirty) return false;
+    const current = session.stores.project.getSnapshot();
+    // A tutorial cannot be saved, so there is nothing to ask (upstream's `ask_before_close = not trial`).
+    if (current?.tutorial || (!session.hasPendingProjectEdits() && !current?.dirty)) return false;
     waiting.current = work;
     show({ kind: "unsaved", reason, fileName: project?.name || null });
     return true;
@@ -46,7 +48,10 @@ export function useProjectScreen(close: () => Promise<void>) {
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();
     if (!await session.projectEditsSettled()) return false;
-    const stored = session.stores.project.getSnapshot()?.path;
+    const current = session.stores.project.getSnapshot();
+    // The service refuses this and says why; no file is chosen for it first.
+    if (current?.tutorial) { await ask({ method: "project_save", params: { path: null } }); return false; }
+    const stored = current?.path;
     let path = as ? "" : stored;
     if (!path) path = await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) ?? "";
     if (!path || !guard.alive()) return false;
@@ -97,7 +102,7 @@ export function useProjectScreen(close: () => Promise<void>) {
       onSaveAs: () => perform(async () => { await save(true); }),
     },
     requestClose: () => guard("close", close),
-    offerTutorial: () => show({ kind: "tutorial", dirty: project?.dirty ?? false }),
+    offerTutorial: () => show({ kind: "tutorial", dirty: !!project?.dirty && !project.tutorial }),
     finishTutorial: () => {
       const back = previous.current;
       // Without a project to go back to, the next one starts here: it needs a file, which the user names.
