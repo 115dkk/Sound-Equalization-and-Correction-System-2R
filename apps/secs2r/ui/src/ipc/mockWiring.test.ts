@@ -123,6 +123,8 @@ describe("P33 mock wiring", () => {
   it("keeps monitors alive while draining jobs, and stops them with Finished/stopped", async () => {
     const mock = createMockService({ tickMs: 0 });
     const events: JobEvent[] = []; mock.events.subscribe((event) => events.push(event));
+    // The mock method would send no reading without a play.
+    await mock.request({ method: "measure_configure", params: { method: "native", input_device: null, output_device: null, input_channel: null, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
     const watch = await mock.request({ method: "status_watch_start" });
     const meter = await mock.request({ method: "level_monitor_start", params: { role: null } });
     mock.drain(); expect(events).toHaveLength(2);

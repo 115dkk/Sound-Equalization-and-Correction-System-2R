@@ -285,7 +285,7 @@ describe("useConnectScreen", () => {
   });
 
   it("refreshes REW on each opening, monitors only a ready active path, and stops on leaving", async () => {
-    await session.configure({ method: "mock" });
+    await session.configure({ method: "native" });
     const { result, rerender } = renderHook(({ active }) => useConnectView(active), { wrapper, initialProps: { active: false } });
     await perform(() => rerender({ active: true }));
     expect(mock.calls).toContainEqual({ method: "rew_info" });

@@ -606,7 +606,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         return;
       }
       if (job.kind === "status_watch") events.emit({ event: "measure_status", job: job.id, status: methods() });
-      else {
+      // The mock method reads only while a check sound plays (monitor.rs sampled_loop).
+      else if (playing || measureConfig.method !== "mock") {
         events.emit({ event: "meter", job: job.id, rms_dbfs: playing ? playing.master - 10 : -62, peak_dbfs: playing ? playing.master : -49, spl_db: playing ? 78.5 : 32, clipping: false });
         if (playing && --playing.ticks <= 0) {
           levels.levels[playing.role] = playing.master - 10; levels.spl[playing.role] = 78.5;
