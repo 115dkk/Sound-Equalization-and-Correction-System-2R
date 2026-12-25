@@ -3,8 +3,9 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -789,4 +790,43 @@ fn project_new_keeps_an_existing_project_unless_forced() {
     assert_eq!(forced[0]["reply"]["data"]["data"]["preset"], "4.0");
     assert_ne!(fs::read(&project).unwrap(), before);
     fs::remove_dir_all(root).unwrap();
+}
+
+/// `sample` prints its progress from the job's thread, where a panic would lose the job's end.
+#[test]
+fn a_closed_output_pipe_ends_the_command() {
+    let root = root("closed-pipe");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--sample"]).0);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_secs2r-cli"))
+        .args(["sample", &path, "--positions", "3"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("\"event\":\"progress\"") {
+        line.clear();
+        assert_ne!(reader.read_line(&mut line).unwrap(), 0, "no progress event");
+    }
+    drop(reader);
+
+    let closed = Instant::now();
+    let ended = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if closed.elapsed() > Duration::from_secs(30) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if !ended {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+    assert!(ended, "the command still runs 30 s after its reader left");
 }

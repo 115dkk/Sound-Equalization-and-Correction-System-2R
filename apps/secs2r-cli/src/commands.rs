@@ -5,6 +5,7 @@ use crate::runner::Runner;
 use secs_api::Secs;
 use secs_types::ipc::*;
 use serde::Serialize;
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -450,9 +451,24 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
 }
 
 pub(crate) fn print_json(value: &impl Serialize) {
-    match serde_json::to_string(value) {
-        Ok(line) => println!("{line}"),
-        Err(error) => eprintln!("secs2r-cli: could not serialize output: {error}"),
+    let line = match serde_json::to_string(value) {
+        Ok(line) => line,
+        Err(error) => {
+            eprintln!("secs2r-cli: could not serialize output: {error}");
+            return;
+        }
+    };
+    // `println!` panics when nobody reads the output or the disk is full. On a job's thread
+    // that loses the job's last event, and the command waits for it until JOB_TIMEOUT.
+    let written = writeln!(std::io::stdout().lock(), "{line}");
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            let _ = writeln!(
+                std::io::stderr(),
+                "secs2r-cli: could not write output: {error}"
+            );
+        }
+        std::process::exit(1);
     }
 }
 
