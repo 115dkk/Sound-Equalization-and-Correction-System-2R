@@ -343,6 +343,68 @@ describe("level monitor silence", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
   });
 
+  /** A session on the REW method with the monitor started; `requests` lists what the level monitor was asked. */
+  async function rewMonitor() {
+    vi.useFakeTimers();
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    await session.start(); await session.settled(); await session.configure({ method: "rew" }); await session.monitor(true);
+    const read = () => {
+      const job = session.jobs.getSnapshot().jobs.find((known) => known.kind === "level_monitor" && known.status === "running")!.job;
+      mock.events.emit({ event: "meter", job, rms_dbfs: -40, peak_dbfs: -30, spl_db: null, clipping: false });
+    };
+    return { session, mock, read,
+      requests: () => mock.calls.map((call) => call.method).filter((method) => method === "level_monitor_start" || method === "level_monitor_stop"),
+      end: async () => { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); } };
+  }
+
+  it("lets REW set up and play a level burst without readings, and watches for them again when it ends (sa-x01)", async () => {
+    const { session, read, requests, end } = await rewMonitor();
+    try {
+      read();
+      await vi.advanceTimersByTimeAsync(500);
+      session.stores.monitor.set({ playing: "L" });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("receiving");
+      // A reading during the burst starts no countdown either.
+      read();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      session.stores.monitor.set({ playing: null });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests()).toEqual(["level_monitor_start", "level_monitor_stop", "level_monitor_start"]);
+    } finally { await end(); }
+  });
+
+  it("gives a started REW monitor five seconds for its first reading (sa-x01)", async () => {
+    const { session, requests, end } = await rewMonitor();
+    try {
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("starting");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests()).toEqual(["level_monitor_start", "level_monitor_stop", "level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("stalled");
+    } finally { await end(); }
+  });
+
+  it("does not restart a REW monitor that failed during a burst (sa-x01)", async () => {
+    const { session, mock, read, requests, end } = await rewMonitor();
+    try {
+      read();
+      session.stores.monitor.set({ playing: "L" });
+      mock.failJobs("level_monitor", "rew_failed", "REW went away");
+      mock.tick();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "offline", playing: null });
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await end(); }
+  });
+
   it("does not start again if switched off while the restart is stopping", async () => {
     vi.useFakeTimers();
     const mock = createMockService({ tickMs: 0 });
@@ -356,7 +418,7 @@ describe("level monitor silence", () => {
         if (request.method === "level_monitor_stop") await new Promise<void>((resolve) => { release = resolve; });
         return value;
       });
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
       const stopped = session.monitor(false);
       release(); await stopped;
       expect(session.stores.monitor.getSnapshot().monitor).toBe("off");

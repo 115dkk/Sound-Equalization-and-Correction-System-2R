@@ -612,14 +612,18 @@ export function createSession(ipc: Ipc) {
   // restarts on silence (monitor.rs rew_loop forwards its 0.25 s level
   // callbacks). The native monitor streams 0.1 s readings while idle (P138)
   // but pauses them for the length of a play, and the mock reads only during
-  // a play, so a gap there is normal and never restarts them.
+  // a play, so a gap there is normal and never restarts them. REW's loop
+  // sends no reading while it asks REW to set up a play (play_pink), so a
+  // play holds this watch off, and its end (at most the queue's 8 s) starts it.
   const staleMeterMs = 1000;
+  /** The first reading waits for the requests that start REW's meter; one of them alone may take this long (secs-rew READ_TIMEOUT). */
+  const firstMeterMs = 5000;
   /** A failed monitor finish that carries no error of its own. */
   const unknownMonitorFailure = internalError("level monitor failed without an error", true);
   function clearMeterTimer() { clearTimeout(meterTimer); meterTimer = undefined; }
-  function armMeterTimer() {
+  function armMeterTimer(silence = staleMeterMs) {
     clearMeterTimer();
-    if (!monitorWanted || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
+    if (!monitorWanted || meterHeld || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
     const epoch = monitorEpoch;
     meterTimer = setTimeout(() => {
       meterTimer = undefined;
@@ -635,14 +639,23 @@ export function createSession(ipc: Ipc) {
         throw error;
       }).finally(() => { restartingMonitor = false; });
       run(() => monitorQueue);
-    }, staleMeterMs);
+    }, silence);
   }
+  /** A play is on: no reading is expected until it ends. */
+  let meterHeld = false;
+  level.subscribe(() => {
+    const held = level.getSnapshot().playing !== null;
+    if (held === meterHeld) return;
+    meterHeld = held;
+    if (held) clearMeterTimer();
+    else if (monitoring) armMeterTimer();
+  });
   async function startMonitor() {
     const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
     if (!monitoring) return;
-    armMeterTimer();
+    armMeterTimer(firstMeterMs);
     // The mock reads only during a play, so no reading would ever say that it runs.
     if (stores.measurementSettings.getSnapshot()?.method === "mock") level.set({ monitor: "receiving" });
   }
