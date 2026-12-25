@@ -3,9 +3,10 @@
 // (onChange) and commit once per gesture (onCommit); a double click on a
 // target point stays with the point; the RC band can have only a lower
 // edge; Graph's axis range can be held by the screen.
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { PrefsScope } from "../../app/prefs";
 import { installFakeCanvas } from "../../test/canvas";
 import { renderWith } from "../../test/render";
 import type { AxisRangeValue } from "./AxisRange";
@@ -191,6 +192,76 @@ describe("XO line", () => {
   });
 });
 
+/** SCALE with the frequency axis narrowed, as the axis popover does. */
+const narrowed = (x: [number, number], y: [number, number] = [-30, 15]): PlotScale => ({ ...SCALE, x, y });
+
+describe("editors outside the shown range", () => {
+  const POINTS: TargetPoint[] = [
+    { hz: 20, db: 6 },
+    { hz: 150, db: 2 },
+    { hz: 1000, db: 0 },
+  ];
+  const handles = () => [...document.querySelectorAll(".plot-handle")].map((handle) => handle.getAttribute("data-ui"));
+
+  it("draws only the target points inside both axes, under their own numbers", () => {
+    const view = renderWith(<TargetHandles id="t" points={POINTS} scale={narrowed([20, 300])} onChange={() => {}} />);
+    expect(handles()).toEqual(["t.point.1", "t.point.2"]);
+    view.unmount();
+    renderWith(<TargetHandles id="t" points={POINTS} scale={narrowed([5, 20000], [-5, 5])} onChange={() => {}} />);
+    expect(handles()).toEqual(["t.point.2", "t.point.3"]);
+  });
+
+  it("keeps a focused point that keys move past the edge until focus leaves, and commits it once", () => {
+    const onCommit = vi.fn();
+    function Held() {
+      const [points, setPoints] = useState(POINTS);
+      return <TargetHandles id="t" points={points} scale={narrowed([20, 160])} onChange={setPoints} onCommit={onCommit} />;
+    }
+    renderWith(<Held />);
+    const handle = ui("t.point.2");
+    fireEvent.focus(handle);
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+    expect(handles()).toEqual(["t.point.1", "t.point.2"]);
+    fireEvent.keyUp(handle, { key: "ArrowRight" });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect((onCommit.mock.calls[0] as [TargetPoint[]])[0][1]!.hz).toBeGreaterThan(160);
+    fireEvent.blur(handle);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(handles()).toEqual(["t.point.1"]);
+  });
+
+  it("ends a drag past the plot at its edge, so the point stays in reach", () => {
+    const onCommit = vi.fn();
+    renderWith(<HeldHandles onChange={() => {}} onCommit={onCommit} />);
+    const handle = ui("t.point.2");
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1 });
+    // The level axis of SCALE ends at 15 dB; a point may go to 30 dB.
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 210, clientY: -40 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect((onCommit.mock.calls[0] as [TargetPoint[]])[0][1]).toEqual({ hz: 125.9, db: 15 });
+    expect(ui("t.point.2")).toBe(handle);
+  });
+
+  it("draws the XO line only while its frequency is on the axis, or it holds focus", () => {
+    const view = renderWith(<XoLine id="xo" hz={80} scale={narrowed([100, 1000])} onChange={() => {}} />);
+    expect(document.querySelector('[data-ui="xo"]')).toBeNull();
+    view.unmount();
+    const onCommit = vi.fn();
+    function Held() {
+      const [hz, setHz] = useState(100);
+      return <XoLine id="xo" hz={hz} scale={narrowed([100, 1000])} onChange={setHz} onCommit={onCommit} />;
+    }
+    renderWith(<Held />);
+    const handle = ui("xo.handle");
+    fireEvent.focus(handle);
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    fireEvent.keyUp(handle, { key: "ArrowLeft" });
+    expect(onCommit.mock.calls).toEqual([[95]]);
+    fireEvent.blur(handle);
+    expect(document.querySelector('[data-ui="xo"]')).toBeNull();
+  });
+});
+
 /* ── LogPlot and Graph on the real uPlot (fake canvas) ──────────────────── */
 
 const FREQS = [10, 100, 1000, 10000];
@@ -371,6 +442,19 @@ describe("Graph axis range", () => {
     expect(document.querySelector('[data-ui="g.axes.popover"]')).toBeNull();
   });
 
+  it("leaves Enter on 자동 to the button instead of fixing the shown range", async () => {
+    const onRangeChange = vi.fn();
+    renderWith(<Graph id="g" label="graph" freqs={FREQS} curves={CURVES} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} range={{ x: [20, 2000], y: [-10, 10] }} onRangeChange={onRangeChange} />);
+    openPopover();
+    const auto = ui("g.axes.auto");
+    // false would mean the key's default, the button's click, was prevented.
+    expect(fireEvent.keyDown(auto, { key: "Enter" })).toBe(true);
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(onRangeChange).not.toHaveBeenCalled();
+    fireEvent.click(auto);
+    expect(onRangeChange.mock.calls).toEqual([[{ x: null, y: null }]]);
+  });
+
   it("keeps the pick itself when nobody holds it", () => {
     const onRangeChange = vi.fn();
     renderWith(<Graph id="g" label="graph" freqs={FREQS} curves={CURVES} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} xRange={[5, 20000]} onRangeChange={onRangeChange} />);
@@ -381,5 +465,26 @@ describe("Graph axis range", () => {
     fireEvent.submit(lower.closest("form")!);
     expect(onRangeChange).toHaveBeenCalledWith({ x: [100, 20000], y: [-35, 20] });
     expect(described()).toBe("곡선 1개, 100–20k Hz");
+  });
+});
+
+describe("Graph positions", () => {
+  it("draws the only position left even if it was hidden while there were two, and keeps the choice for the other's return", () => {
+    const two: Curve[] = [...CURVES, { id: "L2", role: "L", kind: "main", position: 2, values: [1, 2, 3, 4] }];
+    const graph = (positions: number[]) => (
+      <PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>
+        <Graph id="g" label="graph" freqs={FREQS} curves={two.filter((curve) => positions.includes(curve.position!))} channels={[{ role: "L", label: "L", sub: false }]} roleOrder={["L"]} positions={positions} />
+      </PrefsScope>
+    );
+    const summary = () => document.getElementById(document.querySelector("figure")?.getAttribute("aria-describedby") ?? "")?.textContent;
+    const view = render(graph([1, 2]));
+    fireEvent.click(ui("g.legend.position.1"));
+    expect(summary()).toContain("곡선 1개");
+    view.rerender(graph([1]));
+    expect(document.querySelector('[data-ui="g.legend.position.1"]')).toBeNull();
+    expect(summary()).toContain("곡선 1개");
+    view.rerender(graph([1, 2]));
+    expect(summary()).toContain("곡선 1개");
+    expect(ui("g.legend.position.1").getAttribute("aria-pressed")).toBe("false");
   });
 });

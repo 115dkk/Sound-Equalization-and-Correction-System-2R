@@ -53,6 +53,7 @@ const PHASES: Record<string, UpdatePhase> = {
 
 function makeApi(status: Partial<UpdateStatus> = {}, view: Partial<Omit<UpdateView, "status">> = {}) {
   const actions = {
+    editsPending: vi.fn(() => false),
     check: vi.fn(async () => {}),
     download: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
@@ -206,6 +207,32 @@ describe("update badge", () => {
     expect(ui("update.restart.confirm")).toBeNull();
     await settle();
     expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+  });
+
+  it.each(["accepted", "refused"] as const)("asks before restarting while an edit is still being answered (%s)", async (end) => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => { await session.start(); await session.call({ method: "project_save", params: { path: "/saved.secs" } }); });
+    const request = mock.request;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    // The writer queues the edit: it counts as pending before its request is sent.
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (sent) => {
+      if (sent.method === "dsp_set") { await held; if (end === "refused") throw new Error("edit refused"); }
+      return request(sent);
+    });
+    try {
+      let edit!: Promise<unknown>;
+      act(() => { edit = session.writers.dsp.edit({ fir_taps: 4096 }); });
+      expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+      fireEvent.click(need("update.restart"));
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(false);
+      expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
+      await act(async () => { release(); await edit; });
+      // The question keeps its reason while it is open.
+      expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
+    } finally { release(); spy.mockRestore(); }
   });
 
   it("opens a portable copy's release page through openRelease and draws a plain bar while downloading", () => {

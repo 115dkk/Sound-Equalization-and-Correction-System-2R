@@ -175,8 +175,11 @@ function Shell({ tutorialStart }: { tutorialStart?: string | undefined }) {
   }, [project?.tutorial, prefs]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
-      if ((event.ctrlKey || event.metaKey) && (event.code === "KeyM" || event.key.toLowerCase() === "m")) {
+      // Ctrl on macOS too: ⌘M minimises the window there.
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || event.metaKey) return;
+      // A modal dialog owns the keyboard, as for the frame's shortcuts.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.ctrlKey && (event.code === "KeyM" || event.key.toLowerCase() === "m")) {
         event.preventDefault(); setMeterOpen((open) => !open);
       }
     };

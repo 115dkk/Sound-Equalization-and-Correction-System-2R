@@ -31,6 +31,14 @@ export function levelRoles(view: Pick<ConnectView, "config">): string[] {
   return orderRoles(view.config.speakers.map((speaker) => speaker.role));
 }
 
+/**
+ * The highest level-check output a path plays, in dBFS. The service refuses
+ * band noise that would clip (secs-audio level.rs: above about −12.6 dBFS on
+ * mains and −10.9 on subs), and one limit for both keeps the channels
+ * comparable. REW plays its own signals and has no such limit here.
+ */
+export const masterLevelMax = (path: ConnectView["path"]): number => (path === "native" || path === "mock" ? -13 : 0);
+
 export function missingLevels(view: Pick<ConnectView, "config" | "levels">): string[] {
   return levelRoles(view).filter((role) => view.levels[role] === undefined);
 }
@@ -50,3 +58,6 @@ export function connectStepState(view: Pick<ConnectView, "path" | "methods" | "c
   if (missing > 0) return { status: "ready", reason: "no_levels", count: missing };
   return { status: "done" };
 }
+
+/** Whether REW runs on its ASIO driver, which opens one device for both directions. */
+export const isAsio = (driver: string | null | undefined): boolean => driver?.trim().toUpperCase() === "ASIO";

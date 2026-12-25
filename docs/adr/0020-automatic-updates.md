@@ -18,11 +18,11 @@
 
 ### 주소, 그리고 정식 출시 뒤
 
-- 0.x 릴리스는 모두 GitHub 사전 출시라 `releases/latest`가 없습니다(404). 그래서 `release.yml`은 게시할 때 `latest.json`을 만들어 그 판의 릴리스에 붙이고, 고정 태그 `updater`의 릴리스(사전 출시, 자산은 `latest.json` 하나)에도 덮어씁니다. `notes`에는 릴리스 본문과 같은 CHANGELOG 절을 넣습니다.
+- 0.x 릴리스는 모두 GitHub 사전 출시라 `releases/latest`가 없었습니다(404). 그래서 `release.yml`은 게시할 때 `latest.json`을 만들어 그 판의 릴리스에 붙이고, 고정 태그 `updater`의 릴리스(사전 출시, 자산은 `latest.json` 하나)에도 덮어씁니다. `notes`에는 릴리스 본문과 같은 CHANGELOG 절을 넣습니다.
 - 앱에는 주소 두 개를 이 순서로 둡니다.
   1. `https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/latest/download/latest.json`
   2. `https://github.com/115dkk/Sound-Equalization-and-Correction-System-2R/releases/download/updater/latest.json`
-- 업데이터는 앞 주소가 2xx로 답하지 않을 때만 다음 주소를 읽습니다. 지금은 앞 주소가 404라 `updater`를 읽습니다. 1.0.0을 정식 출시로 내면 앞 주소가 답하므로, 이미 깔린 판은 앱을 고치지 않아도 그때부터 정식 릴리스를 따라갑니다.
+- 업데이터는 앞 주소가 2xx로 답하지 않을 때만 다음 주소를 읽습니다. 0.x 동안에는 앞 주소가 404라 `updater`를 읽었습니다. 1.0.0부터는 앞 주소가 답하므로, 그 전에 깔린 판도 앱을 고치지 않고 정식 릴리스를 따라갑니다.
 - 정식 출시 뒤에도 `release.yml`은 정식 판의 `latest.json`을 `updater`에 함께 덮어씁니다. 앞 주소가 잠깐 실패한 판도 같은 판을 받게 하려는 것입니다. 정식 출시 뒤에 사전 출시를 따로 내게 되면, 그 판은 `updater`에 올리지 않습니다. `updater` 태그를 없애는 일은 그때 따로 정합니다.
 
 ### 흐름
@@ -55,7 +55,7 @@
 ## 결과
 
 - 앱 업데이터의 정책과 단계 전환은 [ADR 0058](0058-updater-state-machine-in-core.md)의 `UpdateMachine` 한 곳에서 정하고, Tauri 어댑터는 그 명령만 실행합니다.
-- 0.x 동안에는 머지할 때마다 사용자의 앱이 새 판을 받습니다(Windows 설치본 약 17 MiB, AppImage 약 89 MiB).
+- 출하 파일을 바꾼 머지마다 사용자의 앱이 새 판을 받습니다(Windows 설치본 약 17 MiB, AppImage 약 89 MiB).
 - 업데이터가 처음 들어간 판보다 앞선 판을 쓰는 사용자는 한 번은 손으로 받아야 합니다.
 - macOS 앱은 0.53.0까지 ad-hoc 서명이라 판이 바뀔 때마다 마이크 허락 창이 다시 열렸습니다. 0.54.0부터는 자체 서명 인증서로 서명하므로 허락이 유지됩니다(ADR 0041).
 - 앱과 셸은 GitHub에 주기적으로 요청을 보냅니다. 설정에서 끌 수 있습니다.
