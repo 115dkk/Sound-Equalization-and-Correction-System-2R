@@ -268,6 +268,22 @@ pub fn save_state(path: &Path, managed: &HostManaged) -> Result<(), IpcError> {
     })
 }
 
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Removes everything the service reads from a state folder that others could
+/// write to.
+pub fn discard_state_directory(directory: &Path) -> std::io::Result<()> {
+    for name in ["host.json", "host.log", "host.log.1"] {
+        remove_if_present(&directory.join(name))?;
+    }
+    Ok(())
+}
+
 pub fn load_logs(path: &Path, maximum: usize) -> Vec<HostLogLine> {
     let Ok(text) = fs::read_to_string(path) else {
         return Vec::new();
@@ -585,6 +601,26 @@ mod tests {
             files.operations.last().map(String::as_str),
             Some("rename:secs2r-host.old.exe:secs2r-host.exe")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_state_folder_keeps_nothing_the_service_reads() {
+        let root = root("discard-state");
+        discard_state_directory(&root).unwrap();
+        for name in ["host.json", "host.log", "host.log.1", "other.txt"] {
+            fs::write(root.join(name), b"planted").unwrap();
+        }
+        discard_state_directory(&root).unwrap();
+        assert_eq!(
+            load_state(&root.join("host.json")).unwrap(),
+            HostManaged::default()
+        );
+        assert!(load_logs(&root.join("host.log"), 10).is_empty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        // What cannot be removed is an error, not a trusted state.
+        fs::create_dir(root.join("host.json")).unwrap();
+        assert!(discard_state_directory(&root).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -309,6 +309,26 @@ pub fn managed_user_allowed(owner_user_sid: Option<&str>, active_user_sid: &str)
     owner_user_sid == Some(active_user_sid)
 }
 
+/// Whether only SYSTEM and Administrators can have put what is in the state
+/// folder there. `other_access` is every right granted to anyone else, `None`
+/// when unknown.
+pub fn state_contents_trusted(dacl_is_protected: bool, other_access: Option<u32>) -> bool {
+    /// winnt.h: FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA,
+    /// FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE, WRITE_DAC,
+    /// WRITE_OWNER, GENERIC_ALL and GENERIC_WRITE.
+    const CHANGES: u32 = 0x2
+        | 0x4
+        | 0x10
+        | 0x40
+        | 0x100
+        | 0x1_0000
+        | 0x4_0000
+        | 0x8_0000
+        | 0x1000_0000
+        | 0x4000_0000;
+    dacl_is_protected && other_access.is_some_and(|access| access & CHANGES == 0)
+}
+
 pub fn state_directory_allowed(
     is_directory: bool,
     is_reparse_point: bool,
@@ -675,6 +695,31 @@ mod tests {
             assert_eq!(error.params["client_session"], "7");
             assert_eq!(error.params["client_pid"], "42");
         }
+    }
+
+    #[test]
+    fn a_state_folder_others_can_write_is_not_trusted() {
+        // What `secure_state_directory` grants: FR for Users, or nothing.
+        assert!(state_contents_trusted(true, Some(0x12_0089)));
+        assert!(state_contents_trusted(true, Some(0)));
+        for access in [
+            0x13_01bf, // Modify, as folders under C:\ often grant it
+            0x10_0116, // what Users inherit in C:\ProgramData
+            0x2,
+            0x4,
+            0x10,
+            0x40,
+            0x100,
+            0x1_0000,
+            0x4_0000,
+            0x8_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(!state_contents_trusted(true, Some(access)), "{access:#x}");
+        }
+        assert!(!state_contents_trusted(false, Some(0)));
+        assert!(!state_contents_trusted(true, None));
     }
 
     #[test]

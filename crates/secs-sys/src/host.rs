@@ -685,6 +685,11 @@ pub struct StateDirectoryFacts {
     pub is_directory: bool,
     pub is_reparse_point: bool,
     pub owner_is_system_or_administrators: bool,
+    /// Whether the folder takes no access entries from its parent.
+    pub dacl_is_protected: bool,
+    /// Every access right granted to anyone but SYSTEM and Administrators.
+    /// `None` when the access entries could not be read as plain grants.
+    pub other_access: Option<u32>,
 }
 
 /// Facts used to accept an existing protected service executable directory.
@@ -711,8 +716,8 @@ pub fn is_reparse_point(_path: &Path) -> Result<bool, IpcError> {
     Err(unsupported("reparse-point inspection"))
 }
 
-/// Reads the kind and owner of an existing state directory without following a
-/// directory reparse point as an acceptable host root.
+/// Reads the kind, owner and access of an existing state directory without
+/// following a directory reparse point as an acceptable host root.
 #[cfg(windows)]
 pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcError> {
     use std::fs::OpenOptions;
@@ -725,7 +730,17 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| ipc_error(format!("inspect {}: {error}", path.display())))?;
     let is_reparse_point = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    let owner_is_system_or_administrators = if metadata.is_dir() && !is_reparse_point {
+    let mut facts = StateDirectoryFacts {
+        is_directory: metadata.is_dir(),
+        is_reparse_point,
+        owner_is_system_or_administrators: false,
+        dacl_is_protected: false,
+        other_access: None,
+    };
+    if metadata.is_dir() && !is_reparse_point {
+        /// winnt.h
+        const SE_DACL_PROTECTED: u16 = 0x1000;
+
         let directory = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
@@ -740,15 +755,22 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
             .map_err(|error| ipc_error(format!("construct SYSTEM SID: {error}")))?;
         let administrators = OwnedSid::from_string("BA")
             .map_err(|error| ipc_error(format!("construct Administrators SID: {error}")))?;
-        owner.matches(&system) || owner.matches(&administrators)
-    } else {
-        false
-    };
-    Ok(StateDirectoryFacts {
-        is_directory: metadata.is_dir(),
-        is_reparse_point,
-        owner_is_system_or_administrators,
-    })
+        facts.owner_is_system_or_administrators =
+            owner.matches(&system) || owner.matches(&administrators);
+        facts.dacl_is_protected = descriptor
+            .control()
+            .map_err(|error| ipc_error(format!("read {} access: {error}", path.display())))?
+            & SE_DACL_PROTECTED
+            != 0;
+        facts.other_access = descriptor.dacl().ok().map(|dacl| {
+            dacl.allowed_aces()
+                .filter(|ace| {
+                    !ace.trustee_matches(&system) && !ace.trustee_matches(&administrators)
+                })
+                .fold(0, |granted, ace| granted | ace.mask())
+        });
+    }
+    Ok(facts)
 }
 
 #[cfg(not(target_os = "windows"))]

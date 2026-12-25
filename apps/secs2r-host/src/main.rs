@@ -356,7 +356,34 @@ fn prepare_state_directory(path: &Path) -> Result<(), IpcError> {
             ),
         ));
     }
-    secs_sys::host::secure_state_directory(path)
+    // Secured first: otherwise the files could be planted again.
+    secs_sys::host::secure_state_directory(path)?;
+    if rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) {
+        return Ok(());
+    }
+    files::discard_state_directory(path).map_err(|error| {
+        IpcError::new(
+            ErrorCode::PermissionDenied,
+            format!("discard the old files in {}: {error}", path.display()),
+        )
+    })
+}
+
+/// Prepares the state folder again only when it is not as the service left it.
+#[cfg(windows)]
+fn keep_state_directory(path: &Path) -> Result<(), IpcError> {
+    match secs_sys::host::inspect_state_directory(path) {
+        Ok(facts)
+            if rules::state_directory_allowed(
+                facts.is_directory,
+                facts.is_reparse_point,
+                facts.owner_is_system_or_administrators,
+            ) && rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) =>
+        {
+            Ok(())
+        }
+        _ => prepare_state_directory(path),
+    }
 }
 
 #[cfg(windows)]
@@ -497,6 +524,11 @@ impl OsPlatform<'_> {
 #[cfg(windows)]
 impl TransitionPlatform for OsPlatform<'_> {
     fn save_state(&mut self, managed: &HostManaged) -> Result<(), IpcError> {
+        // The folder may have been deleted while the service ran, and a new one
+        // takes the access entries of ProgramData, which let anyone add files.
+        if let Some(root) = &self.paths.program_data_root {
+            keep_state_directory(root)?;
+        }
         files::save_state(&self.paths.state, managed)
     }
 
@@ -1314,6 +1346,41 @@ fn println_json(value: &impl serde::Serialize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn securing_inherited_state_discards_old_files_only_once() {
+        let root = std::env::temp_dir().join(format!(
+            "secs2r-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let facts = secs_sys::host::inspect_state_directory(&root).unwrap();
+        if !facts.owner_is_system_or_administrators {
+            assert!(prepare_state_directory(&root).is_err());
+            std::fs::remove_dir(&root).unwrap();
+            eprintln!("Run elevated to check preservation on the second start");
+            return;
+        }
+        for name in ["host.json", "host.log", "host.log.1"] {
+            std::fs::write(root.join(name), b"old").unwrap();
+        }
+        prepare_state_directory(&root).unwrap();
+        for name in ["host.json", "host.log", "host.log.1"] {
+            assert!(!root.join(name).exists());
+        }
+        let state = root.join("host.json");
+        files::save_state(&state, &HostManaged::default()).unwrap();
+        let bytes = std::fs::read(&state).unwrap();
+        prepare_state_directory(&root).unwrap();
+        keep_state_directory(&root).unwrap();
+        assert_eq!(std::fs::read(&state).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn commands_parse() {
