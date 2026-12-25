@@ -137,7 +137,8 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
             } finally { release(); }
             if (ended()) break;
             // Every channel plays on the same output: the first failure ends the queue and is said once.
-            if (failure) { session.stores.monitor.set({ playFailure: failure }); break; }
+            // A sound REW did not stop is the session's notice, which outlives this screen.
+            if (failure) { if (failure.reason !== "stop") session.stores.monitor.set({ playFailure: failure }); break; }
             await Promise.all([session.stores.levels.load(), session.stores.project.load()]);
           }
         } finally {

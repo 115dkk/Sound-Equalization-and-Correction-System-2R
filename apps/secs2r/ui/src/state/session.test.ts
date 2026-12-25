@@ -52,6 +52,33 @@ it.each(["results", "project_info"] as const)("keeps the notice of a failed %s r
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("reports a rejected REW sweep cancellation", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    const { job } = await session.call({ method: "measure_position", params: { position: 1 } });
+    mock.events.emit({ event: "log", job, code: "measurement_cancel_failed", params: { role: "L", detail: "timeout" } });
+    mock.events.emit({ event: "finished", job, status: "cancelled", result: null, error: null });
+    await session.settled();
+    // The end of the cancelled job must not take the notice away.
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "cancel", role: "L" } });
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it("reports a failed REW stop even after the play listener has gone", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.monitor(true);
+    const job = session.jobs.getSnapshot().jobs.find((j) => j.kind === "level_monitor")!.job;
+    await session.monitor(false);
+    mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", detail: "timeout" } });
+    expect(session.errors.getSnapshot()?.error).toMatchObject({ code: "rew_failed", params: { reason: "stop", role: "L" } });
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("keeps the global notice while the level monitor starts and stops", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);

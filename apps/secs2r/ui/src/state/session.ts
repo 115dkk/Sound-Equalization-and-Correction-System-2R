@@ -714,6 +714,11 @@ export function createSession(ipc: Ipc) {
     }
     jobs.event(event);
     if (event.event !== "log") return;
+    // REW may still be playing. Said for the whole app: a stop has already ended the screen's wait for the play.
+    const stopFailed = event.code === "level_play_end" && event.params.outcome === "failed" && event.params.reason === "stop";
+    if (stopFailed || event.code === "measurement_cancel_failed") {
+      report(new IpcFailure({ code: "rew_failed", params: { ...event.params, reason: stopFailed ? "stop" : "cancel" }, detail: event.params.detail ?? "", retryable: false }));
+    }
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
     if (!job || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
