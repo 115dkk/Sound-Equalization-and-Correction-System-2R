@@ -704,3 +704,30 @@ describe("the previous project's jobs", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 });
+
+it("can be saved again after a project opened here while an external one was still being read", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let hold = false;
+  const session = createSession({ ...mock,
+    request: async (request) => {
+      const value = await mock.request(request);
+      if (hold && request.method === "project_info") { hold = false; await held; }
+      return value;
+    },
+    externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
+  });
+  try {
+    await session.start(); await session.settled();
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    hold = true;
+    emit("project_open"); await vi.advanceTimersByTimeAsync(25);
+    await session.call({ method: "project_open", params: { path: "/C.secs" } });
+    release(); await session.settled();
+    expect(session.stores.project.getSnapshot()?.path).toBe("/C.secs");
+    expect(session.projectGuard().alive()).toBe(true);
+  } finally { release(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});

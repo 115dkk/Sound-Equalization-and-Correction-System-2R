@@ -259,6 +259,7 @@ export function createSession(ipc: Ipc) {
   }
   let projectVersion = 0;
   let pendingProjectReplacement = false;
+  let replacementsAnnounced = 0;
   function invalidateProjectFollowUps() {
     projectVersion++;
     for (const replaced of projectReplacements) replaced();
@@ -750,14 +751,15 @@ export function createSession(ipc: Ipc) {
     if (replacesProject) {
       replaceProject(scope, "external");
     }
-    const replacementVersion = projectVersion;
+    const announced = replacementsAnnounced;
     const keys = [...new Set(plans.flatMap((plan) => plan.resources))];
     await Promise.all([
       reload(keys),
       call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {}),
       jobs.readSnapshots({ external: true }).catch(report),
     ]);
-    if (replacesProject && replacementVersion === projectVersion) pendingProjectReplacement = false;
+    // A project opened here meanwhile moves projectVersion too, and nothing else would clear the flag.
+    if (replacesProject && announced === replacementsAnnounced) pendingProjectReplacement = false;
     // The shell sends external mutations, but external jobs have no UI
     // Channel. Poll only while such jobs run, to recover their final results.
     if (externalBatch && hasExternalJobs()) {
@@ -779,6 +781,7 @@ export function createSession(ipc: Ipc) {
         try { offExternal = await ipc.externalChanges.subscribe((method) => {
           if (externalRefresh(method).replaceProject) {
             pendingProjectReplacement = true;
+            replacementsAnnounced++;
             invalidateProjectFollowUps();
           }
           externalBatch?.push(method);
