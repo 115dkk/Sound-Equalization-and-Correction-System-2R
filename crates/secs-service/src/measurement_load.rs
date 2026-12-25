@@ -11,14 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use secs_engine::{Measurement, MeasurementSet, Samples};
-use secs_project::{MeasurementStore, Project, plan_from_project};
+use secs_project::{MeasurementStore, Project, ProjectError, plan_from_project};
 use secs_types::ipc::{ErrorCode, IpcError, Notice};
 
-use crate::ServiceError;
 use crate::jobs::JobContext;
 use crate::session::ProjectSnapshot;
 
@@ -107,13 +106,40 @@ fn response_correction(info: &secs_mdat::SourceInfo) -> (secs_audio::ResponseCor
     )
 }
 
+fn measurement_error(
+    store: &mut MeasurementStore,
+    role: &str,
+    pos: i64,
+    error: ProjectError,
+) -> IpcError {
+    let error = match error {
+        ProjectError::IrPath { ref path, .. } => {
+            crate::fs::bad_file(path, &error).with_param("reason", "ir_path")
+        }
+        error => {
+            let path = store.ir_path_of(role, pos).unwrap_or_default();
+            match error {
+                ProjectError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+                    crate::fs::read_failed(&path, io)
+                }
+                error => crate::fs::bad_file(&path, error).with_param("reason", "wav"),
+            }
+        }
+    };
+    error
+        .with_param("role", role)
+        .with_param("position", pos.to_string())
+}
+
 fn measured_ir_with_curve_status_from_source(
     store: &mut secs_project::MeasurementStore,
     role: &str,
     pos: i64,
     info: Option<&secs_mdat::SourceInfo>,
-) -> Result<((Vec<f32>, u32), bool), crate::ServiceError> {
-    let (samples, sample_rate) = store.ir_of(role, pos)?;
+) -> Result<((Vec<f32>, u32), bool), IpcError> {
+    let (samples, sample_rate) = store
+        .ir_of(role, pos)
+        .map_err(|error| measurement_error(store, role, pos, error))?;
     let invalid_curve = if let Some(info) = info {
         let (correction, invalid_curve) = response_correction(info);
         if !correction.is_empty() {
@@ -243,24 +269,18 @@ fn unmeasured_roles(project: &Project, measurements: &MeasurementSet) -> Option<
 }
 
 fn measurement_bytes(path: &Path, project: &Project, wanted: Wanted<'_>) -> Result<u64, IpcError> {
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut bytes = 0_u64;
-    let store = MeasurementStore::new(path, project.clone());
+    let mut store = MeasurementStore::new(path, project.clone());
     for record in store.records() {
-        for (_, raw) in record
+        for (role, _) in record
             .ir
             .iter()
             .filter(|(role, raw)| !raw.is_empty() && wanted(record.pos, role))
         {
-            let wav = PathBuf::from(raw);
-            let wav = if wav.is_absolute() {
-                wav
-            } else {
-                base.join(wav)
-            };
-            let file_bytes = fs::metadata(&wav)
-                .map_err(ServiceError::from)
-                .map_err(IpcError::from)?
+            let file_bytes = store
+                .ir_path_of(role, record.pos)
+                .and_then(|wav| fs::metadata(wav).map_err(ProjectError::from))
+                .map_err(|error| measurement_error(&mut store, role, record.pos, error))?
                 .len()
                 .saturating_mul(12);
             bytes = bytes.saturating_add(file_bytes);
@@ -300,7 +320,6 @@ impl ProjectSnapshot {
             .and_then(|by_role| by_role.get(role));
         measured_ir_with_curve_status_from_source(&mut store, role, pos, source.map(Arc::as_ref))
             .map(|(measurement, _)| measurement)
-            .map_err(IpcError::from)
     }
 
     pub(crate) fn load_measurements(
@@ -389,8 +408,7 @@ impl ProjectSnapshot {
                 }
                 let (samples, sample_rate) = store
                     .ir_of(&role, record.pos)
-                    .map_err(ServiceError::from)
-                    .map_err(IpcError::from)?;
+                    .map_err(|error| measurement_error(&mut store, &role, record.pos, error))?;
                 // The bounded WAV reader consumes one whole file. Check on both
                 // sides of every file, so cancellation is delayed by at most one
                 // MAX_IR_BYTES read rather than by the whole measurement set.
@@ -441,6 +459,24 @@ mod tests {
     }
     use secs_mdat::{CalInfo, SourceInfo};
     use secs_project::{MeasurementResult, MeasurementStore};
+
+    #[test]
+    fn measurement_budget_rejects_an_existing_file_outside_the_project() {
+        let root = std::env::temp_dir().join(format!("secs-budget-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("room.secs");
+        let mut store = MeasurementStore::new(&path, Project::from_preset("2.0").unwrap());
+        store
+            .record(stored_result("L", 1, vec![1.0], None), None)
+            .unwrap();
+        let other = root.join("other.secs");
+        let result = measurement_bytes(&other, store.project(), EVERY);
+        fs::remove_dir_all(root).unwrap();
+        assert!(
+            result.is_err(),
+            "read metadata outside other.irs: {result:?}"
+        );
+    }
 
     fn response_source(frequencies: Vec<f32>, gains: Vec<f32>) -> SourceInfo {
         SourceInfo {

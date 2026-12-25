@@ -1458,3 +1458,57 @@ fn settings_effect_runs_once_after_a_successful_set_and_never_after_a_refusal() 
 fn opening_an_unreadable_project_is_a_permission_error_td208() {
     check_opening_an_unreadable_project_is_a_permission_error_td208();
 }
+
+#[test]
+fn an_unreadable_measurement_is_named_with_its_role_and_position() {
+    for (case, reason) in [
+        ("missing", "wav"),
+        ("damaged", "wav"),
+        ("outside", "ir_path"),
+    ] {
+        let root = temp_root(case);
+        fs::create_dir_all(&root).unwrap();
+        let (path, settings) = write_case(&root, "room");
+        let mut store = MeasurementStore::open(&path).unwrap();
+        let record = store.records().remove(0);
+        let (role, raw) = record.ir.iter().next().unwrap();
+        let wav = store.ir_path_of(role, record.pos).unwrap();
+        let expected = match case {
+            "outside" => {
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(&path, text.replace(raw, "../outside.wav")).unwrap();
+                root.join("../outside.wav")
+            }
+            "missing" => {
+                fs::remove_file(&wav).unwrap();
+                wav
+            }
+            _ => {
+                fs::write(&wav, [0; 10]).unwrap();
+                wav
+            }
+        };
+        let service = service();
+        open(&service, &path);
+        let events = Arc::new(Events::default());
+        let job = start_calibration(&service, events.clone(), settings);
+        let JobEvent::Finished {
+            status: JobStatus::Failed,
+            error: Some(error),
+            ..
+        } = events.wait(job, Duration::from_secs(20))
+        else {
+            panic!("expected a failed read")
+        };
+        assert_eq!(error.code, ErrorCode::ProjectIo);
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some(reason),
+            "{case}: {error:?}"
+        );
+        assert_eq!(error.params["path"], expected.to_string_lossy());
+        assert_eq!(error.params["role"], *role);
+        assert_eq!(error.params["position"], record.pos.to_string());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
