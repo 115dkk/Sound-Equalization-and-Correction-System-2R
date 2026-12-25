@@ -379,6 +379,40 @@ fn a_sub_preview_is_levelled_in_its_own_band() {
 }
 
 #[test]
+fn the_measurement_axis_widens_to_loud_and_quiet_channels() {
+    let root = root("measurement-axis");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // (R's level against L, the sub's passband level, the axis)
+    for (index, (r_db, sub_db, axis)) in [
+        (0.0, 0.0, [-35.0, 20.0]),
+        (-24.0, 19.0, [-35.0, 20.0]),
+        (-43.0, 27.0, [-55.0, 30.0]),
+        (-150.0, 80.0, [-90.0, 50.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = root.join(format!("room{index}.secs"));
+        let project = secs_project::Project::from_preset("2.1").unwrap();
+        let mut store = secs_project::MeasurementStore::new(&path, project);
+        record_ir(&mut store, "L", 1, pulse(0.0));
+        record_ir(&mut store, "R", 1, pulse(r_db));
+        record_ir(&mut store, "SW1", 1, lowpassed(120.0, sub_db));
+        store.save().unwrap();
+        let service = Service::new(Deps::default());
+        open(&service, &path);
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        assert_eq!(result.axes.value, axis, "R {r_db} dB, SW1 {sub_db} dB");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_measurement_listed_twice_is_drawn_once_td411() {
     let root = root("measurement-listed-twice");
     let path = root.join("room.secs");

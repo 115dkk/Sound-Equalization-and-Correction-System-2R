@@ -148,6 +148,21 @@ fn sub_reference(curve: &[f64]) -> f64 {
     secs_dsp::pairwise_sum(&band) / band.len() as f64
 }
 
+/// Upstream's -35 to 20 dB, wider only when a curve's audible peak would lie
+/// outside it: a loud sub reaches the top, and a nearly dead channel keeps 10 dB
+/// below its peak. Peaks, not minima: an ordinary roll-off leaves the axis alone.
+fn measurement_axis(grid: &[f64], curves: &[MeasurementCurve]) -> [f64; 2] {
+    let (mut bottom, mut top) = (-35.0_f64, 20.0_f64);
+    for curve in curves {
+        let peak = band_values(grid, &curve.values, 20.0, 20000.0)
+            .into_iter()
+            .fold(f64::NEG_INFINITY, f64::max);
+        top = top.max((peak / 5.0).ceil() * 5.0);
+        bottom = bottom.min((peak / 5.0).floor() * 5.0 - 10.0);
+    }
+    [bottom.max(-90.0), top.min(50.0)]
+}
+
 fn curves_input(
     open: &OpenProject,
     ticket: ProjectTicket,
@@ -578,11 +593,13 @@ impl Service {
                     .as_ref()
                     .is_none_or(|roles| roles.contains(&curve.role))
         });
+        let grid = Design::measurement_grid();
+        let value_axis = measurement_axis(&grid, &curves);
         Ok(MeasurementCurvesResult {
-            grid: Design::measurement_grid(),
+            grid,
             curves,
             reference,
-            axes: axes([5.0, 22000.0], [-35.0, 20.0], "db"),
+            axes: axes([5.0, 22000.0], value_axis, "db"),
         })
     }
 
