@@ -184,6 +184,22 @@ describe("측정·가져오기 screen", () => {
     expect(current).not.toBe(1);
   });
 
+  it("keeps rows without a position at position 1 when other names in the file carry one", () => {
+    const scan = mdatAssignView.mdat!.scan;
+    // Position 1 named as the help says ("L"), position 2 with its tag ("L_P2").
+    const mixed = [
+      { ...scan.measurements[0]!, title: "L", position: 1, position_tagged: false },
+      { ...scan.measurements[0]!, index: 1, title: "L_P2", position: 2, position_tagged: true },
+    ];
+    const view: MeasureView = { ...mdatAssignView, mdat: { ...mdatAssignView.mdat!, scan: { ...scan, measurements: mixed } } };
+    renderStep(view);
+    expect(currentPosition(view)).toBe(4);
+    const positions = [...document.querySelectorAll<HTMLElement>('[data-ui^="measure.mdat.row."][data-ui$=".position"]')].map(
+      (node) => (node instanceof HTMLSelectElement ? node : node.querySelector("select")!).value,
+    );
+    expect(positions).toEqual(["1", "2"]);
+  });
+
   it("keeps measuring unavailable until a measurement method is chosen", () => {
     renderStep(noPathView);
     expect((ui("measure.position.start") as HTMLButtonElement).disabled).toBe(true);

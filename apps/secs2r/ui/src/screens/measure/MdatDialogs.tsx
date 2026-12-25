@@ -83,11 +83,13 @@ export function MdatAssignDialog({
     [pending],
   );
   const readable = useMemo(() => measurements.map((m) => m.looks_like_sub !== null), [measurements]);
+  // The scan answers position 1 for a title that names none. That is its place when other titles of the file name theirs (L, L_P2);
+  // when none does, the rows go where the hint says (the screen's current position).
+  const tagged = pending.scan.measurements.some((m) => m.position_tagged);
   const [rows, setRows] = useState<Row[]>(() =>
     measurements.map((m) => ({
       role: m.looks_like_sub !== null && m.role && roles.includes(m.role) ? m.role : SKIP,
-      // The scan guesses position 1 for a title that names none; those rows go where the hint says (the screen's current position).
-      position: pending.position ?? (m.position_tagged ? m.position : fallbackPosition),
+      position: pending.position ?? (tagged ? m.position : fallbackPosition),
     })),
   );
   const showPositions = count > 1 || pending.position !== null || measurements.some((m) => m.position !== 1);

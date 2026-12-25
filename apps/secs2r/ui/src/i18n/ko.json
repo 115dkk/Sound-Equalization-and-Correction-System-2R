@@ -493,7 +493,7 @@
   "measure.where.all_done.hint": "재측정이 필요하면 배치도나 목록에서 위치를 고르십시오.",
   "measure.where.estimate.min": "이 위치 약 {m}분 {s}초",
   "measure.where.estimate.sec": "이 위치 약 {s}초",
-  "measure.where.import": "mdat 파일의 측정 이름에 위치가 없으면 지금 고른 위치로 가져옵니다.",
+  "measure.where.import": "mdat 파일의 측정 이름에 위치가 하나도 없으면 지금 고른 위치로 가져옵니다.",
   "measure.graph.hide": "그래프 숨기기",
   "measure.graph.show": "그래프 보기",
   "measure.graph.description": "1/12 옥타브 스무딩을 적용한 곡선입니다. 모든 곡선에서 같은 값을 빼므로 채널 사이의 레벨 차이가 그대로 남습니다.",
