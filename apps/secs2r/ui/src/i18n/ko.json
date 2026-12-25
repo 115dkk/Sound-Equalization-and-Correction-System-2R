@@ -1541,7 +1541,6 @@
   "export.mdat.scope.no_measurements": "저장할 측정이 없습니다.",
   "export.kind.staged_mdat": "단계별 mdat",
   "export.kind.staged_mdat.body": "메인·서브 측정, XO 타겟, 보정, MIMO 응답을 단계별로 비교할 REW mdat 파일을 저장합니다.",
-  "export.kind.staged_mdat.where": "내보낼 폴더에 바로",
   "export.kind.staged_mdat.run": "단계별 mdat 저장",
   "export.kind.filter_text": "필터 값 텍스트",
   "export.kind.filter_text.body": "DSP에 직접 입력할 채널별 PEQ, 게인, 딜레이를 내보낼 DSP의 출력 레이트에 맞춰 텍스트로 저장합니다. FIR을 쓰는 모드는 같은 출력 레이트의 WAV도 저장합니다.",

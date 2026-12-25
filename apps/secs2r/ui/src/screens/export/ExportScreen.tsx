@@ -609,7 +609,6 @@ function whereText(t: Translate, kind: ExportKind, view: ExportView): string {
   const name = isFilterKind(kind) ? designNameFor(view) : null;
   if (name !== null) return kind === "camilla_dsp" ? t("export.kind.camilla_dsp.where.named", { name }) : t("export.kind.where.named", { kind, name });
   if (kind === "camilla_dsp") return t("export.kind.camilla_dsp.where");
-  if (kind === "staged_mdat") return t("export.kind.staged_mdat.where");
   if (kind === "filter_text") return t("export.kind.filter_text.where", { mode: view.settings.mode });
   if (kind === "before_after_mdat" && mdatScopeFor(view.results.calibration, view.mdatScope) === "measurements") {
     return t("export.kind.before_after_mdat.where.measurements");
@@ -707,7 +706,7 @@ function ExportItem({
   const off = !canExport(view, kind) || block !== null || problem !== null;
   // Where the screen says why: the format's sentence, the name field's message, the header's pill, else what holds every action.
   const exportReason = blocked ? blockedId : problem?.field === "design_name" ? `${DESIGN_NAME_ID}-error` : problem ? HEADER_STATUS_ID : off && !running ? heldReasonId(view, kind) : undefined;
-  // The export folder stands in a tab's main export; the tutorial has none, and the staged mdat goes straight into it.
+  // The export folder stands in a tab's main export; the tutorial has none, and the staged mdat under 고급 does not repeat it.
   const placed = main && !view.tutorial;
   // How the last apply ended, while the target is set beyond 파일만.
   const applied = target !== undefined && level !== "files" ? view.apply.runs[target] : undefined;

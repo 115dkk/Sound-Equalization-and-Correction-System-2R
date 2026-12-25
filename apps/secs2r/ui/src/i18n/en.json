@@ -1541,7 +1541,6 @@
   "export.mdat.scope.no_measurements": "No measurements to save.",
   "export.kind.staged_mdat": "Staged mdat",
   "export.kind.staged_mdat.body": "Saves a REW mdat file for comparing main and sub measurements, the XO target, correction and MIMO responses by stage.",
-  "export.kind.staged_mdat.where": "Directly in the export folder",
   "export.kind.staged_mdat.run": "Save staged mdat",
   "export.kind.filter_text": "Filter values as text",
   "export.kind.filter_text.body": "Saves per-channel PEQ, gain and delay values as text for manual entry at the export DSP's output rate. Modes that use FIR also include WAVs at that rate.",

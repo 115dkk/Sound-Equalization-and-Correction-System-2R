@@ -779,6 +779,10 @@ describe("내보내기", () => {
     expect(act.setDesignName.mock.calls).toEqual([["거실 영화"]]);
     show("filter_text");
     expect(ui("export.kind.filter_text")?.querySelector(".export-item__where")?.textContent).toBe("SECS_text_RC_BA_mixed_<저장 시각> 폴더");
+    // The staged mdat gets a folder of its own, as the REW mdat does (`export_folder.rs` `kind_folder`).
+    show("staged_mdat");
+    fireEvent.click(ui("export.advanced")!);
+    expect(ui("export.kind.staged_mdat")?.querySelector(".export-item__where")?.textContent).toBe("SECS_mdat_RC_BA_mixed_<저장 시각> 폴더");
     unmount();
     // Named: the one sentence before any export, and each filter row names its folder.
     renderWith(<Mounted view={{ ...exportNamed, designName: "  거실 영화 " }} act={actions()} />);
