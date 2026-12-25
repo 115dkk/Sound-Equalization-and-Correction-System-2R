@@ -1808,7 +1808,7 @@
   "help.measure.mdat.table.use": "권장 이름",
   "help.measure.mdat.table.also": "함께 인식하는 이름",
   "help.system.intro.body.1": "데모 데이터로 측정과 보정 과정을 연습합니다.",
-  "help.system.steps.goal": "어떤 스피커가 몇 번 출력에 연결되어 있는지 적고, 몇 곳에서 측정할지 정하십시오. 측정 순서와 내보내기 채널은 출력 패치를 따릅니다.",
+  "help.system.steps.goal": "어떤 스피커가 몇 번 출력에 연결되어 있는지 적고, 몇 곳에서 측정할지 정하십시오. 측정과 Equalizer APO 설정은 출력 패치의 번호를 씁니다. CamillaDSP 설정의 출력 순서는 이 번호와 다를 수 있으니, 내보내기 도움말의 'CamillaDSP' 탭을 보고 맞추십시오.",
   "help.system.steps.1.do": "구성에서 방에 맞는 프리셋을 고르십시오.",
   "help.system.steps.2.do": "서브우퍼 수를 맞추십시오.",
   "help.system.steps.3.do": "빠진 스피커가 있으면 '스피커 추가'를 누르십시오.",

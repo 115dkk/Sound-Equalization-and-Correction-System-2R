@@ -103,6 +103,16 @@ describe("도움말", () => {
     expect(en["help.measure.mdat.s5.4"]).toContain("Check the channel");
   });
 
+  it("says which outputs the output patch numbers, and that CamillaDSP's output order can differ", () => {
+    for (const locale of ["ko", "en"] as const) {
+      const goal = catalogs[locale]["help.system.steps.goal"];
+      expect(goal, locale).toContain("Equalizer APO");
+      expect(goal, locale).toContain(`'${catalogs[locale]["help.tab.camilla"]}'`);
+    }
+    expect(catalogs.ko["help.system.steps.goal"]).not.toContain("내보내기 채널은 출력 패치를 따릅니다");
+    expect(catalogs.en["help.system.steps.goal"]).not.toContain("the export channels follow the output patch");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");

@@ -1808,7 +1808,7 @@
   "help.measure.mdat.table.use": "Recommended name",
   "help.measure.mdat.table.also": "Also recognized",
   "help.system.intro.body.1": "Practice measurement and correction with demo data.",
-  "help.system.steps.goal": "Record which speaker is connected to which output, and decide how many positions to measure. The measuring order and the export channels follow the output patch.",
+  "help.system.steps.goal": "Record which speaker is connected to which output, and decide how many positions to measure. Measuring and the Equalizer APO configuration use the output patch's numbers. The output order of the CamillaDSP configuration can differ from them; match it as described in the 'CamillaDSP' tab of the Export help.",
   "help.system.steps.1.do": "Under Setup, pick the preset that matches the room.",
   "help.system.steps.2.do": "Set the number of subwoofers.",
   "help.system.steps.3.do": "If a speaker is missing, press 'Add speaker'.",
