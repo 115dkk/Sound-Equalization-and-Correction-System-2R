@@ -112,6 +112,17 @@ impl SaveAs {
                 }
             }
         }
+        // The name a new project gets from its file follows the file; one the
+        // user chose stays.
+        let stem = |path: &Path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        };
+        if Some(&project.name) == stem(&self.source).as_ref()
+            && let Some(name) = stem(&self.destination)
+        {
+            project.name = name;
+        }
         MeasurementStore::new(&self.staged_project, project.clone())
             .save()
             .map_err(|source| ServiceError::ProjectWrite {
@@ -774,5 +785,23 @@ mod tests {
             "copy.irs/L_P1.wav"
         );
         open.store.ir_of("L", 1).unwrap();
+    }
+
+    #[test]
+    fn save_as_takes_the_new_name_unless_the_user_chose_one() {
+        for (name, expected) in [("room", "copy"), ("My room", "My room")] {
+            let root = Root::new("name");
+            let mut session = root.project("room");
+            let open = session.require_mut().unwrap();
+            open.edit(|project| project.name = name.into());
+            let copy = root.0.join("copy.secs");
+            SaveAs::copy(&open.path, &copy)
+                .unwrap()
+                .install(open)
+                .unwrap();
+            assert_eq!(open.project().name, expected);
+            let saved = MeasurementStore::open(&copy).unwrap();
+            assert_eq!(saved.project().name, expected);
+        }
     }
 }
