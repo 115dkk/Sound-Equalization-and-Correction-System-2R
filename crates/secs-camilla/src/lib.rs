@@ -790,7 +790,7 @@ fn head_comment(
     outputs: &[String],
     subs: &[SubChannel],
     options: &Options,
-    lfe: bool,
+    lfe: LfeChoice,
     capture: &Device,
     playback: &Device,
 ) -> Vec<String> {
@@ -814,11 +814,15 @@ fn head_comment(
                 .collect::<String>()
         ));
     }
-    if let Some(gain) = options.lfe_gain_db.filter(|_| lfe) {
+    if let LfeChoice::Include {
+        gain_db: gain,
+        lp_hz,
+    } = lfe
+    {
         lines.push(format!(
             "# LFE: gain {} dB, LR24 lowpass {} Hz -> every sub bus (same sub gain/polarity/filters/delay as the bass-managed mains), no MIMO",
             format_g(gain, true),
-            format_g(options.lfe_lp_hz, false)
+            format_g(lp_hz, false)
         ));
     }
     for sub in subs {
@@ -1032,6 +1036,20 @@ fn make_config_with_boundary(
     boundary: &dyn Fn(&str),
 ) -> Result<Config, CamillaError> {
     validate_options(options)?;
+    if !graph.chain().subs.is_empty()
+        && let LfeChoice::Include { gain_db, lp_hz } = graph.lfe()
+    {
+        if options.lfe_gain_db != Some(gain_db) {
+            return Err(CamillaError::Invalid(
+                "options.lfe_gain_db differs from the graph".into(),
+            ));
+        }
+        if options.lfe_lp_hz != lp_hz {
+            return Err(CamillaError::Invalid(
+                "options.lfe_lp_hz differs from the graph".into(),
+            ));
+        }
+    }
     graph
         .plan()
         .check_emitted_rate(options.output_rate, |op, hz| match op {
@@ -1058,7 +1076,11 @@ fn make_config_with_boundary(
     let n_main = mains.len();
     let n_sub = subs.len();
     let n_in = inputs.len();
-    let lfe = n_in > n_main;
+    let lfe = if n_in > n_main {
+        graph.lfe()
+    } else {
+        LfeChoice::Omit
+    };
     let n_out = outputs.len();
     let paths = mimo.map_or(&[][..], |value| value.paths.as_slice());
     let n_paths = paths.len();
@@ -1068,6 +1090,8 @@ fn make_config_with_boundary(
 
     let mut filters: Vec<(String, Json)> = Vec::new();
     let mut pipeline = Vec::new();
+    // route_in can draw from any capture channel, even beyond n_in.
+    pipeline.push(pipeline_mixer("route_in"));
     if options.headroom {
         let headroom = secs_graph::headroom_db_half_db(graph.plan())?;
         filters.push((
@@ -1082,8 +1106,6 @@ fn make_config_with_boundary(
         ));
         pipeline.push(pipeline_all_filter("secs_headroom", "secs:headroom", n_in));
     }
-    // route_in can draw from any capture channel, even beyond n_in.
-    pipeline.push(pipeline_mixer("route_in"));
     let fork = if paths.is_empty() {
         None
     } else {
@@ -1149,7 +1171,11 @@ fn make_config_with_boundary(
             pipeline.push(pipeline_filter(channel, names));
         }
     }
-    if let Some(gain) = options.lfe_gain_db.filter(|_| lfe) {
+    if let LfeChoice::Include {
+        gain_db: gain,
+        lp_hz,
+    } = lfe
+    {
         filters.push((
             "lfe_gain".into(),
             filter_spec(
@@ -1160,10 +1186,7 @@ fn make_config_with_boundary(
                 ]),
             ),
         ));
-        filters.push((
-            "lfe_lp".into(),
-            combo("LinkwitzRileyLowpass", options.lfe_lp_hz, 4),
-        ));
+        filters.push(("lfe_lp".into(), combo("LinkwitzRileyLowpass", lp_hz, 4)));
         pipeline.push(pipeline_filter(
             n_main,
             vec!["lfe_gain".into(), "lfe_lp".into()],
@@ -1267,7 +1290,7 @@ fn make_config_with_boundary(
     if n_sub > 0 {
         let sources = (0..n_xo)
             .map(|group| n_in + group)
-            .chain(lfe.then_some(n_main))
+            .chain((n_in > n_main).then_some(n_main))
             .collect::<Vec<_>>();
         if !sources.is_empty() {
             bass_mapping.push(sum(n_main, sources));
@@ -1625,13 +1648,7 @@ pub fn prepare_config(
         if let Some(design) = &mut bypass_options.design {
             design.bypass = true;
         }
-        let lfe = bypass_options
-            .lfe_gain_db
-            .map_or(LfeChoice::Omit, |gain_db| LfeChoice::Include {
-                gain_db,
-                lp_hz: bypass_options.lfe_lp_hz,
-            });
-        let bypass_graph = ExportGraph::build(&bypass_chain, None, lfe)?;
+        let bypass_graph = ExportGraph::build(&bypass_chain, None, graph.lfe())?;
         Some(make_config_with_boundary(
             &bypass_graph,
             out,

@@ -844,3 +844,51 @@ fn tolerated_delay_is_zero_at_192khz() {
         .unwrap();
     assert!(line.contains(r#""delay": 0"#), "{line}");
 }
+
+#[test]
+fn lfe_settings_come_from_the_graph() {
+    let (chain, _) = sample();
+    let graph = ExportGraph::build(
+        &chain,
+        None,
+        LfeChoice::Include {
+            gain_db: 0.,
+            lp_hz: 80.,
+        },
+    )
+    .unwrap();
+    let prepare = |options: &Options| {
+        prepare_config_with_graph(
+            &graph,
+            Path::new("out"),
+            Path::new("out/configs"),
+            "test",
+            "secs_",
+            options,
+            &Context::serial(),
+            &|_| {},
+        )
+    };
+    let mut options = Options {
+        bypass: true,
+        ..Options::default()
+    };
+    assert!(
+        matches!(prepare(&options),Err(CamillaError::Invalid(s)) if s.contains("options.lfe_gain_db"))
+    );
+    options.lfe_gain_db = Some(0.);
+    assert!(
+        matches!(prepare(&options),Err(CamillaError::Invalid(s)) if s.contains("options.lfe_lp_hz"))
+    );
+    options.lfe_lp_hz = 80.;
+    let bundle = prepare(&options).unwrap().into_bundle();
+    let mut count = 0;
+    for (path, bytes) in bundle.files() {
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            let yaml = std::str::from_utf8(bytes).unwrap();
+            assert!(yaml.contains("LR24 lowpass 80 Hz"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
+}

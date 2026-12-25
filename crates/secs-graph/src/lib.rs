@@ -128,6 +128,7 @@ pub struct SupportGroup {
 /// MIMO feeds and support groups. Building it is the only validation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportGraph {
+    lfe: LfeChoice,
     chain: SignalChain,
     mimo: Option<MimoPaths>,
     plan: FilterPlan,
@@ -160,6 +161,7 @@ impl ExportGraph {
         let support_groups = support_groups(&plan.outputs, mimo);
         Ok(Self {
             chain: chain.clone(),
+            lfe,
             mimo: mimo.cloned(),
             plan,
             support_groups,
@@ -167,6 +169,11 @@ impl ExportGraph {
     }
 
     /// The validated chain.
+    /// The LFE choice used to construct the plan.
+    pub fn lfe(&self) -> LfeChoice {
+        self.lfe
+    }
+
     pub fn chain(&self) -> &SignalChain {
         &self.chain
     }
