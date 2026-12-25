@@ -265,6 +265,49 @@ fn test_open_plan_devices_skips_missing_and_current_java_devices() {
     t.assert_finished();
 }
 #[test]
+fn test_open_plan_devices_keeps_the_output_on_asio() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Other ASIO".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"Other ASIO"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get(
+            "/audio/asio/devices",
+            json!(["MOTU Gen 5", "Other ASIO"]),
+            5,
+        ),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/device", json!("MOTU Gen 5"), 5),
+        change,
+        get("/audio/driver", data("asio_driver"), 5),
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
+#[test]
+fn test_open_plan_devices_uses_asio_input_when_output_is_missing() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Old speakers".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"MOTU Gen 5"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/inputs", data("inputs"), 5),
+        get("/audio/asio/device", json!("Other ASIO"), 5),
+        change,
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
+#[test]
 fn test_open_plan_devices_sets_asio_device_once() {
     let mut plan = fake_plan(&["L"], &[1]);
     plan.output_device = "Other ASIO".into();

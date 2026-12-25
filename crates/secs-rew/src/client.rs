@@ -602,13 +602,22 @@ impl<T: Transport> RewClient<T> {
         Ok(())
     }
     pub fn open_plan_devices(&mut self, plan: &MeasurementPlan) -> Result<(), RewError> {
+        let mut output_listed = false;
         for (kind, name) in [
             ("output", plan.output_device.as_str()),
             ("input", plan.input_device.as_str()),
         ] {
-            if name.is_empty() || !self.devices(kind).iter().any(|device| device.name == name) {
+            // REW opens one ASIO device for both directions, so a different
+            // input name would move the sweep off the chosen output.
+            if name.is_empty()
+                || (kind == "input" && output_listed && name != plan.output_device && self.asio())
+            {
                 continue;
             }
+            if !self.devices(kind).iter().any(|device| device.name == name) {
+                continue;
+            }
+            output_listed = kind == "output";
             if self.current_device(kind).as_deref() != Some(name) {
                 self.set_device(kind, name)?;
             }
