@@ -77,8 +77,8 @@ const REASON_TEXT: Readonly<Record<string, { cause: MessageKey; next: MessageKey
   // Saving over a project (secs-service `save_as.rs`): `backup` names what was set aside and could not be put back.
   "project_io.save_rollback": { cause: "error.project_io.save_rollback", next: "error.project_io.save_rollback.next", required: ["path", "backup"] },
   "permission_denied.permission_denied": { cause: "error.permission_denied.permission_denied", next: "error.permission_denied.permission_denied.next", required: ["path"] },
-  // The app settings file (secs-service project_edit.rs).
-  "unsupported.newer_version": { cause: "error.unsupported.newer_version", next: "error.unsupported.newer_version.next", required: ["path"] },
+  // The app settings file (secs-service app_settings.rs).
+  "unsupported.app_settings_newer": { cause: "error.unsupported.newer_version", next: "error.unsupported.newer_version.next", required: ["path"] },
   "unsupported.settings_unreadable": { cause: "error.unsupported.settings_unreadable", next: "error.unsupported.settings_unreadable.next", required: ["path"] },
   // Equalizer APO's configuration (secs-service apply.rs).
   "unsupported.eqapo_config_path": { cause: "error.unsupported.eqapo_config_path", next: "error.unsupported.eqapo_config_path.next", required: ["path"] },

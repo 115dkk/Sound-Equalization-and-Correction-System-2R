@@ -142,6 +142,9 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
   const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
 
   it("gives a reason with its params its own sentence, and its code's sentence without them", () => {
+    const path = "C:/prefs/settings.json";
+    expect(errorText(t, ipcError("unsupported", "", { reason: "app_settings_newer", path })).cause).toBe(t("error.unsupported.newer_version", { path }));
+    expect(errorText(t, ipcError("unsupported", "", { reason: "settings_unreadable", path })).cause).toBe(t("error.unsupported.settings_unreadable", { path }));
     const missing = errorText(t, ipcError("project_io", "No such file", { reason: "not_found", path: "C:/rooms/a.secs" }));
     expect(missing.cause).toBe(t("error.project_io.not_found", { path: "C:/rooms/a.secs" }));
     expect(missing.next).toBe(t("error.project_io.not_found.next"));

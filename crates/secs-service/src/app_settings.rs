@@ -121,6 +121,9 @@ impl AppSettingsStore {
     }
 
     fn writable(&self, state: &mut State) -> Result<(), IpcError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(reason) = state.read_only_reason {
             let reason = if reason == "newer_version" {
                 "app_settings_newer"
@@ -131,20 +134,21 @@ impl AppSettingsStore {
                 ErrorCode::Unsupported,
                 "existing settings cannot be overwritten",
             )
-            .with_param("reason", reason));
+            .with_param("reason", reason)
+            .with_param("path", path.to_string_lossy()));
         }
-        if self.path.as_deref().is_some_and(|path| {
-            crate::fs::read_small(path)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
-                .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
-        }) {
+        if crate::fs::read_small(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AppSettingsVersion>(&bytes).ok())
+            .is_some_and(|file| file.version > APP_SETTINGS_VERSION)
+        {
             state.read_only_reason = Some("newer_version");
             return Err(IpcError::new(
                 ErrorCode::Unsupported,
                 "existing settings cannot be overwritten",
             )
-            .with_param("reason", "app_settings_newer"));
+            .with_param("reason", "app_settings_newer")
+            .with_param("path", path.to_string_lossy()));
         }
         Ok(())
     }
