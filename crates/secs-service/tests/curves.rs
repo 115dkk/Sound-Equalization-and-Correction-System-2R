@@ -857,3 +857,96 @@ fn subs_only_run_feeds_the_ba_tab_until_the_next_full_run() {
     assert!(!ba_lines(&service).subs_only);
     std::fs::remove_dir_all(root).ok();
 }
+
+/// One measurement titled L, as REW saves it twice: the same row and time
+/// origin, other samples.
+fn mdat_with_second_arrival(delay: usize) -> Vec<u8> {
+    let mut samples = vec![0.0; 4096];
+    samples[100] = 1.0;
+    samples[100 + delay] = 0.5;
+    secs_mdat::build(
+        &[secs_mdat::MeasurementInput {
+            title: "L".into(),
+            notes: String::new(),
+            sample_rate_hz: 48_000,
+            samples,
+            start_time_s: -0.002,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        }],
+        secs_mdat::TEMPLATE,
+        None,
+        0,
+        &mut || 1,
+        &secs_compute::Context::serial(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_reimported_mdat_row_is_drawn_from_its_new_samples() {
+    let root = root("measurement-reimport");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let source = root.join("rew.mdat");
+    std::fs::write(
+        &path,
+        secs_project::Project::from_preset("2.1")
+            .unwrap()
+            .save_text(),
+    )
+    .unwrap();
+    let service = Service::new(Deps::default());
+    open(&service, &path);
+    let import = |bytes: &[u8]| {
+        std::fs::write(&source, bytes).unwrap();
+        let path = source.to_string_lossy().into_owned();
+        let Response::MdatScan(scan) = call(
+            &service,
+            Request::MdatScan(MdatScanParams { path: path.clone() }),
+        ) else {
+            panic!()
+        };
+        let events = Arc::new(Events::default());
+        let Envelope::Ok(response) = service.call(
+            Request::MdatImport(MdatImportParams {
+                path,
+                assignments: scan.suggestions,
+                position: 1,
+            }),
+            events.clone(),
+        ) else {
+            panic!("the import must start")
+        };
+        let Response::MdatImport(started) = *response else {
+            panic!()
+        };
+        finished_result(events.wait(started.job, Duration::from_secs(60)));
+        let Response::MeasurementCurves(result) =
+            call(&service, Request::MeasurementCurves(Default::default()))
+        else {
+            panic!()
+        };
+        let uuid = secs_project::MeasurementStore::open(root.join("room.secs"))
+            .unwrap()
+            .entry_for(1)
+            .unwrap()
+            .uuid["L"]
+            .clone();
+        (curve_at(&result, "L", 1).values.clone(), uuid)
+    };
+
+    let first = import(&mdat_with_second_arrival(48));
+    // The same measurement again changes neither the graph nor the identity
+    // that decides whether a correction is out of date (D37).
+    assert_eq!(import(&mdat_with_second_arrival(48)), first);
+    let second = import(&mdat_with_second_arrival(96));
+    assert_eq!(
+        (second.0 != first.0, second.1 != first.1),
+        (true, true),
+        "the graph is drawn anew, and results of the first measurement go stale"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
