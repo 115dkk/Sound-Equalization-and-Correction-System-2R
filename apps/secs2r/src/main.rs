@@ -150,9 +150,60 @@ fn handle(
     }
 }
 
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+
+    // Tauri's own Quit ends the process without a close request, and with it
+    // the question about unsaved changes. Tauri 2.13 puts it last in the first
+    // submenu. Everything else stays: without the Edit menu, copy, paste and
+    // undo would not work in text fields.
+    let menu = Menu::default(app)?;
+    let items = menu.items()?;
+    let submenu = items
+        .first()
+        .and_then(MenuItemKind::as_submenu)
+        .ok_or_else(|| std::io::Error::other("missing application menu"))?;
+    let index = submenu
+        .items()?
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| std::io::Error::other("missing Quit item"))?;
+    submenu.remove_at(index)?;
+    submenu.append(&MenuItem::with_id(
+        app,
+        "quit",
+        format!("Quit {}", app.package_info().name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?)?;
+    Ok(menu)
+}
+
+/// Quit from the menu, asked of the window like its close button.
+#[cfg(any(target_os = "macos", test))]
+fn quit<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        // Raises CloseRequested; destroy() would not.
+        let _ = window.close();
+    } else {
+        app.exit(0);
+    }
+}
+
 fn main() {
     let context = tauri::generate_context!();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu).on_menu_event(|app, event| {
+        if event.id() == "quit" {
+            quit(app);
+        }
+    });
+    builder
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -318,7 +369,11 @@ fn main() {
                 // Before the updater: installing on exit ends the process on
                 // Windows. An update that restarts the app there skips this
                 // event, and the next tutorial removes the folder.
-                app.state::<Arc<Service>>().close_tutorial();
+                let service = app.state::<Arc<Service>>();
+                // Again after Destroyed, which macOS skips when it ends the
+                // app itself (Dock, logout).
+                let _ = service.shutdown(Duration::from_secs(3));
+                service.close_tutorial();
                 app.state::<Arc<update::TauriUpdates>>().on_exit();
             }
         });
@@ -327,6 +382,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_from_the_menu_asks_the_window_first() {
+        let app = tauri::test::mock_app();
+        let _window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let (send, requests) = std::sync::mpsc::channel();
+        app.run(move |app, event| match event {
+            tauri::RunEvent::Ready => quit(app),
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } => send.send(label).unwrap(),
+            _ => {}
+        });
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), ["main"]);
+    }
 
     #[test]
     fn missing_request_argument_is_an_envelope() {
