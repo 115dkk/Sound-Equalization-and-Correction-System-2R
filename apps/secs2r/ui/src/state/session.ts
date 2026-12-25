@@ -12,7 +12,7 @@ import { createBandTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, projectEdits, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -134,7 +134,7 @@ export function createSession(ipc: Ipc) {
     computeLoading: true, computeSaving: false, computeError: null,
     ...projectHostDefaults(),
     current: "system", graphHidden: false, plotRange: { x: null, y: null },
-    tab: "spl", targetEdit: "idle", xoEdit: "idle",
+    tab: "spl",
     camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
@@ -233,6 +233,8 @@ export function createSession(ipc: Ipc) {
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
+    // An external replacement sends no request that would clear it; the reads that follow raise their own.
+    errors.set(null);
   }
   const scope = { host, stores, resetProjectRuntime };
   const curveSources = (): CurveSources => ({
@@ -302,6 +304,8 @@ export function createSession(ipc: Ipc) {
       return false;
     } finally { projectReplacements.delete(replaced); }
   }
+  /** The project_open and project_new requests sent from here and not answered yet. */
+  const openings = new Set<Promise<void>>();
   const call: SessionCall = (request, context) => {
     const owner = jobs.epoch;
     const work = track(async () => {
@@ -322,14 +326,29 @@ export function createSession(ipc: Ipc) {
       const xoWasIncluded = stores.settings.getSnapshot()?.xo_rec_include !== false;
       const edit = request.method === "target_set_points" ? "targetEdit" : request.method === "calibration_settings_edit" && (request as Extract<Request, { method: "calibration_settings_edit" }>).params.edit.kind === "xo" ? "xoEdit" : null;
       if (edit) host.set({ [edit]: "saving" });
+      const opens = request.method === "project_new" || request.method === "project_open";
+      let opened = () => {};
+      let answered = false;
       try {
+        if (opens) {
+          const opening = new Promise<void>((resolve) => { opened = resolve; });
+          openings.add(opening);
+          void opening.then(() => openings.delete(opening));
+        } else if (projectWrites.includes(request.method)) {
+          // The previous project's screens stay usable until the next one is there, and the service
+          // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
+          while (openings.size) await Promise.all(openings);
+          if (epoch !== jobs.epoch) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
+        }
         // A monitor that cannot be stopped must not keep the next project from opening.
-        if (request.method === "project_new" || request.method === "project_open") await monitor(false).catch(() => {});
+        if (opens) await monitor(false).catch(() => {});
         const data = await ipc.request(request);
+        answered = true;
         const source = requestSource(request, data);
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
-        if (epoch !== jobs.epoch) return data;
+        // Of two projects opened in a row the last answer is the one the service holds, whatever was replaced meanwhile.
+        if (epoch !== jobs.epoch && !opens) return data;
         if (keepsErrors) automaticNotices.get(request.method)?.withdraw();
         else errors.set(null);
         if (source.method === "calibration_settings_edit" || source.method === "calibration_settings_set") {
@@ -348,13 +367,14 @@ export function createSession(ipc: Ipc) {
           onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
+        opened();
         await reload(effects.reload);
         if (epoch !== jobs.epoch) return data;
         for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
         if (edit && epoch === jobs.epoch) host.set({ [edit]: "idle" });
         return data;
       } catch (error) {
-        if (epoch === jobs.epoch) {
+        if (epoch === jobs.epoch || (opens && !answered)) {
           if (edit) host.set({ [edit]: "failed" });
           // The mic calibration field owns typed action failures, including its
           // file dialog. Do not publish a second copy as a global notice.
@@ -377,6 +397,7 @@ export function createSession(ipc: Ipc) {
         }
         throw error;
       } finally {
+        opened();
         if (projectEdit) pendingProjectEdits--;
         if (saveDialog) saveDialogs--;
         jobs.settle(pendingStart);
@@ -610,14 +631,18 @@ export function createSession(ipc: Ipc) {
   // restarts on silence (monitor.rs rew_loop forwards its 0.25 s level
   // callbacks). The native monitor streams 0.1 s readings while idle (P138)
   // but pauses them for the length of a play, and the mock reads only during
-  // a play, so a gap there is normal and never restarts them.
+  // a play, so a gap there is normal and never restarts them. REW's loop
+  // sends no reading while it asks REW to set up a play (play_pink), so a
+  // play holds this watch off, and its end (at most the queue's 8 s) starts it.
   const staleMeterMs = 1000;
+  /** The first reading waits for the requests that start REW's meter; one of them alone may take this long (secs-rew READ_TIMEOUT). */
+  const firstMeterMs = 5000;
   /** A failed monitor finish that carries no error of its own. */
   const unknownMonitorFailure = internalError("level monitor failed without an error", true);
   function clearMeterTimer() { clearTimeout(meterTimer); meterTimer = undefined; }
-  function armMeterTimer() {
+  function armMeterTimer(silence = staleMeterMs) {
     clearMeterTimer();
-    if (!monitorWanted || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
+    if (!monitorWanted || meterHeld || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
     const epoch = monitorEpoch;
     meterTimer = setTimeout(() => {
       meterTimer = undefined;
@@ -633,14 +658,23 @@ export function createSession(ipc: Ipc) {
         throw error;
       }).finally(() => { restartingMonitor = false; });
       run(() => monitorQueue);
-    }, staleMeterMs);
+    }, silence);
   }
+  /** A play is on: no reading is expected until it ends. */
+  let meterHeld = false;
+  level.subscribe(() => {
+    const held = level.getSnapshot().playing !== null;
+    if (held === meterHeld) return;
+    meterHeld = held;
+    if (held) clearMeterTimer();
+    else if (monitoring) armMeterTimer();
+  });
   async function startMonitor() {
     const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
     if (!monitoring) return;
-    armMeterTimer();
+    armMeterTimer(firstMeterMs);
     // The mock reads only during a play, so no reading would ever say that it runs.
     if (stores.measurementSettings.getSnapshot()?.method === "mock") level.set({ monitor: "receiving" });
   }

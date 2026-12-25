@@ -317,6 +317,7 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
   const empty = rew ? (methods?.rew.reachable ? t("connect.device.unreadable") : t("connect.device.after_rew")) : t("connect.device.none");
   const inputId = settings?.input_device ?? "";
   const outputId = settings?.output_device ?? "";
+  const fixedShareMode = !!settings?.share_mode && settings.share_mode !== "auto";
   const listOf = (devices: readonly MeasureDevice[], kind: "input" | "output", current: string): Option<string>[] => {
     if (devices.length === 0) return [{ value: current, label: empty }];
     const options = devices.map((d) => deviceOption(t, d, kind === "input" ? d.input_channels : d.output_channels));
@@ -478,13 +479,14 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
         {!rew && <MicCalibrationField view={view.micCalibration} actions={actions} />}
       </div>
       {rew && <RewExecutableField view={view} actions={actions} />}
-      {!rew && (
-        <Advanced id="connect.devices.details" label={t("connect.share_mode")} defaultOpen={!!settings?.share_mode && settings.share_mode !== "auto"}>
+      {/* A choice stored where it does nothing (a project from Windows) stays visible, so it can be set back. */}
+      {!rew && (view.shareModes || fixedShareMode) && (
+        <Advanced id="connect.devices.details" label={t("connect.share_mode")} defaultOpen={fixedShareMode}>
           <Segmented
             id="connect.share_mode"
             label={t("connect.share_mode")}
             hideLabel
-            help={t("connect.share_mode.hint")}
+            help={t(view.shareModes ? "connect.share_mode.hint" : "connect.share_mode.hint.unused")}
             value={settings?.share_mode === "exclusive" || settings?.share_mode === "shared" ? settings.share_mode : "auto"}
             options={[
               { value: "auto", label: t("connect.share_mode.auto") },

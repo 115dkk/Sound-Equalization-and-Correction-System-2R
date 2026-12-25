@@ -115,6 +115,27 @@ it("keeps the notice of a read that failed while a project opened or an external
   } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
 
+it.each([
+  ["project_open", false], ["project_new", false], ["project_open", true],
+] as const)("a notice of the previous project does not outlive an external %s (the new project's read fails: %s)", async (method, readFails) => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    mock.failNext("project_save", "project_io", "A could not be saved");
+    await expect(session.call({ method: "project_save", params: { path: "/A.secs" } })).rejects.toThrow();
+    expect(session.errors.getSnapshot()?.error.detail).toBe("A could not be saved");
+    await mock.request(method === "project_open" ? { method, params: { path: "/B.secs" } }
+      : { method, params: { path: "/B.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } });
+    if (readFails) mock.failNext("results", "project_io", "B's results failed");
+    emit(method); await vi.advanceTimersByTimeAsync(25); await session.settled();
+    expect(session.stores.project.getSnapshot()?.path).toBe("/B.secs");
+    expect(session.errors.getSnapshot()?.error.detail ?? null).toBe(readFails ? "B's results failed" : null);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
 it("withdraws the notice of a failed read once the same read answers, and no other notice", async () => {
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
@@ -349,6 +370,68 @@ describe("level monitor silence", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
   });
 
+  /** A session on the REW method with the monitor started; `requests` lists what the level monitor was asked. */
+  async function rewMonitor() {
+    vi.useFakeTimers();
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    await session.start(); await session.settled(); await session.configure({ method: "rew" }); await session.monitor(true);
+    const read = () => {
+      const job = session.jobs.getSnapshot().jobs.find((known) => known.kind === "level_monitor" && known.status === "running")!.job;
+      mock.events.emit({ event: "meter", job, rms_dbfs: -40, peak_dbfs: -30, spl_db: null, clipping: false });
+    };
+    return { session, mock, read,
+      requests: () => mock.calls.map((call) => call.method).filter((method) => method === "level_monitor_start" || method === "level_monitor_stop"),
+      end: async () => { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); } };
+  }
+
+  it("lets REW set up and play a level burst without readings, and watches for them again when it ends (sa-x01)", async () => {
+    const { session, read, requests, end } = await rewMonitor();
+    try {
+      read();
+      await vi.advanceTimersByTimeAsync(500);
+      session.stores.monitor.set({ playing: "L" });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("receiving");
+      // A reading during the burst starts no countdown either.
+      read();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      session.stores.monitor.set({ playing: null });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests()).toEqual(["level_monitor_start", "level_monitor_stop", "level_monitor_start"]);
+    } finally { await end(); }
+  });
+
+  it("gives a started REW monitor five seconds for its first reading (sa-x01)", async () => {
+    const { session, requests, end } = await rewMonitor();
+    try {
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("starting");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests()).toEqual(["level_monitor_start", "level_monitor_stop", "level_monitor_start"]);
+      expect(session.stores.monitor.getSnapshot().monitor).toBe("stalled");
+    } finally { await end(); }
+  });
+
+  it("does not restart a REW monitor that failed during a burst (sa-x01)", async () => {
+    const { session, mock, read, requests, end } = await rewMonitor();
+    try {
+      read();
+      session.stores.monitor.set({ playing: "L" });
+      mock.failJobs("level_monitor", "rew_failed", "REW went away");
+      mock.tick();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(session.stores.monitor.getSnapshot()).toMatchObject({ monitor: "offline", playing: null });
+      expect(requests()).toEqual(["level_monitor_start"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await end(); }
+  });
+
   it("does not start again if switched off while the restart is stopping", async () => {
     vi.useFakeTimers();
     const mock = createMockService({ tickMs: 0 });
@@ -362,7 +445,7 @@ describe("level monitor silence", () => {
         if (request.method === "level_monitor_stop") await new Promise<void>((resolve) => { release = resolve; });
         return value;
       });
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(5000);
       const stopped = session.monitor(false);
       release(); await stopped;
       expect(session.stores.monitor.getSnapshot().monitor).toBe("off");
@@ -639,6 +722,27 @@ describe("host state after jobs and switches", () => {
       expect(session.stores.modeSpec.getSnapshot()?.mimo_filter).toBe("iir");
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
+});
+
+it.each(["refused", "unanswered"] as const)("a %s target edit of the previous project leaves no state on the next one's graph (uirest-01)", async (edit) => {
+  const mock = createMockService({ tickMs: 0 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (request) => {
+    const answer = await mock.request(request);
+    if (edit === "unanswered" && request.method === "target_set_points") await held;
+    return answer;
+  } });
+  try {
+    await session.start(); await session.settled();
+    if (edit === "refused") mock.failNext("target_set_points", "invalid_request");
+    const work = session.call({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } }).catch(() => null);
+    if (edit === "refused") await work;
+    expect(session.host.getSnapshot().targetEdit).toBe(edit === "refused" ? "failed" : "saving");
+    await session.call({ method: "project_open", params: { path: "/B.secs" } });
+    release(); await work; await session.settled();
+    expect(session.host.getSnapshot().targetEdit).toBe("idle");
+  } finally { release(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
 it("counts each project opened or created, so a screen can forget what it hid for the last one", async () => {

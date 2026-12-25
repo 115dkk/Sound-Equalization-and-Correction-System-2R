@@ -248,6 +248,13 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.details.drivers).toEqual(drivers);
   });
 
+  it.each([["windows", true], ["macos", false], ["linux", false]] as const)("offers device sharing on %s: %s (text_ui-06)", async (os, offered) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    const bootstrap = session.stores.bootstrap.getSnapshot()!;
+    act(() => session.stores.bootstrap.set({ ...bootstrap, platform: { ...bootstrap.platform, os } }));
+    expect(result.current.view?.shareModes).toBe(offered);
+  });
+
   it("sends the REW executable with the stored method only when it changes, an empty path to clear it, and keeps a refusal at the field (TD-221)", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(() => result.current.actions.choosePath("rew"));
@@ -278,7 +285,7 @@ describe("useConnectScreen", () => {
   });
 
   it("refreshes REW on each opening, monitors only a ready active path, and stops on leaving", async () => {
-    await session.configure({ method: "mock" });
+    await session.configure({ method: "native" });
     const { result, rerender } = renderHook(({ active }) => useConnectView(active), { wrapper, initialProps: { active: false } });
     await perform(() => rerender({ active: true }));
     expect(mock.calls).toContainEqual({ method: "rew_info" });
@@ -362,6 +369,14 @@ describe("useConnectScreen", () => {
     await perform(result.current.actions.launchRew);
     expect(mock.calls).toEqual([{ method: "rew_launch" }, { method: "measure_methods" }, { method: "rew_info" }]);
     expect(result.current.view?.rew.problem).toBeNull();
+  });
+
+  it.each(["exe_not_found", "cannot_launch", "launch_failed"] as const)("shows a refused REW launch on the card alone (%s, text_ui-05)", async (reason) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    mock.failNext("rew_launch", "rew_failed", "not started", { reason });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: reason, problemDetail: "not started" });
+    expect(session.errors.getSnapshot()).toBeNull();
   });
 
   it("plays levels in row order and fills defaults", async () => {

@@ -1190,7 +1190,7 @@ describe("XO recommendation grid", () => {
     // The metrics behind a score ride on the cell as its description.
     const tip = document.getElementById(cellOf("프론트", 100).getAttribute("aria-describedby")!.split(" ").at(-1)!);
     expect(tip?.textContent).toContain("평탄도");
-    expect(tip?.textContent).toContain("군지연 폭");
+    expect(tip?.textContent).toContain("GD 폭");
     expect(tip?.textContent).toContain("후기 에너지");
     // Every group on its recommendation: no apply button.
     expect(ui("calibrate.xo.rec.apply")).toBeNull();

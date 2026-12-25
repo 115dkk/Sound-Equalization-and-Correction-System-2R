@@ -434,6 +434,21 @@ describe("ConnectScreen", () => {
     expect(actions.setShareMode).not.toHaveBeenCalled();
   });
 
+  it("leaves out device sharing where no backend uses it, unless the project stores a choice to undo (text_ui-06)", () => {
+    const other = { ...nativeView, shareModes: false };
+    setup(other);
+    expect(ui("connect.devices.details")).toBeNull();
+    for (const locale of ["ko", "en"] as const) {
+      cleanupScreen();
+      const actions = setup({ ...other, settings: { ...other.settings!, share_mode: "exclusive" } }, { locale });
+      expect(must("connect.share_mode.exclusive").getAttribute("aria-checked")).toBe("true");
+      expect(document.body.textContent).toContain(translate(locale, "connect.share_mode.hint.unused"));
+      expect(document.body.textContent).not.toContain(translate(locale, "connect.share_mode.hint"));
+      fireEvent.click(must("connect.share_mode.auto"));
+      expect(actions.setShareMode).toHaveBeenCalledWith("auto");
+    }
+  });
+
   it("offers the mic calibration file on the native path, with nothing chosen yet", () => {
     const actions = setup(nativeView);
     expect(must("connect.mic_cal.none").textContent).toBe(ko("connect.mic_cal.none"));

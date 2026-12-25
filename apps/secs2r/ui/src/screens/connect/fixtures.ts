@@ -86,6 +86,7 @@ const base: ConnectView = {
   settings: null,
   config: sampleView.config,
   sampleRate: 48000,
+  shareModes: true,
   rew: { launch: "idle", problem: null, problemDetail: null, readingSettings: false, switchingDriver: false, details: {}, executableError: null },
   micCalibration: { status: { file: null, attached: 0, attachable: 0 }, busy: null, error: null },
   levels: {},

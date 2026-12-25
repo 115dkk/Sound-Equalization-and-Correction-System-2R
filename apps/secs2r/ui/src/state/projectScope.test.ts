@@ -13,6 +13,7 @@ const projectValues = {
   rangeRejection: { edit: { kind: "low_limit", value: { kind: "manual", hz: 15 } }, error: { code: "invalid_request", params: {}, retryable: false, detail: "" } },
   micCalBusy: "set", micCalError: { code: "internal", params: {}, retryable: false, detail: "" },
   rewExecutableError: { code: "measurement_input", params: { field: "rew_executable" }, retryable: false, detail: "" },
+  targetEdit: "saving", xoEdit: "failed",
   gpuFallbackEventId: 7, sideMdatKept: "/rooms/living.mdat",
 } as const;
 const appValues = { current: "export", tab: "gd", camillaDevices: { capture: { type: "file" }, playback: { type: "stdout" } }, extraRates: [96000] } as const;
@@ -23,6 +24,7 @@ it.each(["request", "external"] as const)("a %s replacement empties every projec
   try {
     await session.start(); await session.settled();
     session.host.set({ ...projectValues, ...appValues } as never);
+    session.report(new Error("the previous project's notice"));
     const opened = session.host.getSnapshot().opened;
     const epoch = session.jobs.epoch;
     const kept = Object.fromEntries(appResources(session.stores).map((key) => [key, session.stores[key].getSnapshot()]));
@@ -36,6 +38,7 @@ it.each(["request", "external"] as const)("a %s replacement empties every projec
     expect(host.designName).toBe("");
     expect(session.jobs.epoch).toBe(epoch + 1);
     expect(host).toMatchObject(appValues);
+    expect(session.errors.getSnapshot()).toBeNull();
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 

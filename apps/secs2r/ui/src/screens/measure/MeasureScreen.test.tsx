@@ -340,6 +340,18 @@ describe("측정·가져오기 screen", () => {
     expect((ui("measure.redo") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it.each([
+    ["ko", "스윕 중에도 바로 멈춥니다. 재생 중이던 스윕은 저장하지 않습니다.", "측정을 멈추는 중입니다."],
+    ["en", "Stops at once, even during a sweep. The sweep being played is not saved.", "Stopping the measurement."],
+  ] as const)("says that a cancel stops the sweep at once (%s, text_ui-03)", (locale, hint, cancelling) => {
+    renderStep(measuringView, makeActions(), { locale });
+    const described = ui("measure.cancel").getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
+    expect(described).toContain(hint);
+    cleanup();
+    renderStep({ ...measuringView, job: { ...measuringView.job!, status: "cancel_requested" } }, makeActions(), { locale });
+    expect(ui("measure.run").textContent).toContain(cancelling);
+  });
+
   it("names the sweep phase with its percent instead of reading it as a channel", () => {
     renderStep({ ...measuringView, job: { ...measuringView.job!, progress: { stage: "running", done: 40, total: 100 } } });
     expect(ui("measure.run").textContent).toContain("스윕 재생 40 %");
