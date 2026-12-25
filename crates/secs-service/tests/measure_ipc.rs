@@ -2037,3 +2037,40 @@ fn native_sweep_lengths_fit_the_session_budget() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_sink_can_read_the_project_while_a_sample_loads() {
+    #[derive(Debug)]
+    struct Reader(std::sync::Weak<Service>, Events);
+    impl EventSink for Reader {
+        fn send(&self, event: JobEvent) {
+            if matches!(event, JobEvent::Progress { done: 1, .. }) {
+                call(&self.0.upgrade().unwrap(), Request::ProjectInfo);
+            }
+            self.1.send(event);
+        }
+    }
+    let root = root("sample-observer");
+    let service = Arc::new(Service::new(Deps::default()));
+    new(&service, &root.join("room.secs"));
+    let sink = Arc::new(Reader(Arc::downgrade(&service), Events::default()));
+    let Response::SampleLoad(started) = ok(
+        &service,
+        Request::SampleLoad(SampleLoadParams { positions: Some(2) }),
+        sink.clone(),
+    ) else {
+        panic!()
+    };
+    let event = sink.1.try_wait(started.job, Duration::from_secs(20));
+    assert!(
+        matches!(
+            event,
+            Some(JobEvent::Finished {
+                status: JobStatus::Succeeded,
+                ..
+            })
+        ),
+        "sample completion: {event:?}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}

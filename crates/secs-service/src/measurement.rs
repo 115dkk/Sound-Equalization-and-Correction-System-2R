@@ -561,29 +561,37 @@ impl Service {
                 }
                 prepared.push((position, results));
             }
-            let info = session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
-                let existing = secs_project::measured_positions(open.project());
-                let mut store = open.store_mut();
-                for position in existing {
-                    if !embedded || position != 1 {
-                        store.clear_position(position);
+            let (info, recorded) =
+                session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
+                    let existing = secs_project::measured_positions(open.project());
+                    let mut store = open.store_mut();
+                    for position in existing {
+                        if !embedded || position != 1 {
+                            store.clear_position(position);
+                        }
                     }
-                }
-                let mut done = 0;
-                for (position, results) in prepared {
-                    store.start_position(position);
-                    for result in results {
-                        let role = result.role.clone();
-                        store.record(result, Some(&roles)).map_err(|error| {
-                            measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
-                        })?;
-                        done += 1;
-                        ctx.report_progress(&role, done, total);
+                    let mut recorded = Vec::new();
+                    for (position, results) in prepared {
+                        store.start_position(position);
+                        for result in results {
+                            let role = result.role.clone();
+                            store.record(result, Some(&roles)).map_err(|error| {
+                                measure_error(
+                                    error.into(),
+                                    "record",
+                                    secs_audio::SharePreference::Auto,
+                                )
+                            })?;
+                            recorded.push(role);
+                        }
                     }
-                }
-                drop(store);
-                Ok((session::info(open), false))
-            })?;
+                    drop(store);
+                    Ok(((session::info(open), recorded), false))
+                })?;
+            // A sink may ask for project info, which takes the session lock.
+            for (index, role) in recorded.iter().enumerate() {
+                ctx.report_progress(role, index as u64 + 1, total);
+            }
             Ok(JobResult::Measurement(info))
         })
     }
