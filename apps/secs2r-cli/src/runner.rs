@@ -74,10 +74,26 @@ impl Runner {
     }
 
     fn finish_side_mdat(&mut self, event: JobEvent) -> bool {
-        let JobEvent::Finished { status, error, .. } = event else {
+        let JobEvent::Finished {
+            status,
+            result,
+            error,
+            ..
+        } = event
+        else {
             unreachable!("event subscription waits for a finished event")
         };
         if status == JobStatus::Succeeded {
+            // The notes say what the save left undone, such as a kept foreign mdat (F25);
+            // with --quiet no event line carries them.
+            if let Some(JobResult::Export(export)) = result.as_deref()
+                && !export.notes.is_empty()
+            {
+                print_json(&serde_json::json!({"reply": {
+                    "ok": true,
+                    "data": result,
+                }}));
+            }
             return true;
         }
         self.ok = false;

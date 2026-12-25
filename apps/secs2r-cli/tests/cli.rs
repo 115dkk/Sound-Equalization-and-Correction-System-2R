@@ -974,3 +974,26 @@ fn export_refuses_camilla_options_that_would_have_no_effect() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_quiet_save_says_that_a_foreign_mdat_was_kept() {
+    let root = root("quiet-foreign-mdat");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--sample"]).0);
+    assert_success(&run(&["--quiet", "sample", &path]).0);
+    let mdat = project.with_extension("mdat");
+    fs::write(&mdat, b"measured in REW").unwrap();
+
+    let saved = assert_success(&run(&["--quiet", "project", "set", &path, "--lf-align", "on"]).0);
+    assert!(saved.iter().all(|line| line.get("event").is_none()));
+    let notes: Vec<_> = saved
+        .iter()
+        .filter_map(|line| line["reply"]["data"]["data"]["notes"].as_array())
+        .flatten()
+        .map(|note| &note["code"])
+        .collect();
+    assert_eq!(notes, ["side_mdat_kept"]);
+    assert_eq!(fs::read(&mdat).unwrap(), b"measured in REW");
+    fs::remove_dir_all(root).unwrap();
+}
