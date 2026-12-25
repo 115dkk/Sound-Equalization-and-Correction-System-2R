@@ -211,8 +211,8 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
         }
         Action::Mimo { project } => {
             runner.open(&project);
-            runner.calibrate(None, false);
-            runner.call(Request::Mimo(MimoParams::default()));
+            // One job for both checks the MIMO conditions before it calibrates.
+            runner.calibrate(None, true);
             runner.call(Request::Results);
         }
         Action::Export {
@@ -489,10 +489,7 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
         runner.save();
     }
     // The project's own calibration settings apply; the CLI changes none.
-    runner.calibrate(None, false);
-    if mimo {
-        runner.call(Request::Mimo(MimoParams { settings: None }));
-    }
+    runner.calibrate(None, mimo);
     let results = match runner.call(Request::Results) {
         Some(Response::Results(results)) => Some(results),
         _ => None,

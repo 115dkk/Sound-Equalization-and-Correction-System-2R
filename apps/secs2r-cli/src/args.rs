@@ -129,7 +129,8 @@ pub(crate) enum Action {
         project: Option<PathBuf>,
         #[arg(long, default_value = "sample")]
         fill: FillChoice,
-        #[arg(long)]
+        /// Compute MIMO too; the project needs MIMO on and three measured positions.
+        #[arg(long, requires = "project")]
         mimo: bool,
     },
 }
@@ -530,5 +531,14 @@ mod tests {
             panic!("export command must parse")
         };
         assert_eq!(extra_rates, [44_100, 96_000]);
+    }
+
+    #[test]
+    fn run_with_mimo_needs_a_project() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["secs2r-cli", "run", "--out", "o", "--mimo"], args].concat())
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--project", "p"]).is_ok());
     }
 }

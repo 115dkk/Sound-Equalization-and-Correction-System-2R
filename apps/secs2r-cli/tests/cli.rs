@@ -606,7 +606,7 @@ fn mimo_calibrates_in_a_fresh_process_before_computing_paths() {
     let (mimo, _) = run(&["--deterministic-uuids", "mimo", &project_arg]);
     let mimo = assert_success(&mimo);
     assert!(mimo.iter().any(|line| {
-        line["event"]["event"] == "finished" && line["event"]["result"]["kind"] == "mimo"
+        line["event"]["event"] == "finished" && line["event"]["result"]["kind"] == "calibration"
     }));
     let results = mimo
         .iter()
@@ -893,5 +893,38 @@ fn import_mdat_takes_the_rows_the_project_has_and_names_the_rest() {
     let outside = run(&["import-mdat", &path, &mdat, "--position", "12"]).0;
     assert_eq!(outside.status.code(), Some(1));
     assert_eq!(recorded(&project), [(1, vec!["L".into()])]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mimo_names_the_missing_condition_before_calibrating() {
+    let root = root("mimo-condition");
+    let project = root.join("room.secs");
+    let path = project.to_string_lossy();
+    assert_success(&run(&["project", "new", &path, "--preset", "2.0"]).0);
+    assert_success(&run(&["sample", &path]).0);
+    let out = root.join("out");
+    let out = out.to_string_lossy();
+    for args in [
+        &["mimo", &*path][..],
+        &["run", "--project", &path, "--mimo", "--out", &out],
+    ] {
+        let refused = run(args).0;
+        assert_eq!(refused.status.code(), Some(1));
+        let printed = lines(&refused);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert!(
+            error["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("MIMO is disabled")),
+            "{error}"
+        );
+        assert!(
+            printed
+                .iter()
+                .all(|line| line["event"]["event"] != "started"),
+            "{args:?} calibrated before it was refused"
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }
