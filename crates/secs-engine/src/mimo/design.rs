@@ -965,6 +965,25 @@ pub(crate) struct InputResult {
     pub trace: InputTrace,
 }
 
+impl InputResult {
+    /// An input no speaker can support keeps its corrected response.
+    fn unsupported() -> Self {
+        Self {
+            supports: Vec::new(),
+            level_db: -300.0,
+            trace: InputTrace {
+                candidates: Vec::new(),
+                ranking: Vec::new(),
+                trajectory: Vec::new(),
+                log_lambda: 0.0,
+                ratio: 0.0,
+                guards: Vec::new(),
+                guard_scale: 0.0,
+            },
+        }
+    }
+}
+
 pub(crate) fn rank_supports(
     candidates: &[String],
     xs: &[Vec<f64>],
@@ -1608,6 +1627,13 @@ pub(crate) fn design_mimo_prepared_accelerated(
         |(_, work)| input_bytes(positions.len(), work.candidates.len(), req.taps_low) as u64,
         |(main, work)| {
             let candidates = &work.candidates;
+            // Nothing can help this input; the others still get their supports.
+            if candidates.is_empty() {
+                if let Some(progress) = &progress {
+                    progress.advance(work.steps(positions) as u64);
+                }
+                return Ok((main.role.clone(), InputResult::unsupported()));
+            }
             let started = std::time::Instant::now();
             let mut xs = Vec::new();
             let mut paths = Vec::new();

@@ -964,12 +964,28 @@ fn mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage() {
     fs::create_dir_all(&root).unwrap();
     let (path, mut settings) = write_case(&root, "room_dba");
     let mut store = secs_project::MeasurementStore::open(&path).unwrap();
+    // Keep three measured positions but only two complete ones.
+    store.remove_position(4);
+    store.remove_position(3);
+    let (ir, sample_rate) = store.ir_of("R", 1).unwrap();
     store
-        .project_mut()
-        .config
-        .speakers
-        .retain(|speaker| speaker.role == "L");
-    store.project_mut().config.preset = "custom".into();
+        .record(
+            MeasurementResult {
+                role: "R".into(),
+                pos: 3,
+                ir: ir.to_vec(),
+                sample_rate,
+                t0_s: 0.0,
+                spl_db: None,
+                spl_offset_db: None,
+                snr_db: None,
+                uuid: None,
+                source: None,
+                source_info: None,
+            },
+            None,
+        )
+        .unwrap();
     store.save().unwrap();
     settings.mimo_on = true;
     settings.mimo_max_supports = 1;
@@ -1000,6 +1016,8 @@ fn mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage() {
     assert!(result.is_none());
     assert_eq!(error.code, ErrorCode::EngineInput);
     assert_eq!(error.params.get("stage").map(String::as_str), Some("mimo"));
+    assert_eq!(error.params["reason"], "incomplete_positions");
+    assert_eq!(error.params["usable"], "2");
     let results = read_results(&service);
     assert!(!results.calibration.unwrap().stale);
     assert!(results.mimo.is_none());

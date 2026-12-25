@@ -1215,3 +1215,96 @@ fn mimo_names_the_gap_when_too_few_positions_remain() {
         "{error:?}"
     );
 }
+
+#[test]
+fn an_input_without_candidates_keeps_its_base() {
+    let mut case = cases::load(&crate::tests::Oracle, "room");
+    case.config.subs.clear();
+    case.config.mains.truncate(2);
+    case.config.xo.clear();
+    let ctx = Context::serial();
+    let d = crate::design(
+        &crate::DesignRequest {
+            measurements: &case.measurements,
+            config: &case.config,
+            tuning: &case.tuning,
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &ctx,
+        &*crate::design::production_fitters(&ctx),
+    )
+    .unwrap();
+    for fir in [true, false] {
+        let events = Arc::new(Events::default());
+        let ctx = Context::new(
+            1,
+            MemoryBudget::new(512 * 1024 * 1024),
+            events.clone(),
+            CancelToken::new(),
+        );
+        let mut params = settings(fir);
+        params.fsiso = 50.0;
+        let run = mimo::compute(
+            &d,
+            &case.measurements,
+            &case.config,
+            &params,
+            &case.tuning,
+            &ctx,
+        )
+        .unwrap();
+        assert!(run.paths.paths.is_empty());
+        assert!(!run.applied.is_empty() && run.applied == run.final_resp);
+        super::progress::assert_contract(&events.0.lock().unwrap());
+    }
+}
+
+/// R has no usable bass, so it cannot help L; L still helps R.
+#[test]
+fn a_main_without_a_helper_does_not_stop_the_other_one() {
+    let mut case = cases::load(&crate::tests::Oracle, "room");
+    case.config.subs.clear();
+    case.config.mains.truncate(2);
+    case.config.xo.clear();
+    for (_, roles) in &mut case.measurements.positions {
+        let (_, r) = roles.iter_mut().find(|(role, _)| role == "R").unwrap();
+        // One difference is 6 dB per octave. A second one would leave the cut
+        // end of the recorded response as a click, and that has bass again.
+        let x: Vec<_> = (0..r.samples.len()).map(|n| r.samples.at(n)).collect();
+        r.samples = crate::Samples::F64(
+            (0..x.len())
+                .map(|n| x[n] - n.checked_sub(1).map_or(0.0, |n| x[n]))
+                .collect(),
+        );
+    }
+    let ctx = Context::serial();
+    let request = crate::DesignRequest {
+        measurements: &case.measurements,
+        config: &case.config,
+        tuning: &case.tuning,
+        subs_only: false,
+        adapter_notes: &[],
+    };
+    let d = crate::design(&request, &ctx, &*crate::design::production_fitters(&ctx)).unwrap();
+    for fir in [true, false] {
+        let run = mimo::compute(
+            &d,
+            &case.measurements,
+            &case.config,
+            &settings(fir),
+            &case.tuning,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(run.ideal.supports[0], ("L".to_owned(), vec![]));
+        assert_eq!(run.ideal.supports[1].1[0].0, "L");
+        assert!(
+            run.paths
+                .paths
+                .iter()
+                .all(|path| path.input == "R" && path.support == "L")
+        );
+        assert_eq!(run.applied[0], run.final_resp[0]);
+    }
+}
