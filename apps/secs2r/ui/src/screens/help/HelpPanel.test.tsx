@@ -95,6 +95,14 @@ describe("도움말", () => {
     expect(en["help.export.camilla.s9.4"]).toContain("rows 7 to 10 (tops) go to columns 8 to 11, and row 11 (LFE) goes to column 3");
   });
 
+  it("does not promise that every measurement with an unrecognized name is skipped (F26)", () => {
+    const { ko, en } = catalogs;
+    expect(ko["help.measure.mdat.s2.4"]).toContain("짐작한 채널");
+    expect(en["help.measure.mdat.s2.4"]).toContain("a channel guessed");
+    expect(ko["help.measure.mdat.s5.4"]).toContain("채널을 확인하고");
+    expect(en["help.measure.mdat.s5.4"]).toContain("Check the channel");
+  });
+
   it("keeps the SNR threshold at 20 dB (U6)", () => {
     const all = STEPS.flatMap((step) => HELP_TABS[step].flatMap((tab) => tabTexts((key, params) => translate("ko", key, params), tab))).join("\n");
     expect(all).toContain("20 dB보다 낮다는 경고");
