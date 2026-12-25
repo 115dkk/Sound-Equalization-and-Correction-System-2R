@@ -171,9 +171,10 @@ fn native_sweep_fits(
         .map(|role| plan.output_for(role))
         .max()
         .unwrap_or(0);
-    secs_audio::measurement::sequence_frames(rate, window, samples, plan.roles.len())
-        .and_then(|frames| frames.checked_mul(usize::try_from(highest).ok()?))
-        .is_some_and(|count| count <= secs_audio::measurement::MAX_PLAYBACK_SAMPLES)
+    let Ok(channels) = u16::try_from(highest) else {
+        return false;
+    };
+    secs_audio::measurement::sequence_fits(rate, window, samples, plan.roles.len(), channels)
 }
 
 fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
