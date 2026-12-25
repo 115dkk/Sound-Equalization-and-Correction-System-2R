@@ -31,6 +31,8 @@ export type RewDetails = {
   version?: string | null | undefined;
   /** REW's audio driver (`GET /audio/driver`: ASIO, Java or another name); null = unreadable. */
   driver?: string | null | undefined;
+  /** The drivers REW offers on this system (ASIO exists on Windows only); undefined = not known, so both are offered. */
+  drivers?: readonly string[] | undefined;
   /** Whether REW's API blocking mode is on. */
   blocking?: boolean | null | undefined;
   /** Mic calibration file REW has loaded (`GET /audio/input-cal`): "" = none loaded, null = unknown. */

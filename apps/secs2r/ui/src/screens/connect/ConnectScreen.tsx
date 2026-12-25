@@ -335,9 +335,10 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
   const rewInput = rew ? rewDevice(view, "input") : null;
   const rewOutput = rew ? rewDevice(view, "output") : null;
   const driver = view.rew.details.driver ?? null;
+  const drivers: readonly string[] = view.rew.details.drivers ?? REW_DRIVERS;
   const driverOptions: Option<string>[] = driver === null
     ? [{ value: "", label: rewReachable ? t("connect.rew.unknown") : t("connect.device.after_rew") }]
-    : [...REW_DRIVERS, ...((REW_DRIVERS as readonly string[]).includes(driver) ? [] : [driver])].map((name) => ({ value: name, label: name }));
+    : [...drivers, ...(drivers.includes(driver) ? [] : [driver])].map((name) => ({ value: name, label: name }));
   const rewReadout = (id: string, label: string, value: string | null | undefined) => (
     <div className="ui-field" data-ui={id}>
       <span className="ui-field__label" id={`${id}-label`}>{label}</span>

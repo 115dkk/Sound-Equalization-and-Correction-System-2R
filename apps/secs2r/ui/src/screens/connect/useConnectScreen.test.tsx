@@ -240,6 +240,14 @@ describe("useConnectScreen", () => {
     expect(last()).toMatchObject({ input_device: "mic", output_device: null });
   });
 
+  it.each([["windows", ["ASIO", "Java"]], ["macos", ["Java"]], ["linux", ["Java"]]] as const)("offers the audio drivers REW has on %s (rew-11)", async (os, drivers) => {
+    const bootstrap = session.stores.bootstrap.getSnapshot()!;
+    session.stores.bootstrap.set({ ...bootstrap, platform: { ...bootstrap.platform, os } });
+    await session.stores.rew.load();
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    expect(result.current.view?.rew.details.drivers).toEqual(drivers);
+  });
+
   it("sends the REW executable with the stored method only when it changes, an empty path to clear it, and keeps a refusal at the field (TD-221)", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(() => result.current.actions.choosePath("rew"));

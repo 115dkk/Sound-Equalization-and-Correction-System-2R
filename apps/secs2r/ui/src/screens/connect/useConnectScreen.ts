@@ -10,6 +10,8 @@ const LAUNCH_WAIT_MS = 40_000;
 /** REW answers before it has listed its audio devices: how often and how many times to read it again (upstream step1_devices.py). */
 const DEVICE_RETRY_MS = 2000;
 const DEVICE_RETRIES = 15;
+/** REW's audio drivers off Windows (REW's API help); this app talks only to a REW on the same computer. */
+const JAVA_ONLY = ["Java"] as const;
 
 /**
  * 연결·점검's state and actions. The level monitor's live fields are not in
@@ -24,6 +26,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   const playingAll = useLevelMonitor((level) => level.playingAll);
   const playFailure = useLevelMonitor((level) => level.playFailure);
   const masterDbfs = useLevelMonitor((level) => level.masterDbfs);
+  const bootstrap = useResource("bootstrap");
   const config = useResource("config");
   const methods = useResource("methods");
   const settings = useResource("measurementSettings");
@@ -221,6 +224,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   }, [session]);
   const details: ConnectView["rew"]["details"] = rew ? {
     executable: rew.executable_path, version: rew.version, driver: rew.driver, blocking: rew.blocking,
+    drivers: !bootstrap ? undefined : bootstrap.platform.os === "windows" ? ["ASIO", "Java"] : JAVA_ONLY,
     micCalibration: rew.input_calibration_file,
     inputs: rew.input_devices?.map((device) => ({ id: device.id, name: device.name, input_channels: device.channels, output_channels: 0 })),
     outputs: rew.output_devices?.map((device) => ({ id: device.id, name: device.name, input_channels: 0, output_channels: device.channels })),

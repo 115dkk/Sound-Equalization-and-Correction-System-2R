@@ -312,6 +312,10 @@ describe("ConnectScreen", () => {
     cleanupScreen();
     setup({ ...rewJavaView, rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, driver: "CoreAudio" } } });
     expect([...(must("connect.rew_driver") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["ASIO", "Java", "CoreAudio"]);
+    cleanupScreen();
+    // Only the drivers this system has (rew-11).
+    setup({ ...rewJavaView, rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, drivers: ["Java"] } } });
+    expect([...(must("connect.rew_driver") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["Java"]);
   });
 
   it("holds the driver and device fields while REW switches its driver, and before REW answers", () => {
