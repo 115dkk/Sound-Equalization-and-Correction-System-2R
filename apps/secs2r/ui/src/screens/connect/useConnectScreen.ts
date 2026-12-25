@@ -236,7 +236,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
     settings: rew.sample_rate !== null && rew.sweep?.length != null ? { sample_rate: rew.sample_rate, sweep_length: rew.sweep.length, level_dbfs: rew.level_dbfs } : null,
   } : {};
   return { view: config ? {
-    path: host.path, methods, settings, config, sampleRate: settings?.sample_rate ?? 48000,
+    path: host.path, methods, settings, config, sampleRate: settings?.sample_rate ?? 48000, shareModes: bootstrap?.platform.os === "windows",
     rew: { launch: host.rewLaunch, problem: host.rewProblem, problemDetail: host.rewProblemDetail, readingSettings: host.readingRew, switchingDriver: host.switchingRewDriver, details, executableError: host.rewExecutableError },
     micCalibration: { status: micCalibration, busy: host.micCalBusy, error: host.micCalError },
     levels: levels?.levels ?? {},

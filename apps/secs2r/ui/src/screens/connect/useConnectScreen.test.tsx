@@ -248,6 +248,13 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.details.drivers).toEqual(drivers);
   });
 
+  it.each([["windows", true], ["macos", false], ["linux", false]] as const)("offers device sharing on %s: %s (text_ui-06)", async (os, offered) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    const bootstrap = session.stores.bootstrap.getSnapshot()!;
+    act(() => session.stores.bootstrap.set({ ...bootstrap, platform: { ...bootstrap.platform, os } }));
+    expect(result.current.view?.shareModes).toBe(offered);
+  });
+
   it("sends the REW executable with the stored method only when it changes, an empty path to clear it, and keeps a refusal at the field (TD-221)", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(() => result.current.actions.choosePath("rew"));

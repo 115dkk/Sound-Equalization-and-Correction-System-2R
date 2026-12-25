@@ -925,6 +925,7 @@
   "connect.share_mode.exclusive": "독점",
   "connect.share_mode.shared": "공유",
   "connect.share_mode.hint": "자동은 독점을 먼저 시도하고 장치가 형식을 거부하면 공유로 전환합니다. 독점이나 공유를 직접 고르면 그 방식만 사용합니다.",
+  "connect.share_mode.hint.unused": "이 설정은 Windows에서만 적용됩니다. 이 컴퓨터에서는 어느 것을 골라도 같은 방식으로 측정합니다.",
   "connect.mic.title": "마이크 입력",
   "connect.mic.close": "마이크 미터 닫기",
   "connect.mic.input": "{channel} · {device}",

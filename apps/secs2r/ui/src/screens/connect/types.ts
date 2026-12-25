@@ -76,6 +76,8 @@ export type ConnectView = {
   config: ConfigResult;
   /** Sample rate in Hz from MeasureConfigResult.sample_rate, shown read-only. */
   sampleRate: number;
+  /** Whether the sharing mode does anything on this system: only WASAPI (Windows) has one. */
+  shareModes: boolean;
   rew: {
     /** checking: rew_launch is asking REW; launching: REW was started and is not answering yet. */
     launch: "idle" | "checking" | "launching";

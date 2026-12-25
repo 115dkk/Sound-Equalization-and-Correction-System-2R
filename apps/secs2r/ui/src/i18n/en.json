@@ -925,6 +925,7 @@
   "connect.share_mode.exclusive": "Exclusive",
   "connect.share_mode.shared": "Shared",
   "connect.share_mode.hint": "Automatic tries exclusive access, then shared access if the device rejects the format. Selecting Exclusive or Shared uses only that mode.",
+  "connect.share_mode.hint.unused": "This setting applies only on Windows. On this computer, every choice measures in the same way.",
   "connect.mic.title": "Mic input",
   "connect.mic.close": "Close the mic meter",
   "connect.mic.input": "{channel} · {device}",
