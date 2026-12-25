@@ -1457,3 +1457,34 @@ fn record_replace_remove_and_restore_keep_the_source_map_in_step_with_the_files(
     store.restore_position(removed).unwrap();
     assert_eq!(store.source_of("L", 1).as_deref(), Some(&second));
 }
+
+#[test]
+fn an_output_rate_the_writer_leaves_out_does_not_come_back_from_the_file_f16() {
+    use secs_types::ipc::OutputRateChoice::Fixed;
+    let (_dir, path, mut store, _) = setup();
+    let presets = secs_project::DspProfile::presets();
+    store.project_mut().dsp = presets["camilla"].clone();
+    store.project_mut().dsp.output_rate = Fixed(44_100);
+    store.save().unwrap();
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"output_rate\":", "\"future_field\": 17, \"output_rate\":");
+    assert!(text.contains("future_field"));
+    for (preset, rate) in [("camilla", 48_000), ("minidsp", 96_000)] {
+        fs::write(&path, &text).unwrap();
+        let mut reopened = MeasurementStore::open(&path).unwrap();
+        reopened.project_mut().dsp = presets[preset].clone();
+        reopened.save().unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            MeasurementStore::open(&path)
+                .unwrap()
+                .project()
+                .dsp
+                .output_rate,
+            Fixed(rate)
+        );
+        assert!(saved.contains("future_field"));
+        assert!(!saved.contains("output_rate"));
+    }
+}
