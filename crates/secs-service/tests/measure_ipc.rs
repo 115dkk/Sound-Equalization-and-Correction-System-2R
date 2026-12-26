@@ -2872,3 +2872,38 @@ fn native_measurement_logs_clipping_for_the_overloaded_role() {
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(roles, ["L"]);
 }
+
+#[test]
+fn rerecord_then_position_clear_during_original_export_rejects_the_old_snapshot() {
+    let (path, service) = recorded_room("clear-mid-export");
+    let events = Arc::new(Events::holding_progress());
+    let export = ok(
+        &service,
+        Request::Export(ExportParams {
+            kind: ExportKind::BeforeAfterMdat,
+            folder: path.with_extension("export").to_string_lossy().into_owned(),
+            mdat_scope: Some(MdatScope::Measurements),
+            design_name: None,
+            camilla_devices: None,
+            extra_rates: Vec::new(),
+        }),
+        events.clone(),
+    )
+    .finite_job()
+    .unwrap();
+    events.wait_until(Duration::from_secs(30), |list| {
+        list.iter()
+            .any(|event| matches!(event, JobEvent::Progress { .. }))
+    });
+    let next = Arc::new(Events::default());
+    succeeded(&next, measure(&service, 1, next.clone()));
+    clear_first(&service);
+    events.release_progress();
+    let done = events.wait(export, Duration::from_secs(30));
+    assert!(
+        matches!(&done, JobEvent::Finished { error: Some(error), .. }
+        if error.code == ErrorCode::StaleInputs),
+        "{done:?}"
+    );
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

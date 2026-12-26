@@ -971,6 +971,7 @@ pub(crate) struct ProjectSnapshot {
     pub path: PathBuf,
     pub project: Project,
     pub sources: BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
+    recording_generation: secs_project::RecordingGeneration,
     source_warnings: Vec<Notice>,
 }
 
@@ -981,6 +982,7 @@ impl ProjectSnapshot {
             path: open.path.clone(),
             project: open.project().clone(),
             sources: open.store().sources_by_position(),
+            recording_generation: open.store().recording_generation(),
             source_warnings: open
                 .store()
                 .warnings()
@@ -996,38 +998,22 @@ impl ProjectSnapshot {
 }
 
 impl ProjectSnapshot {
-    /// The project as it is now, when a measurement this snapshot names has
-    /// been recorded again: the file under its name then holds the new samples,
-    /// which must not meet the old time and level. `None` as well once another
-    /// project or path is open, since recordings no longer go to this folder.
+    /// WAV readers run without the session lock. The generation also covers a
+    /// transient replacement that left identical metadata after rollback.
     pub(crate) fn recorded_again(&self, session: &Mutex<Session>) -> Option<Self> {
-        let session = lock(session);
+        self.changed_recordings(&lock(session))
+    }
+
+    fn changed_recordings(&self, session: &Session) -> Option<Self> {
         let open = session.require().ok()?;
-        if open.identity != self.ticket.0 || open.path != self.path {
-            return None;
-        }
-        // `None` for a role without a file; clearing one leaves its file as it was.
-        let recording = |record: &secs_project::MeasurementRecord, role: &str| {
-            let path = record.ir.get(role).filter(|path| !path.is_empty())?;
-            Some((
-                path.clone(),
-                record.uuid.get(role).cloned(),
-                record.t0.get(role).map(|value| value.to_bits()),
-                record.spl_offset.get(role).map(|value| value.to_bits()),
-            ))
-        };
-        let now = open.store.records();
-        let changed = self.records().iter().any(|then| {
-            let now = now.iter().find(|record| record.pos == then.pos);
-            now.is_some_and(|now| {
-                then.ir.keys().any(|role| {
-                    recording(then, role)
-                        .zip(recording(now, role))
-                        .is_some_and(|(then, now)| then != now)
-                })
-            })
-        });
-        changed.then(|| Self::of(self.ticket, open))
+        // A save may finish in the previous directory after Save As, provided
+        // those recordings were untouched before the move. A layout edit can
+        // also clear the measurement list without going through StoreEdit.
+        (!self.recording_generation.is_current()
+            || (open.path == self.path
+                && (open.identity != self.ticket.0
+                    || open.project().measurements != self.project.measurements)))
+            .then(|| Self::of(ProjectTicket(open.identity), open))
     }
 
     pub(crate) fn log_source_warnings(&self, job: &JobContext) {
@@ -1151,10 +1137,14 @@ impl SideMdatRun {
 
     /// Takes the next save to write, or ends the run when there is none or the
     /// job was cancelled.
-    fn next(&mut self, cancelled: bool) -> Option<(PathBuf, SideMdatSave)> {
+    fn next(&mut self) -> Option<(PathBuf, SideMdatSave)> {
         let queue = self.queue.clone();
         let mut queue = lock(&queue);
-        if cancelled {
+        let owns_queue = queue
+            .running
+            .as_ref()
+            .is_some_and(|(job, cancel)| *job == self.job && !cancel.is_cancelled());
+        if !owns_queue {
             queue.forget_saves_of(self.job);
         } else if let Some((destination, save)) = queue.pending.pop_first() {
             // A save made after one that failed replaces it: how the newest
@@ -1210,7 +1200,7 @@ fn write_side_mdat_queue(
 ) -> Result<secs_types::ipc::JobResult, IpcError> {
     let mut run = SideMdatRun::new(queue, job.id());
     let mut completed = None;
-    while let Some((destination, save)) = run.next(job.cancel().is_cancelled()) {
+    while let Some((destination, save)) = run.next() {
         job.end_commit();
         match write_side_mdat_entry(&run.queue, save.generation, &save.work, &job) {
             Ok(Some(result)) => completed = Some(result),
@@ -1238,78 +1228,79 @@ fn write_side_mdat_entry(
     work: &SideMdatWork,
     job: &JobContext,
 ) -> Result<Option<secs_types::ipc::JobResult>, IpcError> {
-    let records = work.originals.records();
-    // Upstream writes no side mdat for a project without measurements and
-    // leaves whatever has that name (docs/DEVIATIONS.md F25).
-    if records
-        .iter()
-        .all(|record| record.ir.values().all(String::is_empty))
-    {
+    let mut project = work.originals.clone();
+    let context = super::calibration::compute_context(job, false);
+    let failed = |error: io::Error| side_mdat_error(&work.destination, error);
+    for _ in 0..3 {
+        if project.ticket != work.originals.ticket || project.path != work.originals.path {
+            return Err(IpcError::new(
+                ErrorCode::StaleInputs,
+                "project replaced during save",
+            ));
+        }
+        // An empty project leaves the user's file alone (F25), including
+        // when PositionClear removed the last record during a previous read.
+        let records = project.records();
+        if records
+            .iter()
+            .all(|record| record.ir.values().all(String::is_empty))
+        {
+            return Ok(Some(side_mdat_result(
+                &work.destination,
+                Vec::new(),
+                Vec::new(),
+            )));
+        }
+        let must_keep =
+            || crate::side_mdat::must_keep(&work.destination, &records, &project.sources);
+        if must_keep() {
+            return Ok(Some(side_mdat_kept(&work.destination, job)));
+        }
+        let loaded = project.load_originals(job, context.budget());
+        if let Some(newer) = project.recorded_again(&work.session) {
+            project = newer;
+            continue;
+        }
+        let LoadedOriginals { values, _permit } = loaded?;
+        let inputs = values
+            .into_iter()
+            .map(|original| original.item)
+            .collect::<Vec<_>>();
+        let bytes = crate::export::mdat_bytes(&inputs, None, work.now_ms, &work.uuid, &context)
+            .map_err(|error| side_mdat_error(&work.destination, error))?;
+        let stage =
+            StagedFile::write(&work.destination, |file| file.write_all(&bytes)).map_err(failed)?;
+
+        // A partial import changes ownership even if the file itself did not
+        // change. Recheck both the destination and the final snapshot, keeping
+        // slow reads and writes outside the session and queue locks.
+        let checked = crate::fs::file_identity(&work.destination);
+        if must_keep() {
+            return Ok(Some(side_mdat_kept(&work.destination, job)));
+        }
+        let session = lock(&work.session);
+        if let Some(newer) = project.changed_recordings(&session) {
+            project = newer;
+            continue;
+        }
+        if lock(queue)
+            .newest
+            .get(&work.destination)
+            .is_some_and(|newest| *newest > generation)
+        {
+            return Ok(None);
+        }
+        if checked != crate::fs::file_identity(&work.destination) {
+            drop(session);
+            continue;
+        }
+        job.begin_commit()?;
+        stage.publish(&work.destination).map_err(failed)?;
         return Ok(Some(side_mdat_result(
             &work.destination,
-            Vec::new(),
+            vec![work.destination.to_string_lossy().into_owned()],
             Vec::new(),
         )));
-    }
-    let must_keep = |project: &ProjectSnapshot| {
-        crate::side_mdat::must_keep(&work.destination, &project.records(), &project.sources)
-    };
-    let checked = crate::fs::file_identity(&work.destination);
-    if must_keep(&work.originals) {
-        return Ok(Some(side_mdat_kept(&work.destination, job)));
-    }
-    let context = super::calibration::compute_context(job, false);
-    let (project, originals) = load_side_mdat(work, job, context.budget())?;
-    let LoadedOriginals { values, _permit } = originals;
-    let inputs = values
-        .into_iter()
-        .map(|original| original.item)
-        .collect::<Vec<_>>();
-    let bytes = crate::export::mdat_bytes(&inputs, None, work.now_ms, &work.uuid, &context)
-        .map_err(|error| side_mdat_error(&work.destination, error))?;
-    // The queue is free while the file is written, so a save returns at once
-    // meanwhile. That save starts no job: this one writes it next, whether or
-    // not this file could be written, so the newest version is always the last
-    // one written.
-    let superseded = lock(queue)
-        .pending
-        .get(&work.destination)
-        .is_some_and(|save| save.generation > generation);
-    if superseded {
-        return Ok(None);
-    }
-    // REW may have saved to this name since the check: reading every
-    // measurement and building the file takes seconds.
-    if crate::fs::file_identity(&work.destination) != checked && must_keep(&project) {
-        return Ok(Some(side_mdat_kept(&work.destination, job)));
-    }
-    job.begin_commit()?;
-    let parent = work.destination.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|error| side_mdat_error(&work.destination, error))?;
-    secs_types::fs::write_atomic_bytes(&work.destination, &bytes)
-        .map_err(|error| side_mdat_error(&work.destination, error))?;
-    Ok(Some(side_mdat_result(
-        &work.destination,
-        vec![work.destination.to_string_lossy().into_owned()],
-        Vec::new(),
-    )))
-}
-
-/// Reads the measurements of a save, and again from the project as it is then
-/// when one of them was recorded anew meanwhile. The permit of a read goes back
-/// before the next one asks for its own.
-fn load_side_mdat<'a>(
-    work: &SideMdatWork,
-    job: &JobContext,
-    budget: &'a secs_compute::MemoryBudget,
-) -> Result<(ProjectSnapshot, LoadedOriginals<'a>), IpcError> {
-    let mut project = work.originals.clone();
-    for _ in 0..3 {
-        let loaded = project.load_originals(job, budget)?;
-        match project.recorded_again(&work.session) {
-            None => return Ok((project, loaded)),
-            Some(newer) => project = newer,
-        }
     }
     Err(side_mdat_error(
         &work.destination,
@@ -1612,6 +1603,183 @@ mod commit_tests {
             source: None,
             source_info: None,
         }
+    }
+
+    #[test]
+    fn failed_rerecord_invalidates_readers_despite_identical_restored_records() {
+        let mut fixture = StoreEditFixture::new("failed-rerecord");
+        fixture.record_direct("L", 1);
+        let path = fixture.open.path.clone();
+        let wav = secs_project::ir_file(&path, "L", 1);
+        let previous = fs::read(&wav).unwrap();
+        let session = Mutex::new(Session::default());
+        lock(&session).open(path.clone()).unwrap();
+        let snapshot = lock(&session).snapshot().unwrap();
+        assert!(snapshot.recorded_again(&session).is_none());
+
+        // A refusal before any WAV is replaced must not invalidate this read.
+        let sidecar = secs_project::source_path(&wav);
+        fs::create_dir(&sidecar).unwrap();
+        assert!(
+            lock(&session)
+                .require_mut()
+                .unwrap()
+                .store_mut()
+                .record(measurement("L", 1), None)
+                .is_err()
+        );
+        assert!(snapshot.recorded_again(&session).is_none());
+        fs::remove_dir(sidecar).unwrap();
+
+        fs::rename(&path, path.with_extension("bak")).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut replacement = measurement("L", 1);
+        replacement.ir[0] = 0.75;
+        replacement.t0_s = 1.0;
+        let result = lock(&session)
+            .require_mut()
+            .unwrap()
+            .store_mut()
+            .record(replacement, None);
+        assert!(matches!(result, Err(secs_project::RecordError::Invalid(_))));
+        assert_eq!(fs::read(wav).unwrap(), previous);
+        let restored = snapshot
+            .recorded_again(&session)
+            .expect("discard the in-flight read");
+        assert_eq!(restored.project.measurements, snapshot.project.measurements);
+        assert!(restored.recorded_again(&session).is_none());
+    }
+
+    #[test]
+    fn rerecord_with_equal_metadata_and_clear_both_invalidate_a_snapshot() {
+        let mut fixture = StoreEditFixture::new("clear-after-rerecord");
+        fixture.record_direct("R", 1);
+        let session = Mutex::new(Session::default());
+        lock(&session).open(fixture.open.path.clone()).unwrap();
+        let before = lock(&session).snapshot().unwrap();
+        let mut replacement = measurement("R", 1);
+        replacement.ir[0] = 0.25;
+        lock(&session)
+            .require_mut()
+            .unwrap()
+            .store_mut()
+            .record(replacement, None)
+            .unwrap();
+        let after = before.recorded_again(&session).unwrap();
+        lock(&session)
+            .require_mut()
+            .unwrap()
+            .store_mut()
+            .remove_position(1)
+            .unwrap();
+        assert!(
+            before
+                .recorded_again(&session)
+                .unwrap()
+                .records()
+                .is_empty()
+        );
+        assert!(after.recorded_again(&session).unwrap().records().is_empty());
+    }
+
+    #[test]
+    fn cancelled_side_worker_cannot_take_the_new_owners_save() {
+        let registry = JobRegistry::default();
+        let queue = Arc::new(Mutex::new(SideMdatQueue::default()));
+        let session = opened();
+        let work = SideMdatWork {
+            originals: lock(&session).snapshot().unwrap(),
+            session: session.clone(),
+            destination: "queue.mdat".into(),
+            now_ms: 0,
+            uuid: crate::Deps::default().uuid,
+        };
+        let (old, _) = lock(&queue).add(work.clone(), || registry.admit_side_mdat());
+        let mut stale = SideMdatRun::new(queue.clone(), old);
+        // The old worker is about to lock the queue. Cancel and re-admit first.
+        registry.cancel(old).unwrap();
+        let (new, _) = lock(&queue).add(work, || registry.admit_side_mdat());
+        assert_ne!(new, old);
+        assert!(stale.next().is_none());
+        assert_eq!(lock(&queue).running.as_ref().unwrap().0, new);
+        let mut current = SideMdatRun::new(queue, new);
+        assert_eq!(current.next().unwrap().1.job, Some(new));
+        assert!(current.next().is_none());
+    }
+
+    #[test]
+    fn partial_import_during_mdat_build_protects_an_unchanged_destination() {
+        let mut fixture = StoreEditFixture::new("original-after-import");
+        fixture.record_direct("L", 1);
+        let session = Arc::new(Mutex::new(Session::default()));
+        lock(&session).open(fixture.open.path.clone()).unwrap();
+        let destination = fixture.open.path.with_extension("mdat");
+        let notes = crate::side_mdat::notes(1);
+        let items = ["L", "R"].map(|role| secs_mdat::MeasurementInput {
+            title: crate::side_mdat::title(role, 1),
+            notes: notes.clone(),
+            sample_rate_hz: 48_000,
+            samples: vec![0.5, 0.25],
+            start_time_s: 0.0,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        });
+        let now_ms = 1_704_164_645_000;
+        let bytes = secs_mdat::build(
+            &items,
+            secs_mdat::TEMPLATE,
+            None,
+            now_ms,
+            &mut || 1,
+            &secs_compute::Context::serial(),
+        )
+        .unwrap();
+        fs::write(&destination, &bytes).unwrap();
+        let during_build = session.clone();
+        let imported = Arc::new(AtomicBool::new(false));
+        let injected = imported.clone();
+        let work = SideMdatWork {
+            originals: lock(&session).snapshot().unwrap(),
+            session: session.clone(),
+            destination: destination.clone(),
+            now_ms,
+            uuid: Arc::new(Mutex::new(Box::new(move || {
+                if !injected.swap(true, Ordering::SeqCst) {
+                    let mut result = measurement("L", 1);
+                    result.source_info = Some(secs_mdat::SourceInfo {
+                        notes: Some(notes.clone()),
+                        date: Some(secs_mdat::SourceDate::Int(now_ms)),
+                        ..Default::default()
+                    });
+                    lock(&during_build)
+                        .require_mut()
+                        .unwrap()
+                        .store_mut()
+                        .record(result, None)
+                        .unwrap();
+                }
+                Ok(2)
+            }))),
+        };
+        let (status, error) = run(
+            &JobRegistry::default(),
+            |_| {},
+            move |job| {
+                let queue = Mutex::new(SideMdatQueue::default());
+                let Some(JobResult::Export(result)) =
+                    write_side_mdat_entry(&queue, 1, &work, &job)?
+                else {
+                    panic!("expected notice")
+                };
+                assert!(result.files.is_empty());
+                assert_eq!(result.notes[0].code, "side_mdat_kept");
+                Ok(JobResult::Stopped)
+            },
+        );
+        assert_eq!((status, error), (JobStatus::Succeeded, None));
+        assert!(imported.load(Ordering::SeqCst));
+        assert!(fs::read(destination).unwrap() == bytes);
     }
 
     #[test]
