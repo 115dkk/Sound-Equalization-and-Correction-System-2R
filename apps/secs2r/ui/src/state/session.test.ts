@@ -296,8 +296,9 @@ it("blocks direct and queued writes before the external replacement batch starts
     const clear = { method: "position_clear", params: { position: 1 } } as const;
     await expect(session.call(clear)).rejects.toMatchObject({ error: { code: "project_not_open" } });
     await expect(session.call({ method: "project_save", params: { path: "/C.secs" } })).rejects.toThrow();
+    await expect(session.call({ method: "level_monitor_start", params: { role: null } })).rejects.toMatchObject({ error: { code: "project_not_open" } });
     expect(await queued).toBe(false);
-    expect(mock.calls.filter((r) => ["position_clear", "project_save", "dsp_set"].includes(r.method))).toHaveLength(0);
+    expect(mock.calls.filter((r) => ["position_clear", "project_save", "dsp_set", "level_monitor_start"].includes(r.method))).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(25); await session.settled();
     await session.call(clear);
     expect(mock.calls.filter((r) => r.method === "position_clear")).toEqual([clear]);
@@ -1105,4 +1106,47 @@ it("blocks replacement during the external read and permits a fresh open and sav
     expect(session.stores.project.getSnapshot()?.path).toBe("/C.secs");
     expect(session.projectGuard().alive()).toBe(true);
   } finally { release(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
+it.each(["before_service", "after_service"] as const)("completes overlapping project_open(B/C) with concurrent monitor(true) without AB-BA deadlock (%s)", async (pausePoint) => {
+  const mock = createMockService({ tickMs: 0 });
+  let enteredB!: () => void;
+  let releaseB!: () => void;
+  const reachedB = new Promise<void>((resolve) => { enteredB = resolve; });
+  const heldB = new Promise<void>((resolve) => { releaseB = resolve; });
+  const session = createSession({
+    ...mock,
+    request: async (request) => {
+      const sent: Request = request;
+      if (pausePoint === "before_service" && sent.method === "project_open" && sent.params.path === "/B.secs") {
+        enteredB();
+        await heldB;
+      }
+      const reply = await mock.request(request);
+      if (pausePoint === "after_service" && sent.method === "project_open" && sent.params.path === "/B.secs") {
+        enteredB();
+        await heldB;
+      }
+      return reply;
+    },
+  });
+  try {
+    await session.start(); await session.settled();
+    const openB = session.call({ method: "project_open", params: { path: "/B.secs" } });
+    await reachedB;
+    const openC = session.call({ method: "project_open", params: { path: "/C.secs" } });
+    const startMonitor = session.monitor(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseB();
+    const [bOutcome] = await Promise.allSettled([openB, startMonitor]);
+    expect(bOutcome.status).toBe("fulfilled");
+    await openC;
+    await session.settled();
+    expect(session.stores.project.getSnapshot()?.path).toBe("/C.secs");
+    expect(session.stores.monitor.getSnapshot().monitor).toBe("off");
+    const runningMonitors = (await mock.request({ method: "jobs" }))
+      .filter((job) => job.kind === "level_monitor" && job.status === "running");
+    expect(runningMonitors).toEqual([]);
+  } finally { releaseB(); session.dispose(); await session.settled(); mock.dispose(); }
 });

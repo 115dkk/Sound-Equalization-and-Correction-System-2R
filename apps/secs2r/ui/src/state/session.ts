@@ -14,7 +14,7 @@ import { createBandTargets, createSubFilterTargets, settingEdit } from "./settin
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, positionWarnings, PROJECT_JOBS, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, positionWarnings, PROJECT_JOBS, projectEdits, projectGenerationMethods, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -368,11 +368,13 @@ export function createSession(ipc: Ipc) {
             if (announced !== replacementsAnnounced) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while waiting to open" });
             generation = projectGeneration;
           }
-        } else if (projectWrites.includes(request.method)) {
-          // The previous project's screens stay usable until the next one is there, and the service
-          // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
+        } else if (projectGenerationMethods.includes(request.method)) {
           const guard = projectGuard();
-          while (guard.alive() && openings.size) await Promise.all(openings);
+          if (projectWrites.includes(request.method)) {
+            // The previous project's screens stay usable until the next one is there, and the service
+            // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
+            while (guard.alive() && openings.size) await Promise.all(openings);
+          }
           if (epoch !== jobs.epoch || !guard.alive()) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
         }
         // A monitor that cannot be stopped must not keep the next project from opening.
@@ -381,7 +383,7 @@ export function createSession(ipc: Ipc) {
           await monitor(false).catch(() => {});
           if (!guard.alive()) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while stopping the monitor" });
         }
-        const condition: ProjectCondition = opens || projectWrites.includes(request.method)
+        const condition: ProjectCondition = opens || projectGenerationMethods.includes(request.method)
           ? { project_generation: generation } : {};
         const wire: typeof request = { ...request, ...condition };
         const sentVersion = projectVersion;

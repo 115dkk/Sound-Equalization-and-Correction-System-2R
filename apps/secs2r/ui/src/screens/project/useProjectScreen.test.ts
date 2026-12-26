@@ -600,6 +600,28 @@ describe("a second project opened before the first one is there (uirest-02)", ()
       expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "opens" ? undefined : "missing file");
     } finally { vi.restoreAllMocks(); await end(); }
   });
+
+  it("remembers the final project, navigates to system and closes the open dialog", async () => {
+    const { session, hook, release, hold, end } = await lockedScreen();
+    const { actions, menu } = hook.result.current;
+    try {
+      session.navigate("calibrate");
+      hold("project_open");
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/B.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      act(() => actions.cancel());
+      act(() => menu.onOpen());
+      await act(async () => { actions.openRecent("C:/rooms/C.secs"); await new Promise((resolve) => setTimeout(resolve)); });
+      expect(hook.result.current.view).toMatchObject({ dialog: { kind: "open" }, busy: true });
+      const navigate = vi.spyOn(session, "navigate");
+      await act(async () => { release(); await session.settled(); });
+      expect(session.stores.project.getSnapshot()?.path).toBe("C:/rooms/C.secs");
+      expect(session.stores.appSettings.getSnapshot()?.recent_projects[0]).toBe("C:/rooms/C.secs");
+      expect(navigate).toHaveBeenCalledWith("system");
+      expect(session.host.getSnapshot().current).toBe("system");
+      expect(hook.result.current.view).toEqual({ dialog: null, busy: false, error: null });
+    } finally { vi.restoreAllMocks(); await end(); }
+  });
 });
 
 it("goes back to the project before the tutorial when the tutorial was started again inside it (uistate-x02)", async () => {

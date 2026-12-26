@@ -75,7 +75,7 @@ impl OpenProject {
             dirty: &mut self.dirty,
             undo: &mut self.undo,
             save_count,
-            pending_change: false,
+            pending_change: PendingStoreEdit::None,
             saved: false,
         }
     }
@@ -134,6 +134,14 @@ impl OpenProject {
 /// the store: a closure could save and then change memory again, and the save
 /// count alone cannot tell that order apart (Sol review on PR #233). Callers
 /// make one of the calls above per step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingStoreEdit {
+    None,
+    RemovedPosition(i64),
+    RestoredPosition(i64),
+    Other,
+}
+
 pub(crate) struct StoreEdit<'a> {
     path: &'a Path,
     disk_generation: u64,
@@ -142,7 +150,7 @@ pub(crate) struct StoreEdit<'a> {
     dirty: &'a mut bool,
     undo: &'a mut std::collections::VecDeque<UndoEntry>,
     save_count: u64,
-    pending_change: bool,
+    pending_change: PendingStoreEdit,
     saved: bool,
 }
 
@@ -165,14 +173,20 @@ impl StoreEdit<'_> {
         Ok(Some(guard))
     }
 
-    fn finish_call(&mut self, changed: bool) {
-        self.pending_change |= changed;
+    fn sync_save_count(&mut self) {
         let save_count = self.store.save_count();
         if save_count > self.save_count {
-            self.pending_change = false;
+            self.pending_change = PendingStoreEdit::None;
             self.saved = true;
         }
         self.save_count = save_count;
+    }
+
+    fn finish_call(&mut self, changed: bool) {
+        if changed {
+            self.pending_change = PendingStoreEdit::Other;
+        }
+        self.sync_save_count();
     }
 
     pub(crate) fn record(
@@ -245,7 +259,16 @@ impl StoreEdit<'_> {
 
     pub(crate) fn remove_position(&mut self, pos: i64) -> Option<RemovedPosition> {
         let removed = self.store.remove_position(pos);
-        self.finish_call(removed.is_some());
+        if removed.is_some() {
+            self.pending_change = match self.pending_change {
+                PendingStoreEdit::None => PendingStoreEdit::RemovedPosition(pos),
+                PendingStoreEdit::RestoredPosition(restored) if restored == pos => {
+                    PendingStoreEdit::None
+                }
+                _ => PendingStoreEdit::Other,
+            };
+        }
+        self.sync_save_count();
         removed
     }
 
@@ -253,8 +276,18 @@ impl StoreEdit<'_> {
         &mut self,
         removed: RemovedPosition,
     ) -> Result<(), secs_project::ProjectError> {
+        let pos = removed.position();
         let result = self.store.restore_position(removed);
-        self.finish_call(result.is_ok());
+        if result.is_ok() {
+            self.pending_change = match self.pending_change {
+                PendingStoreEdit::None => PendingStoreEdit::RestoredPosition(pos),
+                PendingStoreEdit::RemovedPosition(removed_pos) if removed_pos == pos => {
+                    PendingStoreEdit::None
+                }
+                _ => PendingStoreEdit::Other,
+            };
+        }
+        self.sync_save_count();
         result
     }
 
@@ -292,7 +325,7 @@ impl std::ops::Deref for StoreEdit<'_> {
 
 impl Drop for StoreEdit<'_> {
     fn drop(&mut self) {
-        if self.pending_change {
+        if self.pending_change != PendingStoreEdit::None {
             *self.dirty = true;
         } else if self.saved {
             *self.dirty = false;
@@ -2155,6 +2188,46 @@ mod commit_tests {
 
         fixture.open.store_mut().restore_position(removed).unwrap();
         assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_failed_save_rollback_preserves_original_dirty_flag() {
+        let mut fixture = StoreEditFixture::new("rollback-dirty");
+        fixture.record_direct("L", 1);
+        let mut guard = ProjectLock::acquire(&fixture.open.path).unwrap();
+        guard.write_generation(1).unwrap();
+        drop(guard);
+
+        for initially_dirty in [false, true] {
+            if initially_dirty {
+                fixture.open.edit(|project| project.name = "edited".into());
+            } else {
+                fixture.open.mark_saved();
+            }
+            {
+                let mut store = fixture.open.store_mut();
+                let removed = store.remove_position(1).unwrap();
+                assert!(store.save().is_err());
+                store.restore_position(removed).unwrap();
+            }
+            assert_eq!(fixture.open.is_dirty(), initially_dirty);
+        }
+
+        let removed = fixture.open.store.remove_position(1).unwrap();
+        for initially_dirty in [false, true] {
+            if initially_dirty {
+                fixture.open.edit(|project| project.name = "edited".into());
+            } else {
+                fixture.open.mark_saved();
+            }
+            {
+                let mut store = fixture.open.store_mut();
+                store.restore_position(removed.clone()).unwrap();
+                assert!(store.save().is_err());
+                assert!(store.remove_position(1).is_some());
+            }
+            assert_eq!(fixture.open.is_dirty(), initially_dirty);
+        }
     }
 
     #[test]

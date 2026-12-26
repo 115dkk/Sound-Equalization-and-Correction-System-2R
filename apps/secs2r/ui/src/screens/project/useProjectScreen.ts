@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ProjectInfo } from "../../ipc/bindings/ProjectInfo";
 import { RECENT_PROJECTS_MAX } from "../../ipc/bindings/rules";
 import { IpcFailure, internalError } from "../../ipc/client";
 import { useResource, useSession } from "../../state/react";
@@ -80,10 +81,18 @@ export function useProjectScreen(close: () => Promise<void>) {
     const owner = session.projectGuard();
     await session.monitor(false);
     if (!owner.alive()) return;
-    await ask({ method: "project_open", params: { path } });
-    if (!owner.replacedOnce()) return;
+    const opened = await ask({ method: "project_open", params: { path } });
+    const isActive = (info: ProjectInfo) => {
+      if (!session.projectGuard().alive()) return false;
+      const current = session.stores.project.getSnapshot();
+      return current !== null
+        && current.path === info.path
+        && current.generation === info.generation;
+    };
+    if (!isActive(opened)) return;
+    const active = session.projectGuard();
     await remember(path);
-    if (!owner.replacedOnce()) return;
+    if (!active.alive() || !isActive(opened)) return;
     session.navigate("system");
     if (still()) show(null);
   }

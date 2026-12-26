@@ -1878,6 +1878,69 @@ fn another_process_replacing_identical_project_blocks_prepared_cache() {
     assert_eq!(snapshot_tree(&path.with_extension("irs")), irs_before);
 
     open(&service, &path);
+    // Clean project replaced cross-process: PositionClear and Undo(Position) rollbacks must preserve dirty == false.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let Response::ProjectInfo(before_clear) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!before_clear.dirty);
+    let Envelope::Err(error) = service.call(
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("clearing a clean project over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    let Response::ProjectInfo(after_clear) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!after_clear.dirty);
+    assert!(after_clear.positions.contains(&1));
+
+    open(&service, &path);
+    let Response::PositionClear(cleared) = call_ok(
+        &service,
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("position clear on current generation must succeed");
+    };
+    assert!(!cleared.project.dirty);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let Envelope::Err(error) = service.call(
+        Request::Undo(secs_types::ipc::UndoParams {
+            token: cleared.token,
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("undoing a position over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    let Response::ProjectInfo(after_undo) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!after_undo.dirty);
+    assert!(!after_undo.positions.contains(&1));
+
+    open(&service, &path);
     call_ok(
         &service,
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
