@@ -12,7 +12,7 @@ import { createBandTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, PROJECT_JOBS, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, positionWarnings, PROJECT_JOBS, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -262,6 +262,7 @@ export function createSession(ipc: Ipc) {
   const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
     // A start reply can identify an old job after the replacement's cancellation pass.
     if (job.epoch < jobs.epoch) { cancelReplacedJob(job); return; }
+    if (job.measurementWarnings?.length && isActiveJob(job.status)) positionWarnings(host, job, request);
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
     if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });

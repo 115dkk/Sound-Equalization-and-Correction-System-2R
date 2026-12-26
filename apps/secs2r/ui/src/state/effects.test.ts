@@ -402,10 +402,12 @@ const responseCases = [
     await session.call({ method: "position_clear", params: { position: 4 } });
     expect(session.host.getSnapshot().warnings).toEqual([{ position: 1, notices: [] }]);
   } },
-  { name: "warnings.replace-sample", trigger: { request: "sample_load" }, run: async (session) => {
-    session.host.set({ warnings: [{ position: 4, notices: [] }] });
+  { name: "warnings.replace-sample", trigger: { finished: "sample_load", status: "succeeded" }, run: async (session, mock) => {
+    session.host.set({ warnings: [{ position: 1, notices: [] }, { position: 4, notices: [] }] });
     await session.call({ method: "sample_load", params: { positions: null } });
-    expect(session.host.getSnapshot().warnings).toEqual([]);
+    expect(session.host.getSnapshot().warnings).toHaveLength(2);
+    mock.drain(); await session.settled();
+    expect(session.host.getSnapshot().warnings).toEqual([{ position: 4, notices: [] }]);
   } },
   { name: "rew.driver-response", trigger: { request: "rew_driver_set" }, run: async (session, mock) => {
     mock.calls.length = 0;

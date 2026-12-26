@@ -770,8 +770,12 @@ describe("host state after jobs and switches", () => {
       await session.configure({ method: "mock" });
       await session.call({ method: "measure_position", params: { position: 4 } }); mock.drain(); await session.settled();
       expect(session.host.getSnapshot().warnings).toEqual([{ position: 4, notices: [expect.objectContaining({ code: "measurement_low_snr" })] }]);
+      const retry = await session.call({ method: "measure_position", params: { position: 4 } });
+      expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
+      await session.jobs.cancel(retry.job);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
       await session.call({ method: "measure_position", params: { position: 4 } });
-      expect(session.host.getSnapshot().warnings).toEqual([]);
       mock.drain(); await session.settled();
       expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
       await session.call({ method: "position_clear", params: { position: 4 } });
@@ -793,6 +797,58 @@ describe("host state after jobs and switches", () => {
       expect(session.host.getSnapshot().warnings).toHaveLength(1);
       await session.call({ method: "config_apply_preset", params: { preset: "2.0", confirm: true } });
       expect(session.host.getSnapshot().warnings).toEqual([]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it("preserves unrelated warnings on undo, unchanged sub count and targeted imports", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      for (const position of [1, 3, 4]) {
+        await session.call({ method: "measure_position", params: { position } });
+        mock.drain(); await session.settled();
+      }
+      const warned = () => session.host.getSnapshot().warnings.map((w) => w.position);
+      const cleared = await session.call({ method: "position_clear", params: { position: 3 } });
+      expect(warned()).toEqual([1, 4]);
+      await session.call({ method: "undo", params: { token: cleared.token } });
+      expect(warned()).toEqual([1, 4]);
+      await session.call({ method: "config_set_sub_count", params: { count: session.stores.config.getSnapshot()!.summary.sub_count, confirm: true } });
+      expect(warned()).toEqual([1, 4]);
+      const request: Request = { method: "mdat_import", params: { path: "/data.mdat", position: 1, assignments: [
+        { measurement: "L", role: "L", index: 0, position: 4 },
+      ] } };
+      const cancelled = await session.call(request);
+      await session.jobs.cancel(cancelled.job);
+      mock.drain(); await session.settled();
+      expect(warned()).toEqual([1, 4]);
+      await session.call(request);
+      mock.drain(); await session.settled();
+      expect(warned()).toEqual([1]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it.each([false, true])("attributes measurement warnings arriving before the start reply once (finished=%s)", async (finished) => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession({ ...mock, request: async (sent) => {
+      const data = await mock.request(sent);
+      if (sent.method === "measure_position") {
+        if (finished) mock.drain();
+        else for (let tick = 0; tick < 4; tick++) mock.tick();
+      }
+      return data;
+    } });
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      await session.call({ method: "measure_position", params: { position: 5 } });
+      const expected = [{ position: 5, notices: [expect.objectContaining({ code: "measurement_low_snr" })] }];
+      expect(session.host.getSnapshot().warnings).toEqual(expected);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toEqual(expected);
+      expect(session.jobs.getSnapshot().history.filter((entry) => entry.type === "log" && entry.code === "measurement_low_snr")).toHaveLength(1);
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
