@@ -223,6 +223,20 @@ describe("적용 (ADR 0018)", () => {
     for (const [address, problem] of problems) expect(addressProblem(address), address).toBe(problem);
   });
 
+  it("distinguishes loopback addresses from the exact listener used by the managed host", () => {
+    for (const address of ["[0::1]:9000", "[0000:0:0:0:0:0:0:0001]:9000", "127.255.255.255:9000"]) {
+      expect(isLoopback(address), address).toBe(true);
+    }
+    for (const address of ["127.999.0.1:9000", "127.0.0.256:9000", "127.00.0.1:9000", "[0:::1]:9000", "127.1:9000"]) {
+      expect(isLoopback(address), address).toBe(false);
+    }
+    const managed = (addressDraft: string) => applyProblem({ ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, addressDraft } }, "camilla");
+    for (const address of ["127.0.0.1:1", "127.0.0.1:65535", " 127.0.0.1:+9000 "]) expect(managed(address), address).toBeNull();
+    for (const address of ["127.999.0.1:9000", "127.0.0.10:9000", "127.2.3.4:9000", "[::1]:9000", "[0::1]:9000", "localhost:9000", "LOCALHOST:9000"]) {
+      expect(managed(address), address).toEqual({ field: "address", problem: "remote" });
+    }
+  });
+
   it("says which addresses stay on this computer", () => {
     for (const address of ["127.0.0.1:1234", "127.10.0.3:1", "localhost:1234", "LOCALHOST:1", "[::1]:1234"]) expect(isLoopback(address), address).toBe(true);
     for (const address of ["192.168.0.40:1234", "camilla.local:1234", "0.0.0.0:1234", "[fe80::1]:1234", "128.0.0.1:1234"]) expect(isLoopback(address), address).toBe(false);

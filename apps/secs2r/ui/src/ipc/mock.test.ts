@@ -1,4 +1,5 @@
 import { resultFixture } from "./fixtures";
+import { exportDevicesWasapi } from "../screens/export/fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -71,8 +72,8 @@ describe("mock job groups", () => {
     [{ method: "mdat_import", params: { path: "/room.mdat", position: 1, assignments: [] } }, { method: "level_monitor_start", params: { role: null } }],
     [{ method: "level_monitor_start", params: { role: null } }, { method: "measure_position", params: { position: 1 } }],
     [{ method: "measure_position", params: { position: 1 } }, { method: "sample_load", params: { positions: 1 } }],
-    [{ method: "export", params: { kind: "camilla_dsp", folder: "" } }, { method: "apply_camilla", params: {} }],
-    [{ method: "apply_camilla", params: {} }, { method: "export", params: { kind: "camilla_dsp", folder: "" } }],
+    [{ method: "export", params: { kind: "camilla_dsp", folder: "" } }, { method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }],
+    [{ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }, { method: "export", params: { kind: "camilla_dsp", folder: "" } }],
   ] satisfies [import("./bindings/Request").Request, import("./bindings/Request").Request][]) ("refuses a different job in the same group: %j then %j", async (first, second) => {
     const mock = createMockService({ tickMs: 0 });
     try {
@@ -1087,7 +1088,7 @@ describe("mock export progress", () => {
     { request: { method: "export", params: { kind: "convolution", folder: "" } }, stage: "filters.convolution", contents: 338, bytes: 64 * 1024 ** 2, files: 341 },
     { request: { method: "export", params: { kind: "before_after_mdat", folder: "" } }, stage: "export.prepare", contents: 234, bytes: 32 * 1024 ** 2 },
     { request: { method: "export", params: { kind: "staged_mdat", folder: "" } }, stage: "export.prepare", contents: 585, bytes: 80 * 1024 ** 2 },
-    { request: { method: "apply_camilla", params: {} }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
+    { request: { method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
     { request: { method: "apply_eqapo" }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
   ];
 

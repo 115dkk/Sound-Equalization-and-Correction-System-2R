@@ -1,6 +1,8 @@
 // 내보내기: what the screen draws and what it reports. Upstream
 // src/secs/wizard/step8_mdat.py (the export step) and the hidden export card
 // of step_calibration.py (staged mdat, U3).
+import { addressProblem, isManagedCamillaAddress, type AddressProblem } from "../../ipc/camillaAddress";
+export { addressProblem, isLoopback, type AddressProblem } from "../../ipc/camillaAddress";
 import type { StepState } from "../../app/model";
 import { managedTargets, serviceView, type HostState } from "../../host/model";
 import type { ApplyLevel } from "../../ipc/bindings/ApplyLevel";
@@ -302,47 +304,6 @@ export function hostProblem(host: HostView): HostProblem | null {
   return service === "running" ? null : service;
 }
 
-/**
- * Why a typed CamillaDSP address cannot be stored, checked on the trimmed
- * text like the service's `validate_address` (crates/secs-service/src/apply.rs):
- * `host:port`, or `[host]:port` for IPv6, with a host and a port 1–65535.
- */
-export type AddressProblem = "format" | "port" | "remote";
-
-/** Rust's `u16::from_str`: ASCII digits after an optional `+`. */
-const PORT = /^\+?\d+$/;
-
-/** Live hint only. The service's validate_address decides; its refusal is shown in the row after submission. */
-export function addressProblem(text: string): AddressProblem | null {
-  const value = text.trim();
-  let host: string;
-  let port: string;
-  if (value.startsWith("[")) {
-    const end = value.indexOf("]:");
-    if (end < 0) return "format";
-    host = value.slice(1, end);
-    port = value.slice(end + 2);
-  } else {
-    const colon = value.lastIndexOf(":");
-    if (colon < 0) return "format";
-    host = value.slice(0, colon);
-    port = value.slice(colon + 1);
-    if (host.includes(":") || /\s/.test(host)) return "format";
-  }
-  if (host === "") return "format";
-  if (!PORT.test(port)) return port === "" ? "format" : "port";
-  const number = Number(port);
-  return number >= 1 && number <= 65535 ? null : "port";
-}
-
-/** Whether a valid address stays on this computer (`localhost`, `127.x.x.x`, `[::1]`). */
-export function isLoopback(address: string): boolean {
-  const value = address.trim();
-  const host = value.startsWith("[") ? value.slice(1, value.indexOf("]")) : value.slice(0, value.lastIndexOf(":"));
-  const lower = host.toLowerCase();
-  return lower === "localhost" || /^127(?:\.\d{1,3}){3}$/.test(lower) || lower === "::1" || lower === "0:0:0:0:0:0:0:1";
-}
-
 /** The address the CamillaDSP field shows: the draft while there is one, else the stored address. */
 export function addressText(view: Pick<ExportView, "apply">): string {
   return view.apply.addressDraft ?? view.apply.settings.camilla.address;
@@ -367,10 +328,11 @@ export type ApplyProblem =
 
 export function applyProblem(view: ExportView, target: ApplyTarget): ApplyProblem | null {
   if (target === "camilla") {
-    const address = view.apply.addressDraft === null ? null : addressProblem(view.apply.addressDraft);
+    const text = view.apply.addressDraft?.trim() ?? view.apply.settings.camilla.address;
+    const address = addressProblem(text);
     if (address) return { field: "address", problem: address };
     // The service starts CamillaDSP on this PC.
-    if (applyLevel(view, target) === "manage" && !isLoopback(addressText(view))) return { field: "address", problem: "remote" };
+    if (applyLevel(view, target) === "manage" && !isManagedCamillaAddress(text)) return { field: "address", problem: "remote" };
     for (const side of ["capture", "playback"] as const) {
       const device = view.camillaDevices[side];
       const problem = deviceProblem(device) ?? (device.type === "file" ? "file" : null);

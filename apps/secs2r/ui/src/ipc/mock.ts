@@ -10,6 +10,7 @@
 // Edits that move state (sub entries, bundles, infra, the XO map) stay here.
 import type { Invoke } from "./client";
 import { makeClient } from "./client";
+import { addressProblem, isManagedCamillaAddress } from "./camillaAddress";
 import { isMonitorJob } from "../state/jobRetention";
 import { createEventBus, type JobEventBus } from "./events";
 import * as fx from "./fixtures";
@@ -351,6 +352,9 @@ export function createMockService(options: MockOptions = {}): MockService {
     return selectedAtStart;
   };
   let measureConfig = clone(fx.measureConfig);
+  // Only the project's named path is saved or undone. The local choice comes from this installation.
+  const measurementSettings = () => appSettings.rew_executable
+    ? { ...measureConfig, rew_executable_local: appSettings.rew_executable } : measureConfig;
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
   const rew = clone(fx.rewInfo);
   let levels: LevelsResult = { levels: {}, spl: {} };
@@ -897,7 +901,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: snapshot(job) };
       }
       case "measure_methods": return { method: req.method, data: methods() };
-      case "measure_config_get": needProject(); return { method: req.method, data: measureConfig };
+      case "measure_config_get": needProject(); return { method: req.method, data: measurementSettings() };
       case "measure_configure": {
         needProject();
         const before = JSON.stringify(config);
@@ -912,8 +916,13 @@ export function createMockService(options: MockOptions = {}): MockService {
           timing_ref_output: p.timing_ref_output ?? measureConfig.timing_ref_output, share_mode: p.share_mode ?? measureConfig.share_mode };
         // State only: the REW executable as sent ("" clears it); the service's path check is not copied (tests inject its refusal).
         if (p.rew_executable !== undefined) {
-          const { rew_executable: _named, rew_executable_local: _chosen, ...rest } = measureConfig;
-          measureConfig = p.rew_executable ? { ...rest, rew_executable: p.rew_executable, rew_executable_local: p.rew_executable } : rest;
+          if (p.rew_executable) {
+            measureConfig.rew_executable = p.rew_executable;
+            appSettings.rew_executable = p.rew_executable;
+          } else {
+            delete measureConfig.rew_executable;
+            delete appSettings.rew_executable;
+          }
         }
         if (p.output_device) config.device = p.output_device;
         if (p.output_channels.length) {
@@ -930,7 +939,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         // Service config_key includes device and wiring, not capture options.
         if (JSON.stringify(config) !== before) dirty("config");
         else project = { ...needProject(), dirty: true };
-        return { method: req.method, data: measureConfig };
+        return { method: req.method, data: measurementSettings() };
       }
       case "mic_calibration_get": return { method: req.method, data: micCalStatus() };
       case "mic_calibration_set":
@@ -995,7 +1004,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       }
       case "rew_launch": return { method: req.method, data: fx.rewStatus };
-      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: measureConfig.rew_executable_local || rew.executable_path } };
+      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: appSettings.rew_executable || rew.executable_path } };
       case "rew_driver_set":
         if (!req.params.driver.trim()) invalid("driver must not be empty");
         rew.driver = req.params.driver;
@@ -1279,7 +1288,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           updateStatus = { ...updateStatus, policy, phase: nextPhase("app_settings_set", policy, updateStatus.phase) };
         }
         releaseLowered(req.params.settings.apply);
-        appSettings = clone(req.params.settings);
+        const { rew_executable: _ignored, ...next } = clone(req.params.settings);
+        appSettings = appSettings.rew_executable ? { ...next, rew_executable: appSettings.rew_executable } : next;
         appSettings.recent_projects = appSettings.recent_projects.slice(0, RECENT_PROJECTS_MAX);
         if (computeChanged) decideMimo();
         return { method: req.method, data: appSettings };
@@ -1299,8 +1309,19 @@ export function createMockService(options: MockOptions = {}): MockService {
         // 관리 needs camilladsp.exe before anything else (apply.rs `start_apply_camilla`).
         if (camilla.level === "manage" && !camilla.exe_path?.trim()) throw new MockError(ipcError("invalid_request", "managed CamillaDSP needs an executable path", { field: "apply.camilla.exe_path" }));
         if (camilla.level === "files") throw new MockError(ipcError("unsupported", "the target is configured for file export only", { target: "camilladsp" }));
-        if (needProject().tutorial) throw new MockError(ipcError("tutorial_blocked", "tutorial sessions cannot export"));
+        if (addressProblem(camilla.address) || camilla.address.trim() !== camilla.address) {
+          throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+        }
+        if (camilla.level === "manage" && !isManagedCamillaAddress(camilla.address)) {
+          throw new MockError(ipcError("invalid_request", "managed CamillaDSP requires 127.0.0.1", { field: "apply.camilla.address" }));
+        }
         const devices = req.params.camilla_devices;
+        for (const side of ["capture", "playback"] as const) {
+          if (!devices || devices[side].type === "file") {
+            throw new MockError(ipcError("invalid_request", `applying to CamillaDSP needs a real ${side} device`, { field: `apply.camilla.${side}` }));
+          }
+        }
+        if (needProject().tutorial) throw new MockError(ipcError("tutorial_blocked", "tutorial sessions cannot export"));
         if (devices && [devices.capture, devices.playback].some((device) => device.type === "asio" && device.device.trim() === "")) {
           throw new MockError(ipcError("invalid_request", "invalid CamillaDSP device options", { reason: "camilla_asio_device" }));
         }
