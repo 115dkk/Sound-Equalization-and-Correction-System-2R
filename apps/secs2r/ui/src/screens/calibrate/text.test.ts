@@ -165,8 +165,9 @@ describe("calculation notes", () => {
 
   it("names the channels each position lacks", () => {
     const notice = n("calibration_positions_incomplete", { missing: "2:Tfl,SW2;4:SW1" });
-    expect(lines("ko", [notice])).toEqual(["측정이 빠진 채널이 있습니다: 위치 2의 Ltf·SW2, 위치 4의 SW1. 서브가 빠진 위치는 크로스오버가 있는 채널의 방 보정에서, 채널이 하나라도 빠진 위치는 MIMO에서 제외합니다."]);
+    expect(lines("ko", [notice])).toEqual(["측정이 빠진 채널이 있습니다: 위치 2의 Ltf·SW2, 위치 4의 SW1. 서브 측정이 빠진 위치는 크로스오버가 있는 메인의 방 보정에서 제외합니다. MIMO는 메인 측정이 빠진 위치를 제외하며, 크로스오버를 쓰는 메인이 있으면 서브 측정이 빠진 위치도 제외합니다."]);
     expect(lines("en", [notice])[0]).toContain("position 2 Ltf·SW2, position 4 SW1");
+    expect(lines("en", [notice])[0]).toContain("If any main uses a crossover, MIMO also skips positions missing a subwoofer measurement.");
   });
 
   it("names the configured speakers calibrated without a measurement at the reference position", () => {
