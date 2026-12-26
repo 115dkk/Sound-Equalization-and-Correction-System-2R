@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use secs_service::{Deps, EventSink, NoEvents, Service};
@@ -613,6 +613,109 @@ impl secs_rew::Transport for RecordingRew {
     }
 }
 
+#[test]
+fn rew_device_setup_reserves_the_group_and_releases_it_on_error() {
+    struct PauseSwitch {
+        arrived: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    #[derive(Clone)]
+    struct PausedSwitchRew {
+        recording: RecordingRew,
+        pause: Arc<Mutex<Option<PauseSwitch>>>,
+    }
+
+    impl secs_rew::Transport for PausedSwitchRew {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            let response = self.recording.request(request)?;
+            let body = match request.path.as_str() {
+                "/audio/java/output-devices" => serde_json::json!(["X", "Y"]),
+                "/audio/java/output-device" => {
+                    if request.body.is_some() {
+                        let pause = self.pause.lock().unwrap().take();
+                        if let Some(PauseSwitch { arrived, release }) = pause {
+                            arrived.send(()).unwrap();
+                            release.recv_timeout(Duration::from_secs(5)).unwrap();
+                            return Err(secs_rew::RewError::Connection {
+                                path: request.path.clone(),
+                                message: "injected switch failure".into(),
+                            });
+                        }
+                    }
+                    serde_json::json!("Y")
+                }
+                _ => return Ok(response),
+            };
+            Ok(secs_rew::Response::ok(body))
+        }
+    }
+
+    let root = root();
+    let transport = PausedSwitchRew {
+        recording: RecordingRew::default(),
+        pause: Default::default(),
+    };
+    let injected = transport.clone();
+    let service = Service::new(Deps {
+        rew_transport: Arc::new(move || Box::new(injected.clone())),
+        ..Default::default()
+    });
+    configure(&service, &root.join("room.secs"), "rew");
+    call(
+        &service,
+        Request::MeasureConfigure(MeasureConfigureParams {
+            method: "rew".into(),
+            output_device: Some("X".into()),
+            ..Default::default()
+        }),
+        Arc::new(NoEvents),
+    );
+
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *transport.pause.lock().unwrap() = Some(PauseSwitch {
+        arrived: arrived_tx,
+        release: release_rx,
+    });
+    let events = Arc::new(Events::default());
+    let start = || Request::LevelMonitorStart(Default::default());
+    let (first, competing, untouched) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| service.call(start(), events.clone()));
+        arrived_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let before = transport.recording.calls().len();
+        let competing = service.call(start(), Arc::new(NoEvents));
+        let untouched = transport.recording.calls().len() == before;
+        release_tx.send(()).unwrap();
+        (worker.join().unwrap(), competing, untouched)
+    });
+
+    assert!(matches!(
+        competing,
+        Envelope::Err(IpcError {
+            code: ErrorCode::JobBusy,
+            ..
+        })
+    ));
+    assert!(untouched, "rejected monitor made REW requests");
+    assert!(matches!(first, Envelope::Err(error)
+            if error.code == ErrorCode::RewUnreachable
+                && error.detail.contains("injected switch failure")));
+    assert!(events.values.lock().unwrap().is_empty());
+    let Response::LevelMonitorStart(started) = call(&service, start(), events.clone()) else {
+        panic!()
+    };
+    call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+    assert_eq!(
+        events.wait_finished(started.job, Duration::from_secs(2)),
+        JobStatus::Cancelled
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Debug, Clone, Default)]
 struct FailingRew {
     calls: Arc<Mutex<Vec<secs_rew::Request>>>,
@@ -893,6 +996,7 @@ struct StubbornStopRew {
     recording: RecordingRew,
     playing: Arc<AtomicBool>,
     refusals: Arc<AtomicU64>,
+    observe_refusal: Arc<Mutex<Option<mpsc::Sender<()>>>>,
 }
 
 impl secs_rew::Transport for StubbornStopRew {
@@ -909,6 +1013,9 @@ impl secs_rew::Transport for StubbornStopRew {
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
+                if let Some(observer) = self.observe_refusal.lock().unwrap().take() {
+                    let _ = observer.send(());
+                }
                 return Err(secs_rew::RewError::Connection {
                     path: request.path.clone(),
                     message: "stop refused".into(),
@@ -1020,11 +1127,49 @@ fn a_stop_rew_never_takes_fails_the_play_and_is_sent_again() {
                 Arc::new(NoEvents),
             );
             events.wait_play_end(job, "R", "failed", Duration::from_secs(1));
-            transport.refusals.store(0, Ordering::SeqCst);
-            wait_playing(&transport, false);
             call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
         }
-        events.wait_finished(job, Duration::from_secs(1));
+        let (retry_tx, retry_rx) = mpsc::channel();
+        *transport.observe_refusal.lock().unwrap() = Some(retry_tx);
+        let retried = retry_rx.recv_timeout(Duration::from_secs(2));
+
+        let busy = service.call(
+            Request::LevelMonitorStart(Default::default()),
+            Arc::new(NoEvents),
+        );
+        let playing = transport.playing.load(Ordering::SeqCst);
+        transport.refusals.store(0, Ordering::SeqCst);
+        assert!(retried.is_ok(), "Stop retry ended after the failure notice");
+        assert!(matches!(
+            busy,
+            Envelope::Err(IpcError {
+                code: ErrorCode::JobBusy,
+                ..
+            })
+        ));
+        assert!(playing, "the injected REW has yet to acknowledge Stop");
+
+        assert_eq!(
+            events.wait_finished(job, Duration::from_secs(2)),
+            JobStatus::Cancelled
+        );
+        assert!(!transport.playing.load(Ordering::SeqCst));
+        assert_eq!(
+            transport
+                .recording
+                .calls()
+                .iter()
+                .filter(|request| {
+                    request.path == "/generator/command"
+                        && request
+                            .body
+                            .as_ref()
+                            .is_some_and(|body| body["command"] == "Play")
+                })
+                .count(),
+            1,
+            "a replacement started with Stop unacknowledged",
+        );
         assert_eq!(events.values.lock().unwrap().iter().filter(|event| matches!(event, JobEvent::Log {code, params, ..} if code == "level_play_end" && params["role"] == "L")).count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
