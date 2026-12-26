@@ -356,13 +356,21 @@ fn filter_spec(kind: &str, parameters: Json) -> Json {
     object([("type", Json::Str(kind.into())), ("parameters", parameters)])
 }
 
+fn biquad_hz(hz: f64) -> f64 {
+    round_ndigits(hz, 4)
+}
+
+fn biquad_q(q: f64) -> f64 {
+    round_ndigits(q, 5)
+}
+
 fn peaking(frequency: f64, q: f64, gain: f64) -> Json {
     filter_spec(
         "Biquad",
         object([
             ("type", Json::Str("Peaking".into())),
-            ("freq", Json::Float(round_ndigits(frequency, 4))),
-            ("q", Json::Float(round_ndigits(q, 5))),
+            ("freq", Json::Float(biquad_hz(frequency))),
+            ("q", Json::Float(biquad_q(q))),
             ("gain", Json::Float(round_ndigits(gain, 4))),
         ]),
     )
@@ -626,8 +634,8 @@ fn allpass(frequency: f64, q: f64) -> Json {
         "Biquad",
         object([
             ("type", Json::Str("Allpass".into())),
-            ("freq", Json::Float(round_ndigits(frequency, 4))),
-            ("q", Json::Float(round_ndigits(q, 5))),
+            ("freq", Json::Float(biquad_hz(frequency))),
+            ("q", Json::Float(biquad_q(q))),
         ]),
     )
 }
@@ -1050,12 +1058,15 @@ fn make_config_with_boundary(
             ));
         }
     }
-    graph
-        .plan()
-        .check_emitted_rate(options.output_rate, |op, hz| match op {
-            Op::Peq { .. } | Op::Ap { .. } => round_ndigits(hz, 4),
+    graph.plan().check_emitted_filters(
+        options.output_rate,
+        |op, hz, mimo| match op {
+            Op::Peq { .. } | Op::Ap { .. } => biquad_hz(hz),
+            Op::Hp { fixed: false, .. } if mimo => round_ndigits(hz, 3),
             _ => hz,
-        })?;
+        },
+        biquad_q,
+    )?;
     if !fir_prefix.is_empty() {
         guard::identifier("coefficient filename prefix", fir_prefix, b"_-")?;
     }

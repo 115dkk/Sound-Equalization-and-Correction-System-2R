@@ -29,6 +29,7 @@ pub use text::{filter_text, prepare_filter_text};
 
 use secs_dsp::Complex64;
 use secs_graph::emit::guard;
+use secs_graph::emit::pyfmt::round_ndigits;
 use secs_graph::{ExportGraph, GraphError, LFE_GAIN_DB, LFE_LP_HZ, LfeChoice, SAMPLE_RATE};
 pub use secs_graph::{FilterPlan, MimoFeed, Op, SubFeed};
 use secs_types::chain::{MimoPaths, SignalChain};
@@ -106,6 +107,17 @@ impl From<secs_compute::Cancelled> for FiltersError {
     fn from(_: secs_compute::Cancelled) -> Self {
         Self::Cancelled
     }
+}
+
+// Both text formats use two decimal places for Hz, but differ for Q.
+const HZ_PLACES: usize = 2;
+
+fn check_text_precision(plan: &FilterPlan, rate: u32, q_places: usize) -> Result<(), GraphError> {
+    plan.check_emitted_filters(
+        rate,
+        |_, hz, _| round_ndigits(hz, HZ_PLACES as i32),
+        |q| round_ndigits(q, q_places as i32),
+    )
 }
 
 fn validate_options(options: &Options, convolution: bool) -> Result<(), FiltersError> {
