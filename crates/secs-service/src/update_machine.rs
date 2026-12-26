@@ -56,6 +56,8 @@ pub enum UpdateEvent {
     },
     /// The install the machine asked for did not happen; the app keeps running.
     InstallFailed(UpdateFailure),
+    /// The installer never started. The adapter still owns the download.
+    InstallDeferred,
     Restart,
     DismissNotice,
     SetPolicy(UpdatePolicy),
@@ -71,7 +73,9 @@ pub enum UpdateCommand {
         generation: u64,
         release: FoundRelease,
     },
-    Cancel,
+    Cancel {
+        generation: u64,
+    },
     SavePending(PendingUpdate),
     RemovePending,
     Install {
@@ -132,6 +136,14 @@ impl UpdateMachine {
     fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
+    }
+
+    /// Invalidate results now, but name the task that was current before
+    /// advancing. The adapter may already own a newer task when this runs.
+    fn cancel(&mut self) -> UpdateCommand {
+        let generation = self.generation;
+        self.next_generation();
+        UpdateCommand::Cancel { generation }
     }
 
     fn begin_check(&mut self) -> Vec<UpdateCommand> {
@@ -264,9 +276,9 @@ impl UpdateMachine {
                     return Ok(Vec::new());
                 }
                 if exceeds_download_limit(received, total) {
-                    self.next_generation();
+                    let cancel = self.cancel();
                     let expected = total.map_or_else(|| "unknown".into(), |t| t.to_string());
-                    let mut commands = vec![UpdateCommand::Cancel];
+                    let mut commands = vec![cancel];
                     commands.extend(self.fail(
                         UpdateStep::Download,
                         UpdateFailure {
@@ -327,6 +339,15 @@ impl UpdateMachine {
                 self.status.phase = UpdatePhase::Installing { version };
                 Ok(vec![UpdateCommand::Install { restart: true }])
             }
+            UpdateEvent::InstallDeferred => {
+                if let UpdatePhase::Installing { version } = &self.status.phase {
+                    self.status.phase = UpdatePhase::Ready {
+                        version: version.clone(),
+                        install: self.install,
+                    };
+                }
+                Ok(Vec::new())
+            }
             // Taken after `Exit` too: the app is closing, but the log is the
             // only place an install that failed on the way out can be seen.
             UpdateEvent::InstallFailed(failure) => {
@@ -350,21 +371,21 @@ impl UpdateMachine {
                     return Ok(Vec::new());
                 }
                 if policy == UpdatePolicy::Off {
-                    self.next_generation();
+                    let cancel = self.cancel();
                     self.found = None;
                     self.status.phase = UpdatePhase::Off;
-                    return Ok(vec![UpdateCommand::Cancel, UpdateCommand::RemovePending]);
+                    return Ok(vec![cancel, UpdateCommand::RemovePending]);
                 }
                 if policy == UpdatePolicy::Notify
                     && matches!(self.status.phase, UpdatePhase::Downloading { .. })
                 {
-                    self.next_generation();
+                    let cancel = self.cancel();
                     self.status.phase = self.found.as_ref().map_or(UpdatePhase::Idle, |release| {
                         UpdatePhase::Available {
                             version: release.version.clone(),
                         }
                     });
-                    return Ok(vec![UpdateCommand::Cancel]);
+                    return Ok(vec![cancel]);
                 }
                 if policy == UpdatePolicy::Auto
                     && matches!(self.status.phase, UpdatePhase::Available { .. })
@@ -382,8 +403,8 @@ impl UpdateMachine {
                     return Ok(Vec::new());
                 }
                 self.stopped = true;
-                self.next_generation();
-                let mut commands = vec![UpdateCommand::Cancel];
+                let cancel = self.cancel();
+                let mut commands = vec![cancel];
                 if let UpdatePhase::Ready {
                     version,
                     install: UpdateInstall::OnExit,
@@ -619,7 +640,10 @@ mod tests {
             machine
                 .step(UpdateEvent::SetPolicy(UpdatePolicy::Off))
                 .unwrap(),
-            vec![UpdateCommand::Cancel, UpdateCommand::RemovePending]
+            vec![
+                UpdateCommand::Cancel { generation },
+                UpdateCommand::RemovePending
+            ]
         );
         assert_eq!(machine.status().policy, UpdatePolicy::Off);
         assert_eq!(machine.status().phase, UpdatePhase::Off);
@@ -636,13 +660,13 @@ mod tests {
 
     #[test]
     fn notify_while_downloading_cancels_back_to_available() {
-        let (mut machine, _) = downloading();
+        let (mut machine, generation) = downloading();
 
         assert_eq!(
             machine
                 .step(UpdateEvent::SetPolicy(UpdatePolicy::Notify))
                 .unwrap(),
-            vec![UpdateCommand::Cancel]
+            vec![UpdateCommand::Cancel { generation }]
         );
         assert_eq!(
             machine.status().phase,
@@ -693,13 +717,15 @@ mod tests {
 
     #[test]
     fn exit_installs_only_a_ready_on_exit_release() {
-        let (mut on_exit, _) = ready(UpdateInstall::OnExit);
-        let (mut on_request, _) = ready(UpdateInstall::OnRequest);
+        let (mut on_exit, exit_generation) = ready(UpdateInstall::OnExit);
+        let (mut on_request, request_generation) = ready(UpdateInstall::OnRequest);
 
         assert_eq!(
             on_exit.step(UpdateEvent::Exit).unwrap(),
             vec![
-                UpdateCommand::Cancel,
+                UpdateCommand::Cancel {
+                    generation: exit_generation
+                },
                 UpdateCommand::Install { restart: false }
             ]
         );
@@ -709,7 +735,9 @@ mod tests {
         ));
         assert_eq!(
             on_request.step(UpdateEvent::Exit).unwrap(),
-            vec![UpdateCommand::Cancel]
+            vec![UpdateCommand::Cancel {
+                generation: request_generation
+            }]
         );
         assert!(matches!(
             on_request.status().phase,
@@ -918,12 +946,12 @@ mod tests {
             matches!(
                 commands.as_slice(),
                 [
-                    UpdateCommand::Cancel,
+                    UpdateCommand::Cancel { generation: cancelled },
                     UpdateCommand::Log {
                         level: LogLevel::Error,
                         line,
                     },
-                ] if line.contains(&(MAX_DOWNLOAD_BYTES + 1).to_string())
+                ] if *cancelled == generation && line.contains(&(MAX_DOWNLOAD_BYTES + 1).to_string())
             ),
             "the refused size must reach the log: {commands:?}"
         );

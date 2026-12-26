@@ -712,7 +712,7 @@ impl secs_rew::Transport for StableCallbackTransport {
         {
             body["url"] = json!("callback");
         }
-        self.0.request(&request)
+        scripted_sweep_request(&self.0, &request)
     }
 }
 
@@ -846,8 +846,48 @@ impl secs_rew::Transport for LateProgressTransport {
                     .expect("late callback request failed");
             }
         }
-        self.recorded.request(&request)
+        scripted_sweep_request(&self.recorded, &request)
     }
+}
+
+/// Saving L can take longer than REW's list cache. During selection of R
+/// either lookup can recur. Keep the first reads and every write in the
+/// strict recording, including the single sweep configuration.
+fn scripted_sweep_request(
+    recorded: &secs_rew::RecordedTransport,
+    request: &secs_rew::Request,
+) -> Result<secs_rew::Response, secs_rew::RewError> {
+    use secs_rew::Transport;
+
+    if request.method == "GET"
+        && matches!(
+            request.path.as_str(),
+            "/audio/driver" | "/audio/java/output-channels"
+        )
+    {
+        let calls = recorded.calls();
+        if calls
+            .last()
+            .is_some_and(|call| call.path == "/measure/subscribe")
+            && calls.contains(request)
+            && calls.contains(&post("/audio/java/output-channel", json!({"channel":"L"})).request)
+        {
+            return if request.path == "/audio/driver" {
+                java_driver().response
+            } else {
+                java_outputs().response
+            };
+        }
+    }
+    recorded.request(request)
+}
+
+fn java_driver() -> secs_rew::RecordedExchange {
+    get("/audio/driver", json!({"driver":"Java"}), 5)
+}
+
+fn java_outputs() -> secs_rew::RecordedExchange {
+    get("/audio/java/output-channels", json!(["L", "R"]), 5)
 }
 
 fn get(path: &str, body: serde_json::Value, seconds: u64) -> secs_rew::RecordedExchange {
@@ -884,7 +924,7 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
         }
         if i == 0 {
             script.extend([
-                get("/audio/driver", json!({"driver":"Java"}), 5),
+                java_driver(),
                 get("/audio/java/input-device", json!("Demo USB Mic"), 5),
                 get("/audio/java/output-device", json!("Demo Speakers (2ch)"), 5),
                 get("/audio/java/input", json!("1: Demo In 1"), 5),
@@ -893,7 +933,7 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
                     json!(["Demo Speakers (2ch)"]),
                     5,
                 ),
-                get("/audio/java/output-channels", json!(["L", "R"]), 5),
+                java_outputs(),
                 get("/audio/java/output-device", json!("Demo Speakers (2ch)"), 5),
                 get("/audio/java/input-devices", json!(["Demo USB Mic"]), 5),
                 get("/audio/java/inputs", json!(["1: Demo In 1"]), 5),
@@ -943,6 +983,45 @@ fn rew_script_with_cal(input_cal: &str) -> Vec<secs_rew::RecordedExchange> {
 
 fn rew_script() -> Vec<secs_rew::RecordedExchange> {
     rew_script_with_cal("")
+}
+
+#[test]
+fn rew_sweep_replays_cached_and_refreshed_device_lists_between_channels() {
+    use secs_rew::Transport;
+
+    for refresh in [
+        vec![],
+        vec![java_driver()],
+        vec![java_outputs()],
+        vec![java_driver(), java_outputs()],
+    ] {
+        let script = rew_script();
+        let transport = StableCallbackTransport(secs_rew::RecordedTransport::new(script.clone()));
+        let mut selected_right = false;
+        for exchange in &script {
+            if exchange.request
+                == post("/audio/java/output-channel", json!({"channel":"R"})).request
+            {
+                selected_right = true;
+                for lookup in &refresh {
+                    assert_eq!(
+                        transport.request(&lookup.request).unwrap(),
+                        *lookup.response.as_ref().unwrap()
+                    );
+                }
+            }
+            transport.request(&exchange.request).unwrap();
+        }
+        assert!(selected_right);
+        transport.0.assert_finished();
+        assert_eq!(
+            transport.0.calls(),
+            script
+                .into_iter()
+                .map(|exchange| exchange.request)
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[derive(Clone, Default)]

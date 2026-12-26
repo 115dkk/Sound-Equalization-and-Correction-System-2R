@@ -12,6 +12,7 @@ pub trait ServiceSetup {
     fn request_stop(&mut self) -> Result<bool, IpcError>;
     /// Waits for the service that was asked to stop, and for its process.
     fn wait_until_stopped(&mut self) -> Result<(), IpcError>;
+    fn forget_managed_state(&mut self) -> Result<(), IpcError>;
     fn replace_executable(&mut self) -> Result<(), IpcError>;
     fn register(&mut self, action: InstallAction) -> Result<(), IpcError>;
     /// Has Windows start the service again when it fails.
@@ -40,6 +41,7 @@ pub enum SetupStep {
     Register = 14,
     Start = 15,
     Remove = 16,
+    ForgetManagedState = 17,
 }
 
 /// Names the step that failed for [`exit_code`].
@@ -73,11 +75,34 @@ pub fn install(setup: &mut impl ServiceSetup) -> Result<(), IpcError> {
     installed
 }
 
+/// Unregisters the service before cleaning up its state and executable. Both
+/// cleanups are attempted once the service has stopped and been deleted.
+pub fn uninstall(
+    unregister: impl FnOnce() -> Result<(), IpcError>,
+    forget_managed_state: impl FnOnce() -> Result<(), IpcError>,
+    remove_executable: impl FnOnce() -> Result<(), IpcError>,
+) -> Result<(), IpcError> {
+    unregister().map_err(failed_at(SetupStep::Stop))?;
+    let mut state = forget_managed_state().map_err(failed_at(SetupStep::ForgetManagedState));
+    let executable = remove_executable().map_err(failed_at(SetupStep::Remove));
+    if let (Err(state), Err(executable)) = (&mut state, &executable) {
+        state.detail.push_str("; ");
+        state.detail.push_str(&executable.detail);
+    }
+    state.and(executable)
+}
+
 fn replace_and_register(setup: &mut impl ServiceSetup, existed: bool) -> Result<(), IpcError> {
     if existed {
         setup
             .wait_until_stopped()
             .map_err(failed_at(SetupStep::Stop))?;
+    } else {
+        // An earlier uninstall may have removed the service while leaving its
+        // state behind. Start a fresh registration only after clearing it.
+        setup
+            .forget_managed_state()
+            .map_err(failed_at(SetupStep::ForgetManagedState))?;
     }
     setup
         .replace_executable()
@@ -153,6 +178,10 @@ mod tests {
             self.step("wait")
         }
 
+        fn forget_managed_state(&mut self) -> Result<(), IpcError> {
+            self.step("forget managed state")
+        }
+
         fn replace_executable(&mut self) -> Result<(), IpcError> {
             self.step("replace")
         }
@@ -206,6 +235,60 @@ mod tests {
     }
 
     #[test]
+    fn fresh_registration_waits_for_stale_state_cleanup() {
+        let mut setup = FakeSetup {
+            failing: Some("forget managed state"),
+            ..Default::default()
+        };
+        let error = install(&mut setup).unwrap_err();
+        assert_eq!(exit_code(&error), 17);
+        assert_eq!(setup.steps, ["request stop", "forget managed state"]);
+
+        setup.steps.clear();
+        install(&mut setup).unwrap();
+        assert_eq!(
+            setup.steps,
+            [
+                "request stop",
+                "forget managed state",
+                "replace",
+                "register",
+                "set recovery",
+                "start"
+            ]
+        );
+    }
+
+    #[test]
+    fn uninstall_attempts_both_cleanups_after_unregistering() {
+        let steps = ["unregister", "forget managed state", "remove executable"];
+        for (failed, expected_code, expected_calls) in [
+            (&[][..], None, 3),
+            (&steps[..1], Some(12), 1),
+            (&steps[1..2], Some(17), 3),
+            (&steps[2..], Some(16), 3),
+            (&steps[1..], Some(17), 3),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let call = |step| {
+                calls.borrow_mut().push(step);
+                if failed.contains(&step) {
+                    return Err(IpcError::new(ErrorCode::ApplyFailed, step));
+                }
+                Ok(())
+            };
+            let result = uninstall(|| call(steps[0]), || call(steps[1]), || call(steps[2]));
+            assert_eq!(result.as_ref().err().map(exit_code), expected_code);
+            assert_eq!(*calls.borrow(), steps[..expected_calls]);
+            if failed.len() == 2 {
+                let detail = result.unwrap_err().detail;
+                assert!(detail.contains(steps[1]));
+                assert!(detail.contains(steps[2]));
+            }
+        }
+    }
+
+    #[test]
     fn installation_and_update_both_set_the_recovery_td295() {
         let mut new = FakeSetup::default();
         install(&mut new).unwrap();
@@ -213,6 +296,7 @@ mod tests {
             new.steps,
             [
                 "request stop",
+                "forget managed state",
                 "replace",
                 "register",
                 "set recovery",

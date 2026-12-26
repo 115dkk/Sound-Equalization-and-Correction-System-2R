@@ -27,23 +27,26 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 sample,
                 force,
             } => {
-                // The service replaces the file: only the app asks first, in its save dialog.
-                if !force && path.is_file() {
-                    let error = IpcError::new(
-                        ErrorCode::ConfirmRequired,
-                        "the project already exists; --force replaces it",
-                    )
-                    .with_param("path", path.to_string_lossy());
-                    runner.fail(error.into());
-                    return;
-                }
-                runner.call(Request::ProjectNew(ProjectNewParams {
+                let params = ProjectNewParams {
                     path: path.to_string_lossy().into_owned(),
                     sub_count: subs.unwrap_or_else(|| preset_subs(&preset)),
                     preset,
                     sample,
                     tutorial: false,
-                }));
+                };
+                // The service installs the complete project without replacing
+                // a file that appeared after this command was started.
+                match runner.engine.service().create_project(params, force) {
+                    Ok(info) => print_json(&serde_json::json!({
+                        "reply": Envelope::Ok(Box::new(Response::ProjectNew(info)))
+                    })),
+                    Err(mut error) => {
+                        if error.code == ErrorCode::ConfirmRequired {
+                            error.detail.push_str(". Use --force to replace it");
+                        }
+                        runner.fail(error.into());
+                    }
+                }
             }
             ProjectAction::Info { path } => {
                 runner.open(&path);
@@ -224,6 +227,8 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             design_name,
             camilla,
         } => {
+            let backend_requested =
+                camilla.camilla_capture.is_some() || camilla.camilla_playback.is_some();
             let devices = match camilla_devices(camilla) {
                 Ok(devices) => devices,
                 Err(error) => {
@@ -232,10 +237,9 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 }
             };
             runner.open(&project);
-            // A backend named for another export kind goes along, so that the service refuses it.
-            let camilla_devices = (kind == ExportChoice::CamillaDsp
-                || devices != CamillaDevices::default())
-            .then_some(devices);
+            // Forward explicit backends to the service even when they name the default.
+            let camilla_devices =
+                (kind == ExportChoice::CamillaDsp || backend_requested).then_some(devices);
             runner.export(
                 kind.into(),
                 &out,
@@ -328,7 +332,8 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
         camilla_playback_exclusive,
         camilla_capture_loopback,
     } = args;
-    let (capture, playback) = (camilla_capture, camilla_playback);
+    let capture = camilla_capture.unwrap_or_default();
+    let playback = camilla_playback.unwrap_or_default();
     let no_device = |backend| backend == CamillaBackendChoice::File;
     let not_wasapi = |backend| backend != CamillaBackendChoice::Wasapi;
     // The arguments ask for the backend option, not for a backend that uses the value.
@@ -370,7 +375,7 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
         .with_param("reason", "camilla_devices"));
     }
     Ok(CamillaDevices {
-        capture: match camilla_capture {
+        capture: match capture {
             CamillaBackendChoice::File => CamillaCaptureDevice::File,
             CamillaBackendChoice::Wasapi => CamillaCaptureDevice::Wasapi {
                 device: camilla_capture_device,
@@ -382,7 +387,7 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
                 device: camilla_capture_device.unwrap_or_default(),
             },
         },
-        playback: match camilla_playback {
+        playback: match playback {
             CamillaBackendChoice::File => CamillaPlaybackDevice::File,
             CamillaBackendChoice::Wasapi => CamillaPlaybackDevice::Wasapi {
                 device: camilla_playback_device,
@@ -873,8 +878,8 @@ mod tests {
                     project,
                     address: Some("127.0.0.1:9".into()),
                     camilla: CamillaDeviceArgs {
-                        camilla_capture: CamillaBackendChoice::Wasapi,
-                        camilla_playback: CamillaBackendChoice::Wasapi,
+                        camilla_capture: Some(CamillaBackendChoice::Wasapi),
+                        camilla_playback: Some(CamillaBackendChoice::Wasapi),
                         ..CamillaDeviceArgs::default()
                     },
                 },

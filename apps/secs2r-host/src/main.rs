@@ -162,31 +162,11 @@ fn run(cli: Cli) -> Result<(), IpcError> {
             let paths = rules::host_install_paths(&program_files_root()?);
             validate_service_directory_if_present(&paths.directory)
                 .map_err(setup::failed_at(SetupStep::ServiceFolder))?;
-            secs_sys::host::unregister_service().map_err(setup::failed_at(SetupStep::Stop))?;
-            // The service is gone either way; an old state only matters to a
-            // later installation.
-            if let Err(error) = forget_managed_state(&program_data_root()) {
-                eprintln!("secs2r-host: {}", error.detail);
-            }
-            // A scanner or the exiting service can hold the file briefly.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                match files::remove_host_copy(&paths) {
-                    Ok(()) => return Ok(()),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::PermissionDenied
-                            && Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    Err(error) => {
-                        return Err(setup::failed_at(SetupStep::Remove)(IpcError::new(
-                            ErrorCode::ApplyFailed,
-                            format!("remove {}: {error}", paths.executable.display()),
-                        )));
-                    }
-                }
-            }
+            setup::uninstall(
+                secs_sys::host::unregister_service,
+                || forget_managed_state(&program_data_root()),
+                || remove_host_copy(&paths),
+            )
         }
         Action::Run => {
             let paths = Paths::from_env();
@@ -226,6 +206,29 @@ fn run(cli: Cli) -> Result<(), IpcError> {
     }
 }
 
+#[cfg(windows)]
+fn remove_host_copy(paths: &rules::HostInstallPaths) -> Result<(), IpcError> {
+    // A scanner or the exiting service can hold the file briefly.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match files::remove_host_copy(paths) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => {
+                return Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    format!("remove {}: {error}", paths.executable.display()),
+                ));
+            }
+        }
+    }
+}
+
 /// The real service, seen from the program that installs or updates it.
 #[cfg(windows)]
 struct OsSetup<'a> {
@@ -259,6 +262,10 @@ impl setup::ServiceSetup for OsSetup<'_> {
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    fn forget_managed_state(&mut self) -> Result<(), IpcError> {
+        forget_managed_state(&program_data_root())
     }
 
     fn replace_executable(&mut self) -> Result<(), IpcError> {
@@ -426,8 +433,15 @@ fn keep_state_directory(path: &Path) -> Result<(), IpcError> {
 /// is left out: this runs elevated for whoever started it.
 #[cfg(windows)]
 fn forget_managed_state(root: &Path) -> Result<(), IpcError> {
-    if !root.exists() {
-        return Ok(());
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                format!("inspect {}: {error}", root.display()),
+            ));
+        }
     }
     let facts = secs_sys::host::inspect_state_directory(root)?;
     let state = root.join("host.json");
@@ -1313,12 +1327,7 @@ fn repair_eqapo_work(
 ) -> Result<transitions::RepairWork, IpcError> {
     let config_root = validate_eqapo_path(Path::new(&managed.config_path))?;
     let config = config_root.join("config.txt");
-    let text = std::fs::read_to_string(&config).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("read {}: {error}", config.display()),
-        )
-    })?;
+    let text = files::read_eqapo_config(&config)?.unwrap_or_default();
     let state = include_state(&text);
     if rules::repair_text(&text).is_none() {
         return Ok(transitions::RepairWork {
@@ -1350,10 +1359,10 @@ fn repair_eqapo_work(
         ));
     }
 
-    let repaired = std::fs::read_to_string(&config).map_err(|error| {
+    let repaired = files::read_eqapo_config(&config)?.ok_or_else(|| {
         IpcError::new(
             ErrorCode::ApplyFailed,
-            format!("read repaired {}: {error}", config.display()),
+            format!("repaired {} is missing", config.display()),
         )
     })?;
     let timestamp = secs_service::utc_rfc3339(std::time::SystemTime::now());
@@ -1380,28 +1389,7 @@ fn include_state(text: &str) -> IncludeState {
 #[cfg(windows)]
 fn repair_eqapo_as_user(config_folder: &Path) -> Result<(), IpcError> {
     let config_root = validate_eqapo_path(config_folder)?;
-    let config = config_root.join("config.txt");
-    if secs_sys::host::is_reparse_point(&config)? {
-        return Err(IpcError::new(
-            ErrorCode::PermissionDenied,
-            format!("{} must not be a reparse point", config.display()),
-        ));
-    }
-    let text = std::fs::read_to_string(&config).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("read {}: {error}", config.display()),
-        )
-    })?;
-    let Some(repaired) = rules::repair_text(&text) else {
-        return Ok(());
-    };
-    secs_types::fs::write_atomic_bytes(&config, repaired.as_bytes()).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("repair {}: {error}", config.display()),
-        )
-    })
+    files::repair_eqapo_config(&config_root.join("config.txt"))
 }
 
 #[cfg(windows)]

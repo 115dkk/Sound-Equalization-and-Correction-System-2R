@@ -582,6 +582,35 @@ pub fn launch_eqapo_repair(
     Err(unsupported("Equalizer APO repair launch"))
 }
 
+/// Admission to Windows app startup and updater hand-off. Opening the same
+/// file separately also serializes the main app and the tray shell. It lives
+/// in the main app's per-user configuration directory, across installations.
+fn update_gate(config: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(config)?;
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.join("update.lock"))
+}
+
+/// Hold during startup, before accepting work. Multiple copies may start
+/// together. An installer already at the hand-off must prevent startup.
+pub fn begin_app_start(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = update_gate(config)?;
+    file.try_lock_shared()?;
+    Ok(file)
+}
+
+/// Hold until the installer is launched. Count running copies again while
+/// holding this lock: an earlier startup may already have released its lock.
+pub fn begin_update_install(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = update_gate(config)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
 /// The executable names of the desktop app: the portable copy and the installed one.
 pub const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
 
@@ -972,7 +1001,7 @@ pub fn uninstall_service_elevated(_executable: &Path) -> Result<(), IpcError> {
 /// The steps of the elevated `secs2r-host install` and `uninstall`, by the exit
 /// code that each leaves when it fails (`SetupStep` in `apps/secs2r-host`).
 #[cfg(any(target_os = "windows", test))]
-const SETUP_STEPS: [(i32, &str); 7] = [
+const SETUP_STEPS: [(i32, &str); 8] = [
     (10, "prepare the state folder"),
     (11, "prepare the service folder"),
     (12, "stop the service"),
@@ -980,6 +1009,7 @@ const SETUP_STEPS: [(i32, &str); 7] = [
     (14, "register the service"),
     (15, "start the service"),
     (16, "remove the service"),
+    (17, "clear the managed state (host.json)"),
 ];
 
 /// What the exit code of the elevated program says. `runas` reports a program
@@ -1569,6 +1599,23 @@ mod tests {
     }
 
     #[test]
+    fn app_start_and_update_install_exclude_each_other_in_both_orders() {
+        let root = std::env::temp_dir().join(format!("secs-update-gate-{}", std::process::id()));
+        let one = begin_app_start(&root).unwrap();
+        let two = begin_app_start(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        drop(one);
+        assert!(begin_update_install(&root).is_err());
+        drop(two);
+        let install = begin_update_install(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        assert!(begin_app_start(&root).is_err());
+        drop(install);
+        drop(begin_app_start(&root).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn setup_failure_tells_a_declined_prompt_from_a_failed_step() {
         let reason = |code| setup_failure("install", code).params.get("reason").cloned();
         assert_eq!(reason(-1).as_deref(), Some("not_started"));
@@ -1584,6 +1631,11 @@ mod tests {
             assert_eq!(error.params["reason"], "failed");
             assert_eq!(error.params["exit_code"], code.to_string());
             assert!(error.detail.contains(step));
+        }
+        for action in ["install", "uninstall"] {
+            let error = setup_failure(action, 17);
+            assert_eq!(error.params["exit_code"], "17");
+            assert!(error.detail.contains("host.json"));
         }
         assert_eq!(reason(1).as_deref(), Some("failed"));
     }

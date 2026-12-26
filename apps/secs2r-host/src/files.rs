@@ -281,6 +281,48 @@ pub fn remove_state(path: &Path) -> std::io::Result<()> {
     remove_if_present(path)
 }
 
+/// A missing Equalizer APO configuration has no includes. Other read errors
+/// leave its contents unknown.
+pub fn read_eqapo_config(path: &Path) -> Result<Option<String>, IpcError> {
+    let result = fs::symlink_metadata(path).and_then(|metadata| {
+        if metadata_is_link_or_reparse(&metadata) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the file must not be a link or reparse point",
+            ));
+        }
+        fs::read_to_string(path)
+    });
+    match result {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                ErrorCode::PermissionDenied
+            } else {
+                ErrorCode::ApplyFailed
+            };
+            Err(IpcError::new(
+                code,
+                format!("read {}: {error}", path.display()),
+            ))
+        }
+    }
+}
+
+pub fn repair_eqapo_config(path: &Path) -> Result<(), IpcError> {
+    let text = read_eqapo_config(path)?.unwrap_or_default();
+    let Some(repaired) = crate::rules::repair_text(&text) else {
+        return Ok(());
+    };
+    secs_types::fs::write_atomic_bytes(path, repaired.as_bytes()).map_err(|error| {
+        IpcError::new(
+            ErrorCode::ApplyFailed,
+            format!("repair {}: {error}", path.display()),
+        )
+    })
+}
+
 /// Removes everything the service reads from a state folder that others could
 /// write to.
 pub fn discard_state_directory(directory: &Path) -> std::io::Result<()> {
@@ -652,6 +694,51 @@ mod tests {
         assert_eq!(load_state(&path).unwrap(), managed());
         fs::write(&path, b"{not json").unwrap();
         assert_eq!(load_state(&path).unwrap_err().code, ErrorCode::ApplyFailed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn eqapo_repair_recreates_only_a_missing_config() {
+        use secs_apply::eqapo::{IncludeState, include_state};
+
+        let root = root("eqapo-repair");
+        let config = root.join("config.txt");
+        assert_eq!(read_eqapo_config(&config).unwrap(), None);
+        repair_eqapo_config(&config).unwrap();
+        let repaired = read_eqapo_config(&config).unwrap().unwrap();
+        assert_eq!(include_state(&repaired), IncludeState::Present);
+        repair_eqapo_config(&config).unwrap();
+        assert_eq!(read_eqapo_config(&config).unwrap(), Some(repaired));
+
+        let original = "Preamp: -3 dB\r\n";
+        fs::write(&config, original).unwrap();
+        repair_eqapo_config(&config).unwrap();
+        let repaired = read_eqapo_config(&config).unwrap().unwrap();
+        assert!(repaired.starts_with(original));
+        assert_eq!(include_state(&repaired), IncludeState::Present);
+
+        fs::write(&config, [0xff, 0xfe]).unwrap();
+        assert!(repair_eqapo_config(&config).is_err());
+        assert_eq!(fs::read(&config).unwrap(), [0xff, 0xfe]);
+
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&config).unwrap();
+        assert!(repair_eqapo_config(&config).is_err());
+        assert!(config.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eqapo_repair_rejects_a_dangling_link() {
+        let root = root("eqapo-link");
+        let config = root.join("config.txt");
+        let missing = root.join("missing.txt");
+        std::os::unix::fs::symlink(&missing, &config).unwrap();
+        let error = repair_eqapo_config(&config).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(fs::read_link(&config).unwrap(), missing);
+        assert!(!missing.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -795,6 +795,25 @@ fn project_new_keeps_an_existing_project_unless_forced() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn project_new_does_not_discard_an_existing_result_cache() {
+    let root = root("new-existing-cache");
+    let project = root.join("room.secs");
+    let cache = project.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"existing").unwrap();
+    let path = project.to_string_lossy();
+    let refused = run(&["project", "new", &path, "--preset", "2.1"]).0;
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        lines(&refused)[0]["reply"]["error"]["code"],
+        "confirm_required"
+    );
+    assert_eq!(fs::read(&cache).unwrap(), b"existing");
+    assert!(!project.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// `sample` prints its progress from the job's thread, where a panic would lose the job's end.
 #[test]
 fn a_closed_output_pipe_ends_the_command() {
@@ -939,6 +958,8 @@ fn export_refuses_camilla_options_that_would_have_no_effect() {
     let out = out.to_string_lossy();
     for (kind, options) in [
         ("staged-mdat", &["--camilla-playback", "wasapi"][..]),
+        ("staged-mdat", &["--camilla-playback", "file"]),
+        ("filter-text", &["--camilla-capture", "file"]),
         (
             "camilla-dsp",
             &[
@@ -971,6 +992,17 @@ fn export_refuses_camilla_options_that_would_have_no_effect() {
         let error = &printed.last().unwrap()["reply"]["error"];
         assert_eq!(error["code"], "invalid_request", "{options:?}: {error}");
         assert_eq!(error["params"]["reason"], "camilla_devices", "{options:?}");
+    }
+    for (kind, options) in [
+        ("staged-mdat", &[][..]),
+        ("camilla-dsp", &["--camilla-playback", "file"]),
+    ] {
+        let args = [&["export", &path, "--kind", kind, "--out", &out], options].concat();
+        let result = run(&args).0;
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let printed = lines(&result);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert_eq!(error["code"], "engine_input", "{args:?}: {error}");
     }
     fs::remove_dir_all(root).unwrap();
 }

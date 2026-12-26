@@ -214,6 +214,10 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
+            // Once setup is over, the updater sees this process when it
+            // counts copies. Until then, do not race its installer launch.
+            #[cfg(windows)]
+            let _starting = secs_sys::host::begin_app_start(&config_dir)?;
             let log_dir = config_dir.join("logs");
             let log = applog::AppLog::open(&log_dir);
             let previous_hook = std::panic::take_hook();
