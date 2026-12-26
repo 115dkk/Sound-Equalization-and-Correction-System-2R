@@ -12,14 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use secs_engine::{Measurement, MeasurementSet, Samples};
 use secs_project::{MeasurementStore, Project, ProjectError, plan_from_project};
 use secs_types::ipc::{ErrorCode, IpcError, Notice};
 
 use crate::jobs::JobContext;
-use crate::session::ProjectSnapshot;
+use crate::session::{ProjectSnapshot, Session};
 
 #[derive(Debug)]
 struct MeasurementRead {
@@ -435,6 +435,7 @@ impl ProjectSnapshot {
 
     pub(crate) fn load_measurements(
         &self,
+        session: &Mutex<Session>,
         job: &JobContext,
         budget: &secs_compute::MemoryBudget,
     ) -> Result<LoadedMeasurements, IpcError> {
@@ -450,6 +451,14 @@ impl ProjectSnapshot {
             .then(|| job.stage(secs_types::rules::stage::READ_MEASUREMENTS, total as u64));
         let loaded =
             load_measurements_progress(&mut store, &self.sources, job.cancel(), progress.as_ref())?;
+        // A failed re-record can restore all metadata and WAVs after this
+        // read paired replacement samples with the old metadata.
+        if self.recorded_again(session).is_some() {
+            return Err(IpcError::new(
+                ErrorCode::StaleInputs,
+                "project changed while computing",
+            ));
+        }
         drop(permit);
         Ok(LoadedMeasurements {
             project: self.project.clone(),
@@ -559,7 +568,103 @@ impl ProjectSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use secs_mdat::{CalInfo, SourceInfo};
+    use secs_project::MeasurementResult;
+    use secs_types::ipc::{JobEvent, JobKind, JobResult};
+
     use super::*;
+    use crate::{EventSink, jobs::JobRegistry, lock};
+
+    #[derive(Debug)]
+    struct ReplaceThenRestore {
+        session: Arc<Mutex<Session>>,
+        original: MeasurementResult,
+        finished: mpsc::Sender<Option<IpcError>>,
+    }
+
+    impl EventSink for ReplaceThenRestore {
+        fn send(&self, event: JobEvent) {
+            match event {
+                JobEvent::Progress {
+                    stage,
+                    done,
+                    total: 1,
+                    ..
+                } if stage == secs_types::rules::stage::READ_MEASUREMENTS => {
+                    // Stage start and completion are always sent. Put a new WAV
+                    // in place before the read and restore the recording after it.
+                    let mut recording = self.original.clone();
+                    if done == 0 {
+                        recording.ir[0] = 0.75;
+                        recording.t0_s = 0.25;
+                    }
+                    lock(&self.session)
+                        .require_mut()
+                        .unwrap()
+                        .store_mut()
+                        .record(recording, None)
+                        .unwrap();
+                }
+                JobEvent::Finished { error, .. } => self.finished.send(error).unwrap(),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn load_measurements_rejects_a_recording_replaced_and_restored_during_read() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "secs-service-restored-read-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("room.secs");
+        let mut original = stored_result("L", 1, vec![0.25], None);
+        original.t0_s = 0.125;
+        let mut store = MeasurementStore::new(&path, Project::from_preset("2.0").unwrap());
+        store.record(original.clone(), None).unwrap();
+        let wav = secs_project::ir_file(&path, "L", 1);
+        let original_bytes = fs::read(&wav).unwrap();
+
+        let mut session = Session::default();
+        session.open(path).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let records = snapshot.project.measurements.clone();
+        let session = Arc::new(Mutex::new(session));
+        let (finished, outcome) = mpsc::channel();
+        let registry = JobRegistry::default();
+        let worker_session = Arc::clone(&session);
+        registry
+            .start(
+                JobKind::Calibrate,
+                Arc::new(ReplaceThenRestore {
+                    session: Arc::clone(&session),
+                    original,
+                    finished,
+                }),
+                Arc::new(secs_compute::FixedMemory(u64::MAX)),
+                move |job| {
+                    let budget = secs_compute::MemoryBudget::new(u64::MAX);
+                    snapshot.load_measurements(&worker_session, &job, &budget)?;
+                    Ok(JobResult::Stopped)
+                },
+            )
+            .unwrap();
+        let error = outcome.recv_timeout(Duration::from_secs(10)).unwrap();
+        let restored = lock(&session).snapshot().unwrap().project.measurements;
+        let restored_bytes = fs::read(wav).unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(restored, records);
+        assert_eq!(restored_bytes, original_bytes);
+        assert_eq!(error.map(|error| error.code), Some(ErrorCode::StaleInputs));
+    }
 
     /// Reads a stored IR with the source the store holds, as the loaders do.
     fn measured_ir(store: &mut MeasurementStore, role: &str, pos: i64) -> (Vec<f32>, u32) {
@@ -568,9 +673,6 @@ mod tests {
             .unwrap()
             .0
     }
-    use secs_mdat::{CalInfo, SourceInfo};
-    use secs_project::{MeasurementResult, MeasurementStore};
-
     #[test]
     fn measurement_budget_rejects_an_existing_file_outside_the_project() {
         let root = std::env::temp_dir().join(format!("secs-budget-{}", std::process::id()));

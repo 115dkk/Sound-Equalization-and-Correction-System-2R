@@ -349,7 +349,7 @@ impl ExportJob<'_> {
         project: &ProjectSnapshot,
         sample_rate_policy: SampleRatePolicy,
     ) -> Result<(secs_engine::Design, CalibrationSettings), IpcError> {
-        let loaded = project.load_measurements(self.job, self.ctx.budget())?;
+        let loaded = project.load_measurements(&self.deps.session, self.job, self.ctx.budget())?;
         self.job
             .cancel()
             .check()
