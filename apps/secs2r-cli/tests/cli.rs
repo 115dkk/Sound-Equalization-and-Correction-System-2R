@@ -795,6 +795,25 @@ fn project_new_keeps_an_existing_project_unless_forced() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn project_new_does_not_discard_an_existing_result_cache() {
+    let root = root("new-existing-cache");
+    let project = root.join("room.secs");
+    let cache = project.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"existing").unwrap();
+    let path = project.to_string_lossy();
+    let refused = run(&["project", "new", &path, "--preset", "2.1"]).0;
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        lines(&refused)[0]["reply"]["error"]["code"],
+        "confirm_required"
+    );
+    assert_eq!(fs::read(&cache).unwrap(), b"existing");
+    assert!(!project.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// `sample` prints its progress from the job's thread, where a panic would lose the job's end.
 #[test]
 fn a_closed_output_pipe_ends_the_command() {

@@ -27,23 +27,26 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 sample,
                 force,
             } => {
-                // The service replaces the file: only the app asks first, in its save dialog.
-                if !force && path.is_file() {
-                    let error = IpcError::new(
-                        ErrorCode::ConfirmRequired,
-                        "the project already exists; --force replaces it",
-                    )
-                    .with_param("path", path.to_string_lossy());
-                    runner.fail(error.into());
-                    return;
-                }
-                runner.call(Request::ProjectNew(ProjectNewParams {
+                let params = ProjectNewParams {
                     path: path.to_string_lossy().into_owned(),
                     sub_count: subs.unwrap_or_else(|| preset_subs(&preset)),
                     preset,
                     sample,
                     tutorial: false,
-                }));
+                };
+                // The service installs the complete project without replacing
+                // a file that appeared after this command was started.
+                match runner.engine.service().create_project(params, force) {
+                    Ok(info) => print_json(&serde_json::json!({
+                        "reply": Envelope::Ok(Box::new(Response::ProjectNew(info)))
+                    })),
+                    Err(mut error) => {
+                        if error.code == ErrorCode::ConfirmRequired {
+                            error.detail.push_str(". Use --force to replace it");
+                        }
+                        runner.fail(error.into());
+                    }
+                }
             }
             ProjectAction::Info { path } => {
                 runner.open(&path);
