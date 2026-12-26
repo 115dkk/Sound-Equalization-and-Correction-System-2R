@@ -1031,6 +1031,62 @@ fn camilla_export_cancelled_before_commit_writes_nothing_td196() {
 }
 
 #[test]
+fn camilla_yaml_carries_the_run_rc_basis_and_factor_live_and_reopened() {
+    let root = temp_root("camilla-rc-evidence");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room");
+    settings.rc_hi = None;
+    settings.room_volume_m3 = Some(60.);
+    settings.rc_hi_basis = secs_types::calibration::RcHiBasis::Strict;
+    settings.rc_hi_transition = 2;
+    let live = deterministic_service();
+    open(&live, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&live, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    let run = read_results(&live).calibration.unwrap();
+    let expected = run
+        .notes
+        .iter()
+        .find_map(|note| match note {
+            secs_types::notes::Note::RcLimit {
+                hz,
+                auto: true,
+                schroeder_hz: Some(strict),
+                factor: 2,
+                ..
+            } => Some(format!(
+                "RC upper {hz:.0} Hz (strict Schroeder {strict:.0} Hz x 2)"
+            )),
+            _ => None,
+        })
+        .expect("measured Schroeder frequency");
+    let reopened = deterministic_service();
+    open(&reopened, &path);
+    assert!(read_results(&reopened).calibration.unwrap().cached);
+    for (name, service) in [("live", &live), ("cached", &reopened)] {
+        let export = export_and_wait(
+            service,
+            ExportKind::CamillaDsp,
+            &root.join(name),
+            Arc::new(Events::default()),
+        );
+        let main = export
+            .files
+            .iter()
+            .find(|path| path.ends_with(".yml") && !path.ends_with("_bypass.yml"))
+            .unwrap();
+        let yaml = fs::read_to_string(main).unwrap();
+        let header = yaml
+            .lines()
+            .find(|line| line.starts_with("# mode "))
+            .unwrap();
+        assert!(header.contains(&expected), "{name}: {header}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn changing_only_output_rate_keeps_calibration_fresh_for_export() {
     let root = temp_root("output-rate-fresh");
     fs::create_dir_all(&root).unwrap();
@@ -1964,12 +2020,13 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 let snapshot = snapshot_relative_files(&folder, &export.files);
                 let labels = secs_camilla::RunLabels {
                     mode: export_mode(&settings),
-                    note: secs_camilla::note::camilla_note(
+                    note: secs_camilla::note::camilla_note_with_evidence(
                         settings.mode,
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
                         &[],
                         None,
+                        &direct.design.notes,
                     ),
                     latency_ms: direct.design.latency_ms(),
                 };
