@@ -185,6 +185,40 @@ describe("number field while the stored value lags behind the keys", () => {
     expect(input.value).toBe("130");
   });
 
+  it.each(["Enter", "blur"])("keeps the outstanding step across an untouched %s", async (event) => {
+    const { sent, input, wait } = setup(80);
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    if (event === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+    else {
+      fireEvent.blur(input);
+      fireEvent.focus(input);
+    }
+    expect(input.value).toBe("85");
+    expect(sent).toEqual([85]);
+
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(sent).toEqual([85, 90]);
+    await wait(80);
+    expect(input.getAttribute("aria-valuenow")).toBe("85");
+    expect(input.value).toBe("90");
+    await wait(80);
+    expect(input.getAttribute("aria-valuenow")).toBe("90");
+  });
+
+  it("does not repeat a step to the upper limit before its reply", async () => {
+    const { sent, input, wait } = setup(80);
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(sent).toEqual([130, 180, 200]);
+    expect(input.value).toBe("200");
+    await wait(240);
+    expect(input.getAttribute("aria-valuenow")).toBe("200");
+  });
+
   it("goes back a step before the first one is stored, by key or by typing", async () => {
     const { sent, input, wait } = setup(50);
     fireEvent.keyDown(input, { key: "ArrowUp" });

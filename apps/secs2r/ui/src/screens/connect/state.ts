@@ -8,6 +8,8 @@
 // (`no_path`, `path_not_ready`, `no_levels` with the count) for the steps
 // after it to show.
 import type { StepState } from "../../app/model";
+import type { MeasureConfigResult } from "../../ipc/bindings/MeasureConfigResult";
+import type { RewDeviceInfo } from "../../ipc/bindings/RewDeviceInfo";
 import { orderRoles } from "../../ui/maps/geometry";
 import { levelState } from "../../ui/meters";
 import type { ConnectView } from "./types";
@@ -61,3 +63,27 @@ export function connectStepState(view: Pick<ConnectView, "path" | "methods" | "c
 
 /** Whether REW runs on its ASIO driver, which opens one device for both directions. */
 export const isAsio = (driver: string | null | undefined): boolean => driver?.trim().toUpperCase() === "ASIO";
+
+type RewDeviceList = readonly Pick<RewDeviceInfo, "name">[] | null | undefined;
+type RewAudio = {
+  driver?: string | null | undefined;
+  inputs?: RewDeviceList;
+  outputs?: RewDeviceList;
+  current?: { inputDevice: string | null; outputDevice: string | null } | undefined;
+};
+
+/** Use the stored name REW will open before each sweep (R7, R11), or the device it has open now. */
+export function selectedRewDevices(
+  settings: Pick<MeasureConfigResult, "input_device" | "output_device"> | null,
+  audio: RewAudio,
+): { input: string | null; output: string | null } {
+  const listed = (name: string | undefined, devices: RewDeviceList) =>
+    name && devices?.some((device) => device.name === name) ? name : null;
+  const storedInput = listed(settings?.input_device, audio.inputs);
+  const storedOutput = listed(settings?.output_device, audio.outputs);
+  const shared = isAsio(audio.driver) ? (storedOutput ?? storedInput) : null;
+  return {
+    input: shared ?? storedInput ?? audio.current?.inputDevice ?? null,
+    output: shared ?? storedOutput ?? audio.current?.outputDevice ?? null,
+  };
+}

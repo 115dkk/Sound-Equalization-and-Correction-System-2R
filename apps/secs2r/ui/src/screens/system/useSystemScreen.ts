@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { ConfigSetSpeakerParams } from "../../ipc/bindings/ConfigSetSpeakerParams";
 import { useHost, useResource, useSession } from "../../state/react";
+import { selectedRewDevices } from "../connect/state";
 import { sameRate } from "./outputRate";
 import type { SystemActions, SystemView } from "./types";
 
@@ -56,10 +57,11 @@ export function useSystemScreen(configureMeasurement?: () => void): { view: Syst
   }, [session, dsp, configureMeasurement, settings, host.path, methods]);
   // An empty native ID means the system's default output. config.device may
   // still contain a previously selected ID, so it cannot fill this empty value.
-  // REW opens the stored device before each sweep when it lists it, else the one it has open plays (R7), as 연결·점검 shows it.
-  const stored = settings?.output_device;
-  const listed = !!stored && !!rew?.output_devices?.some((device) => device.id === stored || device.name === stored);
-  const output = host.path === "rew" ? (rew?.reachable ? (listed ? stored : rew.output_device) : null) : stored;
+  const rewOutput = host.path === "rew" && rew?.reachable ? selectedRewDevices(settings, {
+    driver: rew.driver, inputs: rew.input_devices, outputs: rew.output_devices,
+    current: { inputDevice: rew.input_device, outputDevice: rew.output_device },
+  }).output : null;
+  const output = host.path === "rew" ? rewOutput : settings?.output_device;
   const nativeDevice = methods?.native_devices.find((device) => device.id === output || device.name === output);
   const rewDevice = rew?.output_devices?.find((device) => device.id === output || device.name === output);
   const state: SystemView["outputDeviceState"] = host.path === "mock" || host.path === "mdat" ? "not_required"

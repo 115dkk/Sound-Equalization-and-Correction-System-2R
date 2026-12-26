@@ -124,12 +124,10 @@ export function NumberField({
   const inlineHint = hint ?? (showRange ? range : undefined);
 
   const commit = () => {
+    // Arrow steps were already sent. Untouched Enter or blur must leave them pending.
+    if (!touched) return;
     const waiting = sent.current.length > 0;
     sent.current = [];
-    if (!touched) {
-      setDraft(shown(value));
-      return;
-    }
     if (check.ok) {
       const factor = 10 ** digits;
       const rounded = Math.round(check.value * factor) / factor;
