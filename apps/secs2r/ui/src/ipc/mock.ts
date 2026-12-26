@@ -436,6 +436,16 @@ export function createMockService(options: MockOptions = {}): MockService {
       host_status: { ...host, managed, ...(target === "camilla" ? { camilla: clone(fx.hostIdle.camilla) } : { eqapo_include: "absent" as const }) },
     };
   };
+  // Management::store checks a changed managed target before publishing any settings.
+  const validateManaged = (camilla: ApplySettings["camilla"]) => {
+    if (camilla.level !== "manage" || same(camilla, appSettings.apply.camilla)) return;
+    if (addressProblem(camilla.address) || camilla.address.trim() !== camilla.address) {
+      throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+    }
+    if (!isManagedCamillaAddress(camilla.address)) {
+      throw new MockError(ipcError("invalid_request", "managed CamillaDSP requires 127.0.0.1", { field: "apply.camilla.address" }));
+    }
+  };
   /** A target whose level leaves 관리 is released before the setting is stored (secs-service `Management::store`). */
   const releaseLowered = (next: ApplySettings) => {
     for (const target of ["camilla", "eqapo"] as const) {
@@ -1284,6 +1294,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       case "app_settings_get": return { method: req.method, data: appSettings };
       case "app_settings_set": {
+        validateManaged(req.params.settings.apply.camilla);
         const computeChanged = req.params.settings.compute !== appSettings.compute;
         if (req.params.settings.updates !== appSettings.updates) {
           const policy = req.params.settings.updates;
@@ -1302,6 +1313,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         const address = req.params.camilla.address;
         const refusal = recordedAddressRefusal(address);
         if (refusal) throw new MockError(refusal);
+        validateManaged(req.params.camilla);
         releaseLowered(req.params);
         appSettings = { ...appSettings, apply: clone(req.params) };
         return { method: req.method, data: clone(req.params) };
