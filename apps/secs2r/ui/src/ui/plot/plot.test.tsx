@@ -338,6 +338,74 @@ describe("LogPlot", () => {
     expect(await draw({ lo: 20, hi: 300, extra: [[15000, 20000]] })).toBe(3 * open);
     expect(await draw({ lo: 20, hi: null, extra: [[15000, 20000]] })).toBe(open);
   });
+
+  it("updates the cursor readout directly without re-rendering the overlay", () => {
+    const overlay = vi.fn(() => <span data-ui="p.ov" />);
+    const plot = (yUnit: string, locale: "ko" | "en" = "ko") => (
+      <PrefsScope initial={{ locale, theme: "light", accent: "default" }}>
+        <LogPlot id="p" label="graph" freqs={FREQS} curves={CURVES} roleOrder={["L"]} isSub={isSub} yUnit={yUnit} overlay={overlay} />
+      </PrefsScope>
+    );
+    const view = render(plot("dB"));
+    const rendersBeforeMove = overlay.mock.calls.length;
+    expect(rendersBeforeMove).toBeGreaterThan(0);
+    const over = document.querySelector<HTMLElement>(".u-over")!;
+    const readout = document.querySelector<HTMLElement>(".plot__readout")!;
+    fireEvent.mouseMove(over, { clientX: 50, clientY: 50 });
+    expect(readout.textContent).toContain("dB");
+    expect(overlay.mock.calls.length).toBe(rendersBeforeMove);
+    // Changing yUnit re-formats the active readout.
+    view.rerender(plot("ms"));
+    expect(readout.textContent).toContain("ms");
+    fireEvent.mouseLeave(over);
+    expect(readout.textContent).toBe("");
+    view.unmount();
+  });
+
+  it("does not call setData or redraw redundantly after rebuilding or updating values", async () => {
+    let extraReads = 0;
+    const trackedValues = [1, 2, 3, 4];
+    const trackedCurve: Curve = {
+      id: "R",
+      role: "R",
+      kind: "main",
+      position: 1,
+      get values() {
+        extraReads++;
+        return trackedValues;
+      },
+    };
+    const extra: Curve[] = [...CURVES, trackedCurve];
+    const updated: Curve[] = [
+      { id: "L", role: "L", kind: "main", position: 1, values: [2, 3, 4, 5] },
+      { id: "R", role: "R", kind: "main", position: 1, values: [3, 4, 5, 6] },
+    ];
+    const plot = (curves: Curve[]) => (
+      <PrefsScope initial={{ locale: "ko", theme: "light", accent: "default" }}>
+        <LogPlot id="p" label="graph" freqs={FREQS} curves={curves} roleOrder={["L", "R"]} isSub={isSub} yRange={[-30, 10]} band={{ lo: 20, hi: 300 }} />
+      </PrefsScope>
+    );
+    const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    calls().length = 0;
+    const view = render(plot(CURVES));
+    await flush();
+
+    // Structural change rebuilds uPlot with a single draw (2 shade rects) and must not invoke
+    // the data-sync effect's curves.map(c => c.values) / setData a second time.
+    calls().length = 0;
+    extraReads = 0;
+    view.rerender(plot(extra));
+    await flush();
+    expect(extraReads).toBe(1);
+    expect(calls().filter((call) => call.method === "fillRect").length).toBe(2);
+
+    // Value-only update on the same structure uses setData and draws once (2 shade rects).
+    calls().length = 0;
+    view.rerender(plot(updated));
+    await flush();
+    expect(calls().filter((call) => call.method === "fillRect").length).toBe(2);
+    view.unmount();
+  });
 });
 
 describe("readPalette", () => {

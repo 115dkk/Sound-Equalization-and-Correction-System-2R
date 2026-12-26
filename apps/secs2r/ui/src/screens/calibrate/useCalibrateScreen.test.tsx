@@ -1158,4 +1158,92 @@ describe("useCalibrateScreen", () => {
     expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
     await perform(mock.drain);
   });
+
+  it("coalesces rapid previewXo drags across inline callback rerenders, recovers after failure, and isolates project switches", async () => {
+    // Inline callbacks recreate actions on every host.set rerender; coalescing must survive in a ref.
+    const { result } = renderHook(() => useCalibrateScreen(() => {}, () => {}), { wrapper });
+    const group = xoGroups(session.stores.config.getSnapshot()!)[0]!;
+    const original = mock.request;
+    const requestedHz: (number | null)[] = [];
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const firstReached = new Promise<void>((resolve) => { firstEntered = resolve; });
+    const blockFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let count = 0;
+    vi.spyOn(mock, "request").mockImplementation(async (request) => {
+      if (request.method === "result_curves") {
+        requestedHz.push(request.params.xo_hz);
+        if (++count === 1) { firstEntered(); await blockFirst; throw new Error("transient preview error"); }
+      }
+      return original(request);
+    });
+    let releaseSecond: (() => void) | undefined;
+    let releaseThird: (() => void) | undefined;
+    try {
+      await act(async () => {
+        result.current.actions.previewXo(group, 85);
+        await firstReached;
+        // Rapid intermediate drags while 85 Hz is still in flight (and will fail).
+        result.current.actions.previewXo(group, 90);
+        result.current.actions.previewXo(group, 95);
+        result.current.actions.previewXo(group, 100);
+      });
+      expect(requestedHz).toEqual([85]);
+      await act(async () => { releaseFirst(); await session.settled(); });
+      expect(requestedHz).toEqual([85, 100]);
+      expect(session.stores.resultCurves.getSnapshot()?.params.xo_hz).toBe(100);
+
+      // If the user leaves the XO tab while a drag preview is in flight, the queued drag is dropped.
+      requestedHz.length = 0;
+      count = 0;
+      let secondEntered!: () => void;
+      const secondReached = new Promise<void>((resolve) => { secondEntered = resolve; });
+      const blockSecond = new Promise<void>((resolve) => { releaseSecond = resolve; });
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "result_curves") {
+          requestedHz.push(request.params.xo_hz);
+          if (++count === 1) { secondEntered(); await blockSecond; }
+        }
+        return original(request);
+      });
+      await act(async () => {
+        result.current.actions.previewXo(group, 105);
+        await secondReached;
+        result.current.actions.previewXo(group, 110);
+        result.current.actions.selectTab("spl");
+      });
+      await act(async () => { releaseSecond?.(); await session.settled(); });
+      expect(requestedHz).toEqual([105, null]);
+      expect(session.stores.resultCurves.getSnapshot()?.params.tab).toBe("spl");
+
+      // Switching projects does not make the new project's previewXo wait on the old project's stalled preview.
+      requestedHz.length = 0;
+      count = 0;
+      let thirdEntered!: () => void;
+      const thirdReached = new Promise<void>((resolve) => { thirdEntered = resolve; });
+      const blockThird = new Promise<void>((resolve) => { releaseThird = resolve; });
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "result_curves") {
+          requestedHz.push(request.params.xo_hz);
+          if (++count === 1) { thirdEntered(); await blockThird; }
+        }
+        return original(request);
+      });
+      await act(async () => {
+        result.current.actions.previewXo(group, 115);
+        await thirdReached;
+        await session.call({ method: "project_open", params: { path: "/replacement.secs" } });
+        result.current.actions.previewXo(group, 120);
+      });
+      // 120 Hz from the new project fired immediately without waiting for releaseThird.
+      expect(requestedHz).toContain(120);
+      await act(async () => { releaseThird?.(); await session.settled(); });
+      expect(session.stores.resultCurves.getSnapshot()?.params.xo_hz).toBe(120);
+    } finally {
+      releaseFirst?.();
+      releaseSecond?.();
+      releaseThird?.();
+      await session.settled();
+    }
+  });
 });

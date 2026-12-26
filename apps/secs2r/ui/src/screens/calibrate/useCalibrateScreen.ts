@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useHost, useResource, useSession } from "../../state/react";
 import { curveChannels, curveSelection } from "../../state/curveSelection";
 import { useJobLedger } from "../../state/useJobLedger";
@@ -30,6 +30,16 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
   const records = useResource("records");
   const dsp = useResource("dsp");
   const subWarnings = useResource("subWarnings");
+  const previewRef = useRef<{
+    session: typeof session;
+    running: boolean;
+    runningGuard: ReturnType<typeof session.projectGuard> | null;
+    token: number;
+    queued: { xoGroup: string; previewHz: number; guard: ReturnType<typeof session.projectGuard> } | null;
+  }>({ session, running: false, runningGuard: null, token: 0, queued: null });
+  if (previewRef.current.session !== session) {
+    previewRef.current = { session, running: false, runningGuard: null, token: 0, queued: null };
+  }
   const actions = useMemo<CalibrateActions>(() => {
     const selectedGroup = (channel: string | null) => {
       const config = session.stores.config.getSnapshot();
@@ -40,6 +50,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
       return group && xoGroups(config).includes(group) ? group : null;
     };
     const refresh = () => session.run(() => session.refreshCurves(session.curveParams()));
+    const clearQueuedPreview = () => { previewRef.current.queued = null; };
     /** The graph shows, or is waiting for, the curves the selection asks for. A read that failed left none. */
     const curvesAsked = () => {
       const held = session.stores.resultCurves.getSnapshot();
@@ -79,16 +90,49 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
         return session.call({ method: "mimo", params: { settings: null } });
       }),
       selectTab: (tab) => {
+        clearQueuedPreview();
         session.host.set({ tab, previewHz: null, ...(tab === "xo" ? { xoGroup: selectedGroup(session.host.getSnapshot().channel) } : {}) });
         // The tutorial chooses its card's tab over and over; pressing a tab again retries a failed read.
         if (!curvesAsked()) refresh();
       },
       selectChannel: (channel) => {
+        clearQueuedPreview();
         session.host.set({ channel, previewHz: null, ...(session.host.getSnapshot().tab === "xo" ? { xoGroup: selectedGroup(channel) } : {}) });
         refresh();
       },
-      selectXoGroup: (xoGroup) => { session.host.set({ xoGroup, previewHz: null }); refresh(); },
-      previewXo: (xoGroup, previewHz) => { session.host.set({ tab: "xo", xoGroup, previewHz }); refresh(); },
+      selectXoGroup: (xoGroup) => { clearQueuedPreview(); session.host.set({ xoGroup, previewHz: null }); refresh(); },
+      previewXo: (xoGroup, previewHz) => {
+        const guard = session.projectGuard();
+        if (!guard.alive()) return;
+        session.host.set({ tab: "xo", xoGroup, previewHz });
+        const state = previewRef.current;
+        if (state.running && state.runningGuard?.alive()) {
+          state.queued = { xoGroup, previewHz, guard };
+          return;
+        }
+        const myToken = ++state.token;
+        state.running = true;
+        state.runningGuard = guard;
+        state.queued = null;
+        session.run(async () => {
+          try {
+            await session.refreshCurves(session.curveParams());
+            while (state.token === myToken && state.queued) {
+              const next = state.queued;
+              state.queued = null;
+              const h = session.host.getSnapshot();
+              if (!next.guard.alive() || h.tab !== "xo" || h.xoGroup !== next.xoGroup || h.previewHz !== next.previewHz) continue;
+              state.runningGuard = next.guard;
+              await session.refreshCurves(session.curveParams());
+            }
+          } finally {
+            if (state.token === myToken) {
+              state.running = false;
+              state.runningGuard = null;
+            }
+          }
+        });
+      },
       changeSetting: session.editSetting,
       takeSubValues: () => session.run(() => session.call({ method: "sub_take_values" })),
       flipPolarity: (role) => session.run(async () => {
