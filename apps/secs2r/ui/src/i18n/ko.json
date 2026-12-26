@@ -1034,6 +1034,7 @@
   "calibrate.verdict.gd.band": "20–100 Hz",
   "calibrate.verdict.spread": "좌석 편차",
   "calibrate.verdict.spread.one": "측정 위치 1곳",
+  "calibrate.verdict.spread.legacy": "확인하려면 다시 계산하십시오.",
   "calibrate.verdict.spread.one_complete": "서브를 모두 측정한 위치 1곳",
   "calibrate.verdict.spread.subs": "서브 2대부터",
   "calibrate.verdict.delay": "전체 지연",

@@ -1904,6 +1904,10 @@ pub struct Notice {
     pub params: BTreeMap<String, String>,
 }
 
+/// A legacy zero may mean either no calculation or a measured zero.
+/// Accompanies a missing spread in the calibration notices.
+pub const LEGACY_SPREAD_UNKNOWN: &str = "legacy_spread_unknown";
+
 /// The screen-facing summary of one calibration design.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]

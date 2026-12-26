@@ -1034,6 +1034,7 @@
   "calibrate.verdict.gd.band": "20–100 Hz",
   "calibrate.verdict.spread": "Seat spread",
   "calibrate.verdict.spread.one": "One position",
+  "calibrate.verdict.spread.legacy": "Recalculate to check seat spread.",
   "calibrate.verdict.spread.one_complete": "One position has every sub",
   "calibrate.verdict.spread.subs": "Needs two subs",
   "calibrate.verdict.delay": "Total latency",

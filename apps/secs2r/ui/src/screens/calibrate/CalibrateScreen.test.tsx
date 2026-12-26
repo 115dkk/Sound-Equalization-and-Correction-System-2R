@@ -265,6 +265,10 @@ describe("보정 screen", () => {
     expect(spread(withSpread(["SW1", "SW2"], null))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
     expect(spread({ ...withSpread(["SW1", "SW2"], null), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
     expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차0.0 dB");
+    const legacy = withSpread(["SW1", "SW2"], null);
+    legacy.results.calibration!.notices = [{ code: "legacy_spread_unknown", params: {} }];
+    expect(spread(legacy)).toBe("좌석 편차확인하려면 다시 계산하십시오.");
+    expect(spread(legacy, "en")).toBe("Seat spreadRecalculate to check seat spread.");
     expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
   });
 
