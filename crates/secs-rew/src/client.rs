@@ -1018,9 +1018,10 @@ impl<T: Transport> RewClient<T> {
             // REW can block the SPL reply until the sweep ends. Send Cancel
             // concurrently, also covering a blocked measurement-list poll.
             let Some(((id, needs_abort), interrupt)) = cancel
-                .watch(
-                    || {
-                        if let Err(error) = self.send(start) {
+                .watch_start(
+                    || self.send(start),
+                    |reply| {
+                        if let Err(error) = reply {
                             // A lost reply leaves REW's sweep state unknown.
                             let needs_abort = matches!(error, RewError::Connection { .. });
                             return (Err(error), needs_abort);
@@ -1033,7 +1034,16 @@ impl<T: Transport> RewClient<T> {
                         let needs_abort = !matches!(id, Ok(Some(_)));
                         (id, needs_abort)
                     },
-                    || self.abort_sweep(),
+                    ABORT_RETRY_INTERVAL,
+                    |confirm| {
+                        // Pending attempts already repeat on the watcher timer.
+                        // Spend the retry window once, on the definitive stop.
+                        if confirm {
+                            self.abort_sweep()
+                        } else {
+                            self.send_cancel()
+                        }
+                    },
                 )
                 .map_err(|error| RewError::connection("/measure/command", error))?
             else {

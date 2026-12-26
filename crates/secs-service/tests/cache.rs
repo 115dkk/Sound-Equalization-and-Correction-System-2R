@@ -1696,7 +1696,8 @@ fn two_services_cannot_both_create_the_same_project_exclusively() {
     );
     let saved = MeasurementStore::open(&path).unwrap();
     assert_eq!(saved.project().config.preset, *winners[0].as_ref().unwrap());
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert!(root.join(".project.secs2r.lock").is_file());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     fs::remove_dir_all(root).unwrap();
 }
 

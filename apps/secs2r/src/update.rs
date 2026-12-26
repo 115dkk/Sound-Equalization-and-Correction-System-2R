@@ -550,6 +550,12 @@ impl<R: Runtime> TauriUpdates<R> {
     }
 
     fn install(&self, restart: bool) {
+        self.install_after_stop(restart, |timeout| {
+            self.app.state::<Arc<Service>>().stop_work(timeout)
+        });
+    }
+
+    fn install_after_stop(&self, restart: bool, stop: impl FnOnce(Duration) -> bool) {
         #[cfg(any(windows, test))]
         let _install = match secs_sys::host::begin_update_install(
             self.path
@@ -562,11 +568,9 @@ impl<R: Runtime> TauriUpdates<R> {
                 return;
             }
         };
-        if restart {
-            let _ = self
-                .app
-                .state::<Arc<Service>>()
-                .stop_work(Duration::from_secs(3));
+        if restart && !stop(Duration::from_secs(3)) {
+            self.defer_install("device shutdown or side mdat save still pending");
+            return;
         }
         // A copy may have started between the request and the end of the
         // wait. Do not consume either the release or its bytes on refusal.
@@ -578,6 +582,17 @@ impl<R: Runtime> TauriUpdates<R> {
             .take_install()
             .ok_or_else(|| "no downloaded release is available".to_owned())
             .and_then(|(update, bytes)| {
+                #[cfg(windows)]
+                {
+                    update.verify(&bytes).map_err(|error| error.to_string())?;
+                    secs_sys::host::launch_verified_update(
+                        self.path.parent().expect("update config directory"),
+                        &bytes,
+                        restart,
+                    )
+                    .map_err(|error| error.to_string())
+                }
+                #[cfg(not(windows))]
                 update
                     .restart_after_install(restart)
                     .install(bytes)
@@ -842,6 +857,37 @@ mod tests {
             fixture.updates.status().phase,
             UpdatePhase::Ready { .. }
         ));
+    }
+
+    #[test]
+    fn restart_waits_for_confirmed_shutdown_and_keeps_the_ready_release() {
+        let fixture = Fixture::new("stop-pending");
+        fixture.make_ready();
+        let ready = fixture.updates.status().phase;
+        let update = fixture.release();
+        {
+            let mut inner = lock(&fixture.updates.shared.inner);
+            inner.update = Some(update);
+            inner.bytes = Some(vec![42]);
+        }
+        let commands = fixture.updates.step(UpdateEvent::Restart).unwrap();
+        assert!(matches!(
+            commands.as_slice(),
+            [UpdateCommand::Install { restart: true }]
+        ));
+        fixture.updates.install_after_stop(true, |timeout| {
+            assert_eq!(timeout, Duration::from_secs(3));
+            false
+        });
+        assert_eq!(fixture.updates.status().phase, ready);
+        assert!(
+            lock(&fixture.lines)
+                .iter()
+                .any(|line| line.contains("shutdown"))
+        );
+        let (update, bytes) = fixture.updates.take_install().expect("download retained");
+        assert_eq!(update.version, "99.0.0");
+        assert_eq!(bytes, [42]);
     }
 
     #[test]

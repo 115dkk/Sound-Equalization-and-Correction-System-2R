@@ -67,6 +67,12 @@ enum Action {
     /// Finish replacing the stopped service executable. Service-internal.
     #[command(hide = true)]
     FinishUpdate,
+    /// Wait for the per-user NSIS installer outside its installation folder.
+    #[command(hide = true)]
+    InstallAppUpdate {
+        #[arg(last = true)]
+        restart: Vec<std::ffi::OsString>,
+    },
 }
 
 #[cfg(windows)]
@@ -203,6 +209,8 @@ fn run(cli: Cli) -> Result<(), IpcError> {
         }
         Action::RepairEqapo { config_folder } => repair_eqapo_as_user(&config_folder),
         Action::FinishUpdate => finish_update(),
+        Action::InstallAppUpdate { restart } => secs_sys::host::run_update_worker(&restart)
+            .map_err(|error| IpcError::new(ErrorCode::ApplyFailed, error.to_string())),
     }
 }
 
@@ -1491,6 +1499,20 @@ mod tests {
                 .action,
             Action::RepairEqapo {
                 config_folder: std::path::PathBuf::from(r"C:\apo")
+            }
+        );
+        assert_eq!(
+            Cli::try_parse_from([
+                "secs2r-host",
+                "install-app-update",
+                "--",
+                "SECS 2R.exe",
+                "--test"
+            ])
+            .unwrap()
+            .action,
+            Action::InstallAppUpdate {
+                restart: vec!["SECS 2R.exe".into(), "--test".into()]
             }
         );
         assert_eq!(

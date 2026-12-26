@@ -116,8 +116,8 @@ struct CancelState {
 
 impl CancelToken {
     pub fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::Release);
         let _gate = self.0.gate.lock().unwrap();
+        self.0.cancelled.store(true, Ordering::Release);
         self.0.changed.notify_all();
     }
     pub fn is_cancelled(&self) -> bool {
@@ -134,13 +134,18 @@ impl CancelToken {
         self.is_cancelled()
     }
 
-    /// Starts a cancellation watcher at the I/O boundary. Its interrupt is
-    /// joined before returning, so it cannot affect a later operation.
-    pub(crate) fn watch<T, I: Send>(
+    /// Commits the start attempt under the cancellation watcher's lock.
+    /// An interrupt can reach the server ahead of the start on another connection,
+    /// so keep interrupting while the reply is pending and confirm afterwards.
+    /// Join the watcher before returning so it cannot affect a later operation.
+    pub(crate) fn watch_start<S, T, I: Send>(
         &self,
-        operation: impl FnOnce() -> T,
-        interrupt: impl FnOnce() -> I + Send,
+        start: impl FnOnce() -> S,
+        operation: impl FnOnce(S) -> T,
+        retry_interval: Duration,
+        interrupt: impl Fn(bool) -> I + Send,
     ) -> std::io::Result<Option<(T, Option<I>)>> {
+        let start_pending = AtomicBool::new(false);
         let finished = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let gate = self.0.gate.lock().unwrap();
@@ -148,31 +153,49 @@ impl CancelToken {
                 return Ok(None);
             }
             let finished = &finished;
+            let start_pending = &start_pending;
             let watcher = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let gate = self.0.gate.lock().unwrap();
-                let gate = self
+                let mut gate = self
                     .0
                     .changed
                     .wait_while(gate, |_| {
                         !self.is_cancelled() && !finished.load(Ordering::Relaxed)
                     })
                     .unwrap();
-                let interrupted = self.is_cancelled() && !finished.load(Ordering::Relaxed);
+                if finished.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let pending =
+                    || start_pending.load(Ordering::Relaxed) && !finished.load(Ordering::Relaxed);
+                while pending() {
+                    drop(gate);
+                    let _ = interrupt(false);
+                    gate = self.0.gate.lock().unwrap();
+                    (gate, _) = self
+                        .0
+                        .changed
+                        .wait_timeout_while(gate, retry_interval, |_| pending())
+                        .unwrap();
+                }
                 drop(gate);
-                interrupted.then(interrupt)
+                Some(interrupt(true))
             })?;
-            // Cancellation can arrive while the watcher thread starts. Keep
-            // it gated until it is clear whether the operation will attempt I/O.
-            if self.is_cancelled() {
-                finished.store(true, Ordering::Relaxed);
-                return Ok(None);
-            }
+            // The decision to dispatch and cancel() share the gate. Do not
+            // hold it over a blocking SPL request: only Cancel may unblock it.
+            start_pending.store(true, Ordering::Relaxed);
             let guard = CancelWatch {
                 state: &self.0,
                 finished,
             };
             drop(gate);
-            let result = operation();
+            let reply = start();
+            {
+                let _gate = self.0.gate.lock().unwrap();
+                start_pending.store(false, Ordering::Relaxed);
+                self.0.changed.notify_all();
+            }
+            let result = operation(reply);
             drop(guard);
             Ok(Some((result, watcher.join().unwrap())))
         })

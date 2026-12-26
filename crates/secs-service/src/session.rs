@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +38,7 @@ pub(crate) struct OpenProject {
     /// Read only through [`Session::ticket`] and compared only by
     /// [`commit`] (ADR 0009).
     identity: u64,
+    disk_generation: u64,
     undo: std::collections::VecDeque<UndoEntry>,
 }
 
@@ -423,64 +424,164 @@ impl Drop for StagedFile {
     }
 }
 
+/// A stable sibling of both the project and its replaceable IR directory.
+/// Never unlink it: a waiting process must lock the same file. The disk
+/// generation distinguishes even byte-identical CLI replacements. Ordinary
+/// saves retain the generation, as do legacy projects until replaced.
+struct ProjectLock(fs::File);
+
+impl ProjectLock {
+    fn path(project: &Path) -> PathBuf {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(project.file_stem().unwrap_or_default());
+        name.push(".secs2r.lock");
+        project.with_file_name(name)
+    }
+
+    fn acquire(project: &Path) -> io::Result<Self> {
+        let path = Self::path(project);
+        if let Ok(metadata) = fs::symlink_metadata(&path)
+            && (!metadata.is_file() || crate::fs::is_link_or_junction(&metadata))
+        {
+            return Err(io::Error::other("invalid project lock"));
+        }
+        let file = fs::File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        file.lock()?;
+        Ok(Self(file))
+    }
+
+    const MAGIC: &[u8; 8] = b"SECS2R01";
+
+    fn generation(&self) -> io::Result<u64> {
+        let mut file = &self.0;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            return Ok(0);
+        }
+        file.rewind()?;
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic)?;
+        if len != 16 || &magic != Self::MAGIC {
+            return Err(io::Error::other("invalid project lock record"));
+        }
+        let mut bytes = [0; 8];
+        file.read_exact(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn write_generation(&mut self, generation: u64) -> io::Result<()> {
+        self.0.rewind()?;
+        self.0.write_all(Self::MAGIC)?;
+        self.0.write_all(&generation.to_le_bytes())?;
+        self.0.sync_data()
+    }
+
+    /// Invalidate old publishers before the swap. Roll back only when the
+    /// original project and cache were both left intact.
+    fn replace<T>(
+        &mut self,
+        install: impl FnOnce() -> Result<T, ServiceError>,
+    ) -> Result<(u64, T), ServiceError> {
+        let previous = self.generation()?;
+        let next = previous
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("project generation exhausted"))?;
+        self.write_generation(next)?;
+        match install() {
+            Ok(value) => Ok((next, value)),
+            Err(error @ ServiceError::SaveRollback { .. }) => Err(error),
+            Err(error) => {
+                self.write_generation(previous)?;
+                Err(error)
+            }
+        }
+    }
+
+    fn check(&self, project: &Path, expected: u64) -> io::Result<()> {
+        if self.generation()? != expected || !project.is_file() {
+            return Err(io::Error::other("project replaced on disk"));
+        }
+        Ok(())
+    }
+}
+
 /// The cache belongs to the replaced project. Keep a recoverable copy until
 /// the atomic project write succeeds, without disturbing the other IR files.
 fn install_project(
     path: &Path,
     store: &mut MeasurementStore,
     overwrite: bool,
-) -> Result<(), ServiceError> {
+) -> Result<u64, ServiceError> {
     let failed = |source: io::Error| ServiceError::ProjectWrite {
         path: path.to_owned(),
         source: source.into(),
     };
     let cache = crate::cache::path(path);
-    if !overwrite {
-        // A failed exclusive create must never move another creator's cache.
-        // An orphaned result file also requires explicit replacement.
-        if cache.try_exists().map_err(failed)? {
+    let check_collision = || {
+        if !overwrite
+            && (path.try_exists().map_err(failed)? || cache.try_exists().map_err(failed)?)
+        {
             return Err(failed(io::ErrorKind::AlreadyExists.into()));
         }
+        Ok(())
+    };
+    // Avoid even creating the lock beside an existing user file on refusal.
+    check_collision()?;
+    fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new("."))).map_err(failed)?;
+    let mut guard = ProjectLock::acquire(path).map_err(failed)?;
+    check_collision()?;
+    if !overwrite {
         let stage = StagedFile::write(path, |file| {
             file.write_all(store.project().save_text().as_bytes())
         })
         .map_err(failed)?;
         // Link the complete file in one no-replace operation, even across processes.
-        return fs::hard_link(&stage.0, path).map_err(failed);
+        return guard
+            .replace(|| fs::hard_link(&stage.0, path).map_err(failed))
+            .map(|(generation, ())| generation);
     }
-    let backup = match fs::symlink_metadata(&cache) {
-        Ok(metadata) if metadata.is_file() => {
-            let backup = secs_graph::files::backup_folder(&cache);
-            if backup.try_exists().map_err(failed)? {
-                return Err(failed(io::ErrorKind::AlreadyExists.into()));
+    guard
+        .replace(|| {
+            let backup = match fs::symlink_metadata(&cache) {
+                Ok(metadata) if metadata.is_file() => {
+                    let backup = secs_graph::files::backup_folder(&cache);
+                    if backup.try_exists().map_err(failed)? {
+                        return Err(failed(io::ErrorKind::AlreadyExists.into()));
+                    }
+                    fs::rename(&cache, &backup).map_err(failed)?;
+                    Some(backup)
+                }
+                Ok(_) => return Err(failed(io::Error::other("cache is not a regular file"))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(failed(error)),
+            };
+            if let Err(source) = store.save() {
+                if let Some(backup) = backup
+                    && let Err(restore) = fs::rename(&backup, &cache)
+                {
+                    return Err(ServiceError::SaveRollback {
+                        path: path.to_owned(),
+                        source: io::Error::other(source),
+                        backups: vec![backup],
+                        restore,
+                    });
+                }
+                return Err(ServiceError::ProjectWrite {
+                    path: path.to_owned(),
+                    source,
+                });
             }
-            fs::rename(&cache, &backup).map_err(failed)?;
-            Some(backup)
-        }
-        Ok(_) => return Err(failed(io::Error::other("cache is not a regular file"))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(failed(error)),
-    };
-    if let Err(source) = store.save() {
-        if let Some(backup) = backup
-            && let Err(restore) = fs::rename(&backup, &cache)
-        {
-            return Err(ServiceError::SaveRollback {
-                path: path.to_owned(),
-                source: io::Error::other(source),
-                backups: vec![backup],
-                restore,
-            });
-        }
-        return Err(ServiceError::ProjectWrite {
-            path: path.to_owned(),
-            source,
-        });
-    }
-    if let Some(backup) = backup {
-        let _ = fs::remove_file(backup);
-    }
-    Ok(())
+            if let Some(backup) = backup {
+                let _ = fs::remove_file(backup);
+            }
+            Ok(())
+        })
+        .map(|(generation, ())| generation)
 }
 
 impl Session {
@@ -574,10 +675,13 @@ impl Session {
             .as_ref()
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
-        if !tutorial {
-            install_project(&path, &mut store, overwrite)?;
-        }
+        let disk_generation = if tutorial {
+            0
+        } else {
+            install_project(&path, &mut store, overwrite)?
+        };
         self.open = Some(OpenProject {
+            disk_generation,
             path,
             store,
             dirty: false,
@@ -591,6 +695,17 @@ impl Session {
     }
 
     pub fn open(&mut self, path: PathBuf) -> Result<ProjectInfo, ServiceError> {
+        // Old/read-only projects without a lock remain readable. A writer
+        // creating one meanwhile advances past generation zero.
+        let guard = match fs::File::open(ProjectLock::path(&path)) {
+            Ok(file) => {
+                file.lock_shared()?;
+                Some(ProjectLock(file))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let disk_generation = guard.as_ref().map_or(Ok(0), ProjectLock::generation)?;
         let mut store =
             MeasurementStore::open(&path).map_err(|source| ServiceError::ProjectOpen {
                 path: path.clone(),
@@ -600,7 +715,13 @@ impl Session {
         // unsaved change: the next opening does the same.
         store.project_mut().single_amp();
         let cached = crate::cache::load(&path);
+        if guard.is_none() && ProjectLock::path(&path).try_exists()? {
+            // A first writer may have installed a new project while we were
+            // reading a legacy one. Reopen under its now persistent lock.
+            return self.open(path);
+        }
         self.open = Some(OpenProject {
+            disk_generation,
             path,
             store,
             dirty: false,
@@ -616,6 +737,8 @@ impl Session {
     /// Saves the project under the path it has.
     pub fn save(&mut self) -> Result<(), ServiceError> {
         let open = self.require_mut()?;
+        let guard = ProjectLock::acquire(&open.path)?;
+        guard.check(&open.path, open.disk_generation)?;
         open.store
             .save()
             .map_err(|source| ServiceError::ProjectWrite {
@@ -876,7 +999,11 @@ fn publish_results(
         }
         // Serialization and sync ran outside the lock. Only the current
         // ticket and path may publish the prepared file and update ResultBook.
-        match staged.and_then(|stage| stage.publish(&crate::cache::path(path))) {
+        match staged.and_then(|stage| {
+            let guard = ProjectLock::acquire(path)?;
+            guard.check(path, open.disk_generation)?;
+            stage.publish(&crate::cache::path(path))
+        }) {
             Ok(()) => {
                 open.results.replace_cache(cached);
                 for notes in open.results.all_notes_mut() {
@@ -1207,6 +1334,9 @@ fn write_side_mdat_queue(
             Ok(None) => {}
             // Not to be tried again: only the next save of the project writes it.
             Err(error) if error.code == ErrorCode::Cancelled => {}
+            // This snapshot no longer owns the destination. A later job
+            // might be saving a different project and cannot revalidate it.
+            Err(error) if error.code == ErrorCode::StaleInputs => run.errors.push(error),
             Err(error) => {
                 run.failed.insert(destination, (save, error));
             }
@@ -1231,13 +1361,16 @@ fn write_side_mdat_entry(
     let mut project = work.originals.clone();
     let context = super::calibration::compute_context(job, false);
     let failed = |error: io::Error| side_mdat_error(&work.destination, error);
-    for _ in 0..3 {
-        if project.ticket != work.originals.ticket || project.path != work.originals.path {
+    let refresh = |newer: ProjectSnapshot| {
+        if newer.ticket != work.originals.ticket || newer.path != work.originals.path {
             return Err(IpcError::new(
                 ErrorCode::StaleInputs,
                 "project replaced during save",
             ));
         }
+        Ok(newer)
+    };
+    for _ in 0..3 {
         // An empty project leaves the user's file alone (F25), including
         // when PositionClear removed the last record during a previous read.
         let records = project.records();
@@ -1258,7 +1391,7 @@ fn write_side_mdat_entry(
         }
         let loaded = project.load_originals(job, context.budget());
         if let Some(newer) = project.recorded_again(&work.session) {
-            project = newer;
+            project = refresh(newer)?;
             continue;
         }
         let LoadedOriginals { values, _permit } = loaded?;
@@ -1280,7 +1413,7 @@ fn write_side_mdat_entry(
         }
         let session = lock(&work.session);
         if let Some(newer) = project.changed_recordings(&session) {
-            project = newer;
+            project = refresh(newer)?;
             continue;
         }
         if lock(queue)
@@ -1514,6 +1647,7 @@ mod commit_tests {
     fn project() -> OpenProject {
         let path = PathBuf::from("commit-test.secs");
         OpenProject {
+            disk_generation: 0,
             store: MeasurementStore::new(&path, Project::default()),
             path,
             dirty: false,
@@ -1562,6 +1696,7 @@ mod commit_tests {
             let path = root.join("room.secs");
             Self {
                 open: OpenProject {
+                    disk_generation: 0,
                     store: MeasurementStore::new(&path, Project::default()),
                     path,
                     dirty: false,
@@ -1817,7 +1952,93 @@ mod commit_tests {
         );
         assert_eq!((status, error), (JobStatus::Succeeded, None));
         assert!(!crate::cache::path(&path).exists());
-        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 2);
+        assert!(ProjectLock::path(&path).is_file());
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_previous_disk_generation() {
+        let fixture = StoreEditFixture::new("replacement-rollback");
+        let path = fixture.open.path.clone();
+        let mut session = Session::default();
+        session
+            .create(path.clone(), "2.0", 0, false, false, &fixture.root)
+            .unwrap();
+        let generation = session.require().unwrap().disk_generation;
+        // The directory cannot be set aside as a regular cache file.
+        fs::create_dir_all(crate::cache::path(&path)).unwrap();
+        assert!(
+            Session::default()
+                .create(path.clone(), "2.1", 1, false, false, &fixture.root)
+                .is_err()
+        );
+        let guard = ProjectLock::acquire(&path).unwrap();
+        guard.check(&path, generation).unwrap();
+        assert!(
+            fs::File::open(ProjectLock::path(&path))
+                .unwrap()
+                .try_lock_shared()
+                .is_err()
+        );
+        drop(guard);
+        session.save().unwrap();
+    }
+
+    #[test]
+    fn another_process_replacing_identical_project_blocks_prepared_cache() {
+        const CHILD: &str = "SECS_TEST_REPLACE_PROJECT";
+        if let Some(path) = std::env::var_os(CHILD) {
+            Session::default()
+                .create(path.into(), "2.0", 0, false, false, Path::new("."))
+                .unwrap();
+            return;
+        }
+        let fixture = StoreEditFixture::new("cache-external");
+        let path = fixture.open.path.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        lock(&session)
+            .create(path.clone(), "2.0", 0, false, false, &fixture.root)
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let ticket = lock(&session).ticket().unwrap();
+        let cached = crate::cache::tests::sample();
+        let stage = crate::cache::stage(&path, &cached).unwrap();
+        let stale = session.clone();
+        let target = path.clone();
+        let outcome = run(
+            &JobRegistry::default(),
+            |_| {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CHILD, &path)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                assert_eq!(fs::read(&path).unwrap(), before);
+                let guard = ProjectLock::acquire(&path).unwrap();
+                assert_ne!(
+                    guard.generation().unwrap(),
+                    lock(&session).require().unwrap().disk_generation
+                );
+            },
+            move |job| {
+                publish_results(
+                    &stale,
+                    ticket,
+                    &job,
+                    CacheOwner::Calibration,
+                    &target,
+                    cached,
+                    Ok(stage),
+                );
+                Ok(JobResult::Stopped)
+            },
+        );
+        assert_eq!(outcome, (JobStatus::Succeeded, None));
+        assert!(!crate::cache::path(&path).exists());
+        assert!(lock(&session).save().is_err());
+        lock(&session).open(path).unwrap();
+        lock(&session).save().unwrap();
     }
 
     #[test]
@@ -2021,6 +2242,7 @@ mod commit_tests {
         }
         let session = Arc::new(Mutex::new(Session {
             open: Some(OpenProject {
+                disk_generation: 0,
                 path,
                 store,
                 dirty: false,

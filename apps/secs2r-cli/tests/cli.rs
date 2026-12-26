@@ -770,6 +770,39 @@ fn import_mdat_position_applies_to_titles_without_a_position_tag() {
 }
 
 #[test]
+fn run_refuses_existing_output_before_filling_or_exporting() {
+    let root = root("run-existing");
+    let project = root.join("project/sample.secs");
+    let cache = project.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    for (has_project, has_cache) in [(true, false), (true, true), (false, true)] {
+        if has_project {
+            fs::write(&project, b"user project").unwrap();
+        } else {
+            fs::remove_file(&project).unwrap();
+        }
+        if has_cache {
+            fs::write(&cache, b"user cache").unwrap();
+        }
+        let refused = run(&["run", "--out", &root.to_string_lossy()]).0;
+        assert_eq!(refused.status.code(), Some(1));
+        let replies = lines(&refused);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["reply"]["error"]["code"], "confirm_required");
+        assert_eq!(
+            fs::read(&project).ok(),
+            has_project.then(|| b"user project".to_vec())
+        );
+        assert_eq!(
+            fs::read(&cache).ok(),
+            has_cache.then(|| b"user cache".to_vec())
+        );
+        assert!(!root.join("export").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_new_keeps_an_existing_project_unless_forced() {
     let root = root("new-existing");
     let project = root.join("room.secs");

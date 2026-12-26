@@ -545,13 +545,22 @@ fn full_run(runner: &mut Runner, out: &Path, project: Option<&Path>, fill: FillC
         runner.open(project);
     } else {
         let path = out.join("project/sample.secs");
-        runner.call(Request::ProjectNew(ProjectNewParams {
+        let params = ProjectNewParams {
             path: path.to_string_lossy().into_owned(),
             preset: "7.1.4".into(),
             sub_count: 3,
             sample: true,
             tutorial: false,
-        }));
+        };
+        match runner.engine.service().create_project(params, false) {
+            Ok(info) => print_json(&serde_json::json!({
+                "reply": Envelope::Ok(Box::new(Response::ProjectNew(info)))
+            })),
+            Err(error) => {
+                runner.fail(error.into());
+                return;
+            }
+        }
         match fill {
             FillChoice::Sample => {
                 runner.call(Request::SampleLoad(SampleLoadParams::default()));

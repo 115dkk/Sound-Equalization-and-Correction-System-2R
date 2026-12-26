@@ -512,6 +512,18 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
         || shell.platform.main_app_running(),
         &encoded,
         || {
+            #[cfg(windows)]
+            {
+                update.verify(&bytes).map_err(|error| error.to_string())?;
+                show_tray(app, false);
+                secs_sys::host::launch_verified_update(&app_config, &bytes, false).map_err(
+                    |error| {
+                        show_tray(app, true);
+                        error.to_string()
+                    },
+                )
+            }
+            #[cfg(not(windows))]
             update
                 .restart_after_install(false)
                 .install(&bytes)
