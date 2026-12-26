@@ -462,6 +462,26 @@ pub fn build(
     uuid: &mut dyn FnMut() -> u128,
     ctx: &secs_compute::Context,
 ) -> Result<Vec<u8>, MdatError> {
+    build_bounded(
+        measurements,
+        template,
+        spl_offset_db,
+        now_ms,
+        uuid,
+        ctx,
+        crate::MAX_FILE_BYTES,
+    )
+}
+
+fn build_bounded(
+    measurements: &[MeasurementInput],
+    template: &[u8],
+    spl_offset_db: Option<f64>,
+    now_ms: i64,
+    uuid: &mut dyn FnMut() -> u128,
+    ctx: &secs_compute::Context,
+    max_file_bytes: usize,
+) -> Result<Vec<u8>, MdatError> {
     let limits = Limits::default();
     if measurements.is_empty() {
         return Err(MdatError::Input(
@@ -474,6 +494,7 @@ pub fn build(
         return Err(MdatError::Input("too many measurements".into()));
     }
     let mut allocation = 0usize;
+    let mut ir_bytes = 0usize;
     for item in measurements {
         allocation = item
             .source_info
@@ -511,6 +532,16 @@ pub fn build(
                 item.title
             )));
         }
+        if !item.start_time_s.is_finite() {
+            return Err(MdatError::Input(format!(
+                "{}: startTime must be finite",
+                item.title
+            )));
+        }
+        // Every input gets a separate float array. Refuse an impossible file
+        // before building any graphs; metadata is checked after serialization.
+        ir_bytes += item.samples.len() * size_of::<f32>();
+        check_file_size(ir_bytes, max_file_bytes)?;
         if item.title.len() > limits.max_string_bytes / 3
             || item.notes.len() > limits.max_string_bytes / 3
         {
@@ -581,7 +612,16 @@ pub fn build(
         }
     }
     s.values = values;
-    Ok(secs_jos::try_write(&s)?)
+    let bytes = secs_jos::try_write(&s)?;
+    check_file_size(bytes.len(), max_file_bytes)?;
+    Ok(bytes)
+}
+
+fn check_file_size(bytes: usize, max_file_bytes: usize) -> Result<(), MdatError> {
+    if bytes > max_file_bytes {
+        return Err(MdatError::Input("mdat exceeds file budget".into()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -602,6 +642,50 @@ mod tests {
         assert!(!fits(2000));
         assert!(retained_bytes(usize::MAX / 2, 0).is_none());
         assert!(!clones_fit(usize::MAX / 2, 1, 0, budget));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "builds and reloads a 131,072-sample impulse")]
+    fn serialized_file_limit_allows_exact_boundary_and_round_trips() {
+        let mut samples = vec![0.0; 131_072];
+        samples[0] = 0.5;
+        samples[131_071] = -0.25;
+        let input = MeasurementInput {
+            title: "L_P1".into(),
+            notes: "Measured impulse".into(),
+            sample_rate_hz: 192_000,
+            samples,
+            start_time_s: -0.25,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        };
+        let inputs = &[input];
+        let ctx = secs_compute::Context::serial();
+        let build_at =
+            |limit| build_bounded(inputs, crate::TEMPLATE, None, 0, &mut || 0, &ctx, limit);
+        let original = build(inputs, crate::TEMPLATE, None, 0, &mut || 0, &ctx).unwrap();
+        let bytes = build_at(original.len()).unwrap();
+        assert_eq!(bytes, original);
+        assert!(matches!(
+            build_at(original.len() - 1),
+            Err(MdatError::Input(ref message)) if message == "mdat exceeds file budget"
+        ));
+        assert!(matches!(
+            build_bounded(inputs, crate::TEMPLATE, None, 0, &mut || unreachable!(), &ctx, 524_287),
+            Err(MdatError::Input(ref message)) if message == "mdat exceeds file budget"
+        ));
+
+        let parsed = crate::load_mdat_project(&bytes, &Limits::default()).unwrap();
+        let row = &parsed.measurements[0];
+        let (samples, rate) = parsed.ir_provider.get_ir(&row.uuid).unwrap();
+        assert_eq!(row.title, "L_P1");
+        assert_eq!(row.start_time_s, -0.25);
+        assert_eq!(rate, 192_000);
+        assert_eq!(samples.len(), 131_072);
+        assert_eq!(samples[0], 0.5);
+        assert_eq!(samples[131_071], -0.25);
+        assert!(samples[1..131_071].iter().all(|&sample| sample == 0.0));
     }
 
     #[test]

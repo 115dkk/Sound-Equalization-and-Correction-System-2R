@@ -1515,3 +1515,108 @@ fn an_unreadable_measurement_is_named_with_its_role_and_position() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn save_as_requires_wavs_kept_only_by_undo() {
+    use secs_types::ipc::{ConfigPresetParams, PositionClearParams, ProjectSaveParams, UndoParams};
+
+    for clear_position in [true, false] {
+        let root = temp_root("save-as-undo-wav");
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("room.secs");
+        let target = root.join("copy.secs");
+        let project = Project::from_preset("2.0").unwrap();
+        MeasurementStore::new(&target, project.clone())
+            .save()
+            .unwrap();
+        let target_irs = target.with_extension("irs");
+        fs::create_dir(&target_irs).unwrap();
+        let marker = target_irs.join("marker");
+        fs::write(&marker, b"previous destination").unwrap();
+        let mut store = MeasurementStore::new(&source, project);
+        store
+            .record(
+                MeasurementResult {
+                    role: "L".into(),
+                    pos: 1,
+                    ir: vec![0.25, -0.5],
+                    sample_rate: 48_000,
+                    t0_s: 0.001,
+                    spl_db: None,
+                    spl_offset_db: None,
+                    snr_db: None,
+                    uuid: Some("original".into()),
+                    source: None,
+                    source_info: None,
+                },
+                None,
+            )
+            .unwrap();
+
+        let service = service();
+        open(&service, &source);
+        let call = |request| call_ok(&service, request, Arc::new(NoEvents));
+        let token = if clear_position {
+            let Response::PositionClear(cleared) =
+                call(Request::PositionClear(PositionClearParams { position: 1 }))
+            else {
+                panic!();
+            };
+            cleared.token
+        } else {
+            let Response::ConfigApplyPreset(changed) =
+                call(Request::ConfigApplyPreset(ConfigPresetParams {
+                    preset: "5.1".into(),
+                    confirm: true,
+                }))
+            else {
+                panic!();
+            };
+            changed.undo_token.unwrap()
+        };
+        let Response::ProjectInfo(before) = call(Request::ProjectInfo) else {
+            panic!();
+        };
+        assert!(before.positions.is_empty());
+
+        let wav = source.with_extension("irs").join("L_P1.wav");
+        let samples = fs::read(&wav).unwrap();
+        fs::remove_file(&wav).unwrap();
+        let saved_source = fs::read(&source).unwrap();
+        let saved_target = fs::read(&target).unwrap();
+        let save_as = Request::ProjectSave(ProjectSaveParams {
+            path: Some(target.to_string_lossy().into_owned()),
+        });
+        let Envelope::Err(error) = service.call(save_as.clone(), Arc::new(NoEvents)) else {
+            panic!("Save As succeeded with a missing Undo WAV");
+        };
+        assert_eq!(error.code, ErrorCode::ProjectIo);
+        assert_eq!(error.params["path"], wav.to_string_lossy());
+        assert_eq!(call(Request::ProjectInfo), Response::ProjectInfo(before));
+        assert_eq!(fs::read(&source).unwrap(), saved_source);
+        assert_eq!(fs::read(&target).unwrap(), saved_target);
+        assert_eq!(fs::read(&marker).unwrap(), b"previous destination");
+
+        fs::write(&wav, &samples).unwrap();
+        let events = Arc::new(Events::default());
+        let Response::ProjectSave(saved) = call_ok(&service, save_as, events.clone()) else {
+            panic!();
+        };
+        assert_eq!(saved.project.path, target.to_string_lossy());
+        finished_result(events.wait(saved.side_mdat_job.unwrap(), Duration::from_secs(20)));
+        let Response::Undo(restored) = call(Request::Undo(UndoParams { token })) else {
+            panic!();
+        };
+        assert_eq!(restored.positions, [1]);
+        if !clear_position {
+            save_side_mdat(&service);
+        }
+        let mut copied = MeasurementStore::open(&target).unwrap();
+        assert_eq!(
+            copied.ir_path_of("L", 1).unwrap(),
+            target_irs.join("L_P1.wav")
+        );
+        assert_eq!(&*copied.ir_of("L", 1).unwrap().0, &[0.25, -0.5]);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

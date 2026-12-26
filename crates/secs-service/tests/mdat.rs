@@ -689,10 +689,105 @@ fn a_row_without_an_ir_does_not_stop_the_other_rows() {
             .collect::<Vec<_>>(),
         [(true, Some("L")), (false, None), (true, Some("SW1"))]
     );
-    let mut store = MeasurementStore::new(
-        dir.0.join("average.secs"),
-        Project::from_preset("2.1").unwrap(),
-    );
+    let target = dir.0.join("average.secs");
+    let mut store = MeasurementStore::new(&target, Project::from_preset("2.1").unwrap());
+    let project_before = store.project().save_text();
+    let no_assignment = Assignment {
+        role: None,
+        position: None,
+    };
+    let unreadable_assignment = Assignment {
+        role: Some("R".into()),
+        position: Some(1),
+    };
+    let readable_assignment = Assignment {
+        role: Some("L".into()),
+        position: Some(1),
+    };
+    for assignments in [
+        [no_assignment, unreadable_assignment.clone()],
+        [readable_assignment, unreadable_assignment],
+    ] {
+        let error = load_mdat(&mut store, &path, Some(&assignments)).unwrap_err();
+        assert!(matches!(
+            error,
+            secs_service::MeasureError::InputField { field: "assignments", detail }
+                if detail.contains("has no IR")
+        ));
+        assert!(store.records().is_empty());
+        assert_eq!(store.project().save_text(), project_before);
+        assert!(!target.exists());
+    }
+
+    // The job must fail even when the only selected role names an existing
+    // row, and the index disambiguates it from the readable row.
+    use secs_types::ipc::{
+        Envelope, ErrorCode, JobEvent, JobStatus, MdatAssignment, MdatImportParams,
+        ProjectPathParams, Request, Response,
+    };
+    std::fs::write(&target, &project_before).unwrap();
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    assert!(matches!(
+        service.call(
+            Request::ProjectOpen(ProjectPathParams {
+                path: target.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ),
+        Envelope::Ok(_)
+    ));
+    let saved_before = std::fs::read_to_string(&target).unwrap();
+    let assignments = vec![MdatAssignment {
+        measurement: reader.rows()[1].title.clone(),
+        role: "R".into(),
+        index: Some(1),
+        position: None,
+    }];
+    for (assignments, detail) in [
+        (assignments, "has no IR"),
+        (vec![], "mdat_nothing_selected"),
+    ] {
+        let (send, receive) = std::sync::mpsc::channel();
+        let response = service.call(
+            Request::MdatImport(MdatImportParams {
+                path: path.to_string_lossy().into_owned(),
+                assignments,
+                position: 1,
+            }),
+            std::sync::Arc::new(SaveEvents(send)),
+        );
+        let Envelope::Ok(response) = response else {
+            panic!("import job must be accepted: {response:?}");
+        };
+        let Response::MdatImport(started) = *response else {
+            panic!("expected mdat import job");
+        };
+        loop {
+            if let JobEvent::Finished {
+                job,
+                status,
+                result,
+                error,
+            } = receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+            {
+                assert_eq!(job, started.job);
+                assert_eq!(status, JobStatus::Failed);
+                assert!(result.is_none());
+                let error = error.unwrap();
+                assert_eq!(error.code, ErrorCode::MeasurementInput);
+                assert_eq!(
+                    error.params.get("field").map(String::as_str),
+                    Some("assignments")
+                );
+                assert!(error.detail.contains(detail));
+                break;
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), saved_before);
+    }
+
     assert_eq!(load_mdat(&mut store, &path, None).unwrap(), 2);
     assert_eq!(
         store
@@ -831,6 +926,17 @@ fn a_refused_mdat_says_what_is_wrong_with_the_file() {
             _ => None,
         })
         .unwrap();
+    let ir = match stream.get(id, "irData") {
+        Some(secs_jos::Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    let sampled = match stream.get(ir, "ir") {
+        Some(secs_jos::Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    let bad_timing = dir.0.join("nonfinite-start.mdat");
+    assert!(stream.set(sampled, "startTime", secs_jos::Value::Double(f64::NAN)));
+    std::fs::write(&bad_timing, secs_jos::write(&stream)).unwrap();
     assert!(stream.set(id, "irData", secs_jos::Value::Null));
     let averages = dir.0.join("averages.mdat");
     std::fs::write(&averages, secs_jos::write(&stream)).unwrap();
@@ -839,6 +945,7 @@ fn a_refused_mdat_says_what_is_wrong_with_the_file() {
     for (path, reason) in [
         (&dirac, "file_format"),
         (&damaged, "file_format"),
+        (&bad_timing, "file_format"),
         (&averages, "no_measurements"),
         (&dir.0.join("missing.mdat"), "file_unreadable"),
     ] {
@@ -856,5 +963,8 @@ fn a_refused_mdat_says_what_is_wrong_with_the_file() {
             Some(reason),
             "{path:?}"
         );
+        if path == &bad_timing {
+            assert!(error.detail.contains("startTime"), "{error:?}");
+        }
     }
 }

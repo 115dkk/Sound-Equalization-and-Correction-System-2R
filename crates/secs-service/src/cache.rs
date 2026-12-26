@@ -171,22 +171,32 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
     (!has_lowrate_fir(&cache.results)).then_some(cache.results)
 }
 
-pub(crate) fn remove(project_path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path(project_path)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-pub(crate) fn save(project_path: &Path, results: &CachedResults) -> Result<(), std::io::Error> {
+#[cfg(test)]
+fn save(project_path: &Path, results: &CachedResults) -> std::io::Result<()> {
     save_with_limit(project_path, results, MAX_CACHE_BYTES)
 }
 
+#[cfg(test)]
 fn save_with_limit(
     project_path: &Path,
     results: &CachedResults,
     limit: u64,
-) -> Result<(), std::io::Error> {
+) -> std::io::Result<()> {
+    stage_with_limit(project_path, results, limit)?.publish(&path(project_path))
+}
+
+pub(crate) fn stage(
+    project_path: &Path,
+    results: &CachedResults,
+) -> std::io::Result<crate::session::StagedFile> {
+    stage_with_limit(project_path, results, MAX_CACHE_BYTES)
+}
+
+fn stage_with_limit(
+    project_path: &Path,
+    results: &CachedResults,
+    limit: u64,
+) -> std::io::Result<crate::session::StagedFile> {
     if !valid_fir_recipes(results) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -196,7 +206,8 @@ fn save_with_limit(
     let destination = path(project_path);
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    secs_types::fs::write_atomic(&destination, |file| {
+    // A concurrent Save As copies the IR tree. Keep the unpublished file out of it.
+    crate::session::StagedFile::write(project_path, |file| {
         let mut writer = LimitedWriter {
             inner: BufWriter::new(file),
             remaining: limit,
@@ -239,17 +250,17 @@ impl<W: Write> Write for LimitedWriter<W> {
     }
 }
 
-fn path(project_path: &Path) -> PathBuf {
+pub(crate) fn path(project_path: &Path) -> PathBuf {
     project_path.with_extension("irs").join(CACHE_NAME)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use secs_types::chain::SignalChain;
     use secs_types::ipc::{ChannelScore, VerdictSummary};
 
-    fn sample() -> CachedResults {
+    pub(crate) fn sample() -> CachedResults {
         CachedResults {
             calibration: CalibrationSummary {
                 cached: false,

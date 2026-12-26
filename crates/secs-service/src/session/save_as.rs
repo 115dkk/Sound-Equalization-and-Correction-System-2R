@@ -98,17 +98,20 @@ impl SaveAs {
         let mut project = open.project().clone();
         check_destination(&self.destination, &destination_irs)?;
         let paths = IrPaths::new(&self.source, &self.destination);
-        if let PyJson::Array(records) = &mut project.measurements {
-            for entry in records {
-                for file in paths.rewrite(entry) {
-                    // Without it the copy would replace a project that has its
-                    // measurements by one that does not.
-                    if !self.staged_irs.join(&file).is_file() {
-                        return Err(ServiceError::ProjectRead {
-                            path: source_irs.join(file),
-                            source: io::ErrorKind::NotFound.into(),
-                        });
-                    }
+        // Rewrite a copy so a failed save leaves the original Undo paths usable.
+        let mut undo = open.undo.clone();
+        let active = match &mut project.measurements {
+            PyJson::Array(records) => records.as_mut_slice(),
+            _ => &mut [],
+        };
+        let removed = undo.iter_mut().flat_map(|undo| undo.entries_mut());
+        for entry in active.iter_mut().chain(removed) {
+            for file in paths.rewrite(entry) {
+                if !self.staged_irs.join(&file).is_file() {
+                    return Err(ServiceError::ProjectRead {
+                        path: source_irs.join(file),
+                        source: io::ErrorKind::NotFound.into(),
+                    });
                 }
             }
         }
@@ -162,9 +165,7 @@ impl SaveAs {
             });
         }
         let replaced = moved.into_iter().filter_map(|(_, aside)| aside).collect();
-        for entry in open.undo.iter_mut().flat_map(|undo| undo.entries_mut()) {
-            paths.rewrite(entry);
-        }
+        open.undo = undo;
         open.store = open.store().relocated(self.destination.clone(), project);
         open.path = self.destination.clone();
         open.mark_saved();
@@ -763,6 +764,25 @@ mod tests {
             assert_eq!(files(&target.with_extension("irs")), before);
             assert_eq!(files(&root.0), original);
         }
+    }
+
+    #[test]
+    fn a_wav_removed_after_copy_is_still_required_by_undo() {
+        let root = Root::new("undo-during-copy");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let target = root.0.join("copy.secs");
+        let copy = SaveAs::copy(&open.path, &target).unwrap();
+
+        let removed = open.store_mut().remove_position(1).unwrap();
+        let token = crate::session::push_position_undo(open, removed);
+        let wav = open.path.with_extension("irs").join("L_P1.wav");
+        fs::remove_file(&wav).unwrap();
+
+        let error = secs_types::ipc::IpcError::from(copy.install(open).unwrap_err());
+        assert_eq!(error.params["path"], wav.to_string_lossy());
+        assert!(!target.exists());
+        assert!(open.undo_payload(&token).is_some());
     }
 
     #[test]

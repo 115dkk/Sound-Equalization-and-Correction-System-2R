@@ -274,6 +274,19 @@ impl JobRegistry {
         memory: Arc<dyn secs_compute::MemoryProbe>,
         body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
     ) -> Result<JobStarted, IpcError> {
+        self.start_after_setup(kind, events, memory, || Ok(()), body)
+    }
+
+    /// Admits the job before synchronous setup so it owns its group during setup too.
+    /// A setup error is returned directly, before any job events are sent.
+    pub(crate) fn start_after_setup(
+        &self,
+        kind: JobKind,
+        events: Arc<dyn EventSink>,
+        memory: Arc<dyn secs_compute::MemoryProbe>,
+        setup: impl FnOnce() -> Result<(), IpcError>,
+        body: impl FnOnce(JobContext) -> Result<JobResult, IpcError> + Send + 'static,
+    ) -> Result<JobStarted, IpcError> {
         let admitted = {
             let mut inner = lock(&self.inner);
             let group = group(kind);
@@ -290,6 +303,15 @@ impl JobRegistry {
             }
             self.admit(&mut inner, kind, group)
         };
+        let setup =
+            catch_unwind(AssertUnwindSafe(setup)).unwrap_or_else(|panic| Err(panic_error(panic)));
+        if let Err(error) = setup {
+            lock(&self.inner)
+                .jobs
+                .retain(|job| job.snapshot.job != admitted.id());
+            self.changed.notify_all();
+            return Err(error);
+        }
         self.launch(admitted, events, memory.available_bytes(), body)
     }
 
@@ -367,14 +389,7 @@ impl JobRegistry {
             .name(format!("secs-job-{}", id.0))
             .spawn(move || {
                 let outcome = catch_unwind(AssertUnwindSafe(|| body(context.clone())))
-                    .unwrap_or_else(|panic| {
-                        let detail = panic
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| panic.downcast_ref::<&str>().map(|v| (*v).to_owned()))
-                            .unwrap_or_else(|| "job panicked".into());
-                        Err(IpcError::new(ErrorCode::Internal, detail))
-                    });
+                    .unwrap_or_else(|panic| Err(panic_error(panic)));
                 registry.finish(id, outcome, worker_events);
             });
         if let Err(error) = spawn {
@@ -537,6 +552,19 @@ impl JobRegistry {
             error,
         });
     }
+}
+
+fn panic_error(panic: Box<dyn std::any::Any + Send>) -> IpcError {
+    let detail = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            panic
+                .downcast_ref::<&str>()
+                .map(|value| (*value).to_owned())
+        })
+        .unwrap_or_else(|| "job panicked".into());
+    IpcError::new(ErrorCode::Internal, detail)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

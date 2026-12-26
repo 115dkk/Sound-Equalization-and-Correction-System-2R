@@ -85,17 +85,18 @@ impl<'a> Monitor<'a> {
             .filter(|play| play.job == self.job.id())
     }
 
-    fn next_play(&self, active_generation: Option<u64>) -> Option<PlayRequest> {
-        let play = self.requested_play().filter(|play| {
-            play.generation != self.handled_generation && active_generation != Some(play.generation)
-        })?;
-        self.job.attach_cancel(play.cancel.clone());
-        Some(play)
+    fn unhandled_request(&self) -> Option<PlayRequest> {
+        self.requested_play()
+            .filter(|play| play.generation != self.handled_generation)
     }
 
-    fn has_unhandled_request(&self) -> bool {
-        self.requested_play()
-            .is_some_and(|play| play.generation != self.handled_generation)
+    fn next_play(&self, playback_busy: bool) -> Option<PlayRequest> {
+        if playback_busy {
+            return None;
+        }
+        let play = self.unhandled_request()?;
+        self.job.attach_cancel(play.cancel.clone());
+        Some(play)
     }
 
     fn send_meter(&self, input_dbfs: f64, peak_dbfs: f64, spl_db: Option<f64>, clip: bool) {
@@ -121,15 +122,17 @@ impl<'a> Monitor<'a> {
                         settled.spl_db,
                     )?;
                 }
-                send_play_end(self.job, &play.role, "done", None);
+                self.end_play(play, "done", None);
             }
-            PlayFinish::Stopped => send_play_end(self.job, &play.role, "stopped", None),
-            PlayFinish::Failed(error) => {
-                send_play_end(self.job, &play.role, "failed", Some(&error));
-            }
+            PlayFinish::Stopped => self.end_play(play, "stopped", None),
+            PlayFinish::Failed(error) => self.end_play(play, "failed", Some(&error)),
         }
-        self.handled_generation = play.generation;
         Ok(())
+    }
+
+    fn end_play(&mut self, play: PlayRequest, outcome: &str, error: Option<&IpcError>) {
+        send_play_end(self.job, &play.role, outcome, error);
+        self.handled_generation = play.generation;
     }
 }
 
@@ -165,28 +168,36 @@ impl Service {
         {
             return Err(input("role", "unknown measurement role"));
         }
-        if method(&project) == "rew" && !self.jobs.running_in_device_group() {
-            // Device changes can take longer than the screen's first-meter timeout.
-            let devices = secs_rew::MeasurementPlan {
-                output_device: plan.output_device.clone(),
-                input_device: plan.input_device.clone(),
-                ..Default::default()
-            };
-            self.rew
-                .client()
-                .open_plan_devices(&devices)
-                .map_err(|error| rew_error(error, &self.rew))?;
-        }
+        let devices = (method(&project) == "rew").then(|| secs_rew::MeasurementPlan {
+            output_device: plan.output_device.clone(),
+            input_device: plan.input_device.clone(),
+            ..Default::default()
+        });
         let deps = self.deps.clone();
         let state = self.level.inner.clone();
         let session = self.session.clone();
         let rew = self.rew.clone();
-        self.start_job(JobKind::LevelMonitor, events, move |job| {
-            let mut monitor = Monitor::new(&session, &state, ticket, &job, &plan);
-            let outcome = monitor_loop(&deps, &project, settings, &mut monitor, &rew);
-            lock(&state).play = None;
-            outcome
-        })
+        self.jobs.start_after_setup(
+            JobKind::LevelMonitor,
+            events,
+            deps.memory.clone(),
+            || {
+                if let Some(devices) = devices {
+                    // Device changes can take longer than the screen's first-meter timeout.
+                    self.rew
+                        .client()
+                        .open_plan_devices(&devices)
+                        .map_err(|error| rew_error(error, &self.rew))?;
+                }
+                Ok(())
+            },
+            move |job| {
+                let mut monitor = Monitor::new(&session, &state, ticket, &job, &plan);
+                let outcome = monitor_loop(&deps, &project, settings, &mut monitor, &rew);
+                lock(&state).play = None;
+                outcome
+            },
+        )
     }
 
     pub(crate) fn stop_level_monitor(&self) -> Result<Option<JobSnapshot>, IpcError> {
@@ -284,14 +295,15 @@ fn sampled_loop(
         _ => return Err(input("method", "unsupported sampled monitor")),
     };
     while !monitor.job.cancel().is_cancelled() {
-        let Some(play) = monitor.next_play(None) else {
+        let Some(play) = monitor.next_play(false) else {
             match &mut measurer {
                 SampledMeasurer::Native(measurer) => {
                     let metered = measurer.input_meter(
                         monitor.plan,
                         monitor.job.measurement_cancel(),
                         &mut || {
-                            monitor.job.cancel().is_cancelled() || monitor.has_unhandled_request()
+                            monitor.job.cancel().is_cancelled()
+                                || monitor.unhandled_request().is_some()
                         },
                         &mut |report| {
                             monitor.send_meter(
@@ -436,31 +448,32 @@ impl PendingStop {
         }
     }
 
-    /// Sends Stop once. `true` once REW took it.
+    /// Sends Stop once. The return value tracks REW's acknowledgement independently of notices.
     fn attempt(
         &mut self,
         rew: &mut impl secs_rew::LevelMonitor,
         link: &crate::measure::RewLink,
         monitor: &mut Monitor<'_>,
-    ) -> Result<bool, IpcError> {
+    ) -> bool {
         let Err(error) = rew.stop_generator() else {
-            if let Some((play, finish)) = self.finish.take() {
-                monitor.finish_play(play, finish)?;
-            }
-            return Ok(true);
+            return true;
         };
         if self.since.elapsed() >= STOP_LIMIT {
             // A play asked for since then cannot start either.
-            let play = match self.finish.take() {
-                Some((play, _)) => Some(play),
-                None => monitor.next_play(None),
-            };
-            if let Some(play) = play {
+            let play = self.finish.take().map(|(play, _)| play);
+            if let Some(play) = play.or_else(|| monitor.unhandled_request()) {
                 let error = rew_error(error, link).with_param("reason", "stop");
-                monitor.finish_play(play, PlayFinish::Failed(error))?;
+                monitor.end_play(play, "failed", Some(&error));
             }
         }
-        Ok(false)
+        false
+    }
+
+    fn notify(self, monitor: &mut Monitor<'_>) -> Result<(), IpcError> {
+        if let Some((play, finish)) = self.finish {
+            monitor.finish_play(play, finish)?;
+        }
+        Ok(())
     }
 }
 
@@ -507,15 +520,16 @@ fn rew_loop(
                 });
                 stopping = Some(PendingStop::new(play, PlayFinish::Done(settled)));
             }
-            if let Some(stop) = &mut stopping
-                && stop.attempt(&mut rew, link, monitor)?
-            {
-                stopping = None;
+            if let Some(mut stop) = stopping.take() {
+                if stop.attempt(&mut rew, link, monitor) {
+                    stop.notify(monitor)?;
+                } else {
+                    stopping = Some(stop);
+                }
             }
-            let active_generation = active.as_ref().map(|(play, _, _)| play.generation);
-            if stopping.is_none()
-                && let Some(play) = monitor.next_play(active_generation)
-            {
+            // A replacement can arrive after the active request was checked above.
+            // Wait for the next pass to stop that play before starting its replacement.
+            if let Some(play) = monitor.next_play(active.is_some() || stopping.is_some()) {
                 let output = if monitor.plan.roles.iter().any(|role| role == &play.role) {
                     u32::try_from(monitor.plan.output_for(&play.role))
                         .ok()
@@ -568,12 +582,12 @@ fn rew_loop(
         if let Some((_, finish @ PlayFinish::Done(_))) = &mut stop.finish {
             *finish = PlayFinish::Stopped;
         }
-        loop {
-            match stop.attempt(&mut rew, link, monitor) {
-                Ok(false) if stop.finish.is_some() => std::thread::sleep(MONITOR_TICK),
-                outcome => break outcome.map(|_| ()),
-            }
+        // Keep the job (and its device group) until REW takes the Stop, even
+        // when the play has already been reported as failed.
+        while !stop.attempt(&mut rew, link, monitor) {
+            std::thread::sleep(MONITOR_TICK);
         }
+        stop.notify(monitor)
     } else {
         // Nothing the monitor started is left to stop, so one request is enough.
         let _ = secs_rew::LevelMonitor::stop_generator(&mut rew);
@@ -665,6 +679,62 @@ fn put_extra_map(project: &mut Project, key: &str, role: &str, value: f64) {
 mod tests {
     use super::*;
     use secs_types::ipc::MeasureConfigureParams;
+
+    #[test]
+    fn a_request_arriving_after_the_active_play_check_waits_for_stop() {
+        let service = Arc::new(Service::new(Default::default()));
+        let dir = std::env::temp_dir().join(format!("secs-replace-play-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        lock(&service.session)
+            .create(dir.join("room.secs"), "2.0", 0, false, false, &dir)
+            .unwrap();
+        let snapshot = lock(&service.session).snapshot().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handler = service.clone();
+        service
+            .start_job(
+                JobKind::LevelMonitor,
+                Arc::new(crate::NoEvents),
+                move |job| {
+                    let plan = plan_for(&snapshot.project, &Default::default());
+                    let mut monitor = Monitor::new(
+                        &handler.session,
+                        &handler.level.inner,
+                        snapshot.ticket,
+                        &job,
+                        &plan,
+                    );
+                    let request = |role: &str| {
+                        handler
+                            .level_play(LevelPlayParams {
+                                role: role.into(),
+                                master_dbfs: -30.0,
+                            })
+                            .unwrap()
+                    };
+                    request("L");
+                    let active = monitor.next_play(false).unwrap();
+                    assert_eq!(
+                        monitor.requested_play().unwrap().generation,
+                        active.generation
+                    );
+                    // The previous request check saw L. Inject R before the next-play check.
+                    request("R");
+                    let while_busy = monitor.next_play(true).is_some();
+                    assert!(active.cancel.is_cancelled());
+                    monitor.finish_play(active, PlayFinish::Stopped)?;
+                    let next = monitor.next_play(false).unwrap();
+                    tx.send((while_busy, next.role)).unwrap();
+                    Ok(JobResult::Stopped)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            (false, "R".into()),
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_play_asked_of_an_ended_monitor_is_not_played_by_the_next() {
