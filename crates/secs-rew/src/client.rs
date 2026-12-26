@@ -155,6 +155,13 @@ impl<T: Transport> RewClient<T> {
         if guarded {
             self.down_until = None;
         }
+        Self::response_body(request, response)
+    }
+    fn send(&self, request: Request) -> Result<Value, RewError> {
+        let response = self.transport.request(&request)?;
+        Self::response_body(request, response)
+    }
+    fn response_body(request: Request, response: Response) -> Result<Value, RewError> {
         // R1: authorization/payment statuses indicate the Pro gate regardless
         // of path. Never infer licensing from human-readable text.
         if matches!(response.status, 401..=403) {
@@ -650,12 +657,13 @@ impl<T: Transport> RewClient<T> {
         self.measuring = previous;
         result
     }
-    pub(crate) fn measurements_map(&mut self) -> Result<BTreeMap<String, Value>, RewError> {
-        let data = self.get_timeout(
+    pub(crate) fn measurements_map(&self) -> Result<BTreeMap<String, Value>, RewError> {
+        let data = self.send(Request::new(
+            "GET",
             "/measurements",
+            None,
             self.timeout.max(Duration::from_secs(10)),
-            false,
-        )?;
+        ))?;
         Ok(match data {
             Value::Object(m) => m.into_iter().filter(|(_, v)| v.is_object()).collect(),
             Value::Array(a) => a
@@ -679,16 +687,23 @@ impl<T: Transport> RewClient<T> {
             .filter_map(measurement_id)
             .collect())
     }
-    pub fn start_sweep(&mut self) -> Result<Value, RewError> {
-        self.post_timeout(
+    fn measurement_command(command: &str, timeout: Duration) -> Request {
+        Request::new(
+            "POST",
             "/measure/command",
-            json!({"command":"SPL"}),
-            self.measure_timeout,
+            Some(json!({"command":command})),
+            timeout,
         )
+    }
+    pub fn start_sweep(&mut self) -> Result<Value, RewError> {
+        self.send(Self::measurement_command("SPL", self.measure_timeout))
     }
     /// Cancels the sweep. A Cancel that REW did not take is sent again for two
     /// seconds, because the sweep keeps playing without it.
     pub fn abort(&mut self) -> Result<(), RewError> {
+        self.abort_sweep()
+    }
+    fn abort_sweep(&self) -> Result<(), RewError> {
         let started = Instant::now();
         loop {
             match self.send_cancel() {
@@ -698,8 +713,8 @@ impl<T: Transport> RewClient<T> {
             }
         }
     }
-    fn send_cancel(&mut self) -> Result<(), RewError> {
-        self.post("/measure/command", json!({"command":"Cancel"}))?;
+    fn send_cancel(&self) -> Result<(), RewError> {
+        self.send(Self::measurement_command("Cancel", self.timeout))?;
         Ok(())
     }
     pub fn impulse_response(&mut self, uuid: &str) -> Result<ImpulseResponse, RewError> {
@@ -789,6 +804,14 @@ impl<T: Transport> RewClient<T> {
     }
     pub fn wait_for_new_measurement(
         &mut self,
+        before: &BTreeSet<String>,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, RewError> {
+        self.poll_new_measurement(before, timeout, cancel)
+    }
+    fn poll_new_measurement(
+        &self,
         before: &BTreeSet<String>,
         timeout: Duration,
         cancel: &CancelToken,
@@ -970,9 +993,6 @@ impl<T: Transport> RewClient<T> {
         self.measuring = true;
         let result = (|| {
             if cancel.is_cancelled() {
-                if let Some(callback) = &on_progress {
-                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
-                }
                 return Ok(None);
             }
             let name = plan.name_for(role, pos);
@@ -994,46 +1014,48 @@ impl<T: Transport> RewClient<T> {
                 plan.timing_reference
             ))?;
             let before = self.measurement_ids()?;
-            if let Err(error) = self.start_sweep() {
-                // REW may have started the sweep before the reply was lost. A
-                // refusal means that it did not.
-                if matches!(error, RewError::Connection { .. }) {
-                    cancel_error = self.abort().err();
-                }
-                if matches!(error, RewError::ProRequired { .. }) || !cancel.is_cancelled() {
-                    return Err(error);
-                }
+            let start = Self::measurement_command("SPL", self.measure_timeout);
+            // REW can block the SPL reply until the sweep ends. Send Cancel
+            // concurrently, also covering a blocked measurement-list poll.
+            let Some(((id, needs_abort), interrupt)) = cancel
+                .watch(
+                    || {
+                        if let Err(error) = self.send(start) {
+                            // A lost reply leaves REW's sweep state unknown.
+                            let needs_abort = matches!(error, RewError::Connection { .. });
+                            return (Err(error), needs_abort);
+                        }
+                        let id = self.poll_new_measurement(
+                            &before,
+                            Duration::from_secs_f64(Self::sweep_wait_s(plan)),
+                            cancel,
+                        );
+                        let needs_abort = !matches!(id, Ok(Some(_)));
+                        (id, needs_abort)
+                    },
+                    || self.abort_sweep(),
+                )
+                .map_err(|error| RewError::connection("/measure/command", error))?
+            else {
                 return Ok(None);
-            }
-            let id = if cancel.is_cancelled() {
-                None
-            } else {
-                Some(self.wait_for_new_measurement(
-                    &before,
-                    Duration::from_secs_f64(Self::sweep_wait_s(plan)),
-                    cancel,
-                ))
             };
             // The sweep is over: no REW notification may follow `process`,
             // `done` or `cancelled` (Sol review on PR #233).
             *forwarding
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-            let id = id.transpose().map(Option::flatten);
-            let cancelled = cancel.is_cancelled();
-            // Without the new measurement REW may still be sweeping.
-            if !matches!(id, Ok(Some(_))) {
-                cancel_error = self.abort().err();
-            } else if cancelled {
-                let _ = self.send_cancel();
-            }
-            let id = id?;
-            if cancelled {
-                if let Some(callback) = &on_progress {
-                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
-                }
+            cancel_error = match interrupt {
+                // The watcher already uses the full retry window. When the
+                // response won the race, the calling thread still owes Cancel.
+                Some(result) => result.err(),
+                None if needs_abort => self.abort_sweep().err(),
+                None if cancel.is_cancelled() && id.is_ok() => self.send_cancel().err(),
+                None => None,
+            };
+            if cancel.is_cancelled() && !matches!(id, Err(RewError::ProRequired { .. })) {
                 return Ok(None);
             }
+            let id = id?;
             let id = id.ok_or_else(|| RewError::Schema {
                 path: "/measurements".into(),
                 message: format!("no new measurement: {name}"),
@@ -1068,6 +1090,14 @@ impl<T: Transport> RewClient<T> {
             Ok(Some(result))
         })();
         self.measuring = previous;
+        if matches!(result, Ok(None)) {
+            *forwarding
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+            if let Some(callback) = &on_progress {
+                callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
+            }
+        }
         if own_progress {
             self.unsubscribe_progress();
         }

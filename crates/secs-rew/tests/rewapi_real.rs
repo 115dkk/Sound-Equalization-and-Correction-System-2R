@@ -730,6 +730,116 @@ fn test_record_role_cancelled_before_start_reports_without_requests() {
     t.assert_finished();
 }
 
+struct CancelAtRequest {
+    recorded: RecordedTransport,
+    cancel: CancelToken,
+    trigger: usize,
+    wait_for_stop: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+    stop_seen: std::sync::mpsc::Sender<()>,
+}
+
+impl Transport for CancelAtRequest {
+    fn request(&self, request: &Request) -> Result<Response, RewError> {
+        let response = self.recorded.request(request);
+        if request.path == "/measure/command"
+            && request
+                .body
+                .as_ref()
+                .is_some_and(|body| body["command"] == "Cancel")
+        {
+            self.stop_seen.send(()).unwrap();
+        } else if self.recorded.calls().len() == self.trigger {
+            self.cancel.cancel();
+            if let Some(stop) = &self.wait_for_stop {
+                // Release the in-flight response only after a concurrent Cancel.
+                stop.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("Cancel must reach REW before the response is released");
+            }
+        }
+        response
+    }
+}
+
+#[test]
+fn test_record_role_skips_spl_when_cancelled_during_baseline_list() {
+    let baseline = role_script("L", 1, 1, true)
+        .into_iter()
+        .take_while(|exchange| exchange.request.path != "/measure/command")
+        .collect::<Vec<_>>();
+    let trigger = baseline.len();
+    let recorded = RecordedTransport::new(baseline);
+    let cancel = CancelToken::default();
+    let (stop_seen, _stop) = std::sync::mpsc::channel();
+    let mut c = RewClient::new(CancelAtRequest {
+        recorded: recorded.clone(),
+        cancel: cancel.clone(),
+        trigger,
+        wait_for_stop: None,
+        stop_seen,
+    });
+
+    let current = Arc::new(Mutex::new(None));
+    let outcome = c.record_role(&test_plan(&["L"], &[1]), "L", 1, None, &current, &cancel);
+    assert_eq!(outcome.result, Ok(None));
+    assert_eq!(outcome.cancel_error, None);
+    assert_eq!(*current.lock().unwrap(), None);
+    recorded.assert_finished();
+}
+
+#[test]
+fn test_record_role_sends_cancel_while_sweep_request_is_in_flight() {
+    for cancel_during_poll in [false, true] {
+        let mut script = role_script("L", 1, 1, true);
+        let start = script
+            .iter()
+            .position(|exchange| exchange.request.path == "/measure/command")
+            .unwrap();
+        let trigger = start + 1 + usize::from(cancel_during_poll);
+        script.truncate(trigger);
+        script.push(post("/measure/command", json!({"command":"Cancel"})));
+        script.push(RecordedExchange::new(
+            Request::new(
+                "POST",
+                "/audio/driver",
+                Some(json!({"driver":"Java"})),
+                Duration::from_secs(30),
+            ),
+            data("ok"),
+        ));
+        script.extend(role_script("R", 2, 1, true));
+
+        let recorded = RecordedTransport::new(script);
+        let cancel = CancelToken::default();
+        let (stop_seen, stop) = std::sync::mpsc::channel();
+        let mut c = RewClient::new(CancelAtRequest {
+            recorded: recorded.clone(),
+            cancel: cancel.clone(),
+            trigger,
+            wait_for_stop: Some(Mutex::new(stop)),
+            stop_seen,
+        });
+        c.poll_interval = Duration::ZERO;
+        let plan = test_plan(&["L", "R"], &[1]);
+        let current = Arc::new(Mutex::new(None));
+        let cancelled = c.record_role(&plan, "L", 1, None, &current, &cancel);
+        assert_eq!(cancelled.result, Ok(None));
+        assert_eq!(cancelled.cancel_error, None);
+        assert_eq!(*current.lock().unwrap(), None);
+
+        // Clear the timed channel cache so the replay does not depend on
+        // how long the worker took to receive Cancel.
+        c.set_driver("Java").unwrap();
+        // The next role must see only its own requests, with no leftover Cancel.
+        let next = c.record_role(&plan, "R", 1, None, &current, &CancelToken::default());
+        assert_eq!(next.result.unwrap().unwrap().role, "R");
+        assert_eq!(next.cancel_error, None);
+        assert_eq!(*current.lock().unwrap(), None);
+        recorded.assert_finished();
+    }
+}
+
 #[test]
 fn test_run_position_keeps_completed_roles_on_cancel() {
     let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
