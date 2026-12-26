@@ -53,7 +53,7 @@ fn calibration_summary() -> CalibrationSummary {
             low_band_time_spread_before_ms: 0.0,
             low_band_time_spread_after_ms: 0.0,
             added_delay_ms: 0.0,
-            position_spread_db: 0.0,
+            position_spread_db: None,
         },
         scorecard: vec![],
         late_energy: vec![],

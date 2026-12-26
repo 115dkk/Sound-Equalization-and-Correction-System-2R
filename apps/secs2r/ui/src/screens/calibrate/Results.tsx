@@ -346,8 +346,7 @@ export function Verdict({
               <Change before={number(v.low_band_time_spread_before_ms, 1)} after={ms(v.low_band_time_spread_after_ms)} />
             </Stat>
             <Stat id="calibrate.verdict.spread" label={t("calibrate.verdict.spread")}>
-              {/* 0 means not computed: the engine needs two subs, and two positions that have all of them. */}
-              {v.position_spread_db > 0
+              {v.position_spread_db != null
                 ? t("calibrate.unit.db", { value: number(v.position_spread_db, 1) })
                 : t(result.sub_roles.length < 2 ? "calibrate.verdict.spread.subs" : view.positions.length > 1 ? "calibrate.verdict.spread.one_complete" : "calibrate.verdict.spread.one")}
             </Stat>

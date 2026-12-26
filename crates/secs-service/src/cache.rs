@@ -15,7 +15,7 @@ use secs_types::chain::{MimoPaths, SignalChain};
 use secs_types::ipc::{CalibrationSummary, MimoSummary};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CachedRunLabels {
@@ -69,6 +69,18 @@ struct CacheFile {
     results: CachedResults,
 }
 
+impl CacheFile {
+    fn into_results(mut self) -> CachedResults {
+        // Through v6, zero also meant "not computed". The saved summary
+        // cannot distinguish that sentinel from identical responses.
+        let spread = &mut self.results.calibration.verdict.position_spread_db;
+        if self.version < 7 && *spread == Some(0.0) {
+            *spread = None;
+        }
+        self.results
+    }
+}
+
 fn valid_fir_recipes(results: &CachedResults) -> bool {
     results.mimo_paths.as_ref().is_none_or(|mimo| {
         mimo.paths.iter().all(|path| match &path.filter {
@@ -105,10 +117,10 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
         // adds result metrics; serde defaults those lists when reading v4/v5.
         return (valid_fir_recipes(&file.results)
             && ((file.version == 4 && !has_lowrate_fir(&file.results))
-                || ([5, VERSION].contains(&file.version)
+                || ((5..=VERSION).contains(&file.version)
                     && file.fir_materialization_version
                         == secs_dsp::fir::LOWRATE_MATERIALIZATION_VERSION)))
-            .then_some(file.results);
+            .then(|| file.into_results());
     }
     let mut value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let version = value.get("version")?.as_u64()?;
@@ -168,7 +180,7 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
         );
     }
     let cache: CacheFile = serde_json::from_value(value).ok()?;
-    (!has_lowrate_fir(&cache.results)).then_some(cache.results)
+    (!has_lowrate_fir(&cache.results)).then(|| cache.into_results())
 }
 
 #[cfg(test)]
@@ -274,7 +286,7 @@ pub(crate) mod tests {
                     low_band_time_spread_before_ms: 2.0,
                     low_band_time_spread_after_ms: 1.0,
                     added_delay_ms: 4.0,
-                    position_spread_db: 0.0,
+                    position_spread_db: None,
                 },
                 scorecard: Vec::<ChannelScore>::new(),
                 late_energy: vec![],
@@ -715,6 +727,33 @@ pub(crate) mod tests {
             (secs_dsp::fir::LOWRATE_MATERIALIZATION_VERSION + 1).into();
         fs::write(path(&project), serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(load(&project).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_distinguishes_computed_zero_spread_from_legacy_zero() {
+        let root = std::env::temp_dir().join(format!("secs-cache-spread-{}", std::process::id()));
+        let project = root.join("project.secs");
+        let mut results = sample();
+        results.calibration.verdict.position_spread_db = Some(0.0);
+        save(&project, &results).unwrap();
+        let spread = || {
+            load(&project)
+                .unwrap()
+                .calibration
+                .verdict
+                .position_spread_db
+        };
+        assert_eq!(spread(), Some(0.0));
+
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(path(&project)).unwrap()).unwrap();
+        old["version"] = 6.into();
+        for (value, expected) in [(0.0, None), (1.25, Some(1.25))] {
+            old["results"]["calibration"]["verdict"]["position_spread_db"] = value.into();
+            fs::write(path(&project), serde_json::to_vec(&old).unwrap()).unwrap();
+            assert_eq!(spread(), expected);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

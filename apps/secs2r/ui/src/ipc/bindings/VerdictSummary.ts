@@ -25,7 +25,7 @@ low_band_time_spread_after_ms: number,
  */
 added_delay_ms: number, 
 /**
- * Across-position level spread after correction, in dB. 0 when it was not
- * computed: it needs two subs, and two positions with all of them.
+ * Across-position level spread after correction, in dB. Zero is a valid
+ * result. Requires at least two subs and two positions with every sub.
  */
-position_spread_db: number, };
+position_spread_db: number | null, };

@@ -1060,6 +1060,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           const key = recordedEngineKey(captured);
           const recordedResult = recordedCalibration(key).results;
           const summary = recordedResult.calibration!;
+          // A single-position sample cannot use the recorded room's multi-seat spread.
+          if (positions < 2) summary.verdict.position_spread_db = null;
           if (revision !== inputRevision) { summary.stale = true; summary.stale_reason = results.calibration?.stale_reason ?? "settings"; }
           calibrationGeneration++;
           results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };

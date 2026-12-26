@@ -787,6 +787,7 @@ describe("mock service", () => {
     mock.drain();
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
+    expect((await mock.request({ method: "results" })).calibration?.verdict.position_spread_db).toBeNull();
     const request = { method: "result_curves", params: { tab: "ba", channel: null, group: null, xo_hz: null, corrected: null } } as const;
     const first = await mock.request(request);
     expect(await mock.request(request)).toEqual(first);

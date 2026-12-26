@@ -4,6 +4,42 @@ mod support;
 use support::*;
 
 #[test]
+fn verdict_distinguishes_identical_positions_from_one_complete_position() {
+    use secs_project::PyJson;
+
+    let root = temp_root("verdict-spread");
+    fs::create_dir_all(&root).unwrap();
+    let (path, settings) = write_case(&root, "room");
+    for (count, expected) in [(2, Some(0.0)), (1, None)] {
+        let mut store = MeasurementStore::open(&path).unwrap();
+        let PyJson::Array(positions) = &mut store.project_mut().measurements else {
+            panic!("expected measurement positions");
+        };
+        // Use the exact same IRs and timing at two distinct positions.
+        positions.truncate(1);
+        if count == 2 {
+            let mut second = positions[0].clone();
+            let PyJson::Object(fields) = &mut second else {
+                panic!("expected a measurement record");
+            };
+            let (_, pos) = fields.iter_mut().find(|(k, _)| k == "pos").unwrap();
+            *pos = PyJson::Int("2".into());
+            positions.push(second);
+        }
+        store.save().unwrap();
+        let service = service();
+        open(&service, &path);
+        let events = Arc::new(Events::default());
+        let job = start_calibration(&service, events.clone(), settings.clone());
+        finished_result(events.wait(job, Duration::from_secs(120)));
+        let summary = read_results(&service).calibration.unwrap();
+        assert_eq!(summary.sub_roles.len(), 2);
+        assert_eq!(summary.verdict.position_spread_db, expected);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn status_project_and_results_come_from_the_same_open_project() {
     let root = temp_root("status-session-snapshot");
     fs::create_dir_all(&root).unwrap();

@@ -247,8 +247,8 @@ describe("보정 screen", () => {
     expect(ui("calibrate.plot.preview")).toBeNull();
   });
 
-  it("does not print a seat spread that was not computed (engine_rc-01, engine_ba_xo-02)", () => {
-    const withSpread = (sub_roles: string[], position_spread_db: number): CalibrateView => {
+  it("distinguishes zero seat spread from an unavailable measurement", () => {
+    const withSpread = (sub_roles: string[], position_spread_db: number | null): CalibrateView => {
       const calibration = fx.splView.results.calibration!;
       return { ...fx.splView, results: { ...fx.splView.results, calibration: { ...calibration, sub_roles, verdict: { ...calibration.verdict, position_spread_db } } } };
     };
@@ -258,12 +258,13 @@ describe("보정 screen", () => {
       return must("calibrate.verdict.spread").textContent;
     };
     expect(fx.splView.positions.length).toBeGreaterThan(2);
-    expect(spread(withSpread([], 0))).toBe("좌석 편차서브 2대부터");
-    expect(spread(withSpread(["SW1"], 0))).toBe("좌석 편차서브 2대부터");
-    expect(spread(withSpread(["SW1"], 0), "en")).toBe("Seat spreadNeeds two subs");
+    expect(spread(withSpread([], null))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], null))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], null), "en")).toBe("Seat spreadNeeds two subs");
     // Two subs, but only one position has both.
-    expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
-    expect(spread({ ...withSpread(["SW1", "SW2"], 0), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
+    expect(spread(withSpread(["SW1", "SW2"], null))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
+    expect(spread({ ...withSpread(["SW1", "SW2"], null), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
+    expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차0.0 dB");
     expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
   });
 

@@ -1931,7 +1931,7 @@ id = "ipc.results"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen", "secs-service::verdict_distinguishes_identical_positions_from_one_complete_position", "secs-service::cache_distinguishes_computed_zero_spread_from_legacy_zero"]
 
 [[feature]]
 id = "results.mimo_scorecard"

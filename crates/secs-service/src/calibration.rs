@@ -650,8 +650,8 @@ fn summarize(
             low_band_time_spread_after_ms: average(|value| value.gd_20, true),
             added_delay_ms: design.latency_ms(),
             position_spread_db: secs_engine::preview::sub_combine(design)
-                .and_then(|view| view.seat.map(|(_, after)| after))
-                .unwrap_or(0.0),
+                .and_then(|view| view.seat)
+                .map(|(_, after)| after),
         },
         scorecard,
         late_energy,
