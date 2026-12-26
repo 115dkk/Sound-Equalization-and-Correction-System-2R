@@ -2,13 +2,14 @@ import type { StepId } from "../app/model";
 import { IpcFailure, internalError, type ResponseOf } from "../ipc/client";
 import type { Ipc } from "../ipc/context";
 import type { Request } from "../ipc/bindings/Request";
+import type { CalibrationSettings } from "../ipc/bindings/CalibrationSettings";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import type { MeasureConfigureParams } from "../ipc/bindings/MeasureConfigureParams";
 import type { ResultCurvesParams } from "../ipc/bindings/ResultCurvesParams";
 import type { ResultCurvesResult } from "../ipc/bindings/ResultCurvesResult";
 import type { CalibrateActions } from "../screens/calibrate/types";
 import { isRangeEdit, rangeRejection } from "../screens/calibrate/settingsView";
-import { createBandTargets, settingEdit } from "./settingsEdits";
+import { createBandTargets, createSubFilterTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
@@ -61,7 +62,9 @@ type SessionCall = <M extends Request["method"]>(
  * The automatic refresh's calculations (`background`) count as such without it.
  */
 export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext;
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext & {
+  publishEditedSettings?: (settings: CalibrationSettings) => boolean;
+};
 /** For a request the user did not ask for. */
 const AUTOMATIC: RequestContext = { keepsErrors: true };
 
@@ -383,7 +386,9 @@ export function createSession(ipc: Ipc) {
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
         opened();
-        await reload(effects.reload);
+        // A queued filter edit publishes its row identities and settings together.
+        const published = source.method === "calibration_settings_edit" && context?.publishEditedSettings?.(source.data);
+        await reload(published ? effects.reload.filter((key) => key !== "settings") : effects.reload);
         if (epoch !== jobs.epoch) return data;
         for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
         if (edit && epoch === jobs.epoch) host.set({ [edit]: "idle" });
@@ -549,10 +554,17 @@ export function createSession(ipc: Ipc) {
   };
   const settingsQueue = createWriterQueue();
   const bandTargets = createBandTargets();
+  let subFilterTargets = createSubFilterTargets();
+  let subFilterProject = projectVersion;
   const editSetting: CalibrateActions["changeSetting"] = (change, accepted) => {
     const epoch = jobs.epoch;
     const guard = projectGuard();
     const target = change.kind === "rc_band_edge" || change.kind === "rc_band_remove" ? bandTargets.get(change.band) : null;
+    if (subFilterProject !== projectVersion) {
+      subFilterProject = projectVersion;
+      subFilterTargets = createSubFilterTargets();
+    }
+    const filterTarget = change.kind === "sub_filter" ? subFilterTargets.get(change) : undefined;
     pendingProjectEdits++;
     const work = track(async () => {
       try {
@@ -560,13 +572,26 @@ export function createSession(ipc: Ipc) {
           const latest = stores.settings.getSnapshot();
           if (!guard.alive() || !latest) return false;
           const index = target ? bandTargets.index(latest.rc_bands, target) : -1;
-          const edit = settingEdit(change, latest, index);
+          const filterEdit = change.kind === "sub_filter" ? subFilterTargets.resolve(change, latest, filterTarget) : null;
+          const edit = filterEdit?.edit ?? settingEdit(change, latest, index);
           if (!edit) return false;
           const range = isRangeEdit(edit);
           host.set({ previewHz: null, ...(range || edit.kind === "rc_hi_basis" ? { rangeRejection: null } : {}) });
           try {
-            const settings = await call({ method: "calibration_settings_edit", params: { edit } });
+            const settings = await call({ method: "calibration_settings_edit", params: { edit } }, filterEdit ? {
+              publishEditedSettings: (settings) => {
+                if (!guard.alive()) return false;
+                const observed = stores.settings.getSnapshot();
+                filterEdit.accept(settings, observed);
+                const unchanged = observed === latest;
+                // Another entry point may have published a newer settings reply.
+                if (unchanged) stores.settings.set(settings);
+                accepted?.(edit);
+                return unchanged;
+              },
+            } : undefined);
             if (!guard.alive()) return false;
+            if (filterEdit) return true;
             bandTargets.commit(latest.rc_bands, edit, change, index, settings.rc_bands);
             stores.settings.set(settings);
             accepted?.(edit);
