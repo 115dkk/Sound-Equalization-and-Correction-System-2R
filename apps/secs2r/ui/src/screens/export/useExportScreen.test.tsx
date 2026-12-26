@@ -510,7 +510,7 @@ describe("useExportScreen 적용", () => {
     mock.calls.length = 0;
     await perform(mock.drain);
     expect(result.current.view?.apply.applying).toBeNull();
-    expect(result.current.view?.apply.runs.camilla).toEqual({ status: "applied", designId: fx.MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" });
+    expect(result.current.view?.apply.runs.camilla).toEqual({ status: "applied", notes: [], designId: fx.MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" });
     expect(mock.calls.some((call) => call.method === "apply_status")).toBe(true);
     expect(mock.calls.some((call) => call.method === "open_folder")).toBe(false);
   });

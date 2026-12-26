@@ -1338,7 +1338,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           if (exePath !== null) manage({ camilla: { ...fx.managedCamilla, exe_path: exePath, port } });
           // Mock only: a CamillaDSP that answers now runs this design.
           if (applyStatus.camilla.reachable) applyStatus = { ...applyStatus, camilla: { ...applyStatus.camilla, design: { kind: "this", design_id: fx.MOCK_DESIGN_ID } } };
-          return { kind: "apply", data: { outcome: { kind: handedOver ? "handed_over" : "applied" }, design_id: fx.MOCK_DESIGN_ID, folder: APPLIED_CAMILLA, stale } };
+          const { notes } = exported({ kind: "camilla_dsp", folder: APPLIED_CAMILLA }, stale);
+          return { kind: "apply", data: { outcome: { kind: handedOver ? "handed_over" : "applied" }, design_id: fx.MOCK_DESIGN_ID, folder: APPLIED_CAMILLA, stale, notes } };
         }, undefined, undefined, "camilla_dsp") };
       }
       case "apply_eqapo": {
@@ -1354,7 +1355,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: start("apply", () => {
           if (managed) manage({ eqapo: { config_path: configPath, design_id: fx.MOCK_DESIGN_ID } });
           applyStatus = { ...applyStatus, eqapo: { ...applyStatus.eqapo, include: "present", applied_design_id: fx.MOCK_DESIGN_ID } };
-          return { kind: "apply", data: { outcome: { kind: "applied" }, design_id: fx.MOCK_DESIGN_ID, folder, stale } };
+          const { notes } = exported({ kind: "equalizer_apo", folder }, stale);
+          return { kind: "apply", data: { outcome: { kind: "applied" }, design_id: fx.MOCK_DESIGN_ID, folder, stale, notes } };
         }, undefined, undefined, "equalizer_apo") };
       }
       case "revert_eqapo":

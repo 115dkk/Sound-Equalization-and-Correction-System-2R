@@ -187,9 +187,9 @@ export type ApplyRun =
    * (`outcome: handed_over`), so the service starts one with the design.
    * `managed`: the service keeps it, until a status says it let go.
    */
-  | { status: "applied"; designId: string; folder: string; handedOver?: true; managed?: true }
+  | { status: "applied"; designId: string; folder: string; notes: Notice[]; handedOver?: true; managed?: true }
   /** CamillaDSP refused the new configuration and went back to the previous one (`outcome: rolled_back`). */
-  | { status: "rolled_back"; error: IpcError }
+  | { status: "rolled_back"; error: IpcError; notes: Notice[] }
   /** The job failed, or the service refused the call before a job started (`permission_denied`, `apply_failed`, `unsupported`, …). */
   | { status: "failed"; error: IpcError }
   /** `revert_eqapo` took SECS 2R's lines out of `config.txt`. */
@@ -211,7 +211,7 @@ export function runsAfterStatus(runs: ApplyView["runs"], status: ApplyStatus): A
   return {
     ...rest,
     ...(camilla && !camillaOver ? { camilla } : {}),
-    ...(eqapo ? { eqapo: eqapoPlain ? { status: "applied", designId: eqapo.designId, folder: eqapo.folder } : eqapo } : {}),
+    ...(eqapo ? { eqapo: eqapoPlain ? { status: "applied", designId: eqapo.designId, folder: eqapo.folder, notes: eqapo.notes } : eqapo } : {}),
   };
 }
 

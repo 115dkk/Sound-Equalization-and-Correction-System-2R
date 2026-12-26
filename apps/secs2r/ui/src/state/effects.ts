@@ -207,10 +207,12 @@ export const RULES: readonly Rule[] = [
         const target = request.method === "apply_camilla" ? "camilla" : "eqapo";
         const h = host.getSnapshot();
         if (event.result?.kind === "apply") {
-          const { outcome, design_id, folder } = event.result.data;
+          const { outcome, design_id, folder, notes = [] } = event.result.data;
           // 관리 with no CamillaDSP running hands the design to the service, which starts one with it.
           const managed = stores.appSettings.getSnapshot()?.apply[target].level === "manage";
-          const run = outcome.kind === "rolled_back" ? { status: "rolled_back" as const, error: outcome.error } : { status: "applied" as const, designId: design_id, folder, ...(outcome.kind === "handed_over" ? { handedOver: true as const } : {}), ...(managed ? { managed: true as const } : {}) };
+          const run = outcome.kind === "rolled_back"
+            ? { status: "rolled_back" as const, error: outcome.error, notes }
+            : { status: "applied" as const, designId: design_id, folder, notes, ...(outcome.kind === "handed_over" ? { handedOver: true as const } : {}), ...(managed ? { managed: true as const } : {}) };
           host.set({ applyRuns: { ...h.applyRuns, [target]: run } });
         } else if (event.status === "failed" && event.error) host.set({ applyRuns: { ...h.applyRuns, [target]: { status: "failed", error: event.error } } });
       }

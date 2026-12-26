@@ -31,6 +31,7 @@ import {
 } from "./fixtures";
 import {
   APPLY_LEVELS,
+  runsAfterStatus,
   EXPORT_KINDS,
   FILTER_KINDS,
   MDAT_SCOPES,
@@ -287,6 +288,13 @@ describe("적용 (ADR 0018)", () => {
     expect(canExport({ ...exportReady, apply: { ...exportReady.apply, applying: "eqapo" } }, "convolution")).toBe(false);
   });
 
+  it("keeps the PEQ notes when the host releases a managed Equalizer APO apply", () => {
+    const notes = [{ code: "output_rate_peq", params: { role: "R", rate: "192000" } }];
+    const run = { status: "applied" as const, designId: MOCK_DESIGN_ID, folder: "/eqapo", notes };
+    const status = { ...applyEqapoPresent.apply.status!, host: "not_installed" as const };
+    expect(runsAfterStatus({ eqapo: { ...run, managed: true } }, status)).toEqual({ eqapo: run });
+  });
+
   it("compares Equalizer APO's design from apply_status without an apply in this session", () => {
     expect(eqapoDesign(applyEqapoAbsent)).toBe("none");
     expect(eqapoDesign(applyEqapoPresent)).toBe("this");
@@ -306,7 +314,7 @@ describe("적용 (ADR 0018)", () => {
       apply: {
         ...applyEqapoPresent.apply,
         status: { ...applyEqapoPresent.apply.status!, camilla: applyCamillaThis.apply.status!.camilla, current_design_id: "new-design" },
-        runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/camilla" }, eqapo: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/eqapo" } },
+        runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/camilla" }, eqapo: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/eqapo" } },
       },
     };
     expect(currentDesignId(view)).toBe("new-design");
@@ -318,7 +326,7 @@ describe("적용 (ADR 0018)", () => {
     expect(currentDesignId(view)).toBeNull();
     expect(eqapoDesign(view)).toBe("unknown");
     for (const target of ["camilla", "eqapo"] as const) {
-      const applied: ExportView = { ...view, apply: { ...view.apply, runs: { [target]: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/applied" } } } };
+      const applied: ExportView = { ...view, apply: { ...view.apply, runs: { [target]: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/applied" } } } };
       expect(currentDesignId(applied)).toBe(MOCK_DESIGN_ID);
       expect(eqapoDesign(applied)).toBe("this");
     }

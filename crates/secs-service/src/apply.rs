@@ -245,6 +245,7 @@ impl Service {
                 design_id,
                 folder: generation.dir.to_string_lossy().into_owned(),
                 stale: result.stale,
+                notes: result.notes,
             }))
         })
     }
@@ -348,6 +349,7 @@ impl Service {
                 design_id,
                 folder: generation.dir.to_string_lossy().into_owned(),
                 stale: result.stale,
+                notes: result.notes,
             }))
         })
     }

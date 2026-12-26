@@ -3646,7 +3646,7 @@ pub enum ApplyOutcome {
     RolledBack { error: IpcError },
 }
 
-/// Completed application job result.
+/// Completed application job result, including notices from the export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ApplyResult {
@@ -3654,6 +3654,8 @@ pub struct ApplyResult {
     pub design_id: String,
     pub folder: String,
     pub stale: bool,
+    #[serde(default)]
+    pub notes: Vec<Notice>,
 }
 
 /// Application-local settings, independent of an open project.
@@ -4138,6 +4140,18 @@ mod tests {
             scoped
         );
     }
+    #[test]
+    fn legacy_apply_result_defaults_to_no_notes() {
+        let result: ApplyResult = serde_json::from_value(serde_json::json!({
+            "outcome": { "kind": "applied" },
+            "design_id": "test",
+            "folder": "applied",
+            "stale": false
+        }))
+        .unwrap();
+        assert!(result.notes.is_empty());
+    }
+
     #[test]
     fn envelope_wire_shape() {
         let ok = Envelope::Ok(Box::new(Response::Bootstrap(BootstrapInfo {

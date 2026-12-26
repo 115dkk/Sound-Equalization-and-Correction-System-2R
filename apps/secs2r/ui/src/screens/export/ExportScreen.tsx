@@ -779,6 +779,9 @@ function ExportItem({
         </p>
       )}
       {applied && <ApplyOutcome target={target!} run={applied} view={view} actions={actions} />}
+      {(applied?.status === "applied" || applied?.status === "rolled_back") && (
+        <PeqWarnings id={`export.apply.${target}.outcome`} notes={applied.notes} />
+      )}
       {run && <Outcome kind={kind} run={run} view={view} actions={actions} />}
       {/* How it gets there comes first: 파일만, 적용 or 관리, with what 적용 reaches. */}
       {target !== undefined && <ApplyBlock target={target} view={view} actions={actions} initialConfirm={initialRevertConfirm} />}
@@ -814,6 +817,21 @@ function fallbackText(t: Translate, number: (value: number, digits?: number) => 
   return note.params.rate !== undefined && Number.isFinite(rate) && rate > 0
     ? t("export.rate.fallback.unsupported", { rate: rateText(number, rate) })
     : t("export.rate.fallback.unread");
+}
+
+function PeqWarnings({ id, notes }: { id: string; notes: Notice[] }) {
+  const t = useT();
+  const number = useNumber();
+  return notes.filter((note) => note.code === "output_rate_peq").map(({ params: p }) => (
+    <div key={p.rate} className="export-item__outcome">
+      <ErrorNotice
+        id={`${id}.rate_peq.${p.rate}`}
+        tone="warning"
+        cause={t("export.rate.peq", { rate: rateText(number, Number(p.rate)), role: roleCode(p.role ?? ""), hz: number(Number(p.hz)), db: number(Number(p.db), 1) })}
+        next={t("export.rate.peq.next")}
+      />
+    </div>
+  ));
 }
 
 function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRun; view: ExportView; actions: ExportActions }) {
@@ -877,16 +895,7 @@ function Outcome({ kind, run, view, actions }: { kind: ExportKind; run: ExportRu
           {t("export.rate.written", { rate: rateText(number, run.rate) })}
         </p>
       ) : null}
-      {run.notes.filter((note) => note.code === "output_rate_peq").map(({ params: p }) => (
-        // The PEQ rebuilt at another rate bends the treble; the convolution IR has one note per rate.
-        <ErrorNotice
-          key={p.rate}
-          id={`${id}.rate_peq.${p.rate}`}
-          tone="warning"
-          cause={t("export.rate.peq", { rate: rateText(number, Number(p.rate)), role: roleCode(p.role ?? ""), hz: number(Number(p.hz)), db: number(Number(p.db), 1) })}
-          next={t("export.rate.peq.next")}
-        />
-      ))}
+      <PeqWarnings id={id} notes={run.notes} />
       {indexFailed && (
         // The files are all there; only designs.json beside them is missing until the next export.
         <ErrorNotice

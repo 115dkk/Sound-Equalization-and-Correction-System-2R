@@ -460,7 +460,7 @@ export const applyCamillaApplying: ExportView = camillaApply({ status: status(ca
 /** Applied: CamillaDSP now runs this design. */
 export const applyCamillaApplied: ExportView = camillaApply({
   status: status(camillaRunning({ kind: "this", design_id: MOCK_DESIGN_ID })),
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
 });
 
 /** CamillaDSP refused the new configuration on Reload and went back to the previous one. */
@@ -469,6 +469,7 @@ export const applyCamillaRolledBack: ExportView = camillaApply({
   runs: {
     camilla: {
       status: "rolled_back",
+      notes: [],
       error: { code: "apply_failed", params: {}, retryable: false, detail: "Reload: Playback error: could not open device 'Speakers (Tesira)': the device is in use by another application" },
     },
   },
@@ -591,12 +592,12 @@ export const manageCamillaOtherUser: ExportView = camillaManage(hostView("runnin
 
 /** 관리 started from this row: applied and handed to the service. */
 export const manageCamillaApplied: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", managed: true } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", managed: true } },
 });
 
 /** 관리 started while no CamillaDSP ran: the design was handed to the service, which starts CamillaDSP with it. */
 export const manageCamillaHandedOver: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true, managed: true } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true, managed: true } },
 }, camillaUnreachable);
 
 /** Equalizer APO set to 관리 on the XT install with this design; the service put SECS 2R's line back two minutes ago. */

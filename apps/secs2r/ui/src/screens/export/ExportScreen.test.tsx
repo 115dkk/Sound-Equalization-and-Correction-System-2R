@@ -1149,6 +1149,20 @@ describe("내보내기", () => {
     expect(text).toContain(translate("ko", "export.rate.peq.next"));
   });
 
+  it.each([
+    ["camilla", applyCamillaApplied],
+    ["eqapo", applyEqapoAbsent],
+  ] as const)("shows the PEQ warning on the %s apply result without a file export", (target, base) => {
+    const notes = [{ code: "output_rate_peq", params: { role: "R", db: "2.32", hz: "17920", rate: "192000" } }];
+    const runs = { [target]: { status: "applied" as const, designId: "test", folder: "/applied", notes } };
+    const view = { ...base, apply: { ...base.apply, runs } };
+    renderWith(<Mounted view={view} act={actions()} />);
+    const text = ui(`export.apply.${target}.outcome.rate_peq.192000`)?.textContent;
+    expect(text).toContain(translate("ko", "export.rate.peq", { rate: "192 kHz", role: "R", hz: "17,920", db: "2.3" }));
+    expect(text).toContain(translate("ko", "export.rate.peq.next"));
+    expect(document.querySelectorAll('[data-ui*=".rate_peq."]')).toHaveLength(1);
+  });
+
   it("computes tabState for every export kind without marking another destination", () => {
     for (const kind of EXPORT_KINDS) {
       for (const tab of EXPORT_TABS) {
@@ -1279,7 +1293,7 @@ describe("내보내기", () => {
       expect.soft(ui(`export.tab.${tab}`)?.querySelector(".export-tab__mark--busy"), target).not.toBeNull();
       unmount();
       // Ended at 파일만: the panel shows no apply outcome there, so the tab shows none either.
-      const ended: ExportView = { ...base, apply: { ...base.apply, applying: null, settings: files, runs: { [target]: { status: "applied", designId: "0c1f9e7a", folder: "C:/applied" } } } };
+      const ended: ExportView = { ...base, apply: { ...base.apply, applying: null, settings: files, runs: { [target]: { status: "applied", notes: [], designId: "0c1f9e7a", folder: "C:/applied" } } } };
       const { unmount: unmountEnded } = renderWith(<Mounted view={ended} act={actions()} />);
       expect.soft(tabState(ended, tab), target).toBe("idle");
       expect.soft(ui(`export.tab.${tab}`)?.getAttribute("data-state"), target).toBe("idle");

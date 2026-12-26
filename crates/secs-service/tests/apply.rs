@@ -778,6 +778,7 @@ fn started(service: &Service, request: Request, events: Arc<Events>) -> JobStart
     };
     match response {
         Response::Calibrate(started)
+        | Response::Export(started)
         | Response::ApplyCamilla(started)
         | Response::ApplyEqapo(started) => started,
         other => panic!("unexpected response: {other:?}"),
@@ -1077,6 +1078,136 @@ fn assert_camilla_writer_result() {
 #[test]
 fn camilla_apply_reads_the_main_config_from_the_export_result() {
     assert_camilla_writer_result();
+}
+
+#[test]
+fn apply_reports_the_same_output_rate_peq_notes_as_export() {
+    let root = root("output-rate-peq-notes");
+    drop(calibrated_service_with_apply(
+        &root,
+        Deps::default(),
+        Arc::new(MainConfigApply::default()),
+    ));
+    let project = root.join("room.secs");
+    let cache = project.with_extension("irs").join("secs_run_cache.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    let saved_chain = &mut saved["results"]["calibration_chain"];
+    let mut chain: secs_types::chain::SignalChain =
+        serde_json::from_value(saved_chain.take()).unwrap();
+    // Isolate a 12 kHz cut whose response changes by about 2.33 dB at 96 kHz.
+    for main in &mut chain.mains {
+        main.input_peq.clear();
+        main.top_peq.clear();
+    }
+    chain.mains[0].input_peq.push((12_000.0, 0.7, -6.0));
+    *saved_chain = serde_json::to_value(&chain).unwrap();
+    fs::write(&cache, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let config_root = root.join("EqualizerAPO/config");
+    fs::create_dir_all(&config_root).unwrap();
+    let install = EqApoInstall {
+        config_path: config_root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    let service = Service::new(Deps {
+        app_data_path: root.join("app-data"),
+        apply: Arc::new(MainConfigApply::default()),
+        eqapo_install: Arc::new(move || Some(install.clone())),
+        ..Deps::default()
+    });
+    assert!(matches!(
+        ok(
+            &service,
+            Request::ProjectOpen(ProjectPathParams {
+                path: project.to_string_lossy().into_owned(),
+            }),
+        ),
+        Response::ProjectOpen(_)
+    ));
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address: "unused:9000".into(),
+            exe_path: None,
+        },
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    let Response::DspSet(profile) = ok(
+        &service,
+        Request::DspSet(DspSetParams {
+            preset: Some("camilla".into()),
+            fields: None,
+        }),
+    ) else {
+        panic!("DSP profile is absent")
+    };
+
+    for rate in [96_000, 48_000] {
+        let mut fields = profile.fields.clone();
+        fields.output_rate = OutputRateChoice::Fixed(rate);
+        ok(
+            &service,
+            Request::DspSet(DspSetParams {
+                preset: None,
+                fields: Some(fields),
+            }),
+        );
+        for (kind, apply) in [
+            (
+                ExportKind::CamillaDsp,
+                Request::ApplyCamilla(ApplyCamillaParams {
+                    camilla_devices: Some(apply_devices()),
+                }),
+            ),
+            (ExportKind::EqualizerApo, Request::ApplyEqapo),
+        ] {
+            let events = Arc::new(Events::default());
+            let export = started(
+                &service,
+                Request::Export(ExportParams {
+                    kind,
+                    folder: root
+                        .join(format!("{kind:?}-{rate}"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    mdat_scope: None,
+                    design_name: None,
+                    camilla_devices: (kind == ExportKind::CamillaDsp).then(apply_devices),
+                    extra_rates: Vec::new(),
+                }),
+                events.clone(),
+            );
+            let JobResult::Export(exported) = succeeded(events.wait(export.job, JOB_TIMEOUT))
+            else {
+                panic!("export result is absent")
+            };
+            assert_eq!(exported.output_rate, rate);
+            if rate == 96_000 {
+                let [notice] = exported.notes.as_slice() else {
+                    panic!("expected one output-rate note, got {:?}", exported.notes);
+                };
+                assert_eq!(notice.code, "output_rate_peq");
+                assert_eq!(notice.params["role"], chain.mains[0].role);
+                assert_eq!(notice.params["rate"], "96000");
+                assert_eq!(notice.params["hz"], "20000");
+                assert_eq!(notice.params["db"], "2.33");
+            } else {
+                assert!(exported.notes.is_empty(), "{:?}", exported.notes);
+            }
+            let job = started(&service, apply, events.clone());
+            let JobResult::Apply(applied) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
+                panic!("apply result is absent")
+            };
+            assert_eq!(applied.outcome, ApplyOutcome::Applied);
+            assert_eq!(applied.notes, exported.notes, "{kind:?} at {rate} Hz");
+        }
+    }
+    drop(service);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
