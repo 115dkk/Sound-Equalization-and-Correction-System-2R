@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -393,6 +394,95 @@ impl UndoEntry {
     }
 }
 
+/// A fully written sibling awaiting a short, guarded publication. Drop also
+/// cleans up a cancelled job or a stale project ticket.
+pub(crate) struct StagedFile(PathBuf);
+
+impl StagedFile {
+    pub(crate) fn write(
+        sibling: &Path,
+        write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        fs::create_dir_all(sibling.parent().unwrap_or_else(|| Path::new(".")))?;
+        let temporary = secs_graph::files::staging_folder(sibling);
+        let mut file = fs::File::create_new(&temporary)?;
+        let stage = Self(temporary);
+        let result = write(&mut file).and_then(|()| file.sync_all());
+        drop(file);
+        result.map(|()| stage)
+    }
+
+    pub(crate) fn publish(self, path: &Path) -> io::Result<()> {
+        fs::rename(&self.0, path)
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The cache belongs to the replaced project. Keep a recoverable copy until
+/// the atomic project write succeeds, without disturbing the other IR files.
+fn install_project(
+    path: &Path,
+    store: &mut MeasurementStore,
+    overwrite: bool,
+) -> Result<(), ServiceError> {
+    let failed = |source: io::Error| ServiceError::ProjectWrite {
+        path: path.to_owned(),
+        source: source.into(),
+    };
+    let cache = crate::cache::path(path);
+    if !overwrite {
+        // A failed exclusive create must never move another creator's cache.
+        // An orphaned result file also requires explicit replacement.
+        if cache.try_exists().map_err(failed)? {
+            return Err(failed(io::ErrorKind::AlreadyExists.into()));
+        }
+        let stage = StagedFile::write(path, |file| {
+            file.write_all(store.project().save_text().as_bytes())
+        })
+        .map_err(failed)?;
+        // Link the complete file in one no-replace operation, even across processes.
+        return fs::hard_link(&stage.0, path).map_err(failed);
+    }
+    let backup = match fs::symlink_metadata(&cache) {
+        Ok(metadata) if metadata.is_file() => {
+            let backup = secs_graph::files::backup_folder(&cache);
+            if backup.try_exists().map_err(failed)? {
+                return Err(failed(io::ErrorKind::AlreadyExists.into()));
+            }
+            fs::rename(&cache, &backup).map_err(failed)?;
+            Some(backup)
+        }
+        Ok(_) => return Err(failed(io::Error::other("cache is not a regular file"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(failed(error)),
+    };
+    if let Err(source) = store.save() {
+        if let Some(backup) = backup
+            && let Err(restore) = fs::rename(&backup, &cache)
+        {
+            return Err(ServiceError::SaveRollback {
+                path: path.to_owned(),
+                source: io::Error::other(source),
+                backups: vec![backup],
+                restore,
+            });
+        }
+        return Err(ServiceError::ProjectWrite {
+            path: path.to_owned(),
+            source,
+        });
+    }
+    if let Some(backup) = backup {
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
+}
+
 impl Session {
     pub fn create(
         &mut self,
@@ -403,6 +493,26 @@ impl Session {
         tutorial: bool,
         app_data: &Path,
     ) -> Result<ProjectInfo, ServiceError> {
+        self.create_with(
+            path,
+            preset,
+            sub_count,
+            sample,
+            tutorial.then_some(app_data),
+            true,
+        )
+    }
+
+    fn create_with(
+        &mut self,
+        path: PathBuf,
+        preset: &str,
+        sub_count: u8,
+        sample: bool,
+        tutorial_data: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<ProjectInfo, ServiceError> {
+        let tutorial = tutorial_data.is_some();
         // A tutorial writes into its own folder and only reports `path` back.
         if !tutorial {
             refuse_empty_path(&path)?;
@@ -455,7 +565,7 @@ impl Session {
             &mut project,
             &secs_types::calibration::CalibrationSettings::new_project(),
         );
-        let tutorial_folder = if tutorial {
+        let tutorial_folder = if let Some(app_data) = tutorial_data {
             Some(TutorialFolder::create(path.clone(), app_data)?)
         } else {
             None
@@ -465,14 +575,7 @@ impl Session {
             .map_or(path, TutorialFolder::project);
         let mut store = MeasurementStore::new(&path, project);
         if !tutorial {
-            crate::cache::remove(&path).map_err(|source| ServiceError::ProjectWrite {
-                path: path.clone(),
-                source: source.into(),
-            })?;
-            store.save().map_err(|source| ServiceError::ProjectWrite {
-                path: path.clone(),
-                source,
-            })?;
+            install_project(&path, &mut store, overwrite)?;
         }
         self.open = Some(OpenProject {
             path,
@@ -572,6 +675,37 @@ impl Session {
 }
 
 impl Service {
+    /// Creates a project for an embedder. With `overwrite == false` a name
+    /// collision returns `ConfirmRequired` without replacing the file.
+    /// The existing ProjectNew IPC keeps its save-dialog overwrite semantics.
+    pub fn create_project(
+        &self,
+        params: secs_types::ipc::ProjectNewParams,
+        overwrite: bool,
+    ) -> Result<ProjectInfo, IpcError> {
+        lock(&self.scanned_file).take();
+        lock(&self.session)
+            .create_with(
+                params.path.into(),
+                &params.preset,
+                params.sub_count,
+                params.sample,
+                params.tutorial.then_some(self.deps.app_data_path.as_path()),
+                overwrite,
+            )
+            .map_err(|error| match error {
+                ServiceError::ProjectWrite {
+                    path,
+                    source: secs_project::ProjectError::Io(source),
+                } if !overwrite && source.kind() == io::ErrorKind::AlreadyExists => IpcError::new(
+                    ErrorCode::ConfirmRequired,
+                    "project or result cache already exists",
+                )
+                .with_param("path", path.to_string_lossy()),
+                other => other.into(),
+            })
+    }
+
     pub(crate) fn with_open_ticket<T>(
         &self,
         ticket: ProjectTicket,
@@ -722,12 +856,27 @@ pub(crate) fn commit_results<T>(
         return Ok(value);
     };
 
-    let saved = crate::cache::save(&path, &cached);
+    let staged = crate::cache::stage(&path, &cached);
+    publish_results(session, ticket, job, owner, &path, cached, staged);
+    Ok(value)
+}
+
+fn publish_results(
+    session: &Mutex<Session>,
+    ticket: ProjectTicket,
+    job: &JobContext,
+    owner: CacheOwner,
+    path: &Path,
+    cached: crate::cache::CachedResults,
+    staged: io::Result<StagedFile>,
+) {
     let _ = commit(session, ticket, job, Finality::Streaming, |open| {
         if open.path != path {
             return Ok(((), false));
         }
-        match saved {
+        // Serialization and sync ran outside the lock. Only the current
+        // ticket and path may publish the prepared file and update ResultBook.
+        match staged.and_then(|stage| stage.publish(&crate::cache::path(path))) {
             Ok(()) => {
                 open.results.replace_cache(cached);
                 for notes in open.results.all_notes_mut() {
@@ -746,7 +895,6 @@ pub(crate) fn commit_results<T>(
         }
         Ok(((), false))
     });
-    Ok(value)
 }
 
 fn run_change<T>(
@@ -1464,6 +1612,44 @@ mod commit_tests {
             source: None,
             source_info: None,
         }
+    }
+
+    #[test]
+    fn prepared_cache_cannot_land_in_a_new_project_at_the_same_path() {
+        let fixture = StoreEditFixture::new("cache-ticket");
+        let path = fixture.open.path.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        lock(&session)
+            .create(path.clone(), "2.0", 0, false, false, &fixture.root)
+            .unwrap();
+        let ticket = lock(&session).ticket().unwrap();
+        let cached = crate::cache::tests::sample();
+        let stage = crate::cache::stage(&path, &cached).unwrap();
+        let stale = session.clone();
+        let target = path.clone();
+        let (status, error) = run(
+            &JobRegistry::default(),
+            |_| {
+                lock(&session)
+                    .create(path.clone(), "2.1", 1, false, false, &fixture.root)
+                    .unwrap();
+            },
+            move |job| {
+                publish_results(
+                    &stale,
+                    ticket,
+                    &job,
+                    CacheOwner::Calibration,
+                    &target,
+                    cached,
+                    Ok(stage),
+                );
+                Ok(JobResult::Stopped)
+            },
+        );
+        assert_eq!((status, error), (JobStatus::Succeeded, None));
+        assert!(!crate::cache::path(&path).exists());
+        assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 2);
     }
 
     #[test]

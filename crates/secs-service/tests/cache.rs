@@ -1628,3 +1628,102 @@ fn a_new_project_over_a_calibrated_one_starts_without_its_results() {
     assert!(read_results(&fresh).calibration.is_none());
     fs::remove_dir_all(root).unwrap();
 }
+
+fn new_params(path: &Path, preset: &str) -> ProjectNewParams {
+    ProjectNewParams {
+        path: path.to_string_lossy().into_owned(),
+        preset: preset.into(),
+        sub_count: 0,
+        sample: false,
+        tutorial: false,
+    }
+}
+
+#[test]
+fn exclusive_create_refuses_existing_project_and_preserves_its_cache() {
+    let root = temp_root("exclusive-existing");
+    let path = root.join("project.secs");
+    let service = service();
+    service
+        .create_project(new_params(&path, "2.0"), false)
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let collision = || {
+        service
+            .create_project(new_params(&path, "7.1.4"), false)
+            .unwrap_err()
+    };
+    assert_eq!(collision().code, ErrorCode::ConfirmRequired);
+    let cache = path.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"original").unwrap();
+    let error = collision();
+    assert_eq!(error.code, ErrorCode::ConfirmRequired);
+    assert_eq!(error.params["path"], path.to_string_lossy());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&cache).unwrap(), b"original");
+
+    service
+        .create_project(new_params(&path, "7.1.4"), true)
+        .unwrap();
+    assert_ne!(fs::read(&path).unwrap(), original);
+    assert!(!cache.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn two_services_cannot_both_create_the_same_project_exclusively() {
+    let root = temp_root("exclusive-race");
+    let path = root.join("project.secs");
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let workers = ["2.0", "7.1.4"].map(|preset| {
+        let barrier = start.clone();
+        let params = new_params(&path, preset);
+        std::thread::spawn(move || {
+            let service = service();
+            barrier.wait();
+            service
+                .create_project(params, false)
+                .map(|info| info.preset)
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    let (winners, losers): (Vec<_>, Vec<_>) = results.iter().partition(|r| r.is_ok());
+    assert_eq!((winners.len(), losers.len()), (1, 1));
+    assert_eq!(
+        losers[0].as_ref().unwrap_err().code,
+        ErrorCode::ConfirmRequired
+    );
+    let saved = MeasurementStore::open(&path).unwrap();
+    assert_eq!(saved.project().config.preset, *winners[0].as_ref().unwrap());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_project_replacement_restores_the_cache_and_keeps_the_session() {
+    let root = temp_root("cache-rollback");
+    let path = root.join("project.secs");
+    let service = service();
+    let info = service
+        .create_project(new_params(&path, "2.0"), true)
+        .unwrap();
+    let cache = path.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"previous results").unwrap();
+    // A directory in the way forces the atomic rename to fail even as root.
+    fs::rename(&path, path.with_extension("bak")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(
+        service
+            .create_project(new_params(&path, "7.1.4"), true)
+            .is_err()
+    );
+    assert_eq!(fs::read(&cache).unwrap(), b"previous results");
+    assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents)),
+        Response::ProjectInfo(info)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
