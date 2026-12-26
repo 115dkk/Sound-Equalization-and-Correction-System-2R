@@ -135,7 +135,7 @@ impl SaveAs {
 
         let mut guard = super::ProjectLock::acquire(&self.destination).map_err(failed)?;
         check_destination(&self.destination, &destination_irs)?;
-        let (generation, moved) = guard.replace(|| {
+        let (generation, moved) = guard.replace(&self.destination, || {
             let mut moved = Vec::new();
             let swapped = (|| {
                 for path in [&self.destination, &destination_irs] {

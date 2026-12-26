@@ -59,6 +59,34 @@ pub(crate) fn hidden_command(program: &Path) -> Command {
     command
 }
 
+/// Spawns `command`, notifies `on_started` once the child exists, and waits for
+/// it to exit successfully.
+#[doc(hidden)]
+pub fn run_and_wait(command: &mut Command, on_started: impl FnOnce()) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    on_started();
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "installer exited with {status}"
+        )));
+    }
+    Ok(())
+}
+
+/// Runs a hidden executable with `args` and null stdout, notifies `on_started`
+/// once spawned, and waits for it to exit successfully.
+#[cfg(windows)]
+pub(crate) fn run_hidden_and_wait(
+    program: &Path,
+    args: &[&str],
+    on_started: impl FnOnce(),
+) -> std::io::Result<()> {
+    let mut command = hidden_command(program);
+    command.args(args).stdout(std::process::Stdio::null());
+    run_and_wait(&mut command, on_started)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

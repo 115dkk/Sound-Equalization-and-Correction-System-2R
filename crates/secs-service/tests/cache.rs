@@ -1728,3 +1728,134 @@ fn failed_project_replacement_restores_the_cache_and_keeps_the_session() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn another_process_replacing_identical_project_blocks_prepared_cache() {
+    const CHILD_CREATE: &str = "SECS_TEST_REPLACE_CREATE_PROJECT";
+    const CHILD_SAVE_AS: &str = "SECS_TEST_REPLACE_SAVE_AS_PROJECT";
+    const CHILD_SOURCE: &str = "SECS_TEST_REPLACE_SOURCE_PROJECT";
+    if let Some(path) = std::env::var_os(CHILD_CREATE) {
+        let service = service();
+        service
+            .create_project(new_params(Path::new(&path), "2.0"), true)
+            .unwrap();
+        return;
+    }
+    if let Some(target) = std::env::var_os(CHILD_SAVE_AS) {
+        let source = std::env::var_os(CHILD_SOURCE).unwrap();
+        let service = deterministic_service();
+        open(&service, Path::new(&source));
+        call_ok(
+            &service,
+            Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+                path: Some(PathBuf::from(target).to_string_lossy().into_owned()),
+            }),
+            Arc::new(NoEvents),
+        );
+        assert!(service.shutdown(Duration::from_secs(30)));
+        return;
+    }
+
+    let root = temp_root("cache-external");
+    let source_dir = root.join("source");
+    let live_dir = root.join("live");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::create_dir_all(&live_dir).unwrap();
+    let (source, settings) = write_case(&source_dir, "room");
+    let path = live_dir.join("room.secs");
+    let lock_path = live_dir.join(".room.secs2r.lock");
+    let cache_path = path.with_extension("irs").join("secs_run_cache.json");
+
+    let service = deterministic_service();
+    open(&service, &source);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(path.to_string_lossy().into_owned()),
+        }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
+
+    let before = fs::read(&path).unwrap();
+    let lock_before = fs::read(&lock_path).unwrap();
+    let events = Arc::new(PausedProgress::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    events.wait_until_paused();
+
+    let test_name = std::thread::current().name().unwrap().to_owned();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_ne!(fs::read(&lock_path).unwrap(), lock_before);
+
+    events.release();
+    let finished = events.events.wait(job, Duration::from_secs(120));
+    assert!(matches!(
+        finished,
+        JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            error: None,
+            ..
+        }
+    ));
+    assert!(!cache_path.exists());
+    assert!(has_cache_warning(
+        &read_results(&service).calibration.unwrap().notices
+    ));
+
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("saving over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(error.params["path"], path.to_string_lossy());
+
+    open(&service, &path);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
+
+    // Also cover cross-process byte-identical `ProjectNew` replacement.
+    let created = root.join("created.secs");
+    let created_lock = root.join(".created.secs2r.lock");
+    service
+        .create_project(new_params(&created, "2.0"), true)
+        .unwrap();
+    let created_before = fs::read(&created).unwrap();
+    let created_lock_before = fs::read(&created_lock).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_CREATE, &created)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read(&created).unwrap(), created_before);
+    assert_ne!(fs::read(&created_lock).unwrap(), created_lock_before);
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("saving over a replaced ProjectNew generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(error.params["path"], created.to_string_lossy());
+    open(&service, &created);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
+    fs::remove_dir_all(root).unwrap();
+}
