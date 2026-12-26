@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 use thiserror::Error;
 
@@ -187,9 +188,8 @@ pub enum RecordError {
     /// this recording had replaced were put back.
     #[error("{0}")]
     Invalid(#[source] ProjectError),
-    /// The project changed but its file was not written: the measurement is in
-    /// it or, when its source could not be written and the old WAV not put
-    /// back, the position no longer has one for the role.
+    /// The project or its measurement files changed but the project file was
+    /// not written: a first take remains unsaved or a rollback was incomplete.
     #[error("{0}")]
     SaveFailed(#[source] ProjectError),
 }
@@ -215,6 +215,24 @@ pub struct MigrationWarning {
     pub entry: String,
 }
 
+/// A snapshot of one store's recordings. Readers may hold it across unlocked
+/// file I/O and check it after reacquiring the store lock. Relocation starts a
+/// separate generation for the new directory.
+#[derive(Clone, Debug, Default)]
+pub struct RecordingGeneration(Arc<AtomicBool>);
+
+impl RecordingGeneration {
+    /// True until a recording or its source changes, even transiently.
+    pub fn is_current(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    fn advance(&mut self) {
+        self.0.store(true, Ordering::Release);
+        *self = Self::default();
+    }
+}
+
 #[derive(Debug)]
 pub struct MeasurementStore {
     path: PathBuf,
@@ -225,6 +243,7 @@ pub struct MeasurementStore {
     source_parse_count: usize,
     warnings: Vec<MigrationWarning>,
     cache: IrCache,
+    generation: RecordingGeneration,
     saves: u64,
 }
 
@@ -255,8 +274,8 @@ struct PreviousRecording {
     role: String,
     pos: i64,
     path: PathBuf,
-    wav: Result<Vec<u8>, ProjectError>,
-    source: Result<Vec<u8>, ProjectError>,
+    wav: Option<Vec<u8>>,
+    source: Option<Vec<u8>>,
 }
 
 impl MeasurementStore {
@@ -322,8 +341,14 @@ impl MeasurementStore {
             source_parse_count: 0,
             warnings: Vec::new(),
             cache: IrCache::default(),
+            generation: RecordingGeneration::default(),
             saves: 0,
         }
+    }
+
+    /// Captures the generation before reading the files of this store.
+    pub fn recording_generation(&self) -> RecordingGeneration {
+        self.generation.clone()
     }
 
     /// Moves an open store to another project path without reparsing source sidecars.
@@ -573,7 +598,7 @@ impl MeasurementStore {
                     return Ok(());
                 }
                 // A first take must stay available for the user to save again.
-                Err(error) if keep_unsaved && written.iter().all(|files| files.wav.is_err()) => {
+                Err(error) if keep_unsaved && written.iter().all(|files| files.wav.is_none()) => {
                     return Err(RecordError::SaveFailed(error));
                 }
                 Err(error) => (RecordError::Invalid(error), None),
@@ -584,28 +609,34 @@ impl MeasurementStore {
         self.source_budget = budget;
         self.snr_db = snr;
         self.warnings = warnings;
-        let mut lost = false;
         if let Some(result) = failed
             && matches!(error, RecordError::SaveFailed(_))
         {
             self.forget(&result.role, result.pos);
-            lost = true;
         }
+        let mut rollback_error = None;
         for files in written.into_iter().rev() {
-            let source = put_back(&source_path(&files.path), files.source);
-            let wav = put_back(&files.path, files.wav);
-            if source.is_err() || wav.is_err() {
-                // As in `write_record`: the old entry must not meet new samples.
-                let _ = fs::remove_file(&files.path);
-                self.forget(&files.role, files.pos);
-                lost = true;
+            if let Err(restore) = self.restore_recording(files) {
+                rollback_error = Some(restore);
             }
         }
-        if lost {
-            Err(RecordError::SaveFailed(error.into()))
-        } else {
-            Err(error)
+        match rollback_error {
+            Some(restore) => Err(RecordError::SaveFailed(ProjectError::Invalid(format!(
+                "{error}; could not restore the previous measurement files: {restore}"
+            )))),
+            None => Err(error),
         }
+    }
+
+    fn restore_recording(&mut self, files: PreviousRecording) -> Result<(), ProjectError> {
+        let source = put_back(&source_path(&files.path), files.source);
+        let wav = put_back(&files.path, files.wav);
+        if wav.is_err() {
+            // The old entry must not meet new samples (audit #266 TD-352).
+            let _ = fs::remove_file(&files.path);
+            self.forget(&files.role, files.pos);
+        }
+        wav.and(source)
     }
 
     fn write_record(
@@ -615,16 +646,10 @@ impl MeasurementStore {
     ) -> Result<PreviousRecording, RecordError> {
         let source_info = result.source_info.clone();
         let source_fingerprint = source_info.as_ref().and_then(calibration_fingerprint);
-        let previous = crate::irs::read_bounded(
-            &ir_file(&self.path, &result.role, result.pos),
-            MAX_IR_BYTES,
-            "WAV",
-        );
-        let old_source = crate::irs::read_bounded(
-            &source_path(&ir_file(&self.path, &result.role, result.pos)),
-            MAX_SOURCE_BYTES,
-            "measurement source",
-        );
+        let path = ir_file(&self.path, &result.role, result.pos);
+        let previous = backup_file(&path, MAX_IR_BYTES, "WAV").map_err(RecordError::Invalid)?;
+        let old_source = backup_file(&source_path(&path), MAX_SOURCE_BYTES, "measurement source")
+            .map_err(RecordError::Invalid)?;
         let path = save_ir(
             &self.path,
             &result.role,
@@ -633,6 +658,9 @@ impl MeasurementStore {
             result.sample_rate,
         )
         .map_err(RecordError::Invalid)?;
+        // A concurrent reader can already see the new WAV. A failed sidecar
+        // write or project save must not roll the generation back with the data.
+        self.generation.advance();
         if let Err(error) = save_source(&path, result.source_info.as_ref()) {
             // The entry still holds the old t0 and level, which must not meet
             // the new samples (audit #266 TD-352).
@@ -806,6 +834,7 @@ impl MeasurementStore {
                 .sum(),
         );
         self.sources.retain(|(entry_pos, _), _| *entry_pos != pos);
+        self.generation.advance();
         Some(RemovedPosition {
             pos,
             entries,
@@ -833,6 +862,7 @@ impl MeasurementStore {
             )));
         }
         let records = measurement_values_mut(&mut self.project);
+        self.generation.advance();
         for (index, entry) in entries {
             records.insert(index.min(records.len()), entry);
         }
@@ -968,6 +998,7 @@ impl MeasurementStore {
             });
         }
         save_source(&path, info)?;
+        self.generation.advance();
         let key = (pos, role.to_owned());
         if let Some(fingerprint) = info.and_then(calibration_fingerprint) {
             self.project
@@ -1018,18 +1049,24 @@ use entries::*;
 use source::*;
 pub use source::{save_source, source_path};
 
+/// A missing file needs no backup. Every other read error prevents replacement.
+fn backup_file(path: &Path, limit: u64, kind: &str) -> Result<Option<Vec<u8>>, ProjectError> {
+    match crate::irs::read_bounded(path, limit, kind) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Gives `path` back what was read from it before it was replaced: its old
 /// bytes, or no file.
-fn put_back(path: &Path, previous: Result<Vec<u8>, ProjectError>) -> Result<(), ProjectError> {
+fn put_back(path: &Path, previous: Option<Vec<u8>>) -> Result<(), ProjectError> {
     match previous {
-        Ok(bytes) => atomic_write(path, &bytes),
-        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            match fs::remove_file(path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                result => result.map_err(ProjectError::from),
-            }
-        }
-        Err(error) => Err(error),
+        Some(bytes) => atomic_write(path, &bytes),
+        None => match fs::remove_file(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.map_err(ProjectError::from),
+        },
     }
 }
 
@@ -1084,6 +1121,35 @@ mod source_budget_tests {
         project.measurements = PyJson::Array(vec![entry(1, format!("{name}.irs/L_P1.wav"))]);
         fs::write(&project_path, project.save_text()).unwrap();
         (root, project_path, sidecar_path)
+    }
+
+    #[test]
+    fn a_sidecar_restore_failure_keeps_the_restored_wav_and_entry() {
+        let (root, path, sidecar) = sidecar_project("restore-wav", b"{}");
+        let wav = ir_file(&path, "L", 1);
+        let original = crate::try_write_wav_float32(&[0.25], 48_000).unwrap();
+        fs::write(&wav, &original).unwrap();
+        let mut store = MeasurementStore::open(&path).unwrap();
+        let entry = store.entry_for(1).unwrap();
+        let files = PreviousRecording {
+            role: "L".into(),
+            pos: 1,
+            path: wav.clone(),
+            wav: backup_file(&wav, MAX_IR_BYTES, "WAV").unwrap(),
+            source: backup_file(&sidecar, MAX_SOURCE_BYTES, "measurement source").unwrap(),
+        };
+
+        fs::write(&wav, crate::try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
+        // The sidecar becomes unwritable between backup and rollback.
+        fs::remove_file(&sidecar).unwrap();
+        fs::create_dir(&sidecar).unwrap();
+        let restored = store.restore_recording(files);
+        let bytes = fs::read(&wav);
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(restored.is_err());
+        assert_eq!(bytes.unwrap(), original);
+        assert_eq!(store.entry_for(1).unwrap(), entry);
     }
 
     fn three_source_project(name: &str) -> (PathBuf, PathBuf) {
