@@ -224,6 +224,8 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
             design_name,
             camilla,
         } => {
+            let backend_requested =
+                camilla.camilla_capture.is_some() || camilla.camilla_playback.is_some();
             let devices = match camilla_devices(camilla) {
                 Ok(devices) => devices,
                 Err(error) => {
@@ -232,10 +234,9 @@ pub(crate) fn run(action: Action, runner: &mut Runner) {
                 }
             };
             runner.open(&project);
-            // A backend named for another export kind goes along, so that the service refuses it.
-            let camilla_devices = (kind == ExportChoice::CamillaDsp
-                || devices != CamillaDevices::default())
-            .then_some(devices);
+            // Forward explicit backends to the service even when they name the default.
+            let camilla_devices =
+                (kind == ExportChoice::CamillaDsp || backend_requested).then_some(devices);
             runner.export(
                 kind.into(),
                 &out,
@@ -328,7 +329,8 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
         camilla_playback_exclusive,
         camilla_capture_loopback,
     } = args;
-    let (capture, playback) = (camilla_capture, camilla_playback);
+    let capture = camilla_capture.unwrap_or_default();
+    let playback = camilla_playback.unwrap_or_default();
     let no_device = |backend| backend == CamillaBackendChoice::File;
     let not_wasapi = |backend| backend != CamillaBackendChoice::Wasapi;
     // The arguments ask for the backend option, not for a backend that uses the value.
@@ -370,7 +372,7 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
         .with_param("reason", "camilla_devices"));
     }
     Ok(CamillaDevices {
-        capture: match camilla_capture {
+        capture: match capture {
             CamillaBackendChoice::File => CamillaCaptureDevice::File,
             CamillaBackendChoice::Wasapi => CamillaCaptureDevice::Wasapi {
                 device: camilla_capture_device,
@@ -382,7 +384,7 @@ fn camilla_devices(args: CamillaDeviceArgs) -> Result<CamillaDevices, IpcError> 
                 device: camilla_capture_device.unwrap_or_default(),
             },
         },
-        playback: match camilla_playback {
+        playback: match playback {
             CamillaBackendChoice::File => CamillaPlaybackDevice::File,
             CamillaBackendChoice::Wasapi => CamillaPlaybackDevice::Wasapi {
                 device: camilla_playback_device,
@@ -873,8 +875,8 @@ mod tests {
                     project,
                     address: Some("127.0.0.1:9".into()),
                     camilla: CamillaDeviceArgs {
-                        camilla_capture: CamillaBackendChoice::Wasapi,
-                        camilla_playback: CamillaBackendChoice::Wasapi,
+                        camilla_capture: Some(CamillaBackendChoice::Wasapi),
+                        camilla_playback: Some(CamillaBackendChoice::Wasapi),
                         ..CamillaDeviceArgs::default()
                     },
                 },

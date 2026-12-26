@@ -116,12 +116,12 @@ pub(crate) enum Action {
 /// The devices of a CamillaDSP configuration, for `export` and `apply camilla`.
 #[derive(Debug, Clone, Default, Args)]
 pub(crate) struct CamillaDeviceArgs {
-    /// CamillaDSP capture backend.
-    #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
-    pub(crate) camilla_capture: CamillaBackendChoice,
-    /// CamillaDSP playback backend.
-    #[arg(long, value_enum, default_value_t = CamillaBackendChoice::File)]
-    pub(crate) camilla_playback: CamillaBackendChoice,
+    /// CamillaDSP capture backend; file when omitted.
+    #[arg(long, value_enum)]
+    pub(crate) camilla_capture: Option<CamillaBackendChoice>,
+    /// CamillaDSP playback backend; file when omitted.
+    #[arg(long, value_enum)]
+    pub(crate) camilla_playback: Option<CamillaBackendChoice>,
     /// Capture endpoint or ASIO driver name.
     #[arg(long, requires = "camilla_capture")]
     pub(crate) camilla_capture_device: Option<String>,

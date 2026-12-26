@@ -939,6 +939,8 @@ fn export_refuses_camilla_options_that_would_have_no_effect() {
     let out = out.to_string_lossy();
     for (kind, options) in [
         ("staged-mdat", &["--camilla-playback", "wasapi"][..]),
+        ("staged-mdat", &["--camilla-playback", "file"]),
+        ("filter-text", &["--camilla-capture", "file"]),
         (
             "camilla-dsp",
             &[
@@ -971,6 +973,17 @@ fn export_refuses_camilla_options_that_would_have_no_effect() {
         let error = &printed.last().unwrap()["reply"]["error"];
         assert_eq!(error["code"], "invalid_request", "{options:?}: {error}");
         assert_eq!(error["params"]["reason"], "camilla_devices", "{options:?}");
+    }
+    for (kind, options) in [
+        ("staged-mdat", &[][..]),
+        ("camilla-dsp", &["--camilla-playback", "file"]),
+    ] {
+        let args = [&["export", &path, "--kind", kind, "--out", &out], options].concat();
+        let result = run(&args).0;
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let printed = lines(&result);
+        let error = &printed.last().unwrap()["reply"]["error"];
+        assert_eq!(error["code"], "engine_input", "{args:?}: {error}");
     }
     fs::remove_dir_all(root).unwrap();
 }
