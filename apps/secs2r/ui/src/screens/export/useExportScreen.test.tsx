@@ -17,6 +17,10 @@ import { useExportScreen } from "./useExportScreen";
 
 let mock: ReturnType<typeof createMockService>;
 let session: ReturnType<typeof createSession>;
+const camillaDevices: CamillaDevices = {
+  capture: { type: "wasapi", device: null, format: "F32", exclusive: false, loopback: false },
+  playback: { type: "wasapi", device: "Speakers (Tesira)", format: "S24", exclusive: true },
+};
 const wrapper = ({ children }: { children: ReactNode }) => <SessionProvider value={session}>{children}</SessionProvider>;
 async function perform(work: () => unknown) {
   await act(async () => { await work(); await session.settled(); });
@@ -59,6 +63,7 @@ describe("useExportScreen", () => {
       else actions.applyCamilla();
     });
     expect(mock.calls.filter((r) => r.method === "apply_camilla" || r.method === "apply_eqapo")).toEqual([]);
+    expect(result.current.view?.apply.applying).toBeNull();
     if (field === "address") expect(session.host.getSnapshot().applyAddressDraft).toBe("127.0.0.1:4321");
     if (field === "executable") expect(session.host.getSnapshot().applyExeDraft).toBe("C:/new/camilladsp.exe");
   });
@@ -491,14 +496,13 @@ describe("useExportScreen 적용", () => {
     await withResult();
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
-    const devices: CamillaDevices = { capture: { type: "file" }, playback: { type: "wasapi", device: "Speakers (Tesira)", format: "S24", exclusive: true } };
-    await perform(() => { result.current.actions.setCamillaDevices(devices); result.current.actions.setCamillaAddress("127.0.0.1:1300"); });
+    await perform(() => { result.current.actions.setCamillaDevices(camillaDevices); result.current.actions.setCamillaAddress("127.0.0.1:1300"); });
     mock.calls.length = 0;
     await perform(result.current.actions.applyCamilla);
     const methods = mock.calls.map((call) => call.method);
     expect(methods.indexOf("apply_settings_set")).toBeLessThan(methods.indexOf("apply_camilla"));
     expect(applySets()).toEqual([{ camilla: { level: "apply", address: "127.0.0.1:1300" }, eqapo: { level: "files" } }]);
-    expect(mock.calls).toContainEqual({ method: "apply_camilla", params: { camilla_devices: devices } });
+    expect(mock.calls).toContainEqual({ method: "apply_camilla", params: { camilla_devices: camillaDevices } });
     // The job runs like an export: the row knows it, every export waits.
     expect(result.current.view?.apply.applying).toBe("camilla");
     expect(canExport(result.current.view!, "camilla_dsp")).toBe(false);
@@ -509,33 +513,75 @@ describe("useExportScreen 적용", () => {
     expect(result.current.view?.apply.runs.camilla).toEqual({ status: "applied", designId: fx.MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" });
     expect(mock.calls.some((call) => call.method === "apply_status")).toBe(true);
     expect(mock.calls.some((call) => call.method === "open_folder")).toBe(false);
-    // File placeholders send no devices.
-    await perform(() => result.current.actions.setCamillaDevices({ capture: { type: "file" }, playback: { type: "file" } }));
-    mock.calls.length = 0;
-    await perform(result.current.actions.applyCamilla);
-    expect(mock.calls).toContainEqual({ method: "apply_camilla", params: {} });
-    await perform(mock.drain);
   });
 
-  it.each(["camilla", "eqapo"] as const)("holds the export group from the press of %s's 적용, before the service has answered", async (target) => {
+  it.each(["camilla", "eqapo"] as const)("blocks repeat applies from %s's first press through saving, start reply, and completion", async (target) => {
     await withResult();
     mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt });
     const { result } = renderHook(useExportScreen, { wrapper });
-    await perform(() => result.current.actions.setApplyLevel(target, "apply"));
+    const actions = result.current.actions;
+    await perform(() => {
+      actions.setCamillaDevices(camillaDevices);
+      actions.setApplyLevel("camilla", "apply");
+      actions.setApplyLevel("eqapo", "apply");
+    });
+    const apply = target === "camilla" ? actions.applyCamilla : actions.applyEqapo;
+    const other = target === "camilla" ? actions.applyEqapo : actions.applyCamilla;
+    const repeat = () => { apply(); other(); };
+    const method = target === "camilla" ? "apply_camilla" : "apply_eqapo";
     const request = mock.request.bind(mock);
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    vi.spyOn(mock, "request").mockImplementation(async (call) => {
-      if (call.method === "apply_camilla" || call.method === "apply_eqapo") await held;
+    let releaseSave!: () => void;
+    let releaseApply!: () => void;
+    let beganApply!: () => void;
+    const saving = new Promise<void>((resolve) => { releaseSave = resolve; });
+    const applying = new Promise<void>((resolve) => { releaseApply = resolve; });
+    const began = new Promise<void>((resolve) => { beganApply = resolve; });
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (call) => {
+      if (call.method === "apply_settings_set") await saving;
+      if (call.method === "apply_camilla" || call.method === "apply_eqapo") {
+        beganApply();
+        await applying;
+      }
       return request(call);
     });
-    await act(async () => { (target === "camilla" ? result.current.actions.applyCamilla : result.current.actions.applyEqapo)(); });
-    expect(result.current.view?.apply.applying).toBe(target);
-    expect(canExport(result.current.view!, "camilla_dsp")).toBe(false);
-    await perform(release);
-    expect(result.current.view?.apply.applying).toBe(target);
-    await perform(mock.drain);
-    expect(result.current.view?.apply.applying).toBeNull();
+    const sentApplies = () => spy.mock.calls.map(([call]) => call.method).filter((name) => name === "apply_camilla" || name === "apply_eqapo");
+    const expectBusy = () => {
+      const view = result.current.view!;
+      expect(view.apply.applying).toBe(target);
+      expect(canApply(view, "camilla")).toBe(false);
+      expect(canApply(view, "eqapo")).toBe(false);
+      expect(canExport(view, "camilla_dsp")).toBe(false);
+    };
+    try {
+      await act(async () => {
+        if (target === "camilla") actions.setCamillaAddress("127.0.0.1:1300");
+        else actions.setApplyLevel("eqapo", "apply");
+        apply();
+        repeat();
+      });
+      expectBusy();
+      expect(sentApplies()).toEqual([]);
+      expect(spy.mock.calls.filter(([call]) => call.method === "apply_settings_set")).toHaveLength(1);
+
+      await act(async () => { releaseSave(); await began; });
+      expectBusy();
+      await act(async () => repeat());
+      expect(sentApplies()).toEqual([method]);
+
+      await perform(releaseApply);
+      expectBusy();
+      await perform(repeat);
+      expect(sentApplies()).toEqual([method]);
+      await perform(mock.drain);
+      expect(result.current.view?.apply.applying).toBeNull();
+      expect(result.current.view?.apply.runs[target]?.status).toBe("applied");
+      expect(canApply(result.current.view!, "camilla")).toBe(true);
+      expect(canApply(result.current.view!, "eqapo")).toBe(true);
+    } finally {
+      releaseSave();
+      releaseApply();
+      await perform(() => {});
+    }
   });
 
   it("records a refusal before any job in its row, and applies once Equalizer APO is there", async () => {
@@ -544,6 +590,7 @@ describe("useExportScreen 적용", () => {
     await perform(() => result.current.actions.setApplyLevel("eqapo", "apply"));
     expect(result.current.view?.apply.status?.eqapo.installed).toBe(false);
     await perform(result.current.actions.applyEqapo);
+    expect(result.current.view?.apply.applying).toBeNull();
     expect(result.current.view?.apply.runs.eqapo).toMatchObject({ status: "failed", error: { code: "unsupported", params: { target: "equalizer_apo" } } });
     mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt });
     await perform(result.current.actions.refreshApplyStatus);
@@ -557,6 +604,7 @@ describe("useExportScreen 적용", () => {
     mock.failJobs("apply", "permission_denied", "Access is denied. (os error 5)", { path: "C:/Program Files/EqualizerAPO/config/SECS2R" });
     await perform(result.current.actions.applyEqapo);
     await perform(mock.drain);
+    expect(result.current.view?.apply.applying).toBeNull();
     expect(result.current.view?.apply.runs.eqapo).toMatchObject({ status: "failed", error: { code: "permission_denied", params: { path: "C:/Program Files/EqualizerAPO/config/SECS2R" } } });
   });
 
@@ -604,6 +652,7 @@ describe("useExportScreen 적용", () => {
     await withResult();
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel("camilla", "apply"));
+    await perform(() => result.current.actions.setCamillaDevices(camillaDevices));
     await perform(result.current.actions.applyCamilla);
     await perform(mock.drain);
     expect(result.current.view?.apply.runs.camilla?.status).toBe("applied");
@@ -863,7 +912,7 @@ describe("useExportScreen 관리", () => {
     expect(result.current.view?.apply.host).toMatchObject({ service: "running", status: fx.hostIdle, installing: false, failure: null });
     // The service cannot run CamillaDSP on file placeholders either.
     expect(canApply(result.current.view!, "camilla")).toBe(false);
-    await perform(() => result.current.actions.setCamillaDevices({ capture: { type: "wasapi", device: null, format: "F32", exclusive: false, loopback: false }, playback: { type: "wasapi", device: null, format: "F32", exclusive: false } }));
+    await perform(() => result.current.actions.setCamillaDevices(camillaDevices));
     expect(canApply(result.current.view!, "camilla")).toBe(true);
     mock.calls.length = 0;
     await perform(result.current.actions.applyCamilla);
@@ -915,6 +964,7 @@ describe("useExportScreen 관리", () => {
     mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt, host: "running", host_status: fx.hostIdle });
     const { result } = renderHook(useExportScreen, { wrapper });
     await perform(() => result.current.actions.setApplyLevel(target, "apply"));
+    if (target === "camilla") await perform(() => result.current.actions.setCamillaDevices(camillaDevices));
     await perform(target === "camilla" ? result.current.actions.applyCamilla : result.current.actions.applyEqapo);
     await perform(mock.drain);
     expect(outcome(result, target)).toBe(applied);
@@ -930,6 +980,7 @@ describe("useExportScreen 관리", () => {
     await perform(() => result.current.actions.setApplyLevel("camilla", "manage"));
     await perform(() => result.current.actions.setApplyLevel("eqapo", "manage"));
     await perform(() => result.current.actions.setCamillaExe(fx.CAMILLA_EXE));
+    await perform(() => result.current.actions.setCamillaDevices(camillaDevices));
     const manage = async () => {
       await perform(result.current.actions.applyCamilla); await perform(mock.drain);
       await perform(result.current.actions.applyEqapo); await perform(mock.drain);
