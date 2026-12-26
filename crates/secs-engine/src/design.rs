@@ -390,36 +390,23 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
         .iter()
         .filter(|(role, _)| config.subs.contains(role))
     {
-        for (name, finite) in [
-            ("gain_db", sub.gain_db.is_finite()),
-            ("delay_ms", sub.delay_ms.is_finite()),
-            (
-                "allpass",
-                sub.allpass
-                    .iter()
-                    .all(|(hz, q)| hz.is_finite() && q.is_finite()),
-            ),
-            (
-                "peq",
-                sub.peq
-                    .iter()
-                    .all(|(hz, q, db)| hz.is_finite() && q.is_finite() && db.is_finite()),
-            ),
-        ] {
-            if !finite {
-                return Err(EngineError::Input(format!(
-                    "sub_manual.{role}.{name} must be finite"
-                )));
-            }
+        let check = |field: &str, value, bounds, unit| {
+            range(&format!("sub_manual.{role}.{field}"), value, bounds, unit)
+        };
+        check("gain_db", sub.gain_db, SUB_LIMITS.gain, "dB")?;
+        check("delay_ms", sub.delay_ms, SUB_LIMITS.delay, "ms")?;
+        for &(hz, q) in &sub.allpass {
+            check("allpass.hz", hz, SUB_LIMITS.ap_hz, "Hz")?;
+            check("allpass.q", q, SUB_LIMITS.ap_q, "Q")?;
+        }
+        for &(hz, q, db) in &sub.peq {
+            check("peq.hz", hz, SUB_LIMITS.ap_hz, "Hz")?;
+            check("peq.q", q, SUB_LIMITS.ap_q, "Q")?;
+            check("peq.gain_db", db, SUB_LIMITS.peq_gain, "dB")?;
         }
         for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
             if hz != 0.0 {
-                range(
-                    &format!("sub_manual.{role}.{name}"),
-                    hz,
-                    SUB_LIMITS.filter_hz,
-                    "Hz",
-                )?;
+                check(name, hz, SUB_LIMITS.filter_hz, "Hz")?;
             }
         }
         if sub.hp_hz != 0.0 && sub.lp_hz != 0.0 && sub.hp_hz >= sub.lp_hz {
@@ -620,6 +607,20 @@ pub(crate) fn design_observed(
     let schroeder = levels::Schroeder::analyze(req.measurements, config, ctx)?;
     let _permit = crate::memory::reserve(ctx, held, bytes.channel)?;
     let prepared = measurement::prepare_until(req.measurements, config, &setup, ctx)?;
+    // Even finite inputs can overflow when a fixed filter is applied. Stop
+    // before BA or RC fits a spectrum containing an infinity or NaN.
+    for (role, _) in &setup.sub_filters {
+        for &position in prepared.h.positions() {
+            ctx.cancel().check()?;
+            if let Some(h) = prepared.h.get(position, role)
+                && h.iter().any(|v| !v.is_finite())
+            {
+                return Err(EngineError::Input(format!(
+                    "sub_manual.{role} produced a non-finite response at position {position}"
+                )));
+            }
+        }
+    }
     observed("prepare", prep_started.elapsed());
     design_prepared_scored(
         req,
