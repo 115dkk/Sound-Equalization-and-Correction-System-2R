@@ -68,6 +68,28 @@ describe("useMeasureScreen", () => {
     expect(mock.calls).toEqual([]);
   });
 
+  it("drops an old undo and pending measurement writes across a monitor stop", async () => {
+    await session.configure({ method: "mock" });
+    const { result } = renderHook(() => useMeasureScreen(false), { wrapper });
+    const actions = result.current.actions;
+    const token = await act(() => actions.clearPosition(1));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const stop = vi.spyOn(session, "monitor").mockImplementation(() => held);
+    try {
+      await act(async () => {
+        actions.loadSample();
+        actions.importMdat({ path: "/old.mdat", position: 1, assignments: [] });
+        actions.measurePosition(1);
+      });
+      expect(stop).toHaveBeenCalledTimes(3);
+      await act(async () => { await session.call({ method: "project_open", params: { path: "/B.secs" } }); });
+      mock.calls.length = 0;
+      await perform(async () => { release(); await actions.undo(token); });
+      expect(mock.calls.filter((r) => ["undo", "sample_load", "mdat_import", "measure_position"].includes(r.method))).toHaveLength(0);
+    } finally { release(); stop.mockRestore(); }
+  });
+
   it("requires a successful save before measurement and clears selection only at finish", async () => {
     await session.configure({ method: "mock" });
     session.stores.project.set({ ...session.stores.project.getSnapshot()!, path: "" });

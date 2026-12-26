@@ -18,7 +18,8 @@ export type FinishedJob = Extract<JobEvent, { event: "finished" }>;
 export type JobRequestContext = (
   | Extract<Request, { method: "measure_position" | "export" }>
   | { method: "calibrate"; params: { subs_only: boolean; mimo: boolean } }
-  | { method: "sample_load" | "mdat_import"; positions: number[] }
+  | { method: "sample_load"; count: number }
+  | { method: "mdat_import"; positions: number[] }
   | { method: "recommend_xo" | "mimo" }
   /** 적용 (ADR 0018): which target the `apply` job pushes to. */
   | { method: "apply_camilla" | "apply_eqapo" }
@@ -184,7 +185,7 @@ const contextFor = (request: Request, epoch: number): JobRequestContext | null =
   switch (request.method) {
     case "measure_position": case "export": return { ...request, epoch };
     case "calibrate": return { method: request.method, params: { subs_only: request.params.subs_only, mimo: request.params.mimo ?? false }, epoch };
-    case "sample_load": return { method: request.method, epoch, positions: Array.from({ length: request.params.positions ?? 1 }, (_, i) => i + 1) };
+    case "sample_load": return { method: request.method, epoch, count: request.params.positions ?? 1 };
     case "mdat_import": return { method: request.method, epoch, positions: [...new Set(request.params.assignments.map((a) => a.position ?? request.params.position))] };
     case "recommend_xo": case "mimo": case "apply_camilla": case "apply_eqapo": return { method: request.method, epoch };
     default: return null;

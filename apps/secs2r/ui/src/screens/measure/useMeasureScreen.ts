@@ -22,13 +22,17 @@ export function useMeasureScreen(active: boolean): { view: MeasureView | null; a
   const playing = useLevelMonitor((level) => level.playing !== null || level.playingAll);
   const actions = useMemo<MeasureActions>(() => ({
     measurePosition: (position) => session.run(async () => {
-      if (!await session.ensureSaved()) return;
+      const guard = session.projectGuard();
+      if (!await session.ensureSaved() || !guard.alive()) return;
       await session.monitor(false);
-      await session.call({ method: "measure_position", params: { position } });
+      if (guard.alive()) await session.call({ method: "measure_position", params: { position } });
     }),
     cancelJob: (job) => session.run(() => session.jobs.cancel(job)),
     clearPosition: async (position) => (await session.call({ method: "position_clear", params: { position } })).token,
-    undo: async (token) => { await session.call({ method: "undo", params: { token } }); },
+    // An undo toast can outlive the screen that offered it.
+    undo: async (token) => {
+      if (host.opened === session.host.getSnapshot().opened) await session.call({ method: "undo", params: { token } });
+    },
     selectPosition: (selected) => session.host.set({ selected }),
     setGraphHidden: (graphHidden) => session.host.set({ graphHidden }),
     setPlotRange: (plotRange) => session.host.set({ plotRange }),
@@ -43,17 +47,20 @@ export function useMeasureScreen(active: boolean): { view: MeasureView | null; a
       if (guard.alive()) session.host.set({ mdat: { path, scan, position } });
     }),
     importMdat: (params) => session.run(async () => {
+      const guard = session.projectGuard();
       await session.monitor(false);
+      if (!guard.alive()) return;
       await session.call({ method: "mdat_import", params });
-      session.host.set({ mdat: null });
+      if (guard.alive()) session.host.set({ mdat: null });
     }),
     closeMdat: () => session.host.set({ mdat: null }),
     loadSample: () => session.run(async () => {
+      const guard = session.projectGuard();
       await session.monitor(false);
-      await session.call({ method: "sample_load", params: { positions: null } });
+      if (guard.alive()) await session.call({ method: "sample_load", params: { positions: null } });
     }),
     openCalibrate: () => session.navigate("calibrate"),
-  }), [session]);
+  }), [session, host.opened]);
   const running = ledger.jobs.find((job) => MEASURING_KINDS.includes(job.kind) && isActiveJob(job.status));
   const request = running?.request;
   return { view: project && layout && config ? {

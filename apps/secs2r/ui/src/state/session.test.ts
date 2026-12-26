@@ -800,6 +800,22 @@ describe("host state after jobs and switches", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
+  it("retains the previous warning when a retry fails after logging a different notice", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      const previous = [{ position: 4, notices: [{ code: "measurement_clipped", params: { role: "L" } }] }];
+      session.host.set({ warnings: previous });
+      mock.failJobs("measure", "measurement_input");
+      await session.call({ method: "measure_position", params: { position: 4 } });
+      mock.drain(); await session.settled();
+      expect(session.jobs.getSnapshot().history.some((item) => item.type === "log" && item.code === "measurement_low_snr")).toBe(true);
+      expect(session.host.getSnapshot().warnings).toEqual(previous);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
   it("preserves unrelated warnings on undo, unchanged sub count and targeted imports", async () => {
     const mock = createMockService({ tickMs: 0 });
     const session = createSession(mock);

@@ -140,9 +140,11 @@ export const RULES: readonly Rule[] = [
     name: "warnings.replace-sample",
     when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && (trigger.finished === "sample_load" || trigger.finished === "mdat_import"),
     beforeReload: ({ source, host }) => {
+      if (!("job" in source)) return;
       const request = source.request;
-      if (!request || !("positions" in request)) return;
-      host.set({ warnings: host.getSnapshot().warnings.filter((w) => !request.positions.includes(w.position)) });
+      const warnings = host.getSnapshot().warnings;
+      if (request?.method === "sample_load") host.set({ warnings: warnings.filter((w) => w.position > request.count) });
+      if (request?.method === "mdat_import") host.set({ warnings: warnings.filter((w) => !request.positions.includes(w.position)) });
     },
   },
   {
