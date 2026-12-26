@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createMockService } from "../ipc/mock";
+import { exportDevicesWasapi } from "../screens/export/fixtures";
 import { createSession } from "./session";
 import { RULES, effectsOf, type ResourceKey, type Trigger } from "./effects";
 import type { Request } from "../ipc/bindings/Request";
@@ -289,7 +290,7 @@ const finishedCases = [
     mock.drain(); await session.settled();
     await session.call({ method: "apply_settings_set", params: { camilla: { level: "apply", address: "127.0.0.1:1234" }, eqapo: { level: "apply" } } });
     mock.calls.length = 0;
-    await session.call({ method: "apply_camilla", params: {} });
+    await session.call({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
     mock.drain(); await session.settled();
     // The row records how it ended and the status is read again; nothing is opened.
     expect(session.host.getSnapshot().applyRuns.camilla).toMatchObject({ status: "applied", designId: MOCK_DESIGN_ID });
@@ -402,10 +403,12 @@ const responseCases = [
     await session.call({ method: "position_clear", params: { position: 4 } });
     expect(session.host.getSnapshot().warnings).toEqual([{ position: 1, notices: [] }]);
   } },
-  { name: "warnings.replace-sample", trigger: { request: "sample_load" }, run: async (session) => {
-    session.host.set({ warnings: [{ position: 4, notices: [] }] });
+  { name: "warnings.replace-sample", trigger: { finished: "sample_load", status: "succeeded" }, run: async (session, mock) => {
+    session.host.set({ warnings: [{ position: 1, notices: [] }, { position: 4, notices: [] }] });
     await session.call({ method: "sample_load", params: { positions: null } });
-    expect(session.host.getSnapshot().warnings).toEqual([]);
+    expect(session.host.getSnapshot().warnings).toHaveLength(2);
+    mock.drain(); await session.settled();
+    expect(session.host.getSnapshot().warnings).toEqual([{ position: 4, notices: [] }]);
   } },
   { name: "rew.driver-response", trigger: { request: "rew_driver_set" }, run: async (session, mock) => {
     mock.calls.length = 0;

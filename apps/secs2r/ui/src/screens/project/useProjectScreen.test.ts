@@ -367,6 +367,70 @@ it.each(["saveAndContinue", "discardAndContinue", "cancel", "saveAs"] as const)(
   } finally { await end(); }
 });
 
+it("drops Save As to a third path C when B opens over A", async () => {
+  const { mock, session, hook, release, hold, end } = await lockedScreen();
+  try {
+    hold("project_open");
+    mock.queueDialog("dialog_save_project", "C:/rooms/C.secs");
+    await act(async () => { hook.result.current.actions.openRecent("C:/rooms/B.secs"); });
+    await act(async () => { hook.result.current.menu.onSaveAs(); });
+    expect(mock.calls.some((r) => r.method === "dialog_save_project")).toBe(true);
+    await act(async () => { release(); await session.settled(); });
+    expect(mock.calls.filter((r) => r.method === "project_save").map((r) => r.params.path)).toEqual(["C:/rooms/A.secs"]);
+    expect((await mock.request({ method: "project_info" })).path).toBe("C:/rooms/B.secs");
+  } finally { await end(); }
+});
+
+it.each(["close", "open"] as const)("discards the unsaved %s prompt as soon as an external replacement is announced", async (action) => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  await session.start(); await session.settled();
+  await session.configure({ method: "mock" });
+  const close = vi.fn(async () => {});
+  const hook = renderHook(() => useProjectScreen(close), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  try {
+    act(() => action === "close" ? hook.result.current.requestClose() : hook.result.current.actions.openRecent("/C.secs"));
+    expect(hook.result.current.view.dialog?.kind).toBe("unsaved");
+    const discard = hook.result.current.actions.discardAndContinue;
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    act(() => { emit("project_open"); discard(); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(25); await session.settled(); });
+    expect(close).not.toHaveBeenCalled();
+    expect(mock.calls.filter((r) => r.method === "project_open").map((r) => r.params.path)).toEqual(["/B.secs"]);
+  } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
+it("does not continue closing or remember A when its save reply arrives after replacement", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const request = mock.request.bind(mock);
+  let entered!: () => void;
+  let release!: () => void;
+  const saved = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, request: async (sent) => {
+    const result = await request(sent);
+    if (sent.method === "project_save") { entered(); await held; }
+    return result;
+  } });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_open", params: { path: "/A.secs" } });
+  await session.configure({ method: "mock" });
+  const close = vi.fn(async () => {});
+  const hook = renderHook(() => useProjectScreen(close), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  try {
+    act(() => hook.result.current.requestClose());
+    await act(async () => { hook.result.current.actions.saveAndContinue(); await saved; });
+    await act(async () => { await session.call({ method: "project_open", params: { path: "/B.secs" } }); });
+    expect(hook.result.current.view.dialog).toBeNull();
+    await act(async () => { release(); await session.settled(); });
+    expect(close).not.toHaveBeenCalled();
+    expect(mock.calls.filter((r) => r.method === "app_settings_set")).toHaveLength(0);
+  } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 describe("an edit made while another project opens", () => {
   it.each(["project_open", "project_new"] as const)("does not reach the next project (%s, uistate-x01)", async (method) => {
     const { mock, session, hook, release, hold, end } = await lockedScreen();

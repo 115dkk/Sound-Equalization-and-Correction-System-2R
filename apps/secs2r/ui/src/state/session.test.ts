@@ -256,6 +256,27 @@ it.each([false, true])("releases an edit barrier on replacement without waiting 
   } finally { release(); await edit; session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("blocks direct and queued writes before the external replacement batch starts", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    const queued = session.writers.dsp.edit({ fir_taps: 4096 });
+    emit("project_open");
+    const clear = { method: "position_clear", params: { position: 1 } } as const;
+    await expect(session.call(clear)).rejects.toMatchObject({ error: { code: "project_not_open" } });
+    await expect(session.call({ method: "project_save", params: { path: "/C.secs" } })).rejects.toThrow();
+    expect(await queued).toBe(false);
+    expect(mock.calls.filter((r) => ["position_clear", "project_save", "dsp_set"].includes(r.method))).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(25); await session.settled();
+    await session.call(clear);
+    expect(mock.calls.filter((r) => r.method === "position_clear")).toEqual([clear]);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
 it("keeps guards dead until the latest external replacement refresh finishes", async () => {
   vi.useFakeTimers();
   const mock = createMockService({ tickMs: 0 });
@@ -749,8 +770,12 @@ describe("host state after jobs and switches", () => {
       await session.configure({ method: "mock" });
       await session.call({ method: "measure_position", params: { position: 4 } }); mock.drain(); await session.settled();
       expect(session.host.getSnapshot().warnings).toEqual([{ position: 4, notices: [expect.objectContaining({ code: "measurement_low_snr" })] }]);
+      const retry = await session.call({ method: "measure_position", params: { position: 4 } });
+      expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
+      await session.jobs.cancel(retry.job);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
       await session.call({ method: "measure_position", params: { position: 4 } });
-      expect(session.host.getSnapshot().warnings).toEqual([]);
       mock.drain(); await session.settled();
       expect(session.host.getSnapshot().warnings[0]?.notices).toHaveLength(1);
       await session.call({ method: "position_clear", params: { position: 4 } });
@@ -772,6 +797,74 @@ describe("host state after jobs and switches", () => {
       expect(session.host.getSnapshot().warnings).toHaveLength(1);
       await session.call({ method: "config_apply_preset", params: { preset: "2.0", confirm: true } });
       expect(session.host.getSnapshot().warnings).toEqual([]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it("retains the previous warning when a retry fails after logging a different notice", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      const previous = [{ position: 4, notices: [{ code: "measurement_clipped", params: { role: "L" } }] }];
+      session.host.set({ warnings: previous });
+      mock.failJobs("measure", "measurement_input");
+      await session.call({ method: "measure_position", params: { position: 4 } });
+      mock.drain(); await session.settled();
+      expect(session.jobs.getSnapshot().history.some((item) => item.type === "log" && item.code === "measurement_low_snr")).toBe(true);
+      expect(session.host.getSnapshot().warnings).toEqual(previous);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it("preserves unrelated warnings on undo, unchanged sub count and targeted imports", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      for (const position of [1, 3, 4]) {
+        await session.call({ method: "measure_position", params: { position } });
+        mock.drain(); await session.settled();
+      }
+      const warned = () => session.host.getSnapshot().warnings.map((w) => w.position);
+      const cleared = await session.call({ method: "position_clear", params: { position: 3 } });
+      expect(warned()).toEqual([1, 4]);
+      await session.call({ method: "undo", params: { token: cleared.token } });
+      expect(warned()).toEqual([1, 4]);
+      await session.call({ method: "config_set_sub_count", params: { count: session.stores.config.getSnapshot()!.summary.sub_count, confirm: true } });
+      expect(warned()).toEqual([1, 4]);
+      const request: Request = { method: "mdat_import", params: { path: "/data.mdat", position: 1, assignments: [
+        { measurement: "L", role: "L", index: 0, position: 4 },
+      ] } };
+      const cancelled = await session.call(request);
+      await session.jobs.cancel(cancelled.job);
+      mock.drain(); await session.settled();
+      expect(warned()).toEqual([1, 4]);
+      await session.call(request);
+      mock.drain(); await session.settled();
+      expect(warned()).toEqual([1]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
+  it.each([false, true])("attributes measurement warnings arriving before the start reply once (finished=%s)", async (finished) => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession({ ...mock, request: async (sent) => {
+      const data = await mock.request(sent);
+      if (sent.method === "measure_position") {
+        if (finished) mock.drain();
+        else for (let tick = 0; tick < 4; tick++) mock.tick();
+      }
+      return data;
+    } });
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      await session.call({ method: "measure_position", params: { position: 5 } });
+      const expected = [{ position: 5, notices: [expect.objectContaining({ code: "measurement_low_snr" })] }];
+      expect(session.host.getSnapshot().warnings).toEqual(expected);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toEqual(expected);
+      expect(session.jobs.getSnapshot().history.filter((entry) => entry.type === "log" && entry.code === "measurement_low_snr")).toHaveLength(1);
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
@@ -900,11 +993,13 @@ describe("the previous project's jobs", () => {
   const calculate = { method: "calibrate", params: { settings: null, subs_only: false } } as const;
   const write = { method: "export", params: { kind: "camilla_dsp", folder: "C:/out" } } as const;
   it.each([
+    { name: "external project replacement cancels the measurement and the calculation", opens: true, external: true },
     { name: "cancels the measurement and the calculation", opens: true },
     { name: "leaves them running when the project does not open", opens: false },
-  ])("$name, and never an export", async ({ opens }) => {
+  ])("$name, and never an export", async ({ opens, external }) => {
     const mock = createMockService({ tickMs: 0, results: resultsSummary });
-    const session = createSession(mock);
+    let emit!: (method: string) => void;
+    const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
     try {
       await session.start(); await session.settled(); await session.configure({ method: "mock" });
       const measuring = await session.call(measure);
@@ -912,7 +1007,12 @@ describe("the previous project's jobs", () => {
       const writing = await session.call(write);
       if (!opens) mock.failNext("project_open", "project_io", "missing file");
       mock.calls.length = 0;
-      await session.call({ method: "project_open", params: { path: "C:/rooms/next.secs" } }).catch(() => {});
+      const open = { method: "project_open", params: { path: "C:/rooms/next.secs" } } as const;
+      if (external) {
+        await mock.request(open);
+        emit("project_open");
+        await vi.waitFor(() => expect(session.stores.project.getSnapshot()?.path).toBe(open.params.path));
+      } else await session.call(open).catch(() => {});
       await session.settled();
       expect(mock.calls.filter((call) => call.method === "job_cancel").map((call) => call.params.job)).toEqual(opens ? [measuring.job, calculating.job] : []);
       if (!opens) return;

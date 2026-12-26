@@ -61,7 +61,7 @@ import {
 } from "./settingsView";
 import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeRejectionText, subRoles, targetEffect, targetLevels, targetName, targetPresets, xoGroups } from "./text";
 import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/outputRate";
-import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
+import { SUB_FILTER_ROWS, type BandTypeChoice, type CalibrateActions, type CalibrateJob, type CalibrateView, type SettingEdit, type SubFilterField, type SubLayout, type SubModeChoice } from "./types";
 import { SettingRow, TargetShape, scrollToTop } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
 import { rowShown, settingRow, type SettingRowId } from "./settingRows";
@@ -1093,12 +1093,6 @@ function subSummary(t: ReturnType<typeof useT>, number: ReturnType<typeof useNum
   return parts.join(" · ");
 }
 
-/** `rows` without row `k`. */
-function without<T>(rows: Record<number, T>, k: number): Record<number, T> {
-  const { [k]: _, ...others } = rows;
-  return others;
-}
-
 /** How one sub is aligned: 자동, 고정 or a bundle, with the sub's summary under it. */
 function SubModeSelect({ view, actions, role, token }: Props & { role: string; token: string | undefined }) {
   const t = useT();
@@ -1127,19 +1121,40 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
   const change = (patch: Extract<SettingEdit, { kind: "sub" }>["patch"]) => actions.changeSetting({ kind: "sub", role, patch });
   const bandOptions: Option<BandTypeChoice>[] = [{ value: "off", label: t("calibrate.ba.filter.off") }, ...BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))];
   const layout = e.mode === "bundle" ? layoutOf(s, e.bundle) : "values";
-  // A row without a frequency is no filter and is not stored: its Q and gain wait here until the frequency sends them.
-  const [held, setHeld] = useState<{ allpass: Record<number, [number, number]>; peq: Record<number, [number, number, number]> }>({ allpass: {}, peq: {} });
-  const allpass = [0, 1].map((k) => e.allpass[k] ?? held.allpass[k] ?? ([0, ALLPASS_Q_DEFAULT] as [number, number]));
-  const setAllpass = async (k: number, value: [number, number]) => {
-    if (value[0] <= 0 && !e.allpass[k]) return setHeld((h) => ({ ...h, allpass: { ...h.allpass, [k]: value } }));
-    const stored = await change({ allpass: allpass.map((ap, i) => (i === k ? value : ap)).filter(([hz]) => hz > 0) });
-    if (stored) setHeld((h) => ({ ...h, allpass: without(h.allpass, k) }));
+  type Filter = SubFilterField["filter"];
+  type Draft = { token: object; hz: number; q: number; gain: number; pending: boolean };
+  const [held, setHeld] = useState<Record<Filter, Partial<Record<number, Draft>>>>({ allpass: {}, peq: {} });
+  const drafts = useRef(held);
+  const defaultDraft = (filter: Filter): Draft => ({ token: {}, hz: 0, q: filter === "allpass" ? ALLPASS_Q_DEFAULT : 1, gain: 0, pending: false });
+  const rows = (filter: Filter) => Array.from({ length: SUB_FILTER_ROWS[filter] }, (_, index) => {
+    const draft = held[filter][index] ?? defaultDraft(filter);
+    return e[filter][index] ?? [draft.hz, draft.q, draft.gain] as const;
+  });
+  const keep = (filter: Filter, index: number, draft?: Draft) => {
+    const next = { ...drafts.current[filter] };
+    if (draft) next[index] = draft;
+    else delete next[index];
+    drafts.current = { ...drafts.current, [filter]: next };
+    setHeld(drafts.current);
   };
-  const peq = [0, 1, 2].map((k) => e.peq[k] ?? held.peq[k] ?? ([0, 1, 0] as [number, number, number]));
-  const setPeq = async (k: number, value: [number, number, number]) => {
-    if (value[0] <= 0 && !e.peq[k]) return setHeld((h) => ({ ...h, peq: { ...h.peq, [k]: value } }));
-    const stored = await change({ peq: peq.map((band, i) => (i === k ? value : band)).filter(([hz]) => hz > 0) });
-    if (stored) setHeld((h) => ({ ...h, peq: without(h.peq, k) }));
+  const changeFilter = async (index: number, edit: SubFilterField) => {
+    const { filter, field, value } = edit;
+    if (e[filter][index]) {
+      await actions.changeSetting({ kind: "sub_filter", role, ...edit, row: { settings: s, index } });
+      return;
+    }
+    const before = drafts.current[filter][index] ?? defaultDraft(filter);
+    const pending = before.pending || (field === "hz" && value > 0);
+    const draft = { ...before, [field]: value, pending };
+    keep(filter, index, draft);
+    // Q and gain on a blank row stay local until a frequency is supplied.
+    if (!pending) return;
+    const stored = await actions.changeSetting({
+      kind: "sub_filter", role, ...edit, row: { draft: draft.token, q: draft.q, gain: draft.gain },
+    }, () => {
+      if (field === "hz" && drafts.current[filter][index]?.token === draft.token) keep(filter, index);
+    });
+    if (!stored && drafts.current[filter][index] === draft) keep(filter, index, { ...draft, hz: 0, pending: false });
   };
   return (
     <div className="calibrate-sub-editor" data-ui="calibrate.ba.editor">
@@ -1197,7 +1212,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               onChange={(value) => change({ polarity: value === "inverted" ? -1 : 1 })}
             />
           </div>
-          {allpass.map(([hz, q], k) => (
+          {rows("allpass").map(([hz, q], k) => (
             <div key={k} className="calibrate-fields calibrate-fields--tight">
               <NumberField
                 id={`calibrate.ba.allpass.${k + 1}.hz`}
@@ -1209,9 +1224,9 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
                 unit="Hz"
                 size={5}
                 hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
-                onChange={(value) => setAllpass(k, [value, q])}
+                onChange={(value) => changeFilter(k, { filter: "allpass", field: "hz", value })}
               />
-              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => setAllpass(k, [hz, value])} />
+              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "allpass", field: "q", value })} />
             </div>
           ))}
         </fieldset>
@@ -1249,7 +1264,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
             </div>
           );
         })}
-        {peq.map(([hz, q, gain], k) => (
+        {rows("peq").map(([hz, q, gain], k) => (
           <div key={k} className="calibrate-fields calibrate-fields--tight">
             <NumberField
               id={`calibrate.ba.peq.${k + 1}.hz`}
@@ -1261,20 +1276,20 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               unit="Hz"
               size={5}
               hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
-              onChange={(value) => setPeq(k, [value, q, gain])}
+              onChange={(value) => changeFilter(k, { filter: "peq", field: "hz", value })}
             />
-            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => setPeq(k, [hz, value, gain])} />
+            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "peq", field: "q", value })} />
             <NumberField
               id={`calibrate.ba.peq.${k + 1}.gain`}
               label={t("calibrate.ba.peq.gain")}
-              value={gain}
+              value={gain ?? 0}
               min={SUB_LIMITS.peqGain[0]}
               max={SUB_LIMITS.peqGain[1]}
               step={0.5}
               digits={1}
               unit="dB"
               size={5}
-              onChange={(value) => setPeq(k, [hz, q, value])}
+              onChange={(value) => changeFilter(k, { filter: "peq", field: "gain", value })}
             />
           </div>
         ))}

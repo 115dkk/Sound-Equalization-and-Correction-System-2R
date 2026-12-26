@@ -2,17 +2,18 @@ import type { StepId } from "../app/model";
 import { IpcFailure, internalError, type ResponseOf } from "../ipc/client";
 import type { Ipc } from "../ipc/context";
 import type { Request } from "../ipc/bindings/Request";
+import type { CalibrationSettings } from "../ipc/bindings/CalibrationSettings";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import type { MeasureConfigureParams } from "../ipc/bindings/MeasureConfigureParams";
 import type { ResultCurvesParams } from "../ipc/bindings/ResultCurvesParams";
 import type { ResultCurvesResult } from "../ipc/bindings/ResultCurvesResult";
 import type { CalibrateActions } from "../screens/calibrate/types";
 import { isRangeEdit, rangeRejection } from "../screens/calibrate/settingsView";
-import { createBandTargets, settingEdit } from "./settingsEdits";
+import { createBandTargets, createSubFilterTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, positionWarnings, PROJECT_JOBS, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -61,7 +62,9 @@ type SessionCall = <M extends Request["method"]>(
  * The automatic refresh's calculations (`background`) count as such without it.
  */
 export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext;
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext & {
+  publishEditedSettings?: (settings: CalibrationSettings) => boolean;
+};
 /** For a request the user did not ask for. */
 const AUTOMATIC: RequestContext = { keepsErrors: true };
 
@@ -229,6 +232,8 @@ export function createSession(ipc: Ipc) {
   /** The session's own part of a project replacement (ADR 0056); `replaceProject` empties the table's stores and host fields after it. */
   function resetProjectRuntime() {
     jobs.replaceProject();
+    // Both local and external replacements retire work tied to the previous project.
+    for (const job of jobs.getSnapshot().jobs) cancelReplacedJob(job);
     projectFailures.clear();
     invalidateProjectFollowUps();
     lastAutoRefreshGpuBlockKey = null;
@@ -237,6 +242,9 @@ export function createSession(ipc: Ipc) {
     tutorialReady.set(false);
     // An external replacement sends no request that would clear it; the reads that follow raise their own.
     errors.set(null);
+  }
+  function cancelReplacedJob({ job, kind, epoch, status, cancellable }: LedgerJob) {
+    if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
   }
   const scope = { host, stores, resetProjectRuntime };
   const curveSources = (): CurveSources => ({
@@ -255,6 +263,9 @@ export function createSession(ipc: Ipc) {
     if (keys.includes("modeSpec") && stores.settings.getSnapshot()) await stores.modeSpec.load();
   }
   const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
+    // A start reply can identify an old job after the replacement's cancellation pass.
+    if (job.epoch < jobs.epoch) { cancelReplacedJob(job); return; }
+    if (job.measurementWarnings?.length && isActiveJob(job.status)) positionWarnings(host, job, request);
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
     if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
@@ -275,6 +286,10 @@ export function createSession(ipc: Ipc) {
   let projectVersion = 0;
   let pendingProjectReplacement = false;
   let replacementsAnnounced = 0;
+  function onProjectReplacement(listener: () => void) {
+    projectReplacements.add(listener);
+    return () => { projectReplacements.delete(listener); };
+  }
   function invalidateProjectFollowUps() {
     projectVersion++;
     for (const replaced of projectReplacements) replaced();
@@ -339,8 +354,9 @@ export function createSession(ipc: Ipc) {
         } else if (projectWrites.includes(request.method)) {
           // The previous project's screens stay usable until the next one is there, and the service
           // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
-          while (openings.size) await Promise.all(openings);
-          if (epoch !== jobs.epoch) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
+          const guard = projectGuard();
+          while (guard.alive() && openings.size) await Promise.all(openings);
+          if (epoch !== jobs.epoch || !guard.alive()) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
         }
         // A monitor that cannot be stopped must not keep the next project from opening.
         if (opens) await monitor(false).catch(() => {});
@@ -370,7 +386,9 @@ export function createSession(ipc: Ipc) {
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
         opened();
-        await reload(effects.reload);
+        // A queued filter edit publishes its row identities and settings together.
+        const published = source.method === "calibration_settings_edit" && context?.publishEditedSettings?.(source.data);
+        await reload(published ? effects.reload.filter((key) => key !== "settings") : effects.reload);
         if (epoch !== jobs.epoch) return data;
         for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
         if (edit && epoch === jobs.epoch) host.set({ [edit]: "idle" });
@@ -448,11 +466,12 @@ export function createSession(ipc: Ipc) {
     return {
       edit(patch, context) {
         const epoch = jobs.epoch;
+        const guard = projectBundle ? projectGuard() : null;
         if (projectBundle) pendingProjectEdits++;
         const work = track(async () => {
           try {
             return await ordered.edit((latest) => {
-              if (projectBundle && epoch !== jobs.epoch) throw new Error("the project was replaced before this edit was sent");
+              if (guard && !guard.alive()) throw new Error("the project was replaced before this edit was sent");
               return typeof patch === "function" ? patch(latest) : patch;
             }, context);
           } finally { if (projectBundle) pendingProjectEdits--; }
@@ -535,10 +554,17 @@ export function createSession(ipc: Ipc) {
   };
   const settingsQueue = createWriterQueue();
   const bandTargets = createBandTargets();
+  let subFilterTargets = createSubFilterTargets();
+  let subFilterProject = projectVersion;
   const editSetting: CalibrateActions["changeSetting"] = (change, accepted) => {
     const epoch = jobs.epoch;
     const guard = projectGuard();
     const target = change.kind === "rc_band_edge" || change.kind === "rc_band_remove" ? bandTargets.get(change.band) : null;
+    if (subFilterProject !== projectVersion) {
+      subFilterProject = projectVersion;
+      subFilterTargets = createSubFilterTargets();
+    }
+    const filterTarget = change.kind === "sub_filter" ? subFilterTargets.get(change) : undefined;
     pendingProjectEdits++;
     const work = track(async () => {
       try {
@@ -546,13 +572,26 @@ export function createSession(ipc: Ipc) {
           const latest = stores.settings.getSnapshot();
           if (!guard.alive() || !latest) return false;
           const index = target ? bandTargets.index(latest.rc_bands, target) : -1;
-          const edit = settingEdit(change, latest, index);
+          const filterEdit = change.kind === "sub_filter" ? subFilterTargets.resolve(change, latest, filterTarget) : null;
+          const edit = filterEdit?.edit ?? settingEdit(change, latest, index);
           if (!edit) return false;
           const range = isRangeEdit(edit);
           host.set({ previewHz: null, ...(range || edit.kind === "rc_hi_basis" ? { rangeRejection: null } : {}) });
           try {
-            const settings = await call({ method: "calibration_settings_edit", params: { edit } });
+            const settings = await call({ method: "calibration_settings_edit", params: { edit } }, filterEdit ? {
+              publishEditedSettings: (settings) => {
+                if (!guard.alive()) return false;
+                const observed = stores.settings.getSnapshot();
+                filterEdit.accept(settings, observed);
+                const unchanged = observed === latest;
+                // Another entry point may have published a newer settings reply.
+                if (unchanged) stores.settings.set(settings);
+                accepted?.(edit);
+                return unchanged;
+              },
+            } : undefined);
             if (!guard.alive()) return false;
+            if (filterEdit) return true;
             bandTargets.commit(latest.rc_bands, edit, change, index, settings.rc_bands);
             stores.settings.set(settings);
             accepted?.(edit);
@@ -606,7 +645,7 @@ export function createSession(ipc: Ipc) {
     if (project?.path || project?.tutorial) return true;
     const path = await call({ method: "dialog_save_project", params: { suggested: "" } });
     if (!path || !guard.alive()) return false;
-    await call({ method: "project_save", params: { path } }); return true;
+    await call({ method: "project_save", params: { path } }); return guard.alive();
   }); }
   function refreshCurves(params: ResultCurvesParams) { return track(async () => {
     const ticket = ++curveVersion;
@@ -891,7 +930,7 @@ export function createSession(ipc: Ipc) {
     });
   }
   return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, curveParams, curveSources, ensureSaved, monitor, start, dispose, resetProjectRuntime,
-    canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
+    canContinueRefresh, projectEditsSettled, projectGuard, onProjectReplacement, editSetting,
     setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,
     navigate: (current: StepId) => host.set({ current }) };

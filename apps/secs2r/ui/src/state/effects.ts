@@ -5,7 +5,7 @@ import type { JobStarted } from "../ipc/bindings/JobStarted";
 import { IpcFailure, type ResponseOf } from "../ipc/client";
 import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
-import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
+import { isMeasurementWarning, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
 import { computeUnavailableError, sessionGpuBlocked } from "./calibration";
@@ -25,7 +25,7 @@ const recorded = ["measure", "sample_load", "mdat_import"] as const;
 const inputs = [...measurements, ...settings, ...target, "dsp_set", "measure_configure"] as const;
 
 /** Jobs whose result only the project they started in can take. An export or an apply works from its own copy and goes on (ADR 0009). */
-const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
+export const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
 /** Project replacement reloads all project resources, including empty results. */
 const PROJECT_REPLACED = ["project_new", "project_open"] as const;
 const reloads = {
@@ -57,7 +57,7 @@ export type ResourceKey = keyof typeof reloads;
 export const projectEdits: readonly Request["method"][] = reloads.project.mutations;
 export const refreshInputs: readonly Request["method"][] = [...inputs, "mic_calibration_attach"];
 /** What writes to the project the service holds: the edits, and the jobs whose result it stores. */
-export const projectWrites: readonly Request["method"][] = [...projectEdits.filter((method) => method !== "project_save"), "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
+export const projectWrites: readonly Request["method"][] = [...projectEdits, "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
 export const refreshMeasurements: readonly JobKind[] = recorded;
 /** A request with its response, keyed by `method` so a rule that checks the method reads the response's own type. */
 export type RequestSource = { [M in Request["method"]]: { method: M; request: Extract<Request, { method: M }>; data: ResponseOf<M> } }[Request["method"]];
@@ -85,6 +85,21 @@ export type Rule = {
   beforeReload?: (ctx: EffectContext) => void;
   apply?: (ctx: EffectContext) => void | Promise<void>;
 };
+/** New notices can be shown during a sweep. Only a committed replacement retires the old ones. */
+export function positionWarnings(host: Session["host"], job: LedgerJob, request: JobRequestContext | null) {
+  if (request?.method !== "measure_position") return;
+  const { position } = request.params;
+  const warnings = host.getSnapshot().warnings;
+  const notices = job.measurementWarnings ?? [];
+  const previous = warnings.find((w) => w.position === position)?.notices ?? [];
+  const old = previous.filter((notice) => !notices.includes(notice));
+  const current = job.status === "succeeded" ? notices
+    : job.status === "failed" || job.status === "cancelled" ? old
+    : [...old, ...notices];
+  const other = warnings.filter((w) => w.position !== position);
+  host.set({ warnings: current.length ? [...other, { position, notices: current }] : other });
+}
+
 const requested = (...methods: Request["method"][]) => (trigger: Trigger) => "request" in trigger && methods.includes(trigger.request);
 /** Preserve the old synchronous response/finish commits, then reload resources,
  * then apply follow-up requests in table order. The session owns epoch checks. */
@@ -101,39 +116,35 @@ export const RULES: readonly Rule[] = [
   {
     name: "project.replace", when: requested("project_new", "project_open"),
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
-    beforeReload: ({ replaceProject, jobs, run }) => {
-      replaceProject();
-      // The previous project's work would hold the device or the engine for a result nobody can store.
-      for (const { job, kind, epoch, status, cancellable } of jobs.getSnapshot().jobs) {
-        if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
-      }
-    },
+    beforeReload: ({ replaceProject }) => replaceProject(),
     // Project replacement reads the stored method; tutorial setup owns writes.
     apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
-    name: "warnings.replace-position", when: requested("measure_position", "position_clear", "mdat_import"),
+    name: "warnings.replace-position", when: requested("position_clear", "undo", "config_apply_preset", "config_set_sub_count", "layout_set"),
     beforeReload: ({ source, host }) => {
-      if (!("data" in source)) return;
-      const request = source.request;
-      if (request.method !== "measure_position" && request.method !== "position_clear" && request.method !== "mdat_import") return;
-      const params = request.params;
-      const positions = new Set<number>([params.position, ...("assignments" in params ? params.assignments.flatMap((a) => (a.position === null ? [] : [a.position])) : [])]);
-      host.set({ warnings: host.getSnapshot().warnings.filter((w) => !positions.has(w.position)) });
+      if (!("method" in source)) return;
+      const warnings = host.getSnapshot().warnings;
+      if (source.method === "position_clear") {
+        host.set({ warnings: warnings.filter((w) => w.position !== source.request.params.position) });
+      } else if (source.method === "undo") {
+        host.set({ warnings: warnings.filter((w) => source.data.positions.includes(w.position)) });
+      } else if (source.method === "layout_set") {
+        host.set({ warnings: source.data.undo_token ? [] : warnings.filter((w) => w.position <= source.data.layout.count) });
+      } else if ((source.method === "config_apply_preset" || source.method === "config_set_sub_count") && source.data.undo_token) {
+        host.set({ warnings: [] });
+      }
     },
   },
   {
     name: "warnings.replace-sample",
-    when: requested("sample_load", "config_apply_preset", "config_set_sub_count", "layout_set", "undo"),
+    when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && (trigger.finished === "sample_load" || trigger.finished === "mdat_import"),
     beforeReload: ({ source, host }) => {
-      if (!("method" in source)) return;
-      if (source.method === "layout_set") {
-        const cleared = Boolean(source.data.undo_token);
-        const count = source.data.layout.count;
-        host.set({ warnings: cleared ? [] : host.getSnapshot().warnings.filter((w) => w.position <= count) });
-        return;
-      }
-      host.set({ warnings: [] });
+      if (!("job" in source)) return;
+      const request = source.request;
+      const warnings = host.getSnapshot().warnings;
+      if (request?.method === "sample_load") host.set({ warnings: warnings.filter((w) => w.position > request.count) });
+      if (request?.method === "mdat_import") host.set({ warnings: warnings.filter((w) => !request.positions.includes(w.position)) });
     },
   },
   {
@@ -149,14 +160,9 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: "warnings.position",
-    when: (trigger) => "log" in trigger && ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"].includes(trigger.log),
+    when: (trigger) => ("log" in trigger && isMeasurementWarning(trigger.log)) || ("finished" in trigger && trigger.finished === "measure"),
     beforeReload: ({ source, host }) => {
-      if (!("event" in source) || source.event.event !== "log" || source.request?.method !== "measure_position") return;
-      const { event, request } = source;
-      const h = host.getSnapshot();
-      const position = request.params.position;
-      const old = h.warnings.find((w) => w.position === position);
-      host.set({ warnings: [...h.warnings.filter((w) => w.position !== position), { position, notices: [...(old?.notices ?? []), { code: event.code, params: event.params }] }] });
+      if ("job" in source) positionWarnings(host, source.job, source.request);
     },
   },
   {

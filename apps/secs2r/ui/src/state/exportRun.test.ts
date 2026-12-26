@@ -63,6 +63,26 @@ it("counts an export as running from the press, before the service has answered 
   } finally { release(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("tracks the requested export while a side mdat job remains active", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  const running = () => activeExport(session.jobs.getSnapshot());
+  try {
+    await session.start(); await session.settled();
+    const sideJob = 901;
+    mock.events.emit({ event: "started", job: sideJob, kind: "export" });
+    expect(running()).toBeNull();
+    startExport(session, "before_after_mdat");
+    expect(running()).toBe("before_after_mdat");
+    await session.settled();
+    expect(session.jobs.getSnapshot().starting).toEqual([]);
+    expect(running()).toBe("before_after_mdat");
+    mock.drain(); await session.settled();
+    expect(session.jobs.getSnapshot().jobs.find((job) => job.job === sideJob)?.status).toBe("running");
+    expect(running()).toBeNull();
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("handles an export that finishes before its start reply only once", async () => {
   const mock = createMockService({ tickMs: 0 });
   let finished: FinishedJob | undefined;

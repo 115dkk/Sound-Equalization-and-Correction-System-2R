@@ -16,6 +16,7 @@ import { renderWith } from "../../test/render";
 import { CalibrateScreen } from "./CalibrateScreen";
 import * as fx from "./fixtures";
 import { useCalibrateScreen } from "./useCalibrateScreen";
+import type { SettingEdit } from "./types";
 import { xoGroups } from "./text";
 
 let mock: ReturnType<typeof createMockService>;
@@ -235,6 +236,158 @@ describe("useCalibrateScreen", () => {
       expect((await mock.request({ method: "calibration_settings_get" })).rc_bands).toEqual(expected);
     } finally { release(); await session.settled(); rendered.unmount(); }
   });
+  it.each(["peq", "allpass", "remove duplicate", "add drafts", "refused add", "external refresh", "shared peq"] as const)(
+    "merges delayed sub filter edits through the screen: %s",
+    async (scenario) => {
+      installFakeCanvas();
+      const role = "SW1";
+      const filter = scenario === "allpass" || scenario === "remove duplicate" ? "allpass" : "peq";
+      const peq: [number, number, number][] = scenario === "add drafts" || scenario === "refused add" ? [] : [[35, 1, -1], [70, 2, -3]];
+      const allpass: [number, number][] = scenario === "remove duplicate" ? [[45, 1], [45, 1]] : [[40, 1], [65, 2]];
+      const apply = (edit: SettingEdit) => perform(() => session.call({ method: "calibration_settings_edit", params: { edit } }));
+      if (scenario === "shared peq") {
+        await apply({ kind: "sub_mode", role, mode: "bundle:A" });
+        await apply({ kind: "sub_mode", role: "SW2", mode: "bundle:A" });
+        await apply({ kind: "sub_layout", bundle: "A", layout: "dba" });
+      } else {
+        await apply({ kind: "sub_mode", role, mode: "fixed" });
+      }
+      await apply({ kind: "sub", role, patch: { peq, allpass } });
+      function Live() {
+        const { view, actions } = useCalibrateScreen();
+        return view ? <CalibrateScreen view={view} actions={actions} /> : null;
+      }
+      const rendered = renderWith(<Live />, { session });
+      const input = (row: number, field: string) => rendered.container.querySelector<HTMLInputElement>(`[data-ui="calibrate.ba.${filter}.${row}.${field}"]`)!;
+      const commit = (row: number, field: string, value: string) => {
+        const control = input(row, field);
+        fireEvent.change(control, { target: { value } });
+        fireEvent.keyDown(control, { key: "Enter" });
+      };
+      if (scenario === "add drafts" || scenario === "refused add") {
+        commit(3, "gain", "-6");
+        commit(3, "q", "2");
+      }
+      const wait = () => {
+        let resolve!: () => void;
+        const promise = new Promise<void>((done) => { resolve = done; });
+        return { promise, resolve };
+      };
+      const firstWrite = wait();
+      const release = wait();
+      const followup = wait();
+      const finish = wait();
+      const original = mock.request;
+      let writes = 0;
+      let delayedRead = false;
+      mock.calls.length = 0;
+      if (scenario === "refused add") mock.failNext("calibration_settings_edit", "project_io");
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "calibration_settings_edit" && request.params.edit.kind === "sub" && ++writes === 1) {
+          if (scenario === "refused add") {
+            firstWrite.resolve();
+            await release.promise;
+            return original(request);
+          }
+          const response = await original(request);
+          firstWrite.resolve();
+          await release.promise;
+          return response;
+        }
+        if (scenario === "remove duplicate" && writes === 1 && request.method === "results" && !delayedRead) {
+          delayedRead = true;
+          followup.resolve();
+          await finish.promise;
+        }
+        return original(request);
+      });
+      try {
+        await act(async () => {
+          if (scenario === "remove duplicate") commit(1, "hz", "0");
+          else if (scenario === "add drafts" || scenario === "refused add") commit(3, "hz", "45");
+          else if (filter === "peq") commit(1, "hz", "43");
+          else commit(1, "q", "1.5");
+          await firstWrite.promise;
+        });
+        if (scenario === "shared peq") {
+          const otherSub = rendered.container.querySelector('[data-ui="calibrate.ba.edit.SW2"]')!;
+          fireEvent.click(otherSub);
+          expect(otherSub.getAttribute("aria-checked")).toBe("true");
+        }
+        act(() => {
+          if (scenario === "remove duplicate") {
+            // Both visible rows still have the original frequency and identical values.
+            commit(1, "q", "8");
+            commit(2, "q", "3");
+          } else if (scenario === "add drafts") {
+            commit(3, "q", "4");
+            commit(2, "hz", "82");
+            commit(2, "gain", "1.5");
+          } else if (scenario === "refused add") {
+            commit(3, "q", "4");
+          } else if (scenario === "peq") {
+            commit(1, "q", "4");
+            commit(1, "gain", "-5");
+            commit(2, "q", "3");
+          } else if (scenario === "shared peq") {
+            commit(1, "q", "4");
+          } else if (scenario === "allpass") {
+            commit(1, "hz", "53");
+            commit(2, "q", "4");
+          }
+        });
+        expect(writes).toBe(1);
+        if (scenario === "remove duplicate") {
+          await act(async () => { release.resolve(); await followup.promise; });
+          // A new edit during the follow-up reads sees the already compacted row.
+          expect(input(2, "hz").getAttribute("aria-valuenow")).toBe("0");
+          commit(1, "hz", "54");
+        }
+        if (scenario === "external refresh") {
+          await act(async () => {
+            await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "room_volume", m3: 88 } } });
+          });
+          expect(input(1, "hz").getAttribute("aria-valuenow")).toBe("43");
+          commit(1, "q", "4");
+          const seenVolumes: (number | null | undefined)[] = [];
+          const unsubscribe = session.stores.settings.subscribe(() => seenVolumes.push(session.stores.settings.getSnapshot()?.room_volume_m3));
+          try {
+            await perform(release.resolve);
+            expect(seenVolumes.length).toBeGreaterThan(0);
+            expect(seenVolumes.every((volume) => volume === 88)).toBe(true);
+          } finally { unsubscribe(); }
+        }
+        await perform(() => { release.resolve(); finish.resolve(); });
+        if (scenario === "refused add") {
+          expect((await mock.request({ method: "calibration_settings_get" })).subs_manual[role]?.peq).toEqual([]);
+          expect(input(3, "q").getAttribute("aria-valuenow")).toBe("4");
+          expect(writes).toBe(1);
+          await perform(() => commit(3, "hz", "48"));
+        }
+        const expected = {
+          peq: [[43, 4, -5], [70, 3, -3]],
+          allpass: [[53, 1.5], [65, 4]],
+          "remove duplicate": [[54, 3]],
+          "add drafts": [[45, 4, -6], [82, 1, 1.5]],
+          "refused add": [[48, 4, -6]],
+          "external refresh": [[43, 4, -1], [70, 2, -3]],
+          "shared peq": [[43, 4, -1], [70, 2, -3]],
+        }[scenario];
+        expect(session.stores.settings.getSnapshot()?.subs_manual[role]?.[filter]).toEqual(expected);
+        const stored = await mock.request({ method: "calibration_settings_get" });
+        expect(stored.subs_manual[role]?.[filter]).toEqual(expected);
+        if (scenario === "shared peq") {
+          expect(stored.subs_manual.SW2?.peq).toEqual(expected);
+          expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "sub", role: "SW2", patch: { peq: expected } } } });
+        }
+      } finally {
+        release.resolve();
+        finish.resolve();
+        await session.settled();
+        rendered.unmount();
+      }
+    },
+  );
   it("reads the DSP's taps, budget and output rate, counting 자동 as 48 kHz", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     expect(result.current.view).toMatchObject({ firTaps: 65536, firBudget: 2097152, outputRate: 48000 });

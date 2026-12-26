@@ -13,7 +13,7 @@ import { createSession } from "../../state/session";
 import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { Translate } from "../../i18n/react";
 import { renderWith } from "../../test/render";
-import { settingEdit } from "../../state/settingsEdits";
+import { createSubFilterTargets, settingEdit } from "../../state/settingsEdits";
 import type { PlotScale, ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader } from "./CalibrateScreen";
 import { LOADING_DELAY_MS } from "./ResultGraph";
@@ -113,8 +113,11 @@ function setup(
   } = {},
 ) {
   const actions = mockActions();
+  const filters = createSubFilterTargets();
   const changeSetting: CalibrateActions["changeSetting"] = async (change, accepted) => {
-    const edit = settingEdit(change, view.settings);
+    const edit = change.kind === "sub_filter"
+      ? filters.resolve(change, view.settings, filters.get(change))?.edit
+      : settingEdit(change, view.settings);
     if (!edit || !await actions.changeSetting(edit)) return false;
     accepted?.(edit);
     return true;
@@ -3040,7 +3043,7 @@ describe("settings whose effect the card has to show (audit uiplot)", () => {
     // A row without a frequency is no filter: nothing to store yet.
     expect(actions.changeSetting).not.toHaveBeenCalled();
     await act(async () => commitNumber("calibrate.ba.peq.1.hz", "45"));
-    expect(actions.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW1", patch: { peq: [[45, 4, -6]] } }]);
+    expect(actions.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub_filter", role: "SW1", filter: "peq", field: "hz", value: 45, row: { draft: expect.any(Object), q: 4, gain: -6 } }]);
     cleanupAll();
 
     const two = mockActions();
@@ -3051,6 +3054,6 @@ describe("settings whose effect the card has to show (audit uiplot)", () => {
     expect(shown("calibrate.ba.allpass.1.q")).not.toBe("2.00");
     commitNumber("calibrate.ba.allpass.1.q", "3");
     await act(async () => commitNumber("calibrate.ba.allpass.1.hz", "60"));
-    expect(two.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub", role: "SW2", patch: { allpass: [[60, 3]] } }]);
+    expect(two.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub_filter", role: "SW2", filter: "allpass", field: "hz", value: 60, row: { draft: expect.any(Object), q: 3, gain: 0 } }]);
   });
 });

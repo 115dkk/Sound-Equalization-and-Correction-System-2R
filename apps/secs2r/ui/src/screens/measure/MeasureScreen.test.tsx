@@ -341,9 +341,9 @@ describe("측정·가져오기 screen", () => {
   });
 
   it.each([
-    ["ko", "스윕 중에도 바로 멈춥니다. 재생 중이던 스윕은 저장하지 않습니다.", "측정을 멈추는 중입니다."],
-    ["en", "Stops at once, even during a sweep. The sweep being played is not saved.", "Stopping the measurement."],
-  ] as const)("says that a cancel stops the sweep at once (%s, text_ui-03)", (locale, hint, cancelling) => {
+    ["ko", "스윕 정지를 요청하며, 진행 중인 스윕은 저장하지 않습니다. REW에서 최대 2초간 재시도해도 정지가 확인되지 않으면 REW에서 직접 취소하십시오.", "측정을 멈추는 중입니다."],
+    ["en", "Requests a stop without saving the current sweep. If REW does not confirm the stop after up to 2 seconds of retries, cancel the measurement in REW.", "Stopping the measurement."],
+  ] as const)("distinguishes a stop request from REW confirmation and explains how to stop manually (%s, text_ui-03)", (locale, hint, cancelling) => {
     renderStep(measuringView, makeActions(), { locale });
     const described = ui("measure.cancel").getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
     expect(described).toContain(hint);

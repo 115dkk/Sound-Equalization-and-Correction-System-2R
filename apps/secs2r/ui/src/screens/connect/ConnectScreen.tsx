@@ -21,29 +21,12 @@ import { TextBox } from "../export/fields";
 import { roleName } from "../system/text";
 import { MicCalibrationField } from "./MicCalibrationField";
 import { MicMeterPanel, type MicMeterView } from "./MicMeterPanel";
-import { isAsio, levelRoles, levelsPassed, masterLevelMax, missingLevels, pathReady } from "./state";
+import { levelRoles, levelsPassed, masterLevelMax, missingLevels, pathReady, selectedRewDevices } from "./state";
 import type { ConnectActions, ConnectPath, ConnectState, ConnectView, RewProblem } from "./types";
 import "./connect.css";
 
 /** REW's audio drivers (`POST /audio/driver`); a name REW reports beyond these (Core Audio and the like) is shown as is. */
 const REW_DRIVERS = ["ASIO", "Java"] as const;
-
-/**
- * The REW device the screen shows for one direction: the stored name when REW
- * lists it (REW opens it before each sweep), else the device REW has open now (R7).
- * ASIO has one device for both directions, and the stored output names it first.
- */
-function rewDevice(view: ConnectState, kind: "input" | "output"): string | null {
-  const details = view.rew.details;
-  const stored = (of: "input" | "output"): string | null => {
-    const name = of === "input" ? view.settings?.input_device : view.settings?.output_device;
-    const devices = (of === "input" ? details.inputs : details.outputs) ?? [];
-    return name && devices.some((d) => d.name === name) ? name : null;
-  };
-  const opened = isAsio(details.driver) ? (stored("output") ?? stored("input")) : stored(kind);
-  if (opened !== null) return opened;
-  return (kind === "input" ? details.current?.inputDevice : details.current?.outputDevice) ?? null;
-}
 
 const PATHS: readonly ConnectPath[] = ["native", "rew", "mock", "mdat"];
 
@@ -340,9 +323,8 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
     if (selected === null) return [{ value: "", label: t("connect.rew.unknown") }, ...options];
     return options.some((o) => o.value === selected) ? options : [...options, { value: selected, label: selected }];
   };
-  const rewInput = rew ? rewDevice(view, "input") : null;
-  const rewOutput = rew ? rewDevice(view, "output") : null;
   const driver = view.rew.details.driver ?? null;
+  const { input: rewInput, output: rewOutput } = selectedRewDevices(settings, view.rew.details);
   const drivers: readonly string[] = view.rew.details.drivers ?? REW_DRIVERS;
   const driverOptions: Option<string>[] = driver === null
     ? [{ value: "", label: rewReachable ? t("connect.rew.unknown") : t("connect.device.after_rew") }]
@@ -570,7 +552,7 @@ export function micInput(t: Translate, view: ConnectState): string | null {
   const settings = view.settings;
   if (!settings || view.path === "mdat" || view.path === null) return null;
   if (view.path === "rew") {
-    const device = rewDevice(view, "input");
+    const device = selectedRewDevices(settings, view.rew.details).input;
     const input = view.rew.details.current?.input;
     const names = view.rew.details.inputChannelNames ?? [];
     return t("connect.mic.input", { channel: input ?? inputLabel(t, settings.input_channel, names), device: device ?? t("connect.rew.unknown") });

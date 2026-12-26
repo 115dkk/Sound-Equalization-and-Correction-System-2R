@@ -132,8 +132,22 @@ export type { SettingEdit } from "../../ipc/bindings/SettingEdit";
 export type { SubLayout } from "../../ipc/bindings/SubLayout";
 export type { SubModeChoice } from "../../ipc/bindings/SubModeChoice";
 
-/** Local band operations are resolved against the latest settings before IPC. */
+export const SUB_FILTER_ROWS = { allpass: 2, peq: 3 } as const;
+
+export type SubFilterField = { value: number } & (
+  | { filter: "allpass"; field: "hz" | "q" }
+  | { filter: "peq"; field: "hz" | "q" | "gain" }
+);
+
+export type SubFilterChange = SubFilterField & {
+  kind: "sub_filter";
+  role: string;
+  row: { settings: CalibrationSettings; index: number } | { draft: object; q: number; gain: number };
+};
+
+/** Local row operations are resolved against the latest settings before IPC. */
 export type SettingChange = SettingEdit
+  | SubFilterChange
   | { kind: "rc_band_edge"; band: import("../../ipc/bindings/RcBand").RcBand; edge: "lower" | "upper"; hz: number }
   | { kind: "rc_band_remove"; band: import("../../ipc/bindings/RcBand").RcBand }
   | { kind: "rc_band_add"; primaryHi: number };

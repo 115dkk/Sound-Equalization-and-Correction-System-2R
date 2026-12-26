@@ -17,7 +17,8 @@ export function initialExportRun(): ExportRunState {
 
 /** Only a local request identifies the kind of files being written: one still being answered, or a running job's. */
 export function activeExport(ledger: LedgerState): ExportKind | null {
-  const request = ledger.starting.find((start) => start.method === "export") ?? ledger.jobs.find((job) => job.kind === "export" && isActiveJob(job.status))?.request;
+  const request = ledger.starting.find((start) => start.method === "export")
+    ?? ledger.jobs.find((job) => job.kind === "export" && job.request?.method === "export" && isActiveJob(job.status))?.request;
   return request?.method === "export" ? request.params.kind : null;
 }
 

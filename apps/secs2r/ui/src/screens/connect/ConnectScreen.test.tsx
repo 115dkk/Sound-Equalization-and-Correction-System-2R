@@ -244,6 +244,10 @@ describe("ConnectScreen", () => {
     setup(asio({ input_device: "B", output_device: "gone" }));
     expect(shown()).toEqual(["B", "B"]);
     cleanupScreen();
+    setup(asio({ input_device: "B", output_device: "" }));
+    expect(shown()).toEqual(["B", "B"]);
+    expect(must("connect.mic.input").textContent).toBe(translate("ko", "connect.mic.input", { channel: "1", device: "B" }));
+    cleanupScreen();
     // Java opens one device for each direction.
     const java = asio({ input_device: "A", output_device: "B" });
     setup({ ...java, rew: { ...java.rew, details: { ...java.rew.details, driver: "Java" } } });

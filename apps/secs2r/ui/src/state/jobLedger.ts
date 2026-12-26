@@ -5,6 +5,7 @@ import { isVisibleLog } from "../app/jobs/jobText";
 import type { IpcError } from "../ipc/bindings/IpcError";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import type { JobId } from "../ipc/bindings/JobId";
+import type { Notice } from "../ipc/bindings/Notice";
 import type { JobKind } from "../ipc/bindings/JobKind";
 import type { JobSnapshot } from "../ipc/bindings/JobSnapshot";
 import type { JobStarted } from "../ipc/bindings/JobStarted";
@@ -17,13 +18,20 @@ export type FinishedJob = Extract<JobEvent, { event: "finished" }>;
 export type JobRequestContext = (
   | Extract<Request, { method: "measure_position" | "export" }>
   | { method: "calibrate"; params: { subs_only: boolean; mimo: boolean } }
-  | { method: "sample_load" | "mdat_import" | "recommend_xo" | "mimo" }
+  | { method: "sample_load"; count: number }
+  | { method: "mdat_import"; positions: number[] }
+  | { method: "recommend_xo" | "mimo" }
   /** 적용 (ADR 0018): which target the `apply` job pushes to. */
   | { method: "apply_camilla" | "apply_eqapo" }
 ) & { epoch: number; background?: boolean; autoRefreshRevision?: number; mimo?: boolean; calibrateOnFailure?: boolean;
   /** Started by itself after a failed recommendation, whose reason stays on show (ADR 0028). */
   followsFailure?: boolean };
+export const isMeasurementWarning = (code: string) =>
+  ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"].includes(code);
+
 export type LedgerJob = JobSnapshot & {
+  /** Bound to the job ID even when the start reply has not identified its position yet. */
+  measurementWarnings?: Notice[];
   epoch: number; request: JobRequestContext | null;
   completionHandled: boolean; completionOrder: number | null;
   startedAt: number; stageStartedAt: number; stageStartDone: number; finishedAt: number | null;
@@ -132,7 +140,10 @@ export function ledgerReducer(state: LedgerState, action: LedgerAction): LedgerS
   }
   if (event.event === "log") {
     if (isMonitorJob(known.kind) || !isVisibleLog(event.code)) return state;
-    return push({ ...state, observedOrder: order }, { at, job: event.job, kind: known.kind, type: "log", code: event.code, params: event.params });
+    const jobs = known.kind === "measure" && isMeasurementWarning(event.code)
+      ? state.jobs.map((job) => job === known ? { ...job, measurementWarnings: [...(job.measurementWarnings ?? []), { code: event.code, params: event.params }] } : job)
+      : state.jobs;
+    return push({ ...state, jobs, observedOrder: order }, { at, job: event.job, kind: known.kind, type: "log", code: event.code, params: event.params });
   }
   if (event.event !== "finished") return state;
   const next = keep({ ...state, observedOrder: order }, [...state.jobs.filter((job) => job.job !== event.job), {
@@ -174,7 +185,9 @@ const contextFor = (request: Request, epoch: number): JobRequestContext | null =
   switch (request.method) {
     case "measure_position": case "export": return { ...request, epoch };
     case "calibrate": return { method: request.method, params: { subs_only: request.params.subs_only, mimo: request.params.mimo ?? false }, epoch };
-    case "sample_load": case "mdat_import": case "recommend_xo": case "mimo": case "apply_camilla": case "apply_eqapo": return { method: request.method, epoch };
+    case "sample_load": return { method: request.method, epoch, count: request.params.positions ?? 1 };
+    case "mdat_import": return { method: request.method, epoch, positions: [...new Set(request.params.assignments.map((a) => a.position ?? request.params.position))] };
+    case "recommend_xo": case "mimo": case "apply_camilla": case "apply_eqapo": return { method: request.method, epoch };
     default: return null;
   }
 };
