@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use secs_sys::host::MAIN_APP_NAMES;
 use secs_types::ipc::{
     ErrorCode, HostLogLine, HostRequest, HostResponse, HostStatus, IpcError, PendingUpdate,
     ServiceState, UpdatePolicy,
@@ -18,16 +19,17 @@ use secs_types::rules::HostLogEvent;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
 const SHELL_HIDDEN_ARGUMENT: &str = "--hidden";
-const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
 const PORTABLE_MARKER: &str = "portable";
 const SETTINGS_FILE: &str = "settings.json";
 const PENDING_UPDATE_FILE: &str = "update.json";
 const APP_CONFIG_DIRECTORY: &str = "io.github.115dkk.secs2r";
 const TRAY_ID: &str = "main";
+/// Tells the page why the tray's own command did not open SECS 2R.
+const TRAY_OPEN_ERROR: &str = "tray-open-error";
 const FIRST_UPDATE_CHECK: Duration = Duration::from_secs(60);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// The app's own limits. Without one, a server that accepts the connection and
@@ -75,7 +77,8 @@ impl UpdateOffer {
 trait HostPlatform: Send + Sync + 'static {
     fn set_shell_autostart(&self, executable: Option<&Path>) -> Result<(), IpcError>;
     fn spawn_detached(&self, executable: &Path, args: &[&str]) -> Result<(), IpcError>;
-    fn main_app_running(&self) -> bool;
+    /// `None` when the processes could not be listed.
+    fn main_app_running(&self) -> Option<bool>;
 }
 
 #[derive(Debug)]
@@ -90,8 +93,8 @@ impl HostPlatform for NativeHost {
         secs_sys::host::spawn_detached(executable, args)
     }
 
-    fn main_app_running(&self) -> bool {
-        secs_sys::host::process_running_in_current_session(&MAIN_APP_NAMES).unwrap_or(true)
+    fn main_app_running(&self) -> Option<bool> {
+        secs_sys::host::process_running_in_current_session(&MAIN_APP_NAMES).ok()
     }
 }
 
@@ -269,6 +272,13 @@ impl<P: HostPlatform> HostShell<P> {
     }
 
     fn open_app(&self) -> Result<(), IpcError> {
+        // Two copies overwrite each other's settings.
+        if self.platform.main_app_running() == Some(true) {
+            return Err(
+                IpcError::new(ErrorCode::ApplyFailed, "SECS 2R is already open")
+                    .with_param("reason", "already_running"),
+            );
+        }
         let directory = self.install_directory()?;
         let names = std::fs::read_dir(directory)
             .map_err(|error| {
@@ -451,7 +461,7 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
     let shell = app.state::<Arc<HostShell<NativeHost>>>();
     if shell_update_skip(
         install_directory.join(PORTABLE_MARKER).is_file(),
-        shell.platform.main_app_running(),
+        shell.platform.main_app_running() != Some(false),
         policy,
     )
     .is_some()
@@ -490,10 +500,6 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
             .map_err(|error| error.to_string())
     })
     .await?;
-    if shell.platform.main_app_running() {
-        return Ok(());
-    }
-
     let pending = pending_update(
         env!("CARGO_PKG_VERSION"),
         &update.version,
@@ -501,16 +507,54 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
         &update.raw_json,
     );
     let encoded = serde_json::to_vec_pretty(&pending).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&app_config).map_err(|error| error.to_string())?;
-    secs_types::fs::write_atomic_bytes(&app_config.join(PENDING_UPDATE_FILE), &encoded)
+    install_while_idle(
+        &app_config,
+        || shell.platform.main_app_running(),
+        &encoded,
+        || {
+            #[cfg(windows)]
+            {
+                update.verify(&bytes).map_err(|error| error.to_string())?;
+                show_tray(app, false);
+                secs_sys::host::launch_verified_update(&app_config, &bytes, false).map_err(
+                    |error| {
+                        show_tray(app, true);
+                        error.to_string()
+                    },
+                )
+            }
+            #[cfg(not(windows))]
+            update
+                .restart_after_install(false)
+                .install(&bytes)
+                .map_err(|error| {
+                    show_tray(app, true);
+                    error.to_string()
+                })
+        },
+    )
+}
+
+fn install_while_idle(
+    config: &Path,
+    running: impl Fn() -> Option<bool>,
+    pending: &[u8],
+    install: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _install = match secs_sys::host::begin_update_install(config) {
+        Ok(guard) => guard,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(error) => return Err(format!("could not lock app startup: {error}")),
+    };
+    if running() != Some(false) {
+        return Ok(());
+    }
+    secs_types::fs::write_atomic_bytes(&config.join(PENDING_UPDATE_FILE), pending)
         .map_err(|error| error.to_string())?;
-    update
-        .restart_after_install(false)
-        .install(&bytes)
-        .map_err(|error| {
-            show_tray(app, true);
-            error.to_string()
-        })
+    if running() != Some(false) {
+        return Ok(());
+    }
+    install()
 }
 
 fn show_tray(app: &AppHandle, visible: bool) {
@@ -662,7 +706,11 @@ fn main() {
                     "open" => show_main(app),
                     "open_app" => {
                         let shell = app.state::<Arc<HostShell<NativeHost>>>();
-                        let _ = shell.open_app();
+                        if let Err(error) = shell.open_app() {
+                            // The tray has no text of its own; the page has.
+                            show_main(app);
+                            let _ = app.emit_to("main", TRAY_OPEN_ERROR, error);
+                        }
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -815,8 +863,8 @@ mod tests {
             Ok(())
         }
 
-        fn main_app_running(&self) -> bool {
-            self.main_running
+        fn main_app_running(&self) -> Option<bool> {
+            Some(self.main_running)
         }
     }
 
@@ -842,6 +890,24 @@ mod tests {
     }
 
     #[test]
+    fn open_app_does_not_start_a_second_copy() {
+        let root = std::env::temp_dir().join(format!("secs2r-shell-open-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join(MAIN_APP_NAMES[0]), b"").unwrap();
+        let mut fake = FakeHost::new(ServiceState::Running, vec![]);
+        let executable = root.join("secs2r-host-shell.exe");
+        host_shell(fake.clone(), executable.clone())
+            .open_app()
+            .unwrap();
+        assert_eq!(fake.actions().len(), 1);
+        fake.main_running = true;
+        let result = host_shell(fake.clone(), executable).open_app();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fake.actions().len(), 1, "spawned a second copy");
+        assert_eq!(result.unwrap_err().params["reason"], "already_running");
+    }
+
+    #[test]
     fn shell_update_skip_rules_require_installed_idle_auto_mode() {
         assert_eq!(
             shell_update_skip(true, false, UpdatePolicy::Auto),
@@ -860,6 +926,44 @@ mod tests {
             Some(ShellUpdateSkip::Policy)
         );
         assert_eq!(shell_update_skip(false, false, UpdatePolicy::Auto), None);
+    }
+
+    #[test]
+    fn shell_rechecks_after_saving_and_holds_the_gate_through_install() {
+        let config = std::env::temp_dir().join(format!("secs-shell-gate-{}", std::process::id()));
+        let pending = config.join(PENDING_UPDATE_FILE);
+        let starting = secs_sys::host::begin_app_start(&config).unwrap();
+        install_while_idle(
+            &config,
+            || Some(false),
+            b"one",
+            || panic!("startup in progress"),
+        )
+        .unwrap();
+        assert!(!pending.exists());
+        drop(starting);
+        install_while_idle(
+            &config,
+            || Some(pending.exists()),
+            b"two",
+            || panic!("late copy"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&pending).unwrap(), b"two");
+        let mut installed = false;
+        install_while_idle(
+            &config,
+            || Some(false),
+            b"three",
+            || {
+                assert!(secs_sys::host::begin_app_start(&config).is_err());
+                installed = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(installed);
+        std::fs::remove_dir_all(config).unwrap();
     }
 
     #[test]

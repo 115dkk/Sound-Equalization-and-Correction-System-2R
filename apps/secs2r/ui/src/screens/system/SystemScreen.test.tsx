@@ -213,6 +213,12 @@ describe("SystemScreen", () => {
     expect(must("system.device").textContent).toContain(translate("ko", "system.device.over", { count: 12 }));
   });
 
+  it.each([["ko", "출력 중복 1건", "서브우퍼 1대"], ["en", "Duplicate outputs: 1", "Subwoofers: 1"]] as const)("does not call a sub that shares its output separate (%s, text_ui-07)", (locale, duplicates, subs) => {
+    setup({ ...sampleView, config: configOf("2.1", [speaker("L", 1), speaker("R", 2), speaker("SW1", 1)], "MOTU 16A") }, { locale });
+    const pills = [...must("system.summary").querySelectorAll(".system-summary__pills > *")].map((pill) => pill.textContent);
+    expect(pills).toEqual([duplicates, subs]);
+  });
+
   it("bounds the output choices by the device and the service's 256, listing a far stored output as one option (TD-31)", () => {
     const far = 1_000_000_000;
     const farView: SystemView = {

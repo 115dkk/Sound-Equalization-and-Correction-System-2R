@@ -274,7 +274,8 @@ export function Verdict({
   const crossed = rangeWarnings(result.notes);
   // The engine notes as sentences, for everyone, as upstream shows them, then the service's; rc_limit is the RC card's line.
   const warned = new Set<Note>([...unprotected, ...crossed, ...polarity]);
-  const notes = noteLines(t, number, [...result.notes.filter((note) => note.code !== "rc_limit" && !warned.has(note)), ...result.notices], view.settings.lf_align, view.settings.mode !== "zero");
+  const legacySpread = result.notices.some((notice) => notice.code === "legacy_spread_unknown");
+  const notes = noteLines(t, number, [...result.notes.filter((note) => note.code !== "rc_limit" && !warned.has(note)), ...result.notices.filter((notice) => notice.code !== "legacy_spread_unknown")], view.settings.lf_align, view.settings.mode !== "zero");
 
   return (
     <Card
@@ -346,7 +347,9 @@ export function Verdict({
               <Change before={number(v.low_band_time_spread_before_ms, 1)} after={ms(v.low_band_time_spread_after_ms)} />
             </Stat>
             <Stat id="calibrate.verdict.spread" label={t("calibrate.verdict.spread")}>
-              {view.positions.length > 1 ? t("calibrate.unit.db", { value: number(v.position_spread_db, 1) }) : t("calibrate.verdict.spread.one")}
+              {v.position_spread_db != null
+                ? t("calibrate.unit.db", { value: number(v.position_spread_db, 1) })
+                : t(result.sub_roles.length < 2 ? "calibrate.verdict.spread.subs" : legacySpread ? "calibrate.verdict.spread.legacy" : view.positions.length > 1 ? "calibrate.verdict.spread.one_complete" : "calibrate.verdict.spread.one")}
             </Stat>
             <Stat id="calibrate.verdict.delay" label={t("calibrate.verdict.delay")}>
               {ms(result.latency_ms)}

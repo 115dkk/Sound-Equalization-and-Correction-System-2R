@@ -121,12 +121,27 @@ fn convolution_guide(
     extra_rates: &[u32],
 ) -> String {
     let headroom = format_fixed(headroom_db, 1, false);
+    let mut outputs = std::collections::BTreeSet::new();
+    let summed = paths.iter().any(|path| !outputs.insert(&path.output));
+    let lfe = paths.iter().any(|path| path.input == "LFE");
+    let mut guidance =
+        format!("헤드룸: 클리핑을 막으려고 모든 파일에 {headroom} dB 감쇠를 넣었습니다.");
+    if summed {
+        guidance.push_str(" 입력 하나를 기준으로 정한 값입니다. 여러 입력이 한 출력에 합쳐지면 레벨이 더 높아질 수 있습니다.");
+    } else if !lfe {
+        guidance.push_str(" 컨볼버에서 따로 줄이지 않아도 됩니다.");
+    }
+    if lfe {
+        guidance.push_str(
+            " LFE는 헤드룸 계산에 넣지 않았습니다. 소리가 찢어지면 컨볼버의 레벨을 더 낮추십시오.",
+        );
+    }
     let mut lines = vec![
         "SECS 2R 컨볼루션 IR".to_owned(),
         String::new(),
         "이 폴더의 WAV는 보정 필터 전체(FIR, PEQ, 크로스오버, 올패스, 게인, 극성, 딜레이)를 입력과 출력 쌍마다 하나로 합친 임펄스 응답입니다.".to_owned(),
         format!("형식: {rate} Hz, 32비트 float, 모노. 모든 파일의 길이는 {length} 샘플로 같습니다."),
-        format!("헤드룸: 클리핑을 막으려고 모든 파일에 {headroom} dB 감쇠를 넣었습니다. 컨볼버에서 따로 줄이지 않아도 됩니다."),
+        guidance,
         String::new(),
         "거는 법".to_owned(),
         "- 아래 표의 한 줄은 입력 채널 하나를 그 WAV로 컨볼루션해 출력 채널 하나로 보내는 연결입니다.".to_owned(),
@@ -268,6 +283,9 @@ pub fn prepare_convolution(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, true)?;
+    for &rate in std::iter::once(&options.output_rate).chain(&options.extra_rates) {
+        graph.plan().check_output_rate(rate)?;
+    }
     if let Some(block) = filter_export_block(
         ExportKind::Convolution,
         !graph.chain().subs.is_empty(),
@@ -383,6 +401,28 @@ mod reaper_tests;
 
 #[cfg(test)]
 mod convolution_guide_tests {
+    #[test]
+    fn convolution_guide_names_summed_inputs_and_lfe() {
+        let route = |input: &str, output: &str| super::ConvolutionRoute {
+            input: input.into(),
+            output: output.into(),
+            wav: "ir.wav".into(),
+            csv: "ir.csv".into(),
+            peak_gain_db: 0.,
+            delay_ms: 0.,
+        };
+        let mut routes = vec![route("L", "L"), route("R", "R")];
+        let guide = |paths: &[_]| super::convolution_guide(48000, 4096, 2., paths, &[]);
+        assert!(guide(&routes).contains("따로 줄이지 않아도 됩니다"));
+        routes.extend([route("L", "SW1"), route("R", "SW1")]);
+        assert!(!guide(&routes).contains("따로 줄이지 않아도 됩니다"));
+        assert!(guide(&routes).contains("합쳐지면"));
+        routes.push(route("LFE", "SW1"));
+        assert!(
+            guide(&routes).contains("LFE") && guide(&routes).contains("계산에 넣지 않았습니다")
+        );
+    }
+
     #[test]
     fn convolution_guide_formats_exact_ties_like_python_td226() {
         let route = super::ConvolutionRoute {

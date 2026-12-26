@@ -129,6 +129,7 @@ fn unsupported_rates_invalid_data_and_large_ratio_budgets_fail_before_conversion
     }
     for (samples, t0) in [
         (vec![], 0.0),
+        (vec![0.0; 128], 0.0),
         (vec![f64::NAN], 0.0),
         (vec![1.0], f64::INFINITY),
     ] {

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { DspFields } from "../../ipc/bindings/DspFields";
 import type { ConfigSetSpeakerParams } from "../../ipc/bindings/ConfigSetSpeakerParams";
 import { useHost, useResource, useSession } from "../../state/react";
+import { selectedRewDevices } from "../connect/state";
 import { sameRate } from "./outputRate";
 import type { SystemActions, SystemView } from "./types";
 
@@ -56,7 +57,11 @@ export function useSystemScreen(configureMeasurement?: () => void): { view: Syst
   }, [session, dsp, configureMeasurement, settings, host.path, methods]);
   // An empty native ID means the system's default output. config.device may
   // still contain a previously selected ID, so it cannot fill this empty value.
-  const output = host.path === "rew" ? (rew?.reachable ? rew.output_device : null) : settings?.output_device;
+  const rewOutput = host.path === "rew" && rew?.reachable ? selectedRewDevices(settings, {
+    driver: rew.driver, inputs: rew.input_devices, outputs: rew.output_devices,
+    current: { inputDevice: rew.input_device, outputDevice: rew.output_device },
+  }).output : null;
+  const output = host.path === "rew" ? rewOutput : settings?.output_device;
   const nativeDevice = methods?.native_devices.find((device) => device.id === output || device.name === output);
   const rewDevice = rew?.output_devices?.find((device) => device.id === output || device.name === output);
   const state: SystemView["outputDeviceState"] = host.path === "mock" || host.path === "mdat" ? "not_required"
@@ -66,7 +71,8 @@ export function useSystemScreen(configureMeasurement?: () => void): { view: Syst
     : methods === null ? "checking"
     : methods.native_error || !methods.methods.includes("native") || !methods.native_devices.some((device) => device.output_channels > 0) || (output && (!nativeDevice || nativeDevice.output_channels <= 0)) ? "unavailable"
     : output ? "selected" : "default";
-  const outputChannels = state !== "selected" ? null : host.path === "rew" ? rewDevice?.channels : nativeDevice?.output_channels;
+  // REW reports 0 channels for a Java device it has not opened: the count is not known.
+  const outputChannels = state !== "selected" ? null : host.path === "rew" ? rewDevice?.channels || null : nativeDevice?.output_channels;
   return {
     view: config && dsp && layout && project ? {
       config, dsp, layout, notices: notices ?? [], estimate, outputDeviceState: state, rew: host.path === "rew",

@@ -10,6 +10,8 @@
 // Edits that move state (sub entries, bundles, infra, the XO map) stay here.
 import type { Invoke } from "./client";
 import { makeClient } from "./client";
+import type { ProjectCondition } from "./bindings/ProjectCondition";
+import { addressProblem, isManagedCamillaAddress } from "./camillaAddress";
 import { isMonitorJob } from "../state/jobRetention";
 import { createEventBus, type JobEventBus } from "./events";
 import * as fx from "./fixtures";
@@ -104,9 +106,9 @@ export type MockService = {
   /** Causes the next FIR GPU MIMO run to fall back to CPU with this reason (defaults to `"device_failure"`). */
   failNextGpuFallback: (reason?: GpuFallbackReason) => void;
   /**
-   * The level monitor fails on its next tick while a burst plays, once: the
-   * native monitor opens its output only to play (#120). A monitor started
-   * again afterwards runs normally.
+   * The burst playing at the monitor's next tick fails, once: the native
+   * monitor opens its output only to play (#120), and goes on after a burst
+   * that could not play (P238).
    */
   failLevelPlay: (code: ErrorCode, detail?: string, params?: Record<string, string>) => void;
   /** A null answer simulates cancelling the next matching host dialog. */
@@ -295,6 +297,8 @@ export function createMockService(options: MockOptions = {}): MockService {
   const dialogs = new Map<DialogMethod, (string | null)[]>();
   const jobs = new Map<JobId, SimJob>();
   let project = clone(options.project === undefined ? fx.projectInfo : options.project);
+  let generation = project ? (project.generation ?? 1) : 0;
+  if (project) project.generation = generation;
   let results = clone(options.results ?? fx.noResults);
   let config = fx.configPreset(project?.preset ?? "2.0", project?.sub_count ?? 0);
   let dsp = clone(fx.dsp);
@@ -314,7 +318,7 @@ export function createMockService(options: MockOptions = {}): MockService {
   });
   /** `ComputeIdentity::matches_run`, kept by hand: it compares this session's state, which no record can key (ADR 0052). */
   const matchesRun = (currentStatus: ComputeStatus, originalIdentity: ComputeIdentity, report: ComputeReport): boolean =>
-    currentStatus.preference === originalIdentity.preference && (
+    report.reason === "iir_reference" || currentStatus.preference === originalIdentity.preference && (
       (currentStatus.selected === originalIdentity.backend
         && (currentStatus.selected === "cuda" ? (currentStatus.device?.name ?? null) : null) === originalIdentity.device)
       || (currentStatus.reason === "device_failure"
@@ -351,6 +355,9 @@ export function createMockService(options: MockOptions = {}): MockService {
     return selectedAtStart;
   };
   let measureConfig = clone(fx.measureConfig);
+  // Only the project's named path is saved or undone. The local choice comes from this installation.
+  const measurementSettings = () => appSettings.rew_executable
+    ? { ...measureConfig, rew_executable_local: appSettings.rew_executable } : measureConfig;
   // REW's own state outlives projects; a driver switch or a chosen device changes it.
   const rew = clone(fx.rewInfo);
   let levels: LevelsResult = { levels: {}, spl: {} };
@@ -431,6 +438,16 @@ export function createMockService(options: MockOptions = {}): MockService {
       ...applyStatus,
       host_status: { ...host, managed, ...(target === "camilla" ? { camilla: clone(fx.hostIdle.camilla) } : { eqapo_include: "absent" as const }) },
     };
+  };
+  // Management::store checks a changed managed target before publishing any settings.
+  const validateManaged = (camilla: ApplySettings["camilla"]) => {
+    if (camilla.level !== "manage" || same(camilla, appSettings.apply.camilla)) return;
+    if (addressProblem(camilla.address) || camilla.address.trim() !== camilla.address) {
+      throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+    }
+    if (!isManagedCamillaAddress(camilla.address)) {
+      throw new MockError(ipcError("invalid_request", "managed CamillaDSP requires 127.0.0.1", { field: "apply.camilla.address" }));
+    }
   };
   /** A target whose level leaves 관리 is released before the setting is stored (secs-service `Management::store`). */
   const releaseLowered = (next: ApplySettings) => {
@@ -600,13 +617,14 @@ export function createMockService(options: MockOptions = {}): MockService {
       const failure = jobFailures.get(job.kind);
       if (failure) { finish(job, "failed", failure); return; }
       if (job.kind === "level_monitor" && playing && playFailure) {
-        // No level_play_end: the burst never played.
-        const error = playFailure; playFailure = null; playing = null;
-        finish(job, "failed", error);
+        // The burst ends as failed and the monitor stays (monitor.rs PlayFinish::Failed, P238).
+        const error = playFailure; const { role } = playing; playFailure = null; playing = null;
+        events.emit({ event: "log", job: job.id, code: "level_play_end", params: { role, outcome: "failed", error_code: error.code, detail: error.detail } });
         return;
       }
       if (job.kind === "status_watch") events.emit({ event: "measure_status", job: job.id, status: methods() });
-      else {
+      // The mock method reads only while a check sound plays (monitor.rs sampled_loop).
+      else if (playing || measureConfig.method !== "mock") {
         events.emit({ event: "meter", job: job.id, rms_dbfs: playing ? playing.master - 10 : -62, peak_dbfs: playing ? playing.master : -49, spl_db: playing ? 78.5 : 32, clipping: false });
         if (playing && --playing.ticks <= 0) {
           levels.levels[playing.role] = playing.master - 10; levels.spl[playing.role] = 78.5;
@@ -818,16 +836,22 @@ export function createMockService(options: MockOptions = {}): MockService {
     const calibration = results.calibration;
     if (!calibration) return { stale: false, channels: [], total_delay_ms: null, notes: [], notices: [], rc_limit: null, rc: [], ba: null };
     const { lines } = recordedCalibration(resultKey);
-    return { ...lines, stale: calibration.stale, notes: calibration.notes, notices: calibration.notices,
-      ba: lines.ba && { ...lines.ba, stale: calibration.stale, subs_only: subsOnly } };
+    // A cached result has the scorecard and the filters; the ceiling and the BA lines need a design.
+    return { ...lines, stale: calibration.stale, notes: calibration.notes, notices: calibration.notices, ...(calibration.cached ? { rc_limit: null, rc: [] } : {}),
+      ba: calibration.cached && !subsOnly ? null : lines.ba && { ...lines.ba, stale: calibration.stale, subs_only: subsOnly } };
   };
   const resultCurves = (params: Extract<Request, { method: "result_curves" }>["params"]): ResultCurvesResult => {
     const role = params.channel ?? config.speakers.find((s) => !s.role.startsWith("SW"))?.role ?? "L";
+    // A result has curves for its mains only (`design.scores`).
+    const scored = !results.calibration || !role.startsWith("SW") || params.tab === "xo" || params.tab === "ba";
+    // A cached result has no design to draw: the measurement and the target on SPL, as before a run, and a later subs-only run on BA.
+    const cached = !!results.calibration?.cached;
+    const drawn = cached ? params.tab === "spl" || (params.tab === "ba" && subsOnly) : scored;
     const hasMeasurement = records.some((r) => r.roles.includes(role));
     const curves: ResultCurvesResult["curves"] = hasMeasurement ? [{ kind: "before", role: null, values: fx.curveValues(1) }] : [];
-    if (results.calibration) curves.push({ kind: "after", role: null, values: fx.curveValues(1, 0.2) });
+    if (results.calibration && !cached) curves.push({ kind: "after", role: null, values: fx.curveValues(1, 0.2) });
     if (params.tab !== "gd") curves.push({ kind: "target", role: null, values: fx.curveGrid.map(() => 0) });
-    if (params.tab === "spl" && results.mimo) curves.push({ kind: "mimo", role: null, values: fx.curveValues(1, 0.1) });
+    if (params.tab === "spl" && results.mimo && !cached) curves.push({ kind: "mimo", role: null, values: fx.curveValues(1, 0.1) });
     if (params.tab === "xo" && hasMeasurement) {
       curves.push({ kind: "main", role, values: fx.curveValues(2) }, { kind: "sub", role: null, values: fx.curveValues(3) }, { kind: "sum", role: null, values: fx.curveValues(2, 0.4) });
     }
@@ -840,9 +864,9 @@ export function createMockService(options: MockOptions = {}): MockService {
       }
       if (curves.length) curves.push({ kind: "sum_before", role: null, values: fx.curveValues(1) }, { kind: "sum_after", role: null, values: fx.curveValues(1, 0.2) });
     }
-    return { tab: params.tab, grid: [...fx.curveGrid], curves,
+    return { tab: params.tab, grid: drawn ? [...fx.curveGrid] : [], curves: drawn ? curves : [],
       axes: { frequency_hz: [5, params.tab === "ba" ? 300 : params.tab === "xo" ? 500 : 20000], value: params.tab === "gd" ? [-10, 90] : [-30, 15], unit: params.tab === "gd" ? "ms" : "db" },
-      stale: results.calibration?.stale ?? false, subs_only: subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
+      stale: results.calibration?.stale ?? false, subs_only: params.tab === "ba" && subsOnly, rc_band_hz: [settings.low_limit.kind === "manual" ? settings.low_limit.hz : LIMITS.low_limit[0], settings.rc_hi],
       // The extra bands (ADR 0024) where the graph shows the RC band.
       rc_bands_hz: params.tab === "spl" || params.tab === "gd" ? settings.rc_bands.map((band) => [band.lo_hz, band.hi_hz] as [number, number]) : [],
       xo_hz: params.tab === "xo" ? params.xo_hz ?? settings.xo[params.group ?? fx.GROUP_KEYS[fx.groupOf(role)]!] ?? 80 : null };
@@ -858,6 +882,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (!p.tutorial && !p.path) throw new MockError(ipcError("invalid_request", "a project needs a file path", { field: "path" }));
         const sample = p.sample || p.tutorial;
         reset({ ...fx.emptyProject, path: p.path, name: basename(p.path).replace(/\.secs$/i, ""), preset: sample ? "7.1.4" : p.preset, sub_count: sample ? 3 : p.sub_count, tutorial: p.tutorial, dirty: false }, true);
+        needProject().generation = ++generation;
         if (sample) layout = { ...layout, count: 1 };
         measureConfig = { ...measureConfig, method: "none" };
         return { method: req.method, data: needProject() };
@@ -867,9 +892,10 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (saved) {
           restore(saved);
           if (results.calibration) results.calibration.cached = true;
-          liveRun = null;
+          liveRun = null; subsOnly = false;
           decideMimo();
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
+        needProject().generation = ++generation;
         return { method: req.method, data: needProject() };
       }
       case "project_save": {
@@ -890,7 +916,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: snapshot(job) };
       }
       case "measure_methods": return { method: req.method, data: methods() };
-      case "measure_config_get": needProject(); return { method: req.method, data: measureConfig };
+      case "measure_config_get": needProject(); return { method: req.method, data: measurementSettings() };
       case "measure_configure": {
         needProject();
         const before = JSON.stringify(config);
@@ -905,8 +931,13 @@ export function createMockService(options: MockOptions = {}): MockService {
           timing_ref_output: p.timing_ref_output ?? measureConfig.timing_ref_output, share_mode: p.share_mode ?? measureConfig.share_mode };
         // State only: the REW executable as sent ("" clears it); the service's path check is not copied (tests inject its refusal).
         if (p.rew_executable !== undefined) {
-          const { rew_executable: _stored, ...rest } = measureConfig;
-          measureConfig = p.rew_executable ? { ...rest, rew_executable: p.rew_executable } : rest;
+          if (p.rew_executable) {
+            measureConfig.rew_executable = p.rew_executable;
+            appSettings.rew_executable = p.rew_executable;
+          } else {
+            delete measureConfig.rew_executable;
+            delete appSettings.rew_executable;
+          }
         }
         if (p.output_device) config.device = p.output_device;
         if (p.output_channels.length) {
@@ -923,7 +954,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         // Service config_key includes device and wiring, not capture options.
         if (JSON.stringify(config) !== before) dirty("config");
         else project = { ...needProject(), dirty: true };
-        return { method: req.method, data: measureConfig };
+        return { method: req.method, data: measurementSettings() };
       }
       case "mic_calibration_get": return { method: req.method, data: micCalStatus() };
       case "mic_calibration_set":
@@ -988,7 +1019,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       }
       case "rew_launch": return { method: req.method, data: fx.rewStatus };
-      case "rew_info": return { method: req.method, data: clone(rew) };
+      case "rew_info": return { method: req.method, data: { ...clone(rew), executable_path: appSettings.rew_executable || rew.executable_path } };
       case "rew_driver_set":
         if (!req.params.driver.trim()) invalid("driver must not be empty");
         rew.driver = req.params.driver;
@@ -1044,6 +1075,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           const key = recordedEngineKey(captured);
           const recordedResult = recordedCalibration(key).results;
           const summary = recordedResult.calibration!;
+          // A single-position sample cannot use the recorded room's multi-seat spread.
+          if (positions < 2) summary.verdict.position_spread_db = null;
           if (revision !== inputRevision) { summary.stale = true; summary.stale_reason = results.calibration?.stale_reason ?? "settings"; }
           calibrationGeneration++;
           results = { ...results, calibration: summary, mdat_file_names: recordedResult.mdat_file_names };
@@ -1266,13 +1299,15 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       case "app_settings_get": return { method: req.method, data: appSettings };
       case "app_settings_set": {
+        validateManaged(req.params.settings.apply.camilla);
         const computeChanged = req.params.settings.compute !== appSettings.compute;
         if (req.params.settings.updates !== appSettings.updates) {
           const policy = req.params.settings.updates;
           updateStatus = { ...updateStatus, policy, phase: nextPhase("app_settings_set", policy, updateStatus.phase) };
         }
         releaseLowered(req.params.settings.apply);
-        appSettings = clone(req.params.settings);
+        const { rew_executable: _ignored, ...next } = clone(req.params.settings);
+        appSettings = appSettings.rew_executable ? { ...next, rew_executable: appSettings.rew_executable } : next;
         appSettings.recent_projects = appSettings.recent_projects.slice(0, RECENT_PROJECTS_MAX);
         if (computeChanged) decideMimo();
         return { method: req.method, data: appSettings };
@@ -1283,6 +1318,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         const address = req.params.camilla.address;
         const refusal = recordedAddressRefusal(address);
         if (refusal) throw new MockError(refusal);
+        validateManaged(req.params.camilla);
         releaseLowered(req.params);
         appSettings = { ...appSettings, apply: clone(req.params) };
         return { method: req.method, data: clone(req.params) };
@@ -1292,8 +1328,19 @@ export function createMockService(options: MockOptions = {}): MockService {
         // 관리 needs camilladsp.exe before anything else (apply.rs `start_apply_camilla`).
         if (camilla.level === "manage" && !camilla.exe_path?.trim()) throw new MockError(ipcError("invalid_request", "managed CamillaDSP needs an executable path", { field: "apply.camilla.exe_path" }));
         if (camilla.level === "files") throw new MockError(ipcError("unsupported", "the target is configured for file export only", { target: "camilladsp" }));
-        if (needProject().tutorial) throw new MockError(ipcError("tutorial_blocked", "tutorial sessions cannot export"));
+        if (addressProblem(camilla.address) || camilla.address.trim() !== camilla.address) {
+          throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+        }
+        if (camilla.level === "manage" && !isManagedCamillaAddress(camilla.address)) {
+          throw new MockError(ipcError("invalid_request", "managed CamillaDSP requires 127.0.0.1", { field: "apply.camilla.address" }));
+        }
         const devices = req.params.camilla_devices;
+        for (const side of ["capture", "playback"] as const) {
+          if (!devices || devices[side].type === "file") {
+            throw new MockError(ipcError("invalid_request", `applying to CamillaDSP needs a real ${side} device`, { field: `apply.camilla.${side}` }));
+          }
+        }
+        if (needProject().tutorial) throw new MockError(ipcError("tutorial_blocked", "tutorial sessions cannot export"));
         if (devices && [devices.capture, devices.playback].some((device) => device.type === "asio" && device.device.trim() === "")) {
           throw new MockError(ipcError("invalid_request", "invalid CamillaDSP device options", { reason: "camilla_asio_device" }));
         }
@@ -1308,7 +1355,8 @@ export function createMockService(options: MockOptions = {}): MockService {
           if (exePath !== null) manage({ camilla: { ...fx.managedCamilla, exe_path: exePath, port } });
           // Mock only: a CamillaDSP that answers now runs this design.
           if (applyStatus.camilla.reachable) applyStatus = { ...applyStatus, camilla: { ...applyStatus.camilla, design: { kind: "this", design_id: fx.MOCK_DESIGN_ID } } };
-          return { kind: "apply", data: { outcome: { kind: handedOver ? "handed_over" : "applied" }, design_id: fx.MOCK_DESIGN_ID, folder: APPLIED_CAMILLA, stale } };
+          const { notes } = exported({ kind: "camilla_dsp", folder: APPLIED_CAMILLA }, stale);
+          return { kind: "apply", data: { outcome: { kind: handedOver ? "handed_over" : "applied" }, design_id: fx.MOCK_DESIGN_ID, folder: APPLIED_CAMILLA, stale, notes } };
         }, undefined, undefined, "camilla_dsp") };
       }
       case "apply_eqapo": {
@@ -1324,7 +1372,8 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: start("apply", () => {
           if (managed) manage({ eqapo: { config_path: configPath, design_id: fx.MOCK_DESIGN_ID } });
           applyStatus = { ...applyStatus, eqapo: { ...applyStatus.eqapo, include: "present", applied_design_id: fx.MOCK_DESIGN_ID } };
-          return { kind: "apply", data: { outcome: { kind: "applied" }, design_id: fx.MOCK_DESIGN_ID, folder, stale } };
+          const { notes } = exported({ kind: "equalizer_apo", folder }, stale);
+          return { kind: "apply", data: { outcome: { kind: "applied" }, design_id: fx.MOCK_DESIGN_ID, folder, stale, notes } };
         }, undefined, undefined, "equalizer_apo") };
       }
       case "revert_eqapo":
@@ -1374,8 +1423,11 @@ export function createMockService(options: MockOptions = {}): MockService {
   };
   const invoke: Invoke = async (command, args) => {
     if (command !== "secs_call") return { ok: false, error: ipcError("invalid_request", `unknown command ${command}`) };
-    const req = clone(args.request as Request);
+    const { project_generation, ...req } = clone(args.request as Request & ProjectCondition);
     calls.push(req);
+    if (project_generation !== undefined && project_generation !== generation) {
+      return { ok: false, error: ipcError("stale_inputs", "the open project changed before this write") };
+    }
     const failure = failures.get(req.method);
     if (failure) { if (failure.once) failures.delete(req.method); return { ok: false, error: clone(failure.error) }; }
     try { return { ok: true, data: clone(answer(req)) }; }

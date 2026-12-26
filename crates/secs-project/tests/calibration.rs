@@ -60,9 +60,11 @@ fn calibration_parse_store_and_saved_bytes_match_oracle() {
         store_calibration(&mut project, &settings);
         if !settings.xo_rec_include {
             assert!(project.save_text().contains("xo_rec_include"));
-            let mut upstream = settings.clone();
-            upstream.xo_rec_include = true;
-            store_calibration(&mut project, &upstream);
+            // Upstream has no such key; everything else is its bytes.
+            let mut extra = project.extra.iter_mut();
+            let (_, stored) = extra.find(|(key, _)| key == "calibration").unwrap();
+            let stored = stored.object_mut().unwrap();
+            stored.retain(|(key, _)| key != "xo_rec_include");
         }
         assert_eq!(project.save_text(), expected["saved"].as_str().unwrap());
         let json: Value = serde_json::from_str(&dumps(&project.to_json())).unwrap();
@@ -635,5 +637,29 @@ fn removed_input_hp_is_ignored_even_without_a_settings_edit() {
         assert!(!saved.contains("input_hp_hz"));
         assert!(saved.contains("future"));
         assert!(!Project::load_text(&saved).unwrap().had_input_hp());
+    }
+}
+
+#[test]
+fn xo_rec_include_survives_a_crossover_that_differs_from_the_recommendation() {
+    let front = ("프론트".to_owned(), 80.0);
+    for xo in [
+        vec![("프론트".to_owned(), 90.0)],
+        vec![front.clone(), ("센터".to_owned(), 100.0)],
+    ] {
+        for include in [true, false] {
+            let mut project = Project::from_preset("2.1").unwrap();
+            let mut settings = calibration_from_project(&project);
+            settings.xo.clone_from(&xo);
+            settings.xo_rec = vec![front.clone()];
+            settings.xo_rec_include = include;
+            store_calibration(&mut project, &settings);
+            let reopened = Project::load_text(&project.save_text()).unwrap();
+            assert_eq!(
+                calibration_from_project(&reopened).xo_rec_include,
+                include,
+                "{xo:?}"
+            );
+        }
     }
 }

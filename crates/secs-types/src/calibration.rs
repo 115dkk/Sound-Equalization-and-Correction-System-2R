@@ -457,9 +457,14 @@ macro_rules! calibration_settings {
             }
             /// Applies edit policies to a complete request. Refusals are reported
             /// in declaration order, before the hand-written cross-field checks.
-            pub fn checked(mut self) -> Result<Self, SettingsRefusal> {
+            pub fn checked(self) -> Result<Self, SettingsRefusal> {
+                self.checked_for_subs(|_| true)
+            }
+            /// Validates a run override without discarding saved settings for
+            /// subs the engine skips. A full settings edit uses `checked`.
+            pub fn checked_for_subs(mut self, active: impl Fn(&str) -> bool) -> Result<Self, SettingsRefusal> {
                 $( let _ = scalar_rules::$field; self.$field = Self::$field(self.$field)?; )*
-                self.check_structured()?;
+                self.check_structured(active)?;
                 Ok(self)
             }
             /// Loads one declared scalar with the legacy project-file read policy.
@@ -733,7 +738,7 @@ macro_rules! read_project_scalar {
         $s.$field = $input.map_or($empty, |v| v.truthy)
     };
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), include) => {
-        $s.$field = $input.map_or_else(|| $s.xo.is_empty() || xo_maps_equal(&$s.xo, &$s.xo_rec), |v| v.truthy)
+        $s.$field = $input.map_or_else(|| $s.infers_xo_rec_include(), |v| v.truthy)
     };
     ($s:ident, $field:ident, $input:ident, $empty:ident, $default:expr, $check:ident($($args:tt)*), text) => {
         $s.$field = $input.and_then(|v| v.text).unwrap_or_default().to_owned()
@@ -924,6 +929,10 @@ calibration_settings! {
     BoostMax {
         db: f64,
         } ["boost_max", boost_max_db] => |s| { s.boost_max_db = Self::boost_max_db(*db)?; Ok(Applied::Applied) };
+    /// Sets the crossover of one speaker group. `group` is `ConfigGroup::key`, not
+    /// its `id`. A group the project does not have, the sub group, and any group of
+    /// a project without subwoofers are ignored: the answer carries the unchanged
+    /// settings.
     Xo {
         group: String,
         hz: f64,
@@ -1121,7 +1130,7 @@ fn clamp_value(value: f64, bounds: (f64, f64), field: &str) -> Result<f64, Setti
     }
 }
 impl CalibrationSettings {
-    fn check_structured(&mut self) -> Result<(), SettingsRefusal> {
+    fn check_structured(&mut self, active: impl Fn(&str) -> bool) -> Result<(), SettingsRefusal> {
         if self
             .rc_hi
             .is_some_and(|hi| self.low_limit.rc_start_hz() >= hi)
@@ -1150,6 +1159,43 @@ impl CalibrationSettings {
         }
         self.rc_bands = valid_rc_bands(&self.rc_bands);
         for (role, sub) in &self.subs_manual {
+            if !active(role) {
+                continue;
+            }
+            for (name, bounds, finite) in [
+                (
+                    "gain_db",
+                    crate::rules::SUB_LIMITS.gain,
+                    sub.gain_db.is_finite(),
+                ),
+                (
+                    "delay_ms",
+                    crate::rules::SUB_LIMITS.delay,
+                    sub.delay_ms.is_finite(),
+                ),
+                (
+                    "allpass",
+                    crate::rules::SUB_LIMITS.ap_hz,
+                    sub.allpass
+                        .iter()
+                        .all(|(hz, q)| hz.is_finite() && q.is_finite()),
+                ),
+                (
+                    "peq",
+                    crate::rules::SUB_LIMITS.peq_gain,
+                    sub.peq
+                        .iter()
+                        .all(|(hz, q, db)| hz.is_finite() && q.is_finite() && db.is_finite()),
+                ),
+            ] {
+                if !finite {
+                    return Err(SettingsRefusal::new(
+                        format!("subs_manual.{role}.{name}"),
+                        "not_finite",
+                        bounds,
+                    ));
+                }
+            }
             for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
                 if hz != 0.0 {
                     refuse_value(
@@ -1165,6 +1211,15 @@ impl CalibrationSettings {
                     format!("subs_manual.{role}.hp_hz"),
                     "sub_filter_order",
                     crate::rules::SUB_LIMITS.filter_hz,
+                ));
+            }
+        }
+        for (bundle, layout) in &self.bundle_layouts {
+            if !layout.rear_trim_ms.is_finite() {
+                return Err(SettingsRefusal::new(
+                    format!("bundle_layouts.{bundle}.rear_trim_ms"),
+                    "not_finite",
+                    CALIBRATION_LIMITS.rear_trim,
                 ));
             }
         }
@@ -1184,6 +1239,22 @@ impl CalibrationSettings {
             dip_limit: crate::rules::NEW_PROJECT_DIP_LIMIT,
             mimo_max_supports: crate::rules::NEW_PROJECT_MIMO_MAX_SUPPORTS,
             ..Self::default()
+        }
+    }
+
+    /// What a project file without `xo_rec_include` says about it: on, unless
+    /// the crossovers differ from the last recommendation (ADR 0028).
+    pub fn infers_xo_rec_include(&self) -> bool {
+        self.xo.is_empty() || xo_maps_equal(&self.xo, &self.xo_rec)
+    }
+
+    /// Turns `xo_rec_include` off when these settings bring crossovers of their
+    /// own in place of the `stored` ones, as editing a crossover does. A request
+    /// that leaves the switch out reads as on, and the next recommendation
+    /// would replace what the caller sent.
+    pub fn keep_sent_xo(&mut self, stored: &Self) {
+        if !xo_maps_equal(&self.xo, &stored.xo) && !self.infers_xo_rec_include() {
+            self.xo_rec_include = false;
         }
     }
 
@@ -1621,6 +1692,58 @@ mod tests {
             .unwrap();
         assert!(settings.dip_limit);
     }
+    #[test]
+    fn checked_refuses_manual_sub_values_that_are_not_finite() {
+        let refused = |sub: SubEntry| {
+            let settings = CalibrationSettings {
+                subs_manual: vec![("SW1".into(), sub)],
+                ..Default::default()
+            };
+            settings.checked().unwrap_err()
+        };
+        let delay = refused(SubEntry {
+            delay_ms: f64::NAN,
+            ..Default::default()
+        });
+        assert_eq!(
+            (delay.field.as_str(), delay.reason),
+            ("subs_manual.SW1.delay_ms", "not_finite")
+        );
+        refused(SubEntry {
+            gain_db: f64::INFINITY,
+            ..Default::default()
+        });
+        refused(SubEntry {
+            allpass: vec![(50.0, f64::NAN)],
+            ..Default::default()
+        });
+        refused(SubEntry {
+            peq: vec![(50.0, 1.0, f64::NAN)],
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn checked_refuses_bundle_layout_rear_trim_that_is_not_finite() {
+        for trim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let settings = CalibrationSettings {
+                bundle_layouts: vec![(
+                    "A".into(),
+                    BundleLayoutEntry {
+                        kind: "dba".into(),
+                        rear_trim_ms: trim,
+                    },
+                )],
+                ..Default::default()
+            };
+            let error = settings.checked().unwrap_err();
+            assert_eq!(
+                (error.field.as_str(), error.reason),
+                ("bundle_layouts.A.rear_trim_ms", "not_finite")
+            );
+        }
+    }
+
     #[test]
     fn checked_applies_every_policy_to_a_whole_value() {
         let mut settings = CalibrationSettings {

@@ -240,6 +240,10 @@ pub fn engine_inputs(
     };
 
     let (rc_lo, low_guard) = low_limit_inputs(settings.low_limit);
+    // `min` below would turn a NaN or an infinity into 10 dB.
+    if !settings.boost_max_db.is_finite() {
+        return Err(EngineError::Input("boost_max_db must be finite".into()));
+    }
     Ok(EngineInputs {
         measurements: MeasurementSet { positions },
         config: EngineConfig {

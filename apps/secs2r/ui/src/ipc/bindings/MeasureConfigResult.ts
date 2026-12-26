@@ -45,7 +45,7 @@ repetitions: number,
  */
 sample_rate: number, 
 /**
- * Supported sweep lengths in samples.
+ * Supported sweep lengths in samples, including the stored choice even if it exceeds the native playback budget.
  */
 sweep_lengths: Array<number>, 
 /**
@@ -65,6 +65,12 @@ timing_ref_output: number | null,
  */
 share_mode: string, 
 /**
- * The REW executable the project names, when it names one.
+ * The REW executable the project names, when it names one. Never started:
+ * a project file can come from someone else.
  */
-rew_executable?: string, };
+rew_executable?: string, 
+/**
+ * The REW executable chosen on this computer, the one `rew_launch` starts
+ * instead of the installed REW.
+ */
+rew_executable_local?: string, };

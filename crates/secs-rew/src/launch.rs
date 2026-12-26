@@ -12,7 +12,7 @@ pub const WINDOWS_PATHS: [&str; 4] = [
     r"C:\Program Files (x86)\REW\REW.exe",
 ];
 pub const MAC_PATH: &str = "/Applications/REW/REW.app";
-pub const REW_PROCESS_NAMES: [&str; 2] = ["roomeqwizard.exe", "rew.exe"];
+pub const REW_PROCESS_NAMES: [&str; 3] = ["roomeqwizard.exe", "rew.exe", "rew.app"];
 /// The application supplies secs-sys's process enumerator. Implementations must
 /// treat unavailable enumeration as unknown, not attempt shell commands here.
 pub trait ProcessProbe {

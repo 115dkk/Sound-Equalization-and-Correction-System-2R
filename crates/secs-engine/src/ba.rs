@@ -1430,6 +1430,19 @@ fn align_with(
             value: lvl - input.ref_level,
         });
     } else {
+        // The level of a sub that measured nothing at all is the floor of the
+        // logarithm, and the gain to the mains would be hundreds of dB.
+        let silent = out
+            .sub_sum_by_pos
+            .iter()
+            .filter(|(p, _)| *p == input.config.main_position)
+            .all(|(_, h)| h.iter().all(|v| *v == C::new(0.0, 0.0)));
+        if silent {
+            return Err(EngineError::InvalidMeasurement {
+                position: input.config.main_position,
+                role: input.config.subs[0].clone(),
+            });
+        }
         out.bus_gain = 10f64.powf((input.ref_level - lvl) / 20.0);
     }
     for (_, h) in &mut out.sub_sum_by_pos {

@@ -279,9 +279,10 @@ impl ApplyAdapter for DefaultReportApply {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct MainConfigApply {
     paths: Arc<Mutex<Vec<PathBuf>>>,
+    after_selection: Meanwhile,
 }
 
 impl ApplyAdapter for MainConfigApply {
@@ -303,6 +304,11 @@ impl ApplyAdapter for MainConfigApply {
         assert!(config_text.contains("title:"));
         self.paths.lock().unwrap().push(config_path.to_owned());
         Ok(ApplyOutcome::Applied)
+    }
+
+    fn before_camilla_marker_write(&self, _marker: &Path) -> Result<(), IpcError> {
+        self.after_selection.happen();
+        Ok(())
     }
 
     fn eqapo_include_state(&self, config_text: &str) -> IncludeState {
@@ -772,6 +778,7 @@ fn started(service: &Service, request: Request, events: Arc<Events>) -> JobStart
     };
     match response {
         Response::Calibrate(started)
+        | Response::Export(started)
         | Response::ApplyCamilla(started)
         | Response::ApplyEqapo(started) => started,
         other => panic!("unexpected response: {other:?}"),
@@ -854,7 +861,13 @@ fn ws_server(replies: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
         let mut socket = tungstenite::accept(stream).unwrap();
         let mut requests = Vec::new();
         for reply in replies {
-            requests.push(socket.read().unwrap().to_text().unwrap().to_owned());
+            let mut request = socket.read().unwrap().to_text().unwrap().to_owned();
+            // A script without the state plays a CamillaDSP that does not tell it.
+            if request == r#""GetState""# && !reply.contains("GetState") {
+                socket.send(Message::Text(unsupported().into())).unwrap();
+                request = socket.read().unwrap().to_text().unwrap().to_owned();
+            }
+            requests.push(request);
             socket.send(Message::Text(reply.into())).unwrap();
         }
         requests
@@ -907,8 +920,114 @@ fn yaml_string(text: &str, key: &str) -> String {
     serde_json::from_str(value).unwrap()
 }
 
+fn apply_devices() -> CamillaDevices {
+    CamillaDevices {
+        capture: CamillaCaptureDevice::Wasapi {
+            device: None,
+            format: CamillaWasapiFormat::F32,
+            exclusive: false,
+            loopback: false,
+        },
+        playback: CamillaPlaybackDevice::Wasapi {
+            device: None,
+            format: CamillaWasapiFormat::F32,
+            exclusive: false,
+        },
+    }
+}
+
+#[test]
+fn a_device_that_does_not_open_is_reported_as_rolled_back() {
+    let root = root("device-busy");
+    let service = calibrated_service(&root, Deps::default());
+    let (address, server) = ws_server(vec![
+        reply("ValidateConfig", serde_json::json!("validated")),
+        reply("GetConfigFilePath", serde_json::json!("before.yml")),
+        reply("GetState", serde_json::json!("Running")),
+        reply("GetStopReason", serde_json::json!("None")),
+        reply_ok("SetConfigFilePath"),
+        reply_ok("Reload"),
+        reply("GetState", serde_json::json!("Inactive")),
+        reply(
+            "GetStopReason",
+            serde_json::json!({"PlaybackError": "device busy"}),
+        ),
+        reply_ok("SetConfigFilePath"),
+        reply_ok("Reload"),
+        reply("GetState", serde_json::json!("Starting")),
+        reply("GetStopReason", serde_json::json!("None")),
+        reply("GetState", serde_json::json!("Running")),
+        reply("GetStopReason", serde_json::json!("None")),
+    ]);
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address,
+            exe_path: None,
+        },
+        EqApoApply::default(),
+    );
+    let events = Arc::new(Events::default());
+    let job = apply_camilla(&service, events.clone());
+    let JobResult::Apply(result) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
+        panic!("apply result is absent")
+    };
+    assert!(
+        matches!(&result.outcome, ApplyOutcome::RolledBack { error } if error.detail.contains("device busy")),
+        "{:?}",
+        result.outcome
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests[8], r#"{"SetConfigFilePath":"before.yml"}"#);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn apply_rejects_placeholder_devices_before_starting_a_job() {
+    let root = root("no-placeholder");
+    let service =
+        calibrated_service_with_apply(&root, Deps::default(), Arc::new(MainConfigApply::default()));
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address: "localhost:9000".into(),
+            exe_path: None,
+        },
+        EqApoApply::default(),
+    );
+    for (devices, field) in [
+        (None, "apply.camilla.capture"),
+        (
+            Some(CamillaDevices {
+                capture: CamillaCaptureDevice::File,
+                ..apply_devices()
+            }),
+            "apply.camilla.capture",
+        ),
+        (
+            Some(CamillaDevices {
+                playback: CamillaPlaybackDevice::File,
+                ..apply_devices()
+            }),
+            "apply.camilla.playback",
+        ),
+    ] {
+        let error = refused(
+            &service,
+            Request::ApplyCamilla(ApplyCamillaParams {
+                camilla_devices: devices,
+            }),
+        );
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], field);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn apply_camilla(service: &Service, events: Arc<Events>) -> JobStarted {
-    apply_camilla_with(service, None, events)
+    apply_camilla_with(service, Some(apply_devices()), events)
 }
 
 fn apply_camilla_with(
@@ -931,6 +1050,7 @@ fn assert_camilla_writer_result() {
         Deps::default(),
         Arc::new(MainConfigApply {
             paths: paths.clone(),
+            ..Default::default()
         }),
     );
     set_apply(
@@ -961,6 +1081,204 @@ fn camilla_apply_reads_the_main_config_from_the_export_result() {
 }
 
 #[test]
+fn apply_reports_the_same_output_rate_peq_notes_as_export() {
+    let root = root("output-rate-peq-notes");
+    drop(calibrated_service_with_apply(
+        &root,
+        Deps::default(),
+        Arc::new(MainConfigApply::default()),
+    ));
+    let project = root.join("room.secs");
+    let cache = project.with_extension("irs").join("secs_run_cache.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    let saved_chain = &mut saved["results"]["calibration_chain"];
+    let mut chain: secs_types::chain::SignalChain =
+        serde_json::from_value(saved_chain.take()).unwrap();
+    // Isolate a 12 kHz cut whose response changes by about 2.33 dB at 96 kHz.
+    for main in &mut chain.mains {
+        main.input_peq.clear();
+        main.top_peq.clear();
+    }
+    chain.mains[0].input_peq.push((12_000.0, 0.7, -6.0));
+    *saved_chain = serde_json::to_value(&chain).unwrap();
+    fs::write(&cache, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let config_root = root.join("EqualizerAPO/config");
+    fs::create_dir_all(&config_root).unwrap();
+    let install = EqApoInstall {
+        config_path: config_root.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    let service = Service::new(Deps {
+        app_data_path: root.join("app-data"),
+        apply: Arc::new(MainConfigApply::default()),
+        eqapo_install: Arc::new(move || Some(install.clone())),
+        ..Deps::default()
+    });
+    assert!(matches!(
+        ok(
+            &service,
+            Request::ProjectOpen(ProjectPathParams {
+                path: project.to_string_lossy().into_owned(),
+            }),
+        ),
+        Response::ProjectOpen(_)
+    ));
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Apply,
+            address: "unused:9000".into(),
+            exe_path: None,
+        },
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    let Response::DspSet(profile) = ok(
+        &service,
+        Request::DspSet(DspSetParams {
+            preset: Some("camilla".into()),
+            fields: None,
+        }),
+    ) else {
+        panic!("DSP profile is absent")
+    };
+
+    for rate in [96_000, 48_000] {
+        let mut fields = profile.fields.clone();
+        fields.output_rate = OutputRateChoice::Fixed(rate);
+        ok(
+            &service,
+            Request::DspSet(DspSetParams {
+                preset: None,
+                fields: Some(fields),
+            }),
+        );
+        for (kind, apply) in [
+            (
+                ExportKind::CamillaDsp,
+                Request::ApplyCamilla(ApplyCamillaParams {
+                    camilla_devices: Some(apply_devices()),
+                }),
+            ),
+            (ExportKind::EqualizerApo, Request::ApplyEqapo),
+        ] {
+            let events = Arc::new(Events::default());
+            let export = started(
+                &service,
+                Request::Export(ExportParams {
+                    kind,
+                    folder: root
+                        .join(format!("{kind:?}-{rate}"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    mdat_scope: None,
+                    design_name: None,
+                    camilla_devices: (kind == ExportKind::CamillaDsp).then(apply_devices),
+                    extra_rates: Vec::new(),
+                }),
+                events.clone(),
+            );
+            let JobResult::Export(exported) = succeeded(events.wait(export.job, JOB_TIMEOUT))
+            else {
+                panic!("export result is absent")
+            };
+            assert_eq!(exported.output_rate, rate);
+            if rate == 96_000 {
+                let [notice] = exported.notes.as_slice() else {
+                    panic!("expected one output-rate note, got {:?}", exported.notes);
+                };
+                assert_eq!(notice.code, "output_rate_peq");
+                assert_eq!(notice.params["role"], chain.mains[0].role);
+                assert_eq!(notice.params["rate"], "96000");
+                assert_eq!(notice.params["hz"], "20000");
+                assert_eq!(notice.params["db"], "2.33");
+            } else {
+                assert!(exported.notes.is_empty(), "{:?}", exported.notes);
+            }
+            let job = started(&service, apply, events.clone());
+            let JobResult::Apply(applied) = succeeded(events.wait(job.job, JOB_TIMEOUT)) else {
+                panic!("apply result is absent")
+            };
+            assert_eq!(applied.outcome, ApplyOutcome::Applied);
+            assert_eq!(applied.notes, exported.notes, "{kind:?} at {rate} Hz");
+        }
+    }
+    drop(service);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_second_camilla_apply_cannot_install_while_the_first_is_retiring() {
+    let root = root("concurrent-apply");
+    let first = Arc::new(MainConfigApply::default());
+    let second = Arc::new(MainConfigApply::default());
+    let app = calibrated_service_with_apply(&root, Deps::default(), first.clone());
+    let cli = calibrated_service_with_apply(&root, Deps::default(), second.clone());
+    for service in [&app, &cli] {
+        set_apply(
+            service,
+            CamillaApply {
+                level: ApplyLevel::Apply,
+                address: "unused:9000".into(),
+                exe_path: None,
+            },
+            EqApoApply::default(),
+        );
+    }
+    let (selected, ready) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    first.after_selection.set(move || {
+        selected.send(()).unwrap();
+        wait.recv_timeout(JOB_TIMEOUT).unwrap();
+    });
+    let events = Arc::new(Events::default());
+    let job = apply_camilla(&app, events.clone());
+    ready.recv_timeout(JOB_TIMEOUT).unwrap();
+    let active = lock(&first.paths)[0].clone();
+    let competing = Arc::new(Events::default());
+    let other = apply_camilla(&cli, competing.clone());
+    let outcome = competing.wait(other.job, JOB_TIMEOUT);
+    resume.send(()).unwrap();
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
+    assert!(
+        matches!(outcome, JobEvent::Finished { status: JobStatus::Failed, error: Some(ref error), .. }
+        if error.params.get("reason").is_some_and(|reason| reason == "apply_busy"))
+    );
+    assert!(lock(&second.paths).is_empty());
+    assert!(active.is_file());
+    assert_eq!(
+        fs::read_dir(root.join("app-data/applied/camilladsp"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let retry = apply_camilla(&cli, competing.clone());
+    succeeded(competing.wait(retry.job, JOB_TIMEOUT));
+    assert!(lock(&second.paths)[0].is_file());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn managed_address_is_checked_on_both_settings_requests() {
+    let service = Service::new(Deps::default());
+    let mut app = AppSettings::default();
+    app.apply.camilla.level = ApplyLevel::Manage;
+    app.apply.camilla.address = "[::1]:9000".into();
+    for request in [
+        Request::ApplySettingsSet(app.apply.clone()),
+        Request::AppSettingsSet(AppSettingsParams { settings: app }),
+    ] {
+        let error = refused(&service, request);
+        assert_eq!(error.params["field"], "apply.camilla.address");
+        assert_eq!(stored_apply(&service), ApplySettings::default());
+    }
+}
+
+#[test]
 fn apply_settings_round_trip_and_legacy_defaults() {
     let root = root("settings");
     let path = root.join("settings.json");
@@ -982,7 +1300,7 @@ fn apply_settings_round_trip_and_legacy_defaults() {
     let settings = ApplySettings {
         camilla: CamillaApply {
             level: ApplyLevel::Manage,
-            address: "localhost:4321".into(),
+            address: "127.0.0.1:4321".into(),
             exe_path: Some("camilladsp.exe".into()),
         },
         eqapo: EqApoApply {
@@ -1460,6 +1778,10 @@ fn apply_camilla_covers_success_rejection_rollback_folder_and_design_matches() {
         rejected("Reload", "cannot start"),
         reply_ok("SetConfigFilePath"),
         reply_ok("Reload"),
+        reply("GetState", serde_json::json!("Starting")),
+        reply("GetStopReason", serde_json::json!("None")),
+        reply("GetState", serde_json::json!("Running")),
+        reply("GetStopReason", serde_json::json!("None")),
     ]);
     set_apply(
         &service,
@@ -1485,7 +1807,7 @@ fn apply_camilla_covers_success_rejection_rollback_folder_and_design_matches() {
             }
         }
     ));
-    assert_eq!(server.join().unwrap().len(), 6);
+    assert_eq!(server.join().unwrap().len(), 10);
 
     for (status_title, status_description, expected) in [
         (
@@ -1583,6 +1905,10 @@ fn rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path() {
         rejected("Reload", "cannot start"),
         reply_ok("SetConfigFilePath"),
         reply_ok("Reload"),
+        reply("GetState", serde_json::json!("Starting")),
+        reply("GetStopReason", serde_json::json!("None")),
+        reply("GetState", serde_json::json!("Paused")),
+        reply("GetStopReason", serde_json::json!("None")),
     ]);
     set_apply(
         &service,
@@ -2286,6 +2612,54 @@ fn retire_failure_reaches_the_log_sink_td151() {
 }
 
 #[test]
+fn applying_creates_a_missing_config_txt() {
+    let root = root("missing-config");
+    let folder = root.join("config");
+    fs::create_dir(&folder).unwrap();
+    let install = EqApoInstall {
+        config_path: folder.to_string_lossy().into_owned(),
+        install_path: "EqualizerAPO".into(),
+        variant: EqApoVariant::Official,
+    };
+    let service = calibrated_service_with_apply(
+        &root,
+        Deps {
+            eqapo_install: Arc::new(move || Some(install.clone())),
+            ..Deps::default()
+        },
+        Arc::new(BreakRetirement::default()),
+    );
+    set_apply(
+        &service,
+        CamillaApply::default(),
+        EqApoApply {
+            level: ApplyLevel::Apply,
+        },
+    );
+    let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
+        panic!()
+    };
+    assert_eq!(status.eqapo.include, IncludeState::Absent);
+    assert_eq!(status.eqapo.error, None);
+    let events = Arc::new(Events::default());
+    let job = started(&service, Request::ApplyEqapo, events.clone());
+    succeeded(events.wait(job.job, JOB_TIMEOUT));
+    assert_eq!(
+        fs::read_to_string(folder.join("config.txt")).unwrap(),
+        format!(
+            "{}\n{}\n",
+            secs_apply::eqapo::MARKER,
+            secs_apply::eqapo::INCLUDE
+        )
+    );
+    assert!(!folder.join("config.txt.secs2r-backup").exists());
+    fs::remove_file(folder.join("config.txt")).unwrap();
+    ok(&service, Request::RevertEqapo);
+    assert!(!folder.join("config.txt").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files() {
     let root = root("eqapo-apply");
     let config_root = root.join("EqualizerAPO/config");
@@ -2755,7 +3129,7 @@ fn an_apply_that_cannot_install_leaves_no_staging_folder_td311() {
         (Request::ApplyEqapo, &config_root, "SECS2R"),
         (
             Request::ApplyCamilla(ApplyCamillaParams {
-                camilla_devices: None,
+                camilla_devices: Some(apply_devices()),
             }),
             &applied,
             "camilladsp",
@@ -2931,7 +3305,7 @@ fn relative_eqapo_config_path_is_unsupported_td200() {
     };
     let service = Service::new(Deps {
         eqapo_install: Arc::new(move || Some(install.clone())),
-        apply: Arc::new(NativeApply),
+        apply: Arc::new(MainConfigApply::default()),
         ..Deps::default()
     });
 
@@ -2981,7 +3355,7 @@ fn eqapo_status_reads_injected_install_and_applied_manifest() {
     };
     let service = Service::new(Deps {
         eqapo_install: Arc::new(move || Some(install.clone())),
-        apply: Arc::new(NativeApply),
+        apply: Arc::new(MainConfigApply::default()),
         ..Deps::default()
     });
     let Response::ApplyStatus(status) = ok(&service, Request::ApplyStatus) else {
@@ -3041,7 +3415,7 @@ fn eqapo_status_refuses_a_junction_design_folder() {
     };
     let service = Service::new(Deps {
         eqapo_install: Arc::new(move || Some(install.clone())),
-        apply: Arc::new(NativeApply),
+        apply: Arc::new(MainConfigApply::default()),
         ..Deps::default()
     });
 

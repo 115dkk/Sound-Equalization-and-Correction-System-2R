@@ -6,6 +6,7 @@ import type { SettingEdit } from "./bindings/SettingEdit";
 import { RECORDED_EDITS } from "./recorded";
 import { createMockService, updateStates } from "./mock";
 import * as fx from "./fixtures";
+import { exportDevicesWasapi } from "../screens/export/fixtures";
 import { CAMILLA_EXE_FILE } from "../screens/export/types";
 
 const configure: MeasureConfigureParams = {
@@ -15,6 +16,31 @@ const configure: MeasureConfigureParams = {
 const newProject = (sample = true, tutorial = false): Request => ({ method: "project_new", params: { path: "/demo.secs", preset: "2.0", sub_count: 0, sample, tutorial } });
 
 describe("P33 mock wiring", () => {
+  it("keeps the chosen REW executable across project and settings restores, including clearing it", async () => {
+    const mock = createMockService({ tickMs: 0 });
+    try {
+      const choose = (rew_executable: string) => mock.request({ method: "measure_configure", params: { ...configure, rew_executable } });
+      const first = "C:/first/REW.exe";
+      const second = "D:/second/REW.exe";
+      const settings = await mock.request({ method: "app_settings_get" });
+      await choose(first);
+      await mock.request({ method: "project_save", params: { path: "/A.secs" } });
+      await mock.request(newProject());
+      expect((await mock.request({ method: "measure_config_get" })).rew_executable_local).toBe(first);
+      await choose(second);
+      await mock.request({ method: "project_open", params: { path: "/A.secs" } });
+      expect(await mock.request({ method: "measure_config_get" })).toMatchObject({ rew_executable: first, rew_executable_local: second });
+      expect((await mock.request({ method: "rew_info" })).executable_path).toBe(second);
+      expect((await mock.request({ method: "app_settings_set", params: { settings } })).rew_executable).toBe(second);
+      const { token } = await mock.request({ method: "position_clear", params: { position: 1 } });
+      await choose("");
+      await mock.request({ method: "undo", params: { token } });
+      expect(await mock.request({ method: "measure_config_get" })).not.toHaveProperty("rew_executable_local");
+      await mock.request({ method: "app_settings_set", params: { settings: { ...settings, rew_executable: first } } });
+      expect(await mock.request({ method: "app_settings_get" })).not.toHaveProperty("rew_executable");
+    } finally { mock.dispose(); }
+  });
+
   it("keeps sample configuration separate from tutorial and starts with no measurements", async () => {
     const mock = createMockService({ tickMs: 0 });
     for (const sample of [true, false]) for (const tutorial of [true, false]) {
@@ -123,6 +149,8 @@ describe("P33 mock wiring", () => {
   it("keeps monitors alive while draining jobs, and stops them with Finished/stopped", async () => {
     const mock = createMockService({ tickMs: 0 });
     const events: JobEvent[] = []; mock.events.subscribe((event) => events.push(event));
+    // The mock method would send no reading without a play.
+    await mock.request({ method: "measure_configure", params: { method: "native", input_device: null, output_device: null, input_channel: null, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
     const watch = await mock.request({ method: "status_watch_start" });
     const meter = await mock.request({ method: "level_monitor_start", params: { role: null } });
     mock.drain(); expect(events).toHaveLength(2);
@@ -217,7 +245,7 @@ describe("P33 mock wiring", () => {
       update_open_release: { method: "update_open_release", params: { version: "0.36.0" } },
       app_settings_get: { method: "app_settings_get" }, app_settings_set: { method: "app_settings_set", params: { settings: fx.appSettings } },
       apply_status: { method: "apply_status" }, apply_settings_set: { method: "apply_settings_set", params: fx.appSettings.apply },
-      apply_camilla: { method: "apply_camilla", params: {} }, apply_eqapo: { method: "apply_eqapo" }, revert_eqapo: { method: "revert_eqapo" },
+      apply_camilla: { method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }, apply_eqapo: { method: "apply_eqapo" }, revert_eqapo: { method: "revert_eqapo" },
       host_install: { method: "host_install" }, host_uninstall: { method: "host_uninstall" }, host_stop_managing: { method: "host_stop_managing" },
       measurement_curves: { method: "measurement_curves", params: { positions: null, roles: null } }, result_curves: { method: "result_curves", params: { tab: "spl", channel: null, group: null, xo_hz: null, corrected: null } },
       result_lines: { method: "result_lines" }, sub_take_values: { method: "sub_take_values" }, dialog_open_project: { method: "dialog_open_project" }, dialog_save_project: { method: "dialog_save_project", params: { suggested: "new.secs" } },
@@ -306,6 +334,37 @@ describe("P33 mock wiring", () => {
     reopened.dispose();
   });
 
+  it("rejects placeholder devices and non-host management addresses before starting a job", async () => {
+    const mock = createMockService({ tickMs: 0, results: fx.resultsSummary });
+    const devices = exportDevicesWasapi.camillaDevices;
+    const apply = (params: Extract<Request, { method: "apply_camilla" }>["params"]) => mock.request({ method: "apply_camilla", params });
+    const set = (level: "apply" | "manage", address: string) => mock.request({ method: "apply_settings_set", params: {
+      camilla: { level, address, exe_path: fx.CAMILLA_EXE }, eqapo: { level: "files" },
+    } });
+    try {
+      await set("apply", "127.0.0.1:9000");
+      await expect(apply({})).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "apply.camilla.capture" } } });
+      for (const side of ["capture", "playback"] as const) {
+        await expect(apply({ camilla_devices: { ...devices, [side]: { type: "file" } } })).rejects.toMatchObject({
+          error: { code: "invalid_request", params: { field: `apply.camilla.${side}` } },
+        });
+      }
+      for (const address of ["192.0.2.1:9000", "localhost:9000", "[::1]:9000", "127.2.3.4:9000"]) {
+        const before = structuredClone(await mock.request({ method: "app_settings_get" }));
+        const refusal = { error: { code: "invalid_request", params: { field: "apply.camilla.address" } } };
+        await expect(set("manage", address)).rejects.toMatchObject(refusal);
+        await expect(mock.request({ method: "app_settings_set", params: { settings: {
+          ...before, apply: { ...before.apply, camilla: { ...before.apply.camilla, level: "manage", address } },
+        } } })).rejects.toMatchObject(refusal);
+        expect(await mock.request({ method: "app_settings_get" })).toEqual(before);
+      }
+      expect(await mock.request({ method: "jobs" })).toEqual([]);
+      await set("manage", "127.0.0.1:9000");
+      await set("apply", "192.0.2.1:9000");
+      expect((await apply({ camilla_devices: devices })).kind).toBe("apply");
+    } finally { mock.dispose(); }
+  });
+
   it("stores and echoes ApplySettings, refusing an address the service refuses", async () => {
     const mock = createMockService({ tickMs: 0 });
     const settings = { camilla: { level: "apply", address: "192.168.0.40:1234" }, eqapo: { level: "files" } } as const;
@@ -327,7 +386,7 @@ describe("P33 mock wiring", () => {
     await expect(mock.request({ method: "apply_eqapo" })).rejects.toMatchObject({ error: { code: "unsupported", params: { target: "equalizer_apo" } } });
     await expect(mock.request({ method: "revert_eqapo" })).rejects.toMatchObject({ error: { code: "unsupported" } });
 
-    const camilla = await mock.request({ method: "apply_camilla", params: {} });
+    const camilla = await mock.request({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
     expect(camilla.kind).toBe("apply");
     // Export and apply share the export group.
     await expect(mock.request({ method: "export", params: { kind: "camilla_dsp", folder: "" } })).rejects.toMatchObject({ error: { code: "job_busy" } });
@@ -338,7 +397,7 @@ describe("P33 mock wiring", () => {
 
     mock.setApplyStatus({ ...fx.applyStatus, eqapo: fx.eqapoXt });
     const eqapo = await mock.request({ method: "apply_eqapo" });
-    await expect(mock.request({ method: "apply_camilla", params: {} })).rejects.toMatchObject({ error: { code: "job_busy" } });
+    await expect(mock.request({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } })).rejects.toMatchObject({ error: { code: "job_busy" } });
     mock.drain();
     expect(events.find((event) => event.event === "finished" && event.job === eqapo.job)).toMatchObject({
       status: "succeeded", result: { kind: "apply", data: { outcome: { kind: "applied" }, folder: `${fx.eqapoXt.config_path}/SECS2R` } },
@@ -366,13 +425,13 @@ describe("P33 mock wiring", () => {
     await expect(mock.request({ method: "apply_camilla", params: {} })).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "apply.camilla.exe_path" } } });
     // With it but no service, 적용 runs and the hand-over fails the job.
     await mock.request({ method: "apply_settings_set", params: { camilla: { level: "manage", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
-    const refused = await mock.request({ method: "apply_camilla", params: {} });
+    const refused = await mock.request({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
     mock.drain();
     expect(events.find((event) => event.event === "finished" && event.job === refused.job)).toMatchObject({ status: "failed", error: { code: "apply_failed" } });
     // Installing starts the service, managing nothing yet.
     expect(await mock.request({ method: "host_install" })).toBeNull();
     expect(await status()).toMatchObject({ host: "running", host_status: fx.hostIdle });
-    const camilla = await mock.request({ method: "apply_camilla", params: {} });
+    const camilla = await mock.request({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
     mock.drain();
     // No CamillaDSP answers: the design is handed over, and the service starts CamillaDSP with it.
     expect(events.find((event) => event.event === "finished" && event.job === camilla.job)).toMatchObject({ status: "succeeded", result: { kind: "apply", data: { outcome: { kind: "handed_over" } } } });
@@ -389,7 +448,7 @@ describe("P33 mock wiring", () => {
     await mock.request({ method: "apply_settings_set", params: { camilla: { level: "apply", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
     expect((await status()).host_status).toMatchObject({ managed: {}, camilla: { state: { kind: "stopped" } } });
     await mock.request({ method: "apply_settings_set", params: { camilla: { level: "manage", address: "127.0.0.1:1300", exe_path: fx.CAMILLA_EXE }, eqapo: { level: "manage" } } });
-    await mock.request({ method: "apply_camilla", params: {} });
+    await mock.request({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
     mock.drain();
     // 관리 끄기 lets go of both targets; the service keeps running.
     expect(await mock.request({ method: "host_stop_managing" })).toBeNull();

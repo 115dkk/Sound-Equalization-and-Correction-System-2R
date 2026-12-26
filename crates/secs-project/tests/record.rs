@@ -67,6 +67,17 @@ fn result(role: &str, pos: i64, uuid: &str) -> MeasurementResult {
     }
 }
 
+fn files_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
 fn oracle_result(role: &str, pos: i64, uuid: &str, offset: Option<f64>) -> MeasurementResult {
     MeasurementResult {
         role: role.into(),
@@ -294,12 +305,12 @@ fn measurement_source_writes_exact_bytes_reads_and_deletes_stale_file() {
 }
 
 #[test]
-fn failed_source_write_puts_the_previous_wav_back_td352() {
+fn unreadable_source_sidecar_leaves_the_previous_wav_in_place_td352() {
     let (_directory, path, mut store, roles) = setup();
     store.record(result("L", 1, "one"), Some(&roles)).unwrap();
     let wav = path.with_extension("irs").join("L_P1.wav");
     let before = fs::read(&wav).unwrap();
-    // A folder with the sidecar's name makes its write fail after the WAV's.
+    // A folder with the sidecar's name cannot be backed up.
     fs::create_dir(source_path(&wav)).unwrap();
 
     let mut again = result("L", 1, "two");
@@ -326,36 +337,71 @@ fn failed_source_write_puts_the_previous_wav_back_td352() {
     assert!(!new_wav.exists());
 }
 
-/// The old WAV cannot be read back here (it is over the size limit), so the new
-/// samples cannot be undone.
 #[test]
-fn a_measurement_that_cannot_be_put_back_leaves_the_project_td352() {
-    let (_directory, path, mut store, _roles) = setup();
-    let roles = ["L".to_owned(), "R".to_owned()];
+fn an_oversized_wav_is_not_replaced_when_it_cannot_be_backed_up_td352() {
+    let (_directory, path, mut store, roles) = setup();
     store.record(result("R", 1, "one"), Some(&roles)).unwrap();
-    let without_l = store.entry_for(1).unwrap();
-    assert!(
-        store
-            .record(result("L", 1, "two"), Some(&roles))
-            .unwrap()
-            .done
-    );
+    store.record(result("L", 1, "two"), Some(&roles)).unwrap();
+    let previous_entry = store.entry_for(1).unwrap();
+    let previous_project = fs::read(&path).unwrap();
     let wav = path.with_extension("irs").join("L_P1.wav");
-    let file = fs::File::create(&wav).unwrap();
-    file.set_len(MAX_IR_BYTES + 1).unwrap();
-    drop(file);
-    fs::create_dir(source_path(&wav)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .unwrap()
+        .set_len(MAX_IR_BYTES + 1)
+        .unwrap();
 
     let mut again = result("L", 1, "three");
     again.source_info = Some(SourceInfo::default());
     let error = store.record(again, Some(&roles)).unwrap_err();
 
-    // The project changed: neither samples nor a t0 are left for the role, so
-    // a later save cannot join the old t0 to the new samples.
-    assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
-    assert!(!wav.exists());
-    assert_eq!(store.entry_for(1).unwrap(), without_l);
-    assert!(store.ir_of("L", 1).is_err());
+    assert!(
+        matches!(&error, RecordError::Invalid(ProjectError::Invalid(message))
+        if message.contains("WAV") && message.contains("exceeds"))
+    );
+    assert_eq!(fs::metadata(&wav).unwrap().len(), MAX_IR_BYTES + 1);
+    assert!(!source_path(&wav).exists());
+    assert_eq!(fs::read(&path).unwrap(), previous_project);
+    assert_eq!(store.entry_for(1).unwrap(), previous_entry);
+}
+
+#[test]
+fn an_oversized_sidecar_is_not_replaced_when_it_cannot_be_backed_up() {
+    const OVERSIZED: u64 = 16 * 1024 * 1024 + 1;
+
+    let (_directory, path, mut store, roles) = setup();
+    let mut previous = result("L", 1, "original");
+    previous.source_info = Some(SourceInfo::default());
+    store.record(previous, Some(&roles)).unwrap();
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let sidecar = source_path(&wav);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sidecar)
+        .unwrap()
+        .set_len(OVERSIZED)
+        .unwrap();
+    let previous_wav = fs::read(&wav).unwrap();
+    let previous_project = fs::read(&path).unwrap();
+    let previous_entry = store.entry_for(1).unwrap();
+
+    let mut next = result("L", 1, "replacement");
+    next.ir = vec![0.25; 8];
+    next.source_info = Some(SourceInfo {
+        notes: Some("new source".into()),
+        ..SourceInfo::default()
+    });
+    let error = store.record(next, Some(&roles)).unwrap_err();
+
+    assert!(
+        matches!(&error, RecordError::Invalid(ProjectError::Invalid(message))
+        if message.contains("measurement source") && message.contains("exceeds"))
+    );
+    assert_eq!(fs::metadata(&sidecar).unwrap().len(), OVERSIZED);
+    assert_eq!(fs::read(&wav).unwrap(), previous_wav);
+    assert_eq!(fs::read(&path).unwrap(), previous_project);
+    assert_eq!(store.entry_for(1).unwrap(), previous_entry);
 }
 
 #[test]
@@ -1456,4 +1502,300 @@ fn record_replace_remove_and_restore_keep_the_source_map_in_step_with_the_files(
     assert!(store.source_of("L", 1).is_none());
     store.restore_position(removed).unwrap();
     assert_eq!(store.source_of("L", 1).as_deref(), Some(&second));
+}
+
+#[test]
+fn an_output_rate_the_writer_leaves_out_does_not_come_back_from_the_file_f16() {
+    use secs_types::ipc::OutputRateChoice::Fixed;
+    let (_dir, path, mut store, _) = setup();
+    let presets = secs_project::DspProfile::presets();
+    store.project_mut().dsp = presets["camilla"].clone();
+    store.project_mut().dsp.output_rate = Fixed(44_100);
+    store.save().unwrap();
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"output_rate\":", "\"future_field\": 17, \"output_rate\":");
+    assert!(text.contains("future_field"));
+    for (preset, rate) in [("camilla", 48_000), ("minidsp", 96_000)] {
+        fs::write(&path, &text).unwrap();
+        let mut reopened = MeasurementStore::open(&path).unwrap();
+        reopened.project_mut().dsp = presets[preset].clone();
+        reopened.save().unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            MeasurementStore::open(&path)
+                .unwrap()
+                .project()
+                .dsp
+                .output_rate,
+            Fixed(rate)
+        );
+        assert!(saved.contains("future_field"));
+        assert!(!saved.contains("output_rate"));
+    }
+}
+
+#[test]
+fn a_failed_project_save_puts_the_previous_measurement_back() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.source_info = Some(SourceInfo::default());
+    store.record(first, Some(&roles)).unwrap();
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let source = source_path(&wav);
+    let bytes = fs::read(&wav).unwrap();
+    let meta = fs::read(&source).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let mut next = result("L", 1, "two");
+    next.ir = vec![0.125; 8];
+    next.t0_s = 0.5;
+    let error = store.record(next, Some(&roles)).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    assert_eq!(fs::read(wav).unwrap(), bytes);
+    assert_eq!(fs::read(source).unwrap(), meta);
+    assert_eq!(store.t0_of("L", 1), -0.25);
+    assert_eq!(
+        store.entry_for(1).unwrap().uuid["L"].as_deref(),
+        Some("one")
+    );
+    assert_eq!(&*store.ir_of("L", 1).unwrap().0, &result("L", 1, "one").ir);
+}
+
+#[test]
+fn a_path_outside_the_folder_is_reported_when_the_project_opens_f5() {
+    let (_dir, path, mut store, roles) = setup();
+    store.project_mut().measurements = PyJson::Array(vec![entry_with_path("other.irs/L_P1.wav")]);
+    store.save().unwrap();
+    let mut store = MeasurementStore::open(path).unwrap();
+    assert!(
+        store
+            .warnings()
+            .iter()
+            .any(|w| w.code == "measurement.ir_path.outside" && w.entry == "position 1, role L")
+    );
+    store.record(result("L", 1, "new"), Some(&roles)).unwrap();
+    assert!(store.warnings().is_empty());
+}
+
+#[test]
+fn a_recording_without_an_spl_offset_drops_the_old_one() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.spl_offset_db = Some(95.0);
+    store.record(first, Some(&roles)).unwrap();
+    store.record(result("R", 1, "other"), Some(&roles)).unwrap();
+    let mut next = result("L", 1, "two");
+    next.spl_offset_db = None;
+    next.snr_db = None;
+    store.record(next, Some(&roles)).unwrap();
+    let entry = store.entry_for(1).unwrap();
+    assert!(!entry.spl_offset.contains_key("L"));
+    assert!(!entry.snr_db.contains_key("L"));
+    assert_eq!(entry.spl_offset["R"], 116.1);
+    assert!(
+        !MeasurementStore::open(path)
+            .unwrap()
+            .entry_for(1)
+            .unwrap()
+            .spl_offset
+            .contains_key("L")
+    );
+}
+
+#[test]
+fn an_output_above_the_stored_range_is_reported_before_saving() {
+    let mut project = Project::from_preset("2.0").unwrap();
+    project.config.speakers[0].bands[0].out = 256;
+    assert!(project.config.validate().is_empty());
+    project.config.speakers[0].bands[0].out = 257;
+    assert_eq!(project.config.validate().len(), 1);
+}
+
+#[test]
+fn a_position_that_cannot_be_recorded_whole_stays_as_it_was() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut first = result("L", 1, "one");
+    first.source_info = Some(SourceInfo::default());
+    store.record(first, Some(&roles)).unwrap();
+    store.record(result("R", 1, "two"), Some(&roles)).unwrap();
+    let irs = path.with_extension("irs");
+    let l = irs.join("L_P1.wav");
+    let r = irs.join("R_P1.wav");
+    let files = || [&path, &l, &r, &source_path(&l)].map(|file| fs::read(file).unwrap());
+    let before = files();
+    let previous = store.entry_for(1).unwrap();
+    fs::create_dir(source_path(&r)).unwrap();
+    let mut left = result("L", 1, "third");
+    left.ir = vec![0.125; 8];
+    left.t0_s = 0.5;
+    assert!(
+        store
+            .record_position(1, vec![left, result("R", 1, "fourth")], &roles)
+            .is_err()
+    );
+    assert_eq!(files(), before);
+    assert_eq!(store.entry_for(1).unwrap(), previous);
+    assert!(store.source_of("L", 1).is_some());
+}
+
+#[test]
+fn a_take_that_cannot_be_saved_leaves_the_other_role_of_its_position() {
+    let (_dir, path, mut store, roles) = setup();
+    let mut right = result("R", 1, "right");
+    right.source_info = Some(SourceInfo::default());
+    store.record(right, Some(&roles)).unwrap();
+    let irs = path.with_extension("irs");
+    let files = files_in(&irs);
+    let previous = store.entry_for(1).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let error = store
+        .record_position(1, vec![result("L", 1, "left")], &roles)
+        .unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    assert_eq!(store.entry_for(1).unwrap(), previous);
+    assert_eq!(files_in(&irs), files);
+    assert!(store.source_of("R", 1).is_some());
+
+    // A first take, on the other hand, waits for the user to save again.
+    let error = store
+        .record_position(2, vec![result("L", 2, "first")], &roles)
+        .unwrap_err();
+    assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
+    assert!(store.entry_for(2).unwrap().ir.contains_key("L"));
+}
+
+#[test]
+fn positions_are_replaced_together_or_not_at_all() {
+    let (_dir, path, mut store, roles) = setup();
+    for (role, pos) in [("L", 1), ("R", 1), ("L", 2), ("R", 3)] {
+        let mut measured = result(role, pos, &format!("old-{role}{pos}"));
+        measured.source_info = Some(SourceInfo {
+            notes: Some(format!("{role} at {pos}")),
+            ..SourceInfo::default()
+        });
+        store.record(measured, Some(&roles)).unwrap();
+    }
+    let irs = path.with_extension("irs");
+    // 1 is replaced, 4 is new, 2 and 3 are cleared.
+    let samples = || {
+        [1, 4]
+            .map(|pos| {
+                let results = ["L", "R", "SW1"].map(|role| MeasurementResult {
+                    ir: vec![0.125; 8],
+                    t0_s: 0.5,
+                    ..result(role, pos, "new")
+                });
+                (pos, results.to_vec())
+            })
+            .to_vec()
+    };
+    let project = fs::read(&path).unwrap();
+    let files = files_in(&irs);
+    let records = store.records();
+    let saves = store.save_count();
+    let unchanged = |store: &mut MeasurementStore| {
+        assert_eq!(store.records(), records);
+        assert_eq!(store.project().save_text().as_bytes(), project);
+        assert_eq!(files_in(&irs), files);
+        assert_eq!(store.save_count(), saves);
+        for (role, pos) in [("L", 1), ("R", 1), ("L", 2), ("R", 3)] {
+            let notes = store.source_of(role, pos).unwrap().notes.clone();
+            assert_eq!(notes, Some(format!("{role} at {pos}")));
+            assert_eq!(
+                &*store.ir_of(role, pos).unwrap().0,
+                &result(role, pos, "").ir
+            );
+        }
+    };
+
+    // The last file of the last position.
+    let blocked = source_path(&irs.join("SW1_P4.wav"));
+    fs::create_dir(&blocked).unwrap();
+    let error = store.replace_positions(samples(), &roles).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    fs::remove_dir(blocked).unwrap();
+    unchanged(&mut store);
+
+    // Only the save.
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    let error = store.replace_positions(samples(), &roles).unwrap_err();
+    assert!(matches!(error, RecordError::Invalid(_)), "{error:?}");
+    fs::remove_dir(&path).unwrap();
+    fs::rename(backup, &path).unwrap();
+    unchanged(&mut store);
+
+    let mut misplaced = samples();
+    misplaced[1].0 = 5;
+    assert!(store.replace_positions(misplaced, &roles).is_err());
+    unchanged(&mut store);
+
+    store.replace_positions(samples(), &roles).unwrap();
+    assert_eq!(store.save_count(), saves + 1);
+    let mut store = MeasurementStore::open(&path).unwrap();
+    assert_eq!(store.done_positions(Some(&roles)), [1, 4]);
+    assert_eq!(store.records().len(), 2);
+    assert_eq!(&*store.ir_of("L", 1).unwrap().0, &[0.125; 8]);
+    assert!(store.source_of("L", 1).is_none());
+}
+
+#[test]
+fn a_bi_amped_project_becomes_single_amp_like_upstream() {
+    let mut project = Project::from_preset("2.1").unwrap();
+    project.config = secs_project::SpeakerConfig::from_preset("2.1", "", true).unwrap();
+    let left = &mut project.config.speakers[0].bands;
+    left[0].pol = "-".into();
+    left.reverse();
+    let measured = |roles: &[&str]| {
+        let files = roles.iter().map(|role| {
+            let path = format!("room.irs/{role}_P1.wav");
+            ((*role).to_owned(), PyJson::Str(path))
+        });
+        let mut entry = loads(r#"{"pos": 1, "done": true}"#).unwrap();
+        let fields = entry.object_mut().unwrap();
+        fields.push(("ir".into(), PyJson::Object(files.collect())));
+        entry
+    };
+    let bands = measured(&["L:LF", "L:HF", "R", "SW1"]);
+    let whole = measured(&["L", "R", "SW1"]);
+    project.measurements = PyJson::Array(vec![bands, whole]);
+    project.extra.push((
+        "devices".into(),
+        loads(r#"{"timing_ref_role": "R:HF", "input": "mic"}"#).unwrap(),
+    ));
+
+    project.single_amp();
+
+    assert_eq!(
+        secs_project::measurement_roles(&project),
+        [("L".into(), 1), ("R".into(), 3), ("SW1".into(), 5)]
+    );
+    assert_eq!(project.config.speakers[0].bands[0].pol, "-");
+    assert_eq!(project.config.speakers[2].bands[0].band, "SUB");
+    assert!(!project.config.biamp_default);
+    let done = |index: usize| {
+        project.measurements.array().unwrap()[index]
+            .get("done")
+            .cloned()
+    };
+    assert_eq!(done(0), Some(PyJson::Bool(false)));
+    assert_eq!(done(1), Some(PyJson::Bool(true)));
+    let devices = &project
+        .extra
+        .iter()
+        .find(|(key, _)| key == "devices")
+        .unwrap()
+        .1;
+    assert_eq!(
+        devices.get("timing_ref_role").and_then(PyJson::str),
+        Some("R")
+    );
+    assert_eq!(devices.get("input").and_then(PyJson::str), Some("mic"));
+
+    let once = project.save_text();
+    project.single_amp();
+    assert_eq!(project.save_text(), once);
 }

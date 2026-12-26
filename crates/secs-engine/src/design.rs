@@ -383,21 +383,44 @@ pub(crate) fn check_config(config: &EngineConfig) -> Result<(), EngineError> {
             limits.peq_bands.1
         )));
     }
-    for (role, sub) in &config.sub_manual {
+    // The settings keep the entry of a sub that left the configuration; the
+    // design does not read it (`Setup::new`).
+    for (role, sub) in config
+        .sub_manual
+        .iter()
+        .filter(|(role, _)| config.subs.contains(role))
+    {
+        let check = |field: &str, value, bounds, unit| {
+            range(&format!("sub_manual.{role}.{field}"), value, bounds, unit)
+        };
+        check("gain_db", sub.gain_db, SUB_LIMITS.gain, "dB")?;
+        check("delay_ms", sub.delay_ms, SUB_LIMITS.delay, "ms")?;
+        for &(hz, q) in &sub.allpass {
+            check("allpass.hz", hz, SUB_LIMITS.ap_hz, "Hz")?;
+            check("allpass.q", q, SUB_LIMITS.ap_q, "Q")?;
+        }
+        for &(hz, q, db) in &sub.peq {
+            check("peq.hz", hz, SUB_LIMITS.ap_hz, "Hz")?;
+            check("peq.q", q, SUB_LIMITS.ap_q, "Q")?;
+            check("peq.gain_db", db, SUB_LIMITS.peq_gain, "dB")?;
+        }
         for (name, hz) in [("hp_hz", sub.hp_hz), ("lp_hz", sub.lp_hz)] {
             if hz != 0.0 {
-                range(
-                    &format!("sub_manual.{role}.{name}"),
-                    hz,
-                    SUB_LIMITS.filter_hz,
-                    "Hz",
-                )?;
+                check(name, hz, SUB_LIMITS.filter_hz, "Hz")?;
             }
         }
         if sub.hp_hz != 0.0 && sub.lp_hz != 0.0 && sub.hp_hz >= sub.lp_hz {
+            return Err(EngineError::SubFilterOrder {
+                role: role.clone(),
+                hp_hz: sub.hp_hz,
+                lp_hz: sub.lp_hz,
+            });
+        }
+    }
+    for (bundle, layout) in &config.bundle_layouts {
+        if !layout.rear_trim_ms.is_finite() {
             return Err(EngineError::Input(format!(
-                "sub_manual.{role}.hp_hz {} Hz must be below lp_hz {} Hz",
-                sub.hp_hz, sub.lp_hz
+                "bundle_layouts.{bundle}.rear_trim_ms must be finite"
             )));
         }
     }
@@ -584,6 +607,20 @@ pub(crate) fn design_observed(
     let schroeder = levels::Schroeder::analyze(req.measurements, config, ctx)?;
     let _permit = crate::memory::reserve(ctx, held, bytes.channel)?;
     let prepared = measurement::prepare_until(req.measurements, config, &setup, ctx)?;
+    // Even finite inputs can overflow when a fixed filter is applied. Stop
+    // before BA or RC fits a spectrum containing an infinity or NaN.
+    for (role, _) in &setup.sub_filters {
+        for &position in prepared.h.positions() {
+            ctx.cancel().check()?;
+            if let Some(h) = prepared.h.get(position, role)
+                && h.iter().any(|v| !v.is_finite())
+            {
+                return Err(EngineError::Input(format!(
+                    "sub_manual.{role} produced a non-finite response at position {position}"
+                )));
+            }
+        }
+    }
     observed("prepare", prep_started.elapsed());
     design_prepared_scored(
         req,
@@ -703,8 +740,17 @@ fn design_prepared_scored(
         let pass = match pass_work.kind {
             PlannedPass::Normal => RcPass::Normal,
             PlannedPass::Probe => {
-                let count = agreement_positions(req.measurements, req.config);
-                if count < 3 {
+                let (count, gap) = agreement_positions(req.measurements, req.config);
+                let required = secs_types::rules::AGREEMENT_MIN_POSITIONS;
+                if count < required {
+                    if let Some((position, role)) = gap {
+                        return Err(EngineError::IncompletePositions {
+                            usable: count,
+                            required,
+                            position,
+                            role,
+                        });
+                    }
                     return Err(EngineError::Input(format!(
                         "RC agreement requires at least 3 measured positions; found {count}"
                     )));
@@ -738,15 +784,79 @@ fn design_prepared_scored(
     unreachable!("design work includes a final pass")
 }
 
-pub(crate) fn agreement_positions(set: &MeasurementSet, config: &EngineConfig) -> usize {
-    set.positions
+/// The mains with a crossover to the subs, and that crossover.
+fn crossovers(config: &EngineConfig) -> Vec<(String, f64)> {
+    config
+        .groups
         .iter()
-        .filter(|(_, roles)| {
-            roles
-                .iter()
-                .any(|(role, m)| config.mains.contains(role) && !m.samples.is_empty())
+        .filter(|(group, _)| group != "sub")
+        .flat_map(|(group, roles)| {
+            roles.iter().filter_map(move |role| {
+                (!config.subs.is_empty())
+                    .then(|| RoleMap::get_from(&config.xo, group))
+                    .flatten()
+                    .copied()
+                    .filter(|xo| *xo != 0.0)
+                    .map(|xo| (role.clone(), xo))
+            })
         })
-        .count()
+        .collect()
+}
+
+/// The measured responses without a main where a sub of its crossover is
+/// missing: the bare main would stand for the whole channel there and its
+/// roll-off would be corrected. Levels, crossover fit and room correction all
+/// read these, because the fits answer a level of other positions, a few
+/// hundredths of a dB, with curves that differ by more than 1 dB.
+fn usable_mains(measured: &Spectra, config: &EngineConfig, xo_of: &[(String, f64)]) -> Spectra {
+    let mut usable = measured.clone();
+    for &position in measured.positions() {
+        for (main, _) in xo_of {
+            let subs = config.subs.iter().map(String::as_str);
+            let has = |role: &str| measured.get(position, role).is_some();
+            if crate::chain::missing_channel(main, subs, has).is_some() {
+                usable.remove(position, main);
+            }
+        }
+    }
+    usable
+}
+
+/// The positions at which some main has every channel it plays through, as the
+/// room correction reads them (`usable_mains`), and the first gap elsewhere.
+pub(crate) fn agreement_positions(
+    set: &MeasurementSet,
+    config: &EngineConfig,
+) -> (usize, Option<(u32, String)>) {
+    let xo_of = crossovers(config);
+    let mut usable = 0;
+    let mut gap = None;
+    for (position, roles) in &set.positions {
+        let measured =
+            |role: &str| RoleMap::get_from(roles, role).is_some_and(|m| !m.samples.is_empty());
+        let missing: Option<Vec<_>> = config
+            .mains
+            .iter()
+            .map(|main| {
+                let subs = RoleMap::get_from(&xo_of, main).map_or(&[][..], |_| &config.subs);
+                let subs = subs.iter().map(String::as_str);
+                crate::chain::missing_channel(main, subs, measured)
+            })
+            .collect();
+        match missing {
+            None => usable += 1,
+            Some(missing) if gap.is_none() => {
+                // Where a main is measured, the missing sub is the gap to close.
+                gap = missing
+                    .iter()
+                    .find(|role| !config.mains.iter().any(|main| main == *role))
+                    .or(missing.first())
+                    .map(|role| (*position, (*role).to_owned()));
+            }
+            Some(_) => {}
+        }
+    }
+    (usable, gap)
 }
 
 #[derive(Clone, Copy)]
@@ -773,6 +883,8 @@ struct PassContext<'a, 'req, 'fit> {
 
 struct LevelStage {
     positions: Vec<u32>,
+    /// What the mains' stages read (`usable_mains`).
+    measured: Spectra,
     rc_auto: bool,
     schroeder_hz: Option<f64>,
     rc_bands: Vec<(f64, f64)>,
@@ -898,7 +1010,7 @@ fn levels_stage(
         band_hz: lenient.map(|v| v.0),
         band_t60_s: lenient.map(|v| v.1),
         positions: (rc_auto && config.rc_hi_basis == RcHiBasis::Agreement)
-            .then(|| agreement_positions(pass.req.measurements, config)),
+            .then(|| agreement_positions(pass.req.measurements, config).0),
     });
     // An upper limit given by hand is refused here instead (`check_config`).
     // An automatic one is the room's, so the design goes on and says why the
@@ -923,21 +1035,15 @@ fn levels_stage(
     };
     let xo_of = pass.work.xo_of.clone();
     let weights = levels::weights(&positions, config.main_position);
+    let measured = usable_mains(&pass.prepared.h, config, &xo_of);
     let channel_levels: Vec<_> = config
         .mains
         .iter()
-        .filter(|role| pass.prepared.h.get(config.main_position, role).is_some())
+        .filter(|role| measured.get(config.main_position, role).is_some())
         .map(|role| {
             (
                 role.clone(),
-                levels::band_level(
-                    &pass.prepared.h,
-                    role,
-                    &weights,
-                    &config.target,
-                    300.0,
-                    3000.0,
-                ),
+                levels::band_level(&measured, role, &weights, &config.target, 300.0, 3000.0),
             )
         })
         .collect();
@@ -948,6 +1054,7 @@ fn levels_stage(
         .ok_or_else(|| EngineError::Input("no measured main".into()))?;
     Ok(LevelStage {
         positions,
+        measured,
         rc_auto,
         schroeder_hz,
         rc_bands,
@@ -994,21 +1101,7 @@ impl DesignWork {
         prepared: &measurement::Prepared,
         subs_only: bool,
     ) -> Self {
-        let xo_of: Vec<_> = config
-            .groups
-            .iter()
-            .filter(|(group, _)| group != "sub")
-            .flat_map(|(group, roles)| {
-                roles.iter().filter_map(move |role| {
-                    (!config.subs.is_empty())
-                        .then(|| RoleMap::get_from(&config.xo, group))
-                        .flatten()
-                        .copied()
-                        .filter(|xo| *xo != 0.0)
-                        .map(|xo| (role.clone(), xo))
-                })
-            })
-            .collect();
+        let xo_of = crossovers(config);
         let top = xo_of
             .iter()
             .filter_map(|(role, xo)| {
@@ -1111,7 +1204,7 @@ fn ba_stage(
     let ba_timing = ba_started.elapsed();
     notes.extend(alignment.notes.clone());
     let ba_elapsed = ba_started.elapsed();
-    let mut used = pass.prepared.h.clone();
+    let mut used = level.measured.clone();
     for (position, role, response) in &alignment.h_subs {
         used.set(*position, role, response.clone());
     }

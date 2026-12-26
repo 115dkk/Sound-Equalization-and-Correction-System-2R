@@ -651,8 +651,10 @@ fn controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema() {
         .filter_map(|line| line.strip_prefix("  - "))
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(pipeline[0]["description"], "secs:headroom");
-    assert_eq!(pipeline[0]["names"][0], "secs_headroom");
+    // Capture channels can be remapped from outside the logical input range.
+    assert_eq!(pipeline[0]["name"], "route_in");
+    assert_eq!(pipeline[1]["description"], "secs:headroom");
+    assert_eq!(pipeline[1]["names"][0], "secs_headroom");
     let correction = pipeline
         .iter()
         .filter(|step| step["description"] == "secs:correction")
@@ -755,4 +757,181 @@ fn compact_fir_exports_the_compatible_full_rate_waveform() {
     .unwrap();
     assert_eq!(low.yaml, expanded.yaml);
     assert_eq!(low.coeffs, expanded.coeffs);
+}
+
+#[test]
+fn camilla_requires_positive_emitted_frequency_and_q() {
+    let render = |chain: &SignalChain, mimo: &MimoPaths| {
+        make_config(
+            chain,
+            Path::new("out"),
+            Path::new("out/configs"),
+            "secs_",
+            &Options::default(),
+            Some(mimo),
+        )
+    };
+    let (mut chain, mut mimo) = sample();
+    chain.mains[0].input_peq = vec![(0.000_049, 1., -1.)];
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.mains[0].input_peq[0] = (0.000_051, 0.000_001, -1.);
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.mains[0].input_peq[0].1 = 0.000_005_1;
+    chain.subs[0].allpass[0].1 = 0.000_004_9;
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.subs[0].allpass[0].1 = 1.;
+    // Only an explicit zero may disable a support's protective high-pass.
+    mimo.paths[0].low_hz = 0.000_49;
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    mimo.paths[0].low_hz = 0.000_51;
+    mimo.paths[1].low_hz = 0.;
+    let yaml = render(&chain, &mimo).unwrap().yaml;
+    assert!(yaml.contains(r#""freq": 0.0001, "q": 1e-05"#));
+    assert!(yaml.contains(r#""freq": 0.001,"#));
+}
+
+#[test]
+fn camilla_refuses_a_filter_above_the_output_nyquist() {
+    let (mut chain, _) = sample();
+    chain.mains[0].input_peq = vec![(22300., 3.16, -17.)];
+    let options = Options {
+        output_rate: 44100,
+        ..Options::default()
+    };
+    let error = make_config(
+        &chain,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "secs_",
+        &options,
+        None,
+    )
+    .expect_err("Camilla accepted a 22300 Hz filter at 44100 Hz");
+    assert!(
+        error.to_string().contains("44100") && error.to_string().contains("22300"),
+        "{error}"
+    );
+}
+
+#[test]
+fn supplementary_characters_use_yaml_escapes() {
+    let (chain, _) = sample();
+    let options = Options {
+        design: Some(DesignLabels {
+            project_name: Some("𠀋".into()),
+            design_name: "🎬".into(),
+            design_id: "a".repeat(64),
+            bypass: false,
+        }),
+        bypass: true,
+        ..Options::default()
+    };
+    let graph = export_graph(&chain, None, &options).unwrap();
+    let bundle = prepare_config_with_graph(
+        &graph,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "test",
+        "secs_",
+        &options,
+        &Context::serial(),
+        &|_| {},
+    )
+    .unwrap()
+    .into_bundle();
+    let mut count = 0;
+    for (path, bytes) in bundle.files() {
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            let yaml = std::str::from_utf8(bytes).unwrap();
+            assert!(!yaml.contains("\\ud83c"), "surrogate pair in {path:?}");
+            assert!(yaml.contains("\\U0001f3ac") && yaml.contains("\\U0002000b"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn tolerated_delay_is_zero_at_192khz() {
+    let (mut chain, _) = sample();
+    chain.mains[0].delay_ms = -0.010;
+    let options = Options {
+        output_rate: 192000,
+        ..Options::default()
+    };
+    let config = make_config(
+        &chain,
+        Path::new("out"),
+        Path::new("out/configs"),
+        "secs_",
+        &options,
+        None,
+    )
+    .unwrap();
+    let line = config
+        .yaml
+        .lines()
+        .find(|s| s.trim_start().starts_with("main_L_delay:"))
+        .unwrap();
+    assert!(line.contains(r#""delay": 0"#), "{line}");
+}
+
+#[test]
+fn lfe_settings_come_from_the_graph() {
+    let (chain, _) = sample();
+    let graph = ExportGraph::build(
+        &chain,
+        None,
+        LfeChoice::Include {
+            gain_db: 0.,
+            lp_hz: 80.,
+        },
+    )
+    .unwrap();
+    let prepare = |options: &Options| {
+        prepare_config_with_graph(
+            &graph,
+            Path::new("out"),
+            Path::new("out/configs"),
+            "test",
+            "secs_",
+            options,
+            &Context::serial(),
+            &|_| {},
+        )
+    };
+    let mut options = Options {
+        bypass: true,
+        ..Options::default()
+    };
+    assert!(
+        matches!(prepare(&options),Err(CamillaError::Invalid(s)) if s.contains("options.lfe_gain_db"))
+    );
+    options.lfe_gain_db = Some(0.);
+    assert!(
+        matches!(prepare(&options),Err(CamillaError::Invalid(s)) if s.contains("options.lfe_lp_hz"))
+    );
+    options.lfe_lp_hz = 80.;
+    let bundle = prepare(&options).unwrap().into_bundle();
+    let mut count = 0;
+    for (path, bytes) in bundle.files() {
+        if path.extension().is_some_and(|ext| ext == "yml") {
+            let yaml = std::str::from_utf8(bytes).unwrap();
+            assert!(yaml.contains("LR24 lowpass 80 Hz"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
 }

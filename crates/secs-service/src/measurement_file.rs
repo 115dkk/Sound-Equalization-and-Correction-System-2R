@@ -11,6 +11,7 @@ use std::path::Path;
 
 use secs_mdat::SourceInfo;
 use secs_project::{MeasurementResult, MeasurementStore};
+use sha2::{Digest, Sha256};
 
 use crate::{dirac_import, mdat_import};
 
@@ -18,8 +19,8 @@ use crate::measure::{
     MeasureError, MeasurementSettings, plan_for, position_count, validate_samples,
 };
 
-/// The largest REW mdat a request reads, before the parser's own budgets.
-pub(crate) const MDAT_FILE_LIMIT: u64 = 256 * 1024 * 1024;
+/// The same serialized size limit used by the MDAT writer.
+pub(crate) const MDAT_FILE_LIMIT: u64 = secs_mdat::MAX_FILE_BYTES as u64;
 
 /// The largest Dirac Live project a request reads: the parser's own file
 /// budget. A project keeps every recording, so 14 channels at 9 positions
@@ -45,11 +46,14 @@ pub struct FileRow {
     pub position: i64,
     /// Suggested.
     pub role: Option<String>,
-    /// The low-band classifier's verdict; `None` when the row has no IR,
-    /// which the import then skips (upstream shows it as unreadable).
+    /// The low-band classifier's verdict; `None` means the row has no IR and
+    /// cannot be selected for import.
     pub looks_like_sub: Option<bool>,
     /// Whether the title itself names the position.
     pub position_tagged: bool,
+    /// Whether `role` comes from the row's place in the file or from its
+    /// band, not from its title.
+    pub role_guessed: bool,
 }
 
 /// The IR one row holds, ready to record.
@@ -58,6 +62,9 @@ pub struct ImportedIr {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
     pub t0_s: f64,
+    /// Decibels from the samples to the level REW draws; `None` when the
+    /// format has none.
+    pub spl_offset_db: Option<f64>,
     pub uuid: String,
     pub source_info: Option<SourceInfo>,
 }
@@ -69,14 +76,55 @@ pub trait MeasurementReader {
     fn take(&self, row: usize) -> Result<ImportedIr, MeasureError>;
 }
 
+/// The record's id for an imported response, made of what it holds. The same
+/// response keeps its id, so importing a file again leaves results current;
+/// another one at the same row, position and t0 gets a new id, which the curve
+/// cache and the measurement signature (D37) go by.
+pub(crate) fn content_uuid(samples: &[f32], sample_rate: u32, t0_s: f64) -> String {
+    let mut hasher = Sha256::new();
+    for sample in samples {
+        hasher.update(sample.to_le_bytes());
+    }
+    hasher.update(sample_rate.to_le_bytes());
+    hasher.update(t0_s.to_bits().to_le_bytes());
+    let digest = hasher.finalize();
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id[6] = (id[6] & 0x0f) | 0x50;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        id[0],
+        id[1],
+        id[2],
+        id[3],
+        id[4],
+        id[5],
+        id[6],
+        id[7],
+        id[8],
+        id[9],
+        id[10],
+        id[11],
+        id[12],
+        id[13],
+        id[14],
+        id[15]
+    )
+}
+
 /// Reads `path` whole, refusing a file over `limit` bytes; `what` names
 /// the format in that refusal.
 pub(crate) fn read(path: &Path, what: &str, limit: u64) -> Result<Vec<u8>, MeasureError> {
     secs_project::read_bounded(path, limit, what).map_err(|error| match error {
-        secs_project::ProjectError::Invalid(_) => {
-            MeasureError::Input(format!("{what} exceeds file budget"))
-        }
-        error => MeasureError::Input(error.to_string()),
+        secs_project::ProjectError::Invalid(_) => MeasureError::File {
+            reason: "file_too_large",
+            detail: format!("{what} exceeds file budget"),
+        },
+        error => MeasureError::File {
+            reason: "file_unreadable",
+            detail: error.to_string(),
+        },
     })
 }
 
@@ -119,12 +167,15 @@ pub(crate) fn prepare(
     let mut used = BTreeSet::new();
     let mut prepared = Vec::new();
     for (index, (row, assignment)) in rows.iter().zip(assignments).enumerate() {
-        if row.looks_like_sub.is_none() {
-            continue;
-        }
         let Some(role) = assignment.role.as_ref().filter(|role| roles.contains(role)) else {
             continue;
         };
+        if row.looks_like_sub.is_none() {
+            return Err(MeasureError::InputField {
+                field: "assignments",
+                detail: format!("measurement row {} has no IR", row.title),
+            });
+        }
         let position = assignment.position.unwrap_or(row.position);
         if !(1..=position_count).contains(&position) || !used.insert((position, role.clone())) {
             continue;
@@ -139,7 +190,7 @@ pub(crate) fn prepare(
                 sample_rate: ir.sample_rate,
                 t0_s: ir.t0_s,
                 spl_db: None,
-                spl_offset_db: None,
+                spl_offset_db: ir.spl_offset_db,
                 snr_db: None,
                 uuid: Some(ir.uuid),
                 source: Some(file_name.to_owned()),
@@ -249,6 +300,7 @@ mod tests {
                         role: None,
                         looks_like_sub: has_ir.then_some(false),
                         position_tagged: true,
+                        role_guessed: false,
                     })
                     .collect(),
                 samples: (0..rows.len())
@@ -266,6 +318,7 @@ mod tests {
                     role: Some("L".into()),
                     looks_like_sub: Some(false),
                     position_tagged: true,
+                    role_guessed: false,
                 }],
                 samples: vec![samples],
                 taken: RefCell::default(),
@@ -284,6 +337,7 @@ mod tests {
                 samples: self.samples[row].clone(),
                 sample_rate: 48_000,
                 t0_s: -(row as f64) / 1000.0,
+                spl_offset_db: None,
                 uuid: format!("row-{row}"),
                 source_info: None,
             })
@@ -331,8 +385,8 @@ mod tests {
             // Not a role of the plan.
             assign(Some("Z"), Some(1)),
             assign(None, Some(1)),
-            // No IR: skipped without claiming (1, R).
-            assign(Some("R"), Some(1)),
+            // Unreadable rows have no suggested assignment.
+            assign(None, Some(1)),
             assign(Some("R"), Some(1)),
             // No position: the row's suggestion.
             assign(Some("SW1"), None),
@@ -527,6 +581,7 @@ mod tests {
             role: Some(role.into()),
             looks_like_sub: Some(false),
             position_tagged: true,
+            role_guessed: false,
         };
         assert_eq!(
             reader.rows(),
@@ -582,7 +637,7 @@ mod tests {
         assert_eq!(read(&path, "test file", 5).unwrap(), b"12345");
         let refusal = read(&path, "test file", 4).unwrap_err();
         assert!(
-            matches!(&refusal, MeasureError::Input(message) if message == "test file exceeds file budget"),
+            matches!(&refusal, MeasureError::File { reason: "file_too_large", detail } if detail == "test file exceeds file budget"),
             "{refusal:?}"
         );
     }

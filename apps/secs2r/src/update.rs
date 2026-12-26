@@ -9,7 +9,7 @@ use secs_service::update_machine::{
 };
 use secs_service::{LogLevel, Service, UpdateAdapter};
 use secs_types::ipc::{
-    IpcError, PendingUpdate, UpdateInstall, UpdatePhase, UpdatePolicy, UpdateStatus,
+    ErrorCode, IpcError, PendingUpdate, UpdateInstall, UpdatePhase, UpdatePolicy, UpdateStatus,
 };
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -18,7 +18,7 @@ struct Inner {
     machine: UpdateMachine,
     update: Option<Update>,
     bytes: Option<Vec<u8>>,
-    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    task: Option<(u64, tauri::async_runtime::JoinHandle<()>)>,
     closed: bool,
 }
 
@@ -35,6 +35,10 @@ pub(crate) struct TauriUpdates<R: Runtime = tauri::Wry> {
     path: PathBuf,
     endpoint: Option<String>,
     log: UpdateLog,
+    other_copy: Arc<dyn Fn() -> bool + Send + Sync>,
+    access: Arc<dyn Fn() -> Access + Send + Sync>,
+    portable: bool,
+    deb: bool,
     shared: Arc<Shared>,
 }
 
@@ -45,6 +49,10 @@ impl<R: Runtime> Clone for TauriUpdates<R> {
             path: self.path.clone(),
             endpoint: self.endpoint.clone(),
             log: self.log.clone(),
+            other_copy: self.other_copy.clone(),
+            access: self.access.clone(),
+            portable: self.portable,
+            deb: self.deb,
             shared: self.shared.clone(),
         }
     }
@@ -69,8 +77,69 @@ fn endpoint_override(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
 }
 
-fn install_mode(deb: bool) -> UpdateInstall {
-    if deb {
+/// The Windows installer ends every running copy of the app without asking,
+/// with whatever that copy has not saved or is measuring. When the processes
+/// cannot be read, assume there is one.
+fn other_copy_running() -> bool {
+    secs_sys::host::processes_in_current_session(&secs_sys::host::MAIN_APP_NAMES)
+        .map_or(true, |count| count > 1)
+}
+
+/// Whether the update can take the place of this copy of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Yes,
+    NeedsPassword,
+    No,
+}
+
+/// What an update replaces in its folder: the bundle on macOS, the AppImage on
+/// Linux. `None` where an installer or a package does the work, and in a
+/// development build.
+fn replaced_file() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let exe = std::env::current_exe().ok()?;
+        return exe
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+            .map(Path::to_path_buf);
+    }
+    matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::AppImage)
+    )
+    .then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))
+    .flatten()
+}
+
+/// Tries the folder of `target` with a file that is gone again at once. Only a
+/// try tells: a mounted dmg and a translocated app look writable by their mode.
+fn replace_access(target: &Path, asks_password: bool) -> Access {
+    let probe = target.with_file_name(format!(".secs2r-update-{}", std::process::id()));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match made {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Access::Yes
+        }
+        Err(error) => refused_access(error.kind(), asks_password),
+    }
+}
+
+/// The updater asks for the administrator password on macOS only, and only a
+/// permission can be granted that way.
+fn refused_access(error: std::io::ErrorKind, asks_password: bool) -> Access {
+    match error {
+        std::io::ErrorKind::PermissionDenied if asks_password => Access::NeedsPassword,
+        _ => Access::No,
+    }
+}
+
+fn install_mode(deb: bool, access: Access) -> UpdateInstall {
+    if deb || access == Access::NeedsPassword {
         UpdateInstall::OnRequest
     } else {
         UpdateInstall::OnExit
@@ -130,11 +199,11 @@ impl<R: Runtime> TauriUpdates<R> {
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("portable").is_file()))
             .unwrap_or(false);
-        let install = install_mode(matches!(
+        let deb = matches!(
             tauri::utils::platform::bundle_type(),
             Some(tauri::utils::config::BundleType::Deb)
-        ));
-        let mut machine = UpdateMachine::new(&current, portable, install);
+        );
+        let mut machine = UpdateMachine::new(&current, portable, install_mode(deb, Access::Yes));
         machine
             .step(UpdateEvent::Start {
                 policy: UpdatePolicy::Off,
@@ -147,6 +216,14 @@ impl<R: Runtime> TauriUpdates<R> {
             endpoint: endpoint_override(std::env::var("SECS2R_UPDATE_ENDPOINT").ok().as_deref())
                 .map(str::to_owned),
             log,
+            other_copy: Arc::new(other_copy_running),
+            access: Arc::new(|| {
+                replaced_file().map_or(Access::Yes, |target| {
+                    replace_access(&target, cfg!(target_os = "macos"))
+                })
+            }),
+            portable,
+            deb,
             shared: Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     machine,
@@ -181,7 +258,7 @@ impl<R: Runtime> TauriUpdates<R> {
             match command {
                 UpdateCommand::Check { generation } => self.start_check(generation),
                 UpdateCommand::Download { generation, .. } => self.start_download(generation),
-                UpdateCommand::Cancel => self.cancel_task(),
+                UpdateCommand::Cancel { generation } => self.cancel_task(generation),
                 UpdateCommand::SavePending(pending) => {
                     if let Err(error) = atomic_pending(&self.path, &pending) {
                         lock(&self.shared.inner).bytes = None;
@@ -205,8 +282,16 @@ impl<R: Runtime> TauriUpdates<R> {
                     }
                 }
                 UpdateCommand::RemovePending => {
-                    lock(&self.shared.inner).bytes = None;
+                    let mut inner = lock(&self.shared.inner);
+                    if matches!(
+                        inner.machine.status().phase,
+                        UpdatePhase::Ready { .. } | UpdatePhase::Installing { .. }
+                    ) {
+                        continue;
+                    }
+                    inner.bytes = None;
                     if let Err(error) = remove_pending(&self.path) {
+                        drop(inner);
                         (self.log)(
                             LogLevel::Error,
                             &format!("removing the update details failed: {error}"),
@@ -219,8 +304,9 @@ impl<R: Runtime> TauriUpdates<R> {
         }
     }
 
-    fn cancel_task(&self) {
-        if let Some(task) = lock(&self.shared.inner).task.take() {
+    fn cancel_task(&self, generation: u64) {
+        let mut inner = lock(&self.shared.inner);
+        if let Some((_, task)) = inner.task.take_if(|(id, _)| *id == generation) {
             task.abort();
         }
     }
@@ -228,7 +314,10 @@ impl<R: Runtime> TauriUpdates<R> {
     fn start_check(&self, generation: u64) {
         let had_bytes = {
             let mut inner = lock(&self.shared.inner);
-            if let Some(task) = inner.task.take() {
+            if !inner.machine.is_current(generation) {
+                return;
+            }
+            if let Some((_, task)) = inner.task.take() {
                 task.abort();
             }
             inner.update = None;
@@ -279,17 +368,45 @@ impl<R: Runtime> TauriUpdates<R> {
             .await;
             this.finish_check(generation, result);
         });
-        lock(&self.shared.inner).task = Some(task);
+        self.keep_task(generation, task);
+    }
+
+    /// Keeps the task so that `Cancel` can stop it, unless a newer command has
+    /// its own by now.
+    fn keep_task(&self, generation: u64, task: tauri::async_runtime::JoinHandle<()>) {
+        let mut inner = lock(&self.shared.inner);
+        if inner.machine.is_current(generation) {
+            inner.task = Some((generation, task));
+        } else {
+            task.abort();
+        }
     }
 
     fn finish_check(&self, generation: u64, result: Result<Option<Update>, UpdateFailure>) {
+        // Only with a release at hand: in a folder macOS guards (Downloads, an
+        // external disk) the try can ask the user for permission.
+        let access = if matches!(result, Ok(Some(_))) {
+            (self.access)()
+        } else {
+            Access::Yes
+        };
         let commands = {
             let mut inner = lock(&self.shared.inner);
-            let was_checking = matches!(inner.machine.status().phase, UpdatePhase::Checking);
+            // The access probe can wait for a system prompt. Check again
+            // under the same lock as set_install and the release update.
+            if !inner.machine.is_current(generation)
+                || !matches!(inner.machine.status().phase, UpdatePhase::Checking)
+            {
+                return;
+            }
             match result {
                 Ok(Some(mut update)) => {
                     update.timeout = Some(Duration::from_secs(10 * 60));
                     let release = found_release(&update);
+                    inner.machine.set_install(
+                        self.portable || access == Access::No,
+                        install_mode(self.deb, access),
+                    );
                     let commands = inner
                         .machine
                         .step(UpdateEvent::CheckResult {
@@ -297,9 +414,7 @@ impl<R: Runtime> TauriUpdates<R> {
                             result: Ok(Some(release)),
                         })
                         .unwrap_or_default();
-                    if was_checking
-                        && phase_version(&inner.machine.status().phase)
-                            == Some(update.version.as_str())
+                    if phase_version(&inner.machine.status().phase) == Some(update.version.as_str())
                     {
                         inner.update = Some(update);
                         inner.bytes = None;
@@ -314,8 +429,7 @@ impl<R: Runtime> TauriUpdates<R> {
                             result: Ok(None),
                         })
                         .unwrap_or_default();
-                    if was_checking && matches!(inner.machine.status().phase, UpdatePhase::UpToDate)
-                    {
+                    if matches!(inner.machine.status().phase, UpdatePhase::UpToDate) {
                         inner.update = None;
                         inner.bytes = None;
                     }
@@ -329,9 +443,7 @@ impl<R: Runtime> TauriUpdates<R> {
                             result: Err(failure),
                         })
                         .unwrap_or_default();
-                    if was_checking
-                        && matches!(inner.machine.status().phase, UpdatePhase::Failed { .. })
-                    {
+                    if matches!(inner.machine.status().phase, UpdatePhase::Failed { .. }) {
                         inner.update = None;
                         inner.bytes = None;
                     }
@@ -343,7 +455,13 @@ impl<R: Runtime> TauriUpdates<R> {
     }
 
     fn start_download(&self, generation: u64) {
-        let update = lock(&self.shared.inner).update.clone();
+        let update = {
+            let inner = lock(&self.shared.inner);
+            if !inner.machine.is_current(generation) {
+                return;
+            }
+            inner.update.clone()
+        };
         let Some(update) = update else {
             let commands = self
                 .step(UpdateEvent::DownloadResult {
@@ -383,7 +501,7 @@ impl<R: Runtime> TauriUpdates<R> {
                 });
             this.finish_download(generation, result);
         });
-        lock(&self.shared.inner).task = Some(task);
+        self.keep_task(generation, task);
     }
 
     fn finish_download(&self, generation: u64, result: Result<Vec<u8>, UpdateFailure>) {
@@ -426,17 +544,55 @@ impl<R: Runtime> TauriUpdates<R> {
         Some((inner.update.take()?, inner.bytes.take()?))
     }
 
+    fn defer_install(&self, reason: &str) {
+        let _ = self.dispatch(UpdateEvent::InstallDeferred);
+        (self.log)(LogLevel::Warn, &format!("update not installed: {reason}"));
+    }
+
     fn install(&self, restart: bool) {
+        self.install_after_stop(restart, |timeout| {
+            self.app.state::<Arc<Service>>().stop_work(timeout)
+        });
+    }
+
+    fn install_after_stop(&self, restart: bool, stop: impl FnOnce(Duration) -> bool) {
+        #[cfg(any(windows, test))]
+        let _install = match secs_sys::host::begin_update_install(
+            self.path
+                .parent()
+                .expect("update.json has a config directory"),
+        ) {
+            Ok(guard) => guard,
+            Err(error) => {
+                self.defer_install(&format!("could not lock app startup: {error}"));
+                return;
+            }
+        };
+        if restart && !stop(Duration::from_secs(3)) {
+            self.defer_install("device shutdown or side mdat save still pending");
+            return;
+        }
+        // A copy may have started between the request and the end of the
+        // wait. Do not consume either the release or its bytes on refusal.
+        if (self.other_copy)() {
+            self.defer_install("another copy of the app is running");
+            return;
+        }
         let result = self
             .take_install()
             .ok_or_else(|| "no downloaded release is available".to_owned())
             .and_then(|(update, bytes)| {
-                if restart {
-                    let _ = self
-                        .app
-                        .state::<Arc<Service>>()
-                        .shutdown(Duration::from_secs(3));
+                #[cfg(windows)]
+                {
+                    update.verify(&bytes).map_err(|error| error.to_string())?;
+                    secs_sys::host::launch_verified_update(
+                        self.path.parent().expect("update config directory"),
+                        &bytes,
+                        restart,
+                    )
+                    .map_err(|error| error.to_string())
                 }
+                #[cfg(not(windows))]
                 update
                     .restart_after_install(restart)
                     .install(bytes)
@@ -495,7 +651,8 @@ impl<R: Runtime> TauriUpdates<R> {
         });
     }
 
-    /// Called only after Destroyed has shut jobs down and the save flow finished.
+    /// Called once jobs are shut down. The save flow has finished too, except
+    /// where macOS ends the app itself (Dock, logout).
     pub(crate) fn on_exit(&self) {
         {
             let mut inner = lock(&self.shared.inner);
@@ -520,6 +677,13 @@ impl<R: Runtime> UpdateAdapter for TauriUpdates<R> {
     }
 
     fn restart(&self) -> Result<(), IpcError> {
+        if matches!(self.status().phase, UpdatePhase::Ready { .. }) && (self.other_copy)() {
+            return Err(IpcError::new(
+                ErrorCode::InvalidRequest,
+                "Another copy of the app is running",
+            )
+            .with_param("reason", "other_copy_running"));
+        }
         self.dispatch(UpdateEvent::Restart).map(|_| ())
     }
 
@@ -599,8 +763,9 @@ mod tests {
             }
         }
 
-        /// Brings the machine to `Ready` without a download.
-        fn make_ready(&self) {
+        /// Starts the scheduled check of the `auto` policy without a request
+        /// and returns its generation.
+        fn checking(&self) -> u64 {
             self.updates
                 .step(UpdateEvent::Start {
                     policy: UpdatePolicy::Auto,
@@ -611,10 +776,34 @@ mod tests {
             let [UpdateCommand::Check { generation }] = commands.as_slice() else {
                 panic!("expected one check command, got {commands:?}");
             };
+            *generation
+        }
+
+        /// A release whose package is behind a closed port and has no valid
+        /// signature.
+        fn release(&self) -> Update {
+            self.app
+                .updater_builder()
+                .target("test")
+                .build()
+                .unwrap()
+                .restore_update(serde_json::json!({
+                    "version": "99.0.0",
+                    "platforms": {
+                        "test": { "url": "https://127.0.0.1:1/setup", "signature": "none" }
+                    }
+                }))
+                .unwrap()
+                .expect("a newer release")
+        }
+
+        /// Brings the machine to `Ready` without a download.
+        fn make_ready(&self) {
+            let generation = self.checking();
             let commands = self
                 .updates
                 .step(UpdateEvent::CheckResult {
-                    generation: *generation,
+                    generation,
                     result: Ok(Some(FoundRelease {
                         version: "99.0.0".into(),
                         notes: "Changes".into(),
@@ -638,6 +827,106 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn exit_leaves_the_install_to_the_last_copy() {
+        let mut fixture = Fixture::new("other-exit");
+        fixture.make_ready();
+        fixture.updates.other_copy = Arc::new(|| true);
+        fixture.updates.on_exit();
+        let lines = lock(&fixture.lines);
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with("update install failed: ")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("another copy")));
+    }
+
+    #[test]
+    fn restart_is_refused_while_another_copy_runs() {
+        let mut fixture = Fixture::new("other-restart");
+        fixture.make_ready();
+        fixture.updates.other_copy = Arc::new(|| true);
+        let error = fixture.updates.restart().unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["reason"], "other_copy_running");
+        assert!(matches!(
+            fixture.updates.status().phase,
+            UpdatePhase::Ready { .. }
+        ));
+    }
+
+    #[test]
+    fn restart_waits_for_confirmed_shutdown_and_keeps_the_ready_release() {
+        let fixture = Fixture::new("stop-pending");
+        fixture.make_ready();
+        let ready = fixture.updates.status().phase;
+        let update = fixture.release();
+        {
+            let mut inner = lock(&fixture.updates.shared.inner);
+            inner.update = Some(update);
+            inner.bytes = Some(vec![42]);
+        }
+        let commands = fixture.updates.step(UpdateEvent::Restart).unwrap();
+        assert!(matches!(
+            commands.as_slice(),
+            [UpdateCommand::Install { restart: true }]
+        ));
+        fixture.updates.install_after_stop(true, |timeout| {
+            assert_eq!(timeout, Duration::from_secs(3));
+            false
+        });
+        assert_eq!(fixture.updates.status().phase, ready);
+        assert!(
+            lock(&fixture.lines)
+                .iter()
+                .any(|line| line.contains("shutdown"))
+        );
+        let (update, bytes) = fixture.updates.take_install().expect("download retained");
+        assert_eq!(update.version, "99.0.0");
+        assert_eq!(bytes, [42]);
+    }
+
+    #[test]
+    fn a_copy_found_at_install_time_preserves_the_download_for_retry() {
+        let mut fixture = Fixture::new("late-copy");
+        fixture
+            .app
+            .manage(Arc::new(Service::new(secs_service::Deps::default())));
+        fixture.make_ready();
+        let ready = fixture.updates.status().phase;
+        let update = fixture.release();
+        {
+            let mut inner = lock(&fixture.updates.shared.inner);
+            inner.update = Some(update);
+            inner.bytes = Some(vec![42]);
+        }
+        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = checks.clone();
+        fixture.updates.other_copy =
+            Arc::new(move || counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0);
+        fixture.updates.restart().unwrap();
+        assert_eq!(
+            fixture.settled(|phase| matches!(phase, UpdatePhase::Installing { .. })),
+            ready
+        );
+        assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let inner = lock(&fixture.updates.shared.inner);
+        assert_eq!(inner.bytes.as_deref(), Some([42].as_slice()));
+        assert_eq!(inner.update.as_ref().unwrap().version, "99.0.0");
+    }
+
+    #[test]
+    fn app_start_in_progress_defers_an_exit_install() {
+        let fixture = Fixture::new("starting");
+        fixture.make_ready();
+        let ready = fixture.updates.status().phase;
+        let _starting = secs_sys::host::begin_app_start(&fixture.dir).unwrap();
+        fixture.updates.on_exit();
+        assert_eq!(fixture.updates.status().phase, ready);
     }
 
     /// The real updater, a mock app and a closed port: the connection error
@@ -677,20 +966,7 @@ mod tests {
                 .manage(Arc::new(Service::new(secs_service::Deps::default())));
             fixture.make_ready();
             if downloaded {
-                let update = fixture
-                    .app
-                    .updater_builder()
-                    .target("test")
-                    .build()
-                    .unwrap()
-                    .restore_update(serde_json::json!({
-                        "version": "99.0.0",
-                        "platforms": {
-                            "test": { "url": "https://127.0.0.1:1/setup", "signature": "none" }
-                        }
-                    }))
-                    .unwrap()
-                    .expect("a newer release");
+                let update = fixture.release();
                 let mut inner = lock(&fixture.updates.shared.inner);
                 inner.update = Some(update);
                 inner.bytes = Some(b"not the signed package".to_vec());
@@ -717,6 +993,202 @@ mod tests {
                 UpdatePhase::Checking
             );
         }
+    }
+
+    /// The commands run after the machine is let go, so the timer's check can
+    /// start after the one the user asked for a moment later. The newer one is
+    /// the only one whose answer counts.
+    #[test]
+    fn a_check_that_starts_late_does_not_stop_the_newer_one() {
+        // Accepts and says nothing: the newer check is still waiting when the
+        // older one starts.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut fixture = Fixture::new("late-check");
+        fixture.updates.endpoint = Some(format!(
+            "https://{}/latest.json",
+            silent.local_addr().unwrap()
+        ));
+        let updates = &fixture.updates;
+        let older = updates.step(UpdateEvent::Check).unwrap();
+        let newer = updates.step(UpdateEvent::Check).unwrap();
+        updates.execute(newer, None);
+        updates.execute(older, None);
+        drop(silent);
+
+        assert_eq!(
+            fixture.settled(|phase| matches!(phase, UpdatePhase::Checking)),
+            UpdatePhase::Failed {
+                step: UpdateStep::Check,
+                reason: "Could not check for updates".into()
+            }
+        );
+    }
+
+    #[test]
+    fn delayed_cancel_only_aborts_the_generation_it_names() {
+        let fixture = Fixture::new("delayed-cancel");
+        let updates = &fixture.updates;
+        let old = fixture.checking();
+        let cancel = updates
+            .step(UpdateEvent::SetPolicy(UpdatePolicy::Off))
+            .unwrap();
+        let [UpdateCommand::Check { generation }] = updates
+            .step(UpdateEvent::SetPolicy(UpdatePolicy::Auto))
+            .unwrap()[..]
+        else {
+            panic!("expected a new check")
+        };
+        assert_ne!(generation, old);
+        let task = tauri::async_runtime::spawn(std::future::pending());
+        updates.keep_task(generation, task);
+        updates.execute(cancel, None);
+        assert!(matches!(lock(&updates.shared.inner).task, Some((id, _)) if id == generation));
+        updates.cancel_task(generation);
+        assert!(lock(&updates.shared.inner).task.is_none());
+    }
+
+    #[test]
+    fn a_check_invalidated_during_the_access_probe_cannot_change_install_mode() {
+        let mut fixture = Fixture::new("late-access");
+        let old = fixture.checking();
+        let (started, download) = std::sync::mpsc::channel();
+        let updates = fixture.updates.clone();
+        fixture.updates.access = Arc::new(move || {
+            // A second check and its download start while the old probe waits.
+            let [UpdateCommand::Check { generation }] =
+                updates.step(UpdateEvent::Check).unwrap()[..]
+            else {
+                panic!("expected another check")
+            };
+            let commands = updates
+                .step(UpdateEvent::CheckResult {
+                    generation,
+                    result: Ok(Some(FoundRelease {
+                        version: "100.0.0".into(),
+                        notes: String::new(),
+                        previous: None,
+                    })),
+                })
+                .unwrap();
+            let [UpdateCommand::Download { generation, .. }] = commands[..] else {
+                panic!("expected download")
+            };
+            started.send(generation).unwrap();
+            Access::NeedsPassword
+        });
+        fixture
+            .updates
+            .finish_check(old, Ok(Some(fixture.release())));
+        let updates = &fixture.updates;
+        assert!(matches!(
+            updates.status().phase,
+            UpdatePhase::Downloading { .. }
+        ));
+        updates
+            .step(UpdateEvent::DownloadResult {
+                generation: download.try_recv().unwrap(),
+                result: Ok(()),
+            })
+            .unwrap();
+        assert_eq!(
+            updates.status().phase,
+            UpdatePhase::Ready {
+                version: "100.0.0".into(),
+                install: UpdateInstall::OnExit,
+            }
+        );
+    }
+
+    #[test]
+    fn install_mode_waits_for_the_user_when_a_password_is_needed() {
+        for (deb, access, expected) in [
+            (false, Access::Yes, UpdateInstall::OnExit),
+            (false, Access::NeedsPassword, UpdateInstall::OnRequest),
+            (true, Access::Yes, UpdateInstall::OnRequest),
+        ] {
+            assert_eq!(install_mode(deb, access), expected, "{deb} {access:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_that_needs_a_password_is_not_installed_on_exit() {
+        let mut fixture = Fixture::new("password");
+        fixture.updates.access = Arc::new(|| Access::NeedsPassword);
+        let generation = fixture.checking();
+        fixture
+            .updates
+            .finish_check(generation, Ok(Some(fixture.release())));
+        // The download goes to a closed port; only what follows it matters here.
+        fixture.settled(|phase| matches!(phase, UpdatePhase::Downloading { .. }));
+        fixture.make_ready();
+        assert!(matches!(
+            fixture.updates.status().phase,
+            UpdatePhase::Ready {
+                install: UpdateInstall::OnRequest,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_replaced_offers_the_release_page() {
+        let mut fixture = Fixture::new("read-only");
+        fixture.updates.access = Arc::new(|| Access::No);
+        let generation = fixture.checking();
+        fixture
+            .updates
+            .finish_check(generation, Ok(Some(fixture.release())));
+        assert!(
+            matches!(
+                fixture.updates.status().phase,
+                UpdatePhase::Portable { ref version, .. } if version == "99.0.0"
+            ),
+            "{:?}",
+            fixture.updates.status().phase
+        );
+    }
+
+    #[test]
+    fn replace_access_tells_a_password_from_a_read_only_place() {
+        use std::io::ErrorKind;
+        for (error, macos, app_image) in [
+            (
+                ErrorKind::PermissionDenied,
+                Access::NeedsPassword,
+                Access::No,
+            ),
+            (ErrorKind::ReadOnlyFilesystem, Access::No, Access::No),
+            (ErrorKind::NotFound, Access::No, Access::No),
+        ] {
+            assert_eq!(refused_access(error, true), macos, "{error:?}");
+            assert_eq!(refused_access(error, false), app_image, "{error:?}");
+        }
+
+        let fixture = Fixture::new("access");
+        let app = fixture.dir.join("SECS 2R.app");
+        assert_eq!(replace_access(&app, true), Access::Yes);
+        assert_eq!(std::fs::read_dir(&fixture.dir).unwrap().count(), 0);
+        assert_eq!(
+            replace_access(&fixture.dir.join("gone/SECS 2R.app"), true),
+            Access::No
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_write_permission_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new("access-mode");
+        let folder = fixture.dir.join("locked");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Permissions do not stop root (a container).
+        if std::fs::write(folder.join("root"), "").is_err() {
+            let target = folder.join("SECS 2R.app");
+            assert_eq!(replace_access(&target, true), Access::NeedsPassword);
+            assert_eq!(replace_access(&target, false), Access::No);
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

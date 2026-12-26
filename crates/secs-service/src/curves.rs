@@ -14,12 +14,15 @@ use secs_project::{
 };
 use secs_types::{
     calibration::CalibrationSettings,
+    chain::SignalChain,
     ipc::*,
     role::{RoleKind, role_kind},
 };
 
 use crate::compute::ComputeIdentity;
+use crate::results::RunView;
 use crate::session::{OpenProject, ProjectSnapshot, ProjectTicket};
+use crate::settings_edit::shown_settings;
 use crate::{Service, lock};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -138,14 +141,27 @@ fn measurement_reference(
         })
 }
 
+/// The band a sub's level is read from, in Hz.
+const SUB_BAND: (f64, f64) = (40.0, 120.0);
+
 fn sub_reference(curve: &[f64]) -> f64 {
-    let band: Vec<_> = Design::measurement_grid()
-        .into_iter()
-        .zip(curve)
-        .filter(|(frequency, _)| (40.0..=120.0).contains(frequency))
-        .map(|(_, value)| *value)
-        .collect();
+    let band = band_values(&Design::measurement_grid(), curve, SUB_BAND.0, SUB_BAND.1);
     secs_dsp::pairwise_sum(&band) / band.len() as f64
+}
+
+/// Upstream's -35 to 20 dB, wider only when a curve's audible peak would lie
+/// outside it: a loud sub reaches the top, and a nearly dead channel keeps 10 dB
+/// below its peak. Peaks, not minima: an ordinary roll-off leaves the axis alone.
+fn measurement_axis(grid: &[f64], curves: &[MeasurementCurve]) -> [f64; 2] {
+    let (mut bottom, mut top) = (-35.0_f64, 20.0_f64);
+    for curve in curves {
+        let peak = band_values(grid, &curve.values, 20.0, 20000.0)
+            .into_iter()
+            .fold(f64::NEG_INFINITY, f64::max);
+        top = top.max((peak / 5.0).ceil() * 5.0);
+        bottom = bottom.min((peak / 5.0).floor() * 5.0 - 10.0);
+    }
+    [bottom.max(-90.0), top.min(50.0)]
 }
 
 fn curves_input(
@@ -269,13 +285,19 @@ fn curves_from(
             );
             result.grid = Design::spl_grid();
             let sampled_target = target.sample(&result.grid);
-            let level = Design::percentile(&band_values(&result.grid, &curve, 200.0, 2000.0), 50.0)
-                - Design::percentile(
-                    &band_values(&result.grid, &sampled_target, 200.0, 2000.0),
-                    50.0,
-                );
-            let mid =
-                Design::percentile(&band_values(&result.grid, &curve, 20.0, 20000.0), 50.0) - level;
+            // A sub is levelled where it plays, as `sub_reference` does; its
+            // response at 200-2000 Hz is the skirt of its low-pass.
+            let sub = role_kind(&role) == RoleKind::Sub;
+            let (level_band, axis_band) = if sub {
+                (SUB_BAND, SUB_BAND)
+            } else {
+                ((200.0, 2000.0), (20.0, 20000.0))
+            };
+            let median = |values: &[f64], (lo, hi): (f64, f64)| {
+                Design::percentile(&band_values(&result.grid, values, lo, hi), 50.0)
+            };
+            let level = median(&curve, level_band) - median(&sampled_target, level_band);
+            let mid = median(&curve, axis_band) - level;
             result.axes.value = [mid - 30.0, mid + 15.0];
             result.curves = vec![
                 series("before", None, &curve, level),
@@ -572,11 +594,13 @@ impl Service {
                     .as_ref()
                     .is_none_or(|roles| roles.contains(&curve.role))
         });
+        let grid = Design::measurement_grid();
+        let value_axis = measurement_axis(&grid, &curves);
         Ok(MeasurementCurvesResult {
-            grid: Design::measurement_grid(),
+            grid,
             curves,
             reference,
-            axes: axes([5.0, 22000.0], [-35.0, 20.0], "db"),
+            axes: axes([5.0, 22000.0], value_axis, "db"),
         })
     }
 
@@ -604,89 +628,85 @@ impl Service {
         self.read_open(|open, compute_key| {
             let project = open.project();
             let summary = open.results.summary(project, compute_key);
-            let live_mimo = match open.results.mimo(project, compute_key).shown() {
-                Some(crate::results::MimoView::Live(result)) => Some(result),
-                _ => None,
+            let run = open.results.calibration(project);
+            let stale = run.is_some_and(RunView::stale);
+            let mimo = open
+                .results
+                .mimo(project, compute_key)
+                .shown()
+                .and_then(crate::results::MimoView::paths);
+            // The summary's scorecard and the chain are what a cached run keeps
+            // too. The ceiling's evidence and the BA figures need the design.
+            let channels = match (run, &summary.calibration) {
+                (Some(run), Some(summary)) => {
+                    let chain = signal_chain(run);
+                    let line = |score: &ChannelScore| {
+                        let main = chain.mains.iter().find(|m| m.role == score.role)?;
+                        Some(ChannelResultLine {
+                            role: score.role.clone(),
+                            within_1db_pct: [score.before.in1_20, score.after.in1_20],
+                            gd_spread_ms: [score.before.gd_20, score.after.gd_20],
+                            peq_count: main.input_peq.len(),
+                            fir_taps: (main.fir.len() > 1).then_some(main.fir.len()),
+                            xo_hz: main.xo_hz,
+                            mimo_support_count: mimo.map(|m| {
+                                let supports = m.paths.iter().filter(|p| p.input == score.role);
+                                supports.count()
+                            }),
+                        })
+                    };
+                    summary.scorecard.iter().filter_map(line).collect()
+                }
+                _ => Vec::new(),
             };
-            let (stale, channels, total_delay_ms, rc_limit, rc) =
-                open.results.live_calibration().map_or_else(
-                    || (false, Vec::new(), None, None, Vec::new()),
-                    |run| {
-                        let design = run.design();
-                        let mimo = live_mimo;
-                        let channels = design
-                            .scores
-                            .iter()
-                            .filter_map(|score| {
-                                let main = design.main_channels().find(|m| m.role == score.role)?;
-                                Some(ChannelResultLine {
-                                    role: score.role.clone(),
-                                    within_1db_pct: [score.before.in1_20, score.after.in1_20],
-                                    gd_spread_ms: [score.before.gd_20, score.after.gd_20],
-                                    peq_count: main.input_peq.len(),
-                                    fir_taps: (main.fir.len() > 1).then_some(main.fir.len()),
-                                    xo_hz: main.xo_hz,
-                                    mimo_support_count: mimo.map(|m| {
-                                        m.run
-                                            .paths
-                                            .paths
-                                            .iter()
-                                            .filter(|p| p.input == score.role)
-                                            .count()
-                                    }),
-                                })
-                            })
-                            .collect();
-                        // The design's own rc_limit note carries the basis and its
-                        // evidence (ADR 0021); a design without one gets today's line.
-                        let rc_note = design
-                            .notes
-                            .iter()
-                            .find(|note| matches!(note, secs_engine::Note::RcLimit { .. }));
-                        let rc_limit = match rc_note {
-                            Some(note) => RcCeiling::Note { note: note.clone() },
-                            None => RcCeiling::Legacy {
-                                hz: design.rc_hi,
-                                auto: design.rc_auto,
-                                schroeder_hz: design.schroeder_hz,
-                            },
-                        };
-                        let mut rc = Vec::new();
-                        let band_hz = match rc_note {
-                            Some(secs_engine::Note::RcLimit { band_hz, .. }) => *band_hz,
-                            _ => None,
-                        };
-                        // The room volume decides only the two Schroeder bases.
-                        if design.rc_auto
-                            && run.settings.rc_hi_basis
-                                != secs_types::calibration::RcHiBasis::Agreement
-                        {
-                            rc.push(match run.settings.room_volume_m3.filter(|v| *v != 0.0) {
-                                Some(volume) => {
-                                    notice("rc_room_volume", [("volume_m3", volume.to_string())])
-                                }
-                                None => notice("rc_no_room_volume", []),
-                            });
-                            let factor = f64::from(run.settings.rc_hi_transition);
-                            let value = match (design.schroeder_hz, band_hz) {
-                                (Some(strict), Some(band)) => Some(strict.max(band)),
-                                (strict, band) => strict.or(band),
-                            };
-                            if run.settings.room_volume_m3.is_some_and(|v| v != 0.0)
-                                && value.is_some_and(|v| v * factor > design.rc_hi + 0.5)
-                            {
-                                rc.push(notice("rc_auto_cap", [("hz", design.rc_hi.to_string())]));
+            let total_delay_ms = run.map(|run| signal_chain(run).latency_ms);
+            let (rc_limit, rc) = open.results.live_calibration().map_or_else(
+                || (None, Vec::new()),
+                |run| {
+                    let design = run.design();
+                    // The design's own rc_limit note carries the basis and its
+                    // evidence (ADR 0021); a design without one gets today's line.
+                    let rc_note = design
+                        .notes
+                        .iter()
+                        .find(|note| matches!(note, secs_engine::Note::RcLimit { .. }));
+                    let rc_limit = match rc_note {
+                        Some(note) => RcCeiling::Note { note: note.clone() },
+                        None => RcCeiling::Legacy {
+                            hz: design.rc_hi,
+                            auto: design.rc_auto,
+                            schroeder_hz: design.schroeder_hz,
+                        },
+                    };
+                    let mut rc = Vec::new();
+                    let band_hz = match rc_note {
+                        Some(secs_engine::Note::RcLimit { band_hz, .. }) => *band_hz,
+                        _ => None,
+                    };
+                    // The room volume decides only the two Schroeder bases.
+                    if design.rc_auto
+                        && run.settings.rc_hi_basis != secs_types::calibration::RcHiBasis::Agreement
+                    {
+                        rc.push(match run.settings.room_volume_m3.filter(|v| *v != 0.0) {
+                            Some(volume) => {
+                                notice("rc_room_volume", [("volume_m3", volume.to_string())])
                             }
+                            None => notice("rc_no_room_volume", []),
+                        });
+                        let factor = f64::from(run.settings.rc_hi_transition);
+                        let value = match (design.schroeder_hz, band_hz) {
+                            (Some(strict), Some(band)) => Some(strict.max(band)),
+                            (strict, band) => strict.or(band),
+                        };
+                        if run.settings.room_volume_m3.is_some_and(|v| v != 0.0)
+                            && value.is_some_and(|v| v * factor > design.rc_hi + 0.5)
+                        {
+                            rc.push(notice("rc_auto_cap", [("hz", design.rc_hi.to_string())]));
                         }
-                        (
-                            crate::results::calibration_stale(run, project),
-                            channels,
-                            Some(design.latency_ms()),
-                            Some(rc_limit),
-                            rc,
-                        )
-                    },
-                );
+                    }
+                    (Some(rc_limit), rc)
+                },
+            );
             // BA lines come from the last subs-only run while there is one, like
             // the BA curves (`source = sub_run or run`).
             let ba = open
@@ -790,21 +810,29 @@ impl Service {
     pub(crate) fn sub_take_values(&self) -> Result<CalibrationSettings, IpcError> {
         let mut session = lock(&self.session);
         let open = session.require_mut().map_err(IpcError::from)?;
-        let run = open.results.live_calibration().ok_or_else(|| {
+        let run = open.results.calibration(open.project()).ok_or_else(|| {
             IpcError::new(
                 ErrorCode::EngineInput,
                 "calibration must run before taking sub values",
             )
         })?;
         let mut settings = calibration_from_project(open.project());
-        take_values(&mut settings, run.design());
+        take_values(&mut settings, signal_chain(run));
         open.edit(|project| store_calibration(project, &settings));
-        Ok(settings)
+        Ok(shown_settings(open.project()))
     }
 }
 
-fn take_values(settings: &mut CalibrationSettings, design: &Design) {
-    for sub in design.sub_channels() {
+/// The designed chain, which a cached run keeps as well.
+fn signal_chain(run: RunView<'_>) -> &SignalChain {
+    match run {
+        RunView::Live { run, .. } => run.design().signal_chain(),
+        RunView::Cached { cache, .. } => &cache.calibration_chain,
+    }
+}
+
+fn take_values(settings: &mut CalibrationSettings, chain: &SignalChain) {
+    for sub in &chain.subs {
         if !settings.subs_manual.iter().any(|(r, _)| r == &sub.role) {
             settings
                 .subs_manual
@@ -821,7 +849,7 @@ fn take_values(settings: &mut CalibrationSettings, design: &Design) {
         entry.polarity = sub.polarity;
         entry.allpass = sub.allpass.clone();
     }
-    settings.sub_main_delay_ms = design.signal_chain().main_extra_ms;
+    settings.sub_main_delay_ms = chain.main_extra_ms;
     // set_sub calls sub_entry upstream: reuse the project's normalization
     // rather than duplicating the manual-setting bounds here.
     let mut project = Project::default();
@@ -836,7 +864,7 @@ fn notice<const N: usize>(code: &str, params: [(&str, String); N]) -> Notice {
         params: params.into_iter().map(|(k, v)| (k.into(), v)).collect(),
     }
 }
-fn warning(warning: secs_export::SubWarning) -> Notice {
+pub(crate) fn warning(warning: secs_export::SubWarning) -> Notice {
     match warning {
         secs_export::SubWarning::NarrowBand { role, hp_hz, lp_hz } => notice(
             "sub_narrow_band",

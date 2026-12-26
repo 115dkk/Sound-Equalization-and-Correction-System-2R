@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createMockService } from "../ipc/mock";
+import { exportDevicesWasapi } from "../screens/export/fixtures";
 import { createSession } from "./session";
 import { RULES, effectsOf, type ResourceKey, type Trigger } from "./effects";
 import type { Request } from "../ipc/bindings/Request";
@@ -108,7 +109,7 @@ it("covers settings, results, export and explicit mutations without timers", () 
 it("has a table test row for every stable rule name", () => {
   expect(RULES.map((rule) => rule.name).sort()).toEqual([
     ...reloadCases.map(([key]) => `reload.${key}`), ...responseCases.map(({ name }) => name),
-    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.low-snr", "compute.gpu_fallback",
+    ...finishedCases.map(({ name }) => name), "project.replace", "project.side_mdat_kept", "warnings.position", "compute.gpu_fallback",
   ].sort());
 });
 
@@ -244,7 +245,9 @@ it("settled waits for disposal scheduled by the session", async () => {
 });
 
 it("records low-SNR logs for the active measurement position through its rule", async () => {
-  expect(effectsOf({ log: "measurement_low_snr" }).rules.map((rule) => rule.name)).toEqual(["warnings.low-snr"]);
+  for (const log of ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"]) {
+    expect(effectsOf({ log }).rules.map((rule) => rule.name), log).toEqual(["warnings.position"]);
+  }
   const mock = createMockService({ tickMs: 0 });
   const session = createSession(mock);
   try {
@@ -276,7 +279,7 @@ const finishedCases = [
     expect(session.host.getSnapshot().xoRecommendation).toEqual(RECORDED_XO[0]!.data.result.data);
   } },
   { name: "export.invalidate", trigger: { finished: "calibrate", status: "succeeded" }, run: async (session, mock) => {
-    session.host.set({ runs: { camilla_dsp: { status: "done", files: ["old.yml"], folder: "/old", rate: 48000, notes: [] } }, applyRuns: { camilla: { status: "applied", designId: "old", folder: "/applied" } } });
+    session.host.set({ runs: { camilla_dsp: { status: "done", files: ["old.yml"], folder: "/old", rate: 48000, notes: [] } }, applyRuns: { camilla: { status: "applied", notes: [], designId: "old", folder: "/applied" } } });
     await session.call({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain(); await session.settled();
     expect(session.host.getSnapshot().runs).toEqual({});
@@ -287,10 +290,20 @@ const finishedCases = [
     mock.drain(); await session.settled();
     await session.call({ method: "apply_settings_set", params: { camilla: { level: "apply", address: "127.0.0.1:1234" }, eqapo: { level: "apply" } } });
     mock.calls.length = 0;
-    await session.call({ method: "apply_camilla", params: {} });
+    await session.call({ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } });
+    const notes = [{ code: "output_rate_peq", params: { role: "R", db: "2.32", hz: "17920", rate: "192000" } }];
+    const emit = mock.events.emit;
+    const spy = vi.spyOn(mock.events, "emit").mockImplementation((event) => {
+      if (event.event === "finished" && event.result?.kind === "apply") {
+        expect(event.result.data.notes).toEqual([]);
+        event.result.data.notes = notes;
+      }
+      emit(event);
+    });
     mock.drain(); await session.settled();
+    spy.mockRestore();
     // The row records how it ended and the status is read again; nothing is opened.
-    expect(session.host.getSnapshot().applyRuns.camilla).toMatchObject({ status: "applied", designId: MOCK_DESIGN_ID });
+    expect(session.host.getSnapshot().applyRuns.camilla).toMatchObject({ status: "applied", designId: MOCK_DESIGN_ID, notes });
     expect(mock.calls.filter((call) => call.method === "apply_status")).toHaveLength(1);
     expect(mock.calls.some((call) => call.method === "open_folder")).toBe(false);
     // A failed job lands in its target's row.
@@ -364,6 +377,24 @@ it("xo.recalibrate reports compute_unavailable instead of silently dropping when
   } finally { session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("marks the project as changed when the recommendation is stored", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
+    await session.call({ method: "project_save", params: { path: "/room.secs" } });
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+    await session.call({ method: "recommend_xo" });
+    // No calculation follows on a blocked GPU, so nothing else reads the project again.
+    session.stores.appSettings.set({ ...session.stores.appSettings.getSnapshot()!, compute: "gpu" });
+    mock.drain(); await session.settled();
+    expect(mock.calls.some((call) => call.method === "calibrate")).toBe(false);
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(true);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 const responseCases = [
   { name: "measurement.response", trigger: { request: "measure_config_get" }, run: async (session) => {
     session.host.set({ path: null });
@@ -382,10 +413,12 @@ const responseCases = [
     await session.call({ method: "position_clear", params: { position: 4 } });
     expect(session.host.getSnapshot().warnings).toEqual([{ position: 1, notices: [] }]);
   } },
-  { name: "warnings.replace-sample", trigger: { request: "sample_load" }, run: async (session) => {
-    session.host.set({ warnings: [{ position: 4, notices: [] }] });
+  { name: "warnings.replace-sample", trigger: { finished: "sample_load", status: "succeeded" }, run: async (session, mock) => {
+    session.host.set({ warnings: [{ position: 1, notices: [] }, { position: 4, notices: [] }] });
     await session.call({ method: "sample_load", params: { positions: null } });
-    expect(session.host.getSnapshot().warnings).toEqual([]);
+    expect(session.host.getSnapshot().warnings).toHaveLength(2);
+    mock.drain(); await session.settled();
+    expect(session.host.getSnapshot().warnings).toEqual([{ position: 4, notices: [] }]);
   } },
   { name: "rew.driver-response", trigger: { request: "rew_driver_set" }, run: async (session, mock) => {
     mock.calls.length = 0;

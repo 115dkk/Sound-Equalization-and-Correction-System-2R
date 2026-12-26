@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use secs_project::{MeasurementStore, Project, PyJson};
+use secs_project::{MeasurementStore, PyJson};
 
 use super::OpenProject;
 use crate::{LogLevel, LogSink, ServiceError};
@@ -55,6 +55,7 @@ impl SaveAs {
                 "project destination is not a file",
             )));
         }
+        check_destination(destination, &destination_irs)?;
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(failed)?;
         let staged_irs = unique_sibling(&destination_irs, "tmp").map_err(failed)?;
@@ -95,7 +96,36 @@ impl SaveAs {
         sync_tree(&source_irs, &self.staged_irs, &mut self.copied)
             .map_err(|error| error.of_save(&self.destination))?;
         let mut project = open.project().clone();
-        rewrite_ir_directory(&mut project, &self.source, &self.destination);
+        check_destination(&self.destination, &destination_irs)?;
+        let paths = IrPaths::new(&self.source, &self.destination);
+        // Rewrite a copy so a failed save leaves the original Undo paths usable.
+        let mut undo = open.undo.clone();
+        let active = match &mut project.measurements {
+            PyJson::Array(records) => records.as_mut_slice(),
+            _ => &mut [],
+        };
+        let removed = undo.iter_mut().flat_map(|undo| undo.entries_mut());
+        for entry in active.iter_mut().chain(removed) {
+            for file in paths.rewrite(entry) {
+                if !self.staged_irs.join(&file).is_file() {
+                    return Err(ServiceError::ProjectRead {
+                        path: source_irs.join(file),
+                        source: io::ErrorKind::NotFound.into(),
+                    });
+                }
+            }
+        }
+        // The name a new project gets from its file follows the file; one the
+        // user chose stays.
+        let stem = |path: &Path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        };
+        if Some(&project.name) == stem(&self.source).as_ref()
+            && let Some(name) = stem(&self.destination)
+        {
+            project.name = name;
+        }
         MeasurementStore::new(&self.staged_project, project.clone())
             .save()
             .map_err(|source| ServiceError::ProjectWrite {
@@ -103,40 +133,47 @@ impl SaveAs {
                 source,
             })?;
 
-        let mut moved = Vec::new();
-        let swapped = (|| {
-            for path in [&self.destination, &destination_irs] {
-                moved.push((path, set_aside(path, &mut rename)?));
-            }
-            rename(&self.staged_irs, &destination_irs)?;
-            // Last, so the project file never appears without its measurements.
-            rename(&self.staged_project, &self.destination)
-        })();
-        if let Err(source) = swapped {
-            let mut backups = Vec::new();
-            let mut restore = None;
-            for (path, aside) in moved.into_iter().rev() {
-                // What is at `path` now is this copy or nothing.
-                let cleared = remove_path(path);
-                let Some(aside) = aside else { continue };
-                if let Err(error) = cleared.and_then(|()| rename(&aside, path)) {
-                    backups.push(aside);
-                    restore = Some(error);
+        let mut guard = super::ProjectLock::acquire(&self.destination).map_err(failed)?;
+        check_destination(&self.destination, &destination_irs)?;
+        let (generation, moved) = guard.replace(&self.destination, || {
+            let mut moved = Vec::new();
+            let swapped = (|| {
+                for path in [&self.destination, &destination_irs] {
+                    moved.push((path, set_aside(path, &mut rename)?));
                 }
+                rename(&self.staged_irs, &destination_irs)?;
+                // Last, so the project file never appears without its measurements.
+                rename(&self.staged_project, &self.destination)
+            })();
+            if let Err(source) = swapped {
+                let mut backups = Vec::new();
+                let mut restore = None;
+                for (path, aside) in moved.into_iter().rev() {
+                    // What is at `path` now is this copy or nothing.
+                    let cleared = remove_path(path);
+                    let Some(aside) = aside else { continue };
+                    if let Err(error) = cleared.and_then(|()| rename(&aside, path)) {
+                        backups.push(aside);
+                        restore = Some(error);
+                    }
+                }
+                return Err(match restore {
+                    None => failed(source),
+                    Some(restore) => ServiceError::SaveRollback {
+                        path: self.destination.clone(),
+                        source,
+                        backups,
+                        restore,
+                    },
+                });
             }
-            return Err(match restore {
-                None => failed(source),
-                Some(restore) => ServiceError::SaveRollback {
-                    path: self.destination.clone(),
-                    source,
-                    backups,
-                    restore,
-                },
-            });
-        }
+            Ok(moved)
+        })?;
         let replaced = moved.into_iter().filter_map(|(_, aside)| aside).collect();
+        open.undo = undo;
         open.store = open.store().relocated(self.destination.clone(), project);
         open.path = self.destination.clone();
+        open.disk_generation = generation;
         open.mark_saved();
         Ok(replaced)
     }
@@ -173,6 +210,19 @@ fn remove_replaced_using(
             );
         }
     }
+}
+
+/// A folder without a project beside it holds measurements that no question
+/// about replacing `project` was asked for.
+fn check_destination(project: &Path, folder: &Path) -> Result<(), ServiceError> {
+    let failed = |error| write_failed(folder, error);
+    if !project.try_exists().map_err(failed)?
+        && folder.try_exists().map_err(failed)?
+        && (!folder.is_dir() || fs::read_dir(folder).map_err(failed)?.next().is_some())
+    {
+        return Err(ServiceError::MeasurementFolderExists(folder.to_owned()));
+    }
+    Ok(())
 }
 
 fn write_failed(destination: &Path, error: io::Error) -> ServiceError {
@@ -360,34 +410,96 @@ fn copy_changed(
     }
 }
 
-fn rewrite_ir_directory(project: &mut Project, old: &Path, new: &Path) {
-    let old_irs = old.with_extension("irs");
-    let new_irs = new.with_extension("irs");
-    let Some(old_name) = old_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let Some(new_name) = new_irs.file_name().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let PyJson::Array(records) = &mut project.measurements else {
-        return;
-    };
-    for record in records {
-        let PyJson::Object(fields) = record else {
-            continue;
-        };
-        let Some((_, PyJson::Object(irs))) = fields.iter_mut().find(|(key, _)| key == "ir") else {
-            continue;
-        };
-        for (_, value) in irs {
-            let PyJson::Str(path) = value else { continue };
-            if let Some(rest) = path
-                .strip_prefix(old_name)
-                .and_then(|value| value.strip_prefix(['/', '\\']))
-            {
-                *path = format!("{new_name}/{rest}");
-            }
+/// Finds the WAV paths of measurement entries that lead into the source's
+/// folder and gives them the destination's.
+struct IrPaths {
+    old: PathBuf,
+    /// The folder as the reader sees it: on a disk that ignores case or
+    /// Unicode form, an entry may name it another way.
+    resolved: Option<PathBuf>,
+    new_name: String,
+}
+
+impl IrPaths {
+    fn new(source: &Path, destination: &Path) -> Self {
+        let old = source.with_extension("irs");
+        let resolved = normalised_path(&old).ok();
+        let new_name = destination
+            .with_extension("irs")
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        Self {
+            old,
+            resolved,
+            new_name,
         }
+    }
+
+    fn relative(&self, path: &str) -> Option<PathBuf> {
+        self.relative_using(path, cfg!(windows), normalised_path)
+    }
+
+    fn relative_using(
+        &self,
+        path: &str,
+        windows: bool,
+        resolve: impl FnOnce(&Path) -> io::Result<PathBuf>,
+    ) -> Option<PathBuf> {
+        // Both separators, as the prefix below reads them on every system.
+        let text = path.replace('\\', "/");
+        if path.is_empty()
+            || MeasurementStore::reject_before_io(&self.old, Path::new(&text), windows)
+        {
+            return None;
+        }
+        let name = self.old.file_name()?.to_str()?;
+        if let Some(rest) = path
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(['/', '\\']))
+        {
+            // Only names inside the folder: joined to one, a rest that starts
+            // with a separator or a drive would replace it.
+            let mut inside = PathBuf::new();
+            for part in rest.split(['/', '\\']) {
+                match part {
+                    "" | "." => {}
+                    _ if part == ".." || part.contains(':') => return None,
+                    _ => inside.push(part),
+                }
+            }
+            return (!inside.as_os_str().is_empty()).then_some(inside);
+        }
+        resolve(&self.old.parent()?.join(path))
+            .ok()?
+            .strip_prefix(self.resolved.as_ref()?)
+            .ok()
+            .map(Path::to_owned)
+    }
+
+    /// Points the WAV paths of a measurement entry at the new folder. Returns
+    /// the files they name, relative to it; a path outside the old folder
+    /// stays as it is and is not among them.
+    fn rewrite(&self, record: &mut PyJson) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let irs = record.object_mut().and_then(|fields| {
+            let (_, irs) = fields.iter_mut().find(|(key, _)| key == "ir")?;
+            irs.object_mut()
+        });
+        for (_, value) in irs.into_iter().flatten() {
+            let PyJson::Str(path) = value else { continue };
+            let Some(rest) = self.relative(path) else {
+                continue;
+            };
+            *path = format!(
+                "{}/{}",
+                self.new_name,
+                rest.to_string_lossy().replace('\\', "/")
+            );
+            files.push(rest);
+        }
+        files
     }
 }
 
@@ -511,7 +623,9 @@ mod tests {
         let copied = files(&root.0.join("copy/moved.irs"));
         assert_eq!(copied, files(&source_irs));
         assert_eq!(copied[Path::new("secs_run_cache.json")], b"after");
-        assert_eq!(files(&root.0.join("copy")).len(), 2, "staging was left");
+        let mut installed = files(&root.0.join("copy"));
+        assert!(installed.remove(Path::new(".moved.secs2r.lock")).is_some());
+        assert_eq!(installed.len(), 2, "staging was left");
     }
 
     #[test]
@@ -612,5 +726,216 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].0, LogLevel::Warn);
         assert!(lines[0].1.contains("kept.old"));
+    }
+
+    #[test]
+    fn save_as_keeps_a_measurement_folder_without_a_project() {
+        let root = Root::new("unowned");
+        let session = root.project("room");
+        let folder = root.0.join("living.irs");
+        fs::create_dir(&folder).unwrap();
+        let wav = folder.join("L_P1.wav");
+        fs::write(&wav, b"original").unwrap();
+        let destination = root.0.join("living.secs");
+        let source = &session.require().unwrap().path;
+        let err = secs_types::ipc::IpcError::from(SaveAs::copy(source, &destination).unwrap_err());
+        assert_eq!(err.code, secs_types::ipc::ErrorCode::ProjectIo);
+        assert_eq!(err.params["path"], folder.to_string_lossy());
+        assert_eq!(fs::read(wav).unwrap(), b"original");
+        fs::remove_file(folder.join("L_P1.wav")).unwrap();
+        SaveAs::copy(source, &destination).unwrap();
+    }
+
+    #[test]
+    fn a_missing_measurement_keeps_the_project_it_would_replace() {
+        for whole in [false, true] {
+            let root = Root::new("missing");
+            drop(root.project("taken"));
+            let mut session = root.project("room");
+            let open = session.require_mut().unwrap();
+            let source = open.path.clone();
+            let target = root.0.join("taken.secs");
+            let old = fs::read(&target).unwrap();
+            let before = files(&target.with_extension("irs"));
+            let wav = source.with_extension("irs").join("L_P1.wav");
+            if whole {
+                fs::remove_dir_all(source.with_extension("irs")).unwrap();
+            } else {
+                fs::remove_file(&wav).unwrap();
+            }
+            let original = files(&root.0);
+            let result = SaveAs::copy(&source, &target).unwrap().install(open);
+            let error = secs_types::ipc::IpcError::from(result.unwrap_err());
+            assert_eq!(error.params["path"], wav.to_string_lossy());
+            assert_eq!(open.path, source);
+            assert_eq!(fs::read(&target).unwrap(), old);
+            assert_eq!(files(&target.with_extension("irs")), before);
+            assert_eq!(files(&root.0), original);
+        }
+    }
+
+    #[test]
+    fn a_wav_removed_after_copy_is_still_required_by_undo() {
+        let root = Root::new("undo-during-copy");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let target = root.0.join("copy.secs");
+        let copy = SaveAs::copy(&open.path, &target).unwrap();
+
+        let removed = open.store_mut().remove_position(1).unwrap();
+        let token = crate::session::push_position_undo(open, removed);
+        let wav = open.path.with_extension("irs").join("L_P1.wav");
+        fs::remove_file(&wav).unwrap();
+
+        let error = secs_types::ipc::IpcError::from(copy.install(open).unwrap_err());
+        assert_eq!(error.params["path"], wav.to_string_lossy());
+        assert!(!target.exists());
+        assert!(open.undo_payload(&token).is_some());
+    }
+
+    #[test]
+    fn an_undo_after_save_as_reads_from_the_new_folder() {
+        let root = Root::new("undo-copy");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let removed = open.store_mut().remove_position(1).unwrap();
+        let token = crate::session::push_position_undo(open, removed);
+        SaveAs::copy(&open.path, &root.0.join("copy.secs"))
+            .unwrap()
+            .install(open)
+            .unwrap();
+        let crate::session::UndoPayload::Position(removed) = open.take_undo(&token).unwrap() else {
+            panic!()
+        };
+        open.store_mut().restore_position(removed).unwrap();
+        assert_eq!(
+            open.store.entry_for(1).unwrap().ir["L"],
+            "copy.irs/L_P1.wav"
+        );
+        open.store.ir_of("L", 1).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_follows_an_entry_that_names_the_folder_another_way() {
+        let root = Root::new("alias");
+        let mut session = root.project("Room");
+        let open = session.require_mut().unwrap();
+        let alias = root.0.join("room.irs");
+        if !alias.exists() {
+            std::os::unix::fs::symlink(root.0.join("Room.irs"), alias).unwrap();
+        }
+        let text = open.project().save_text().replace("Room.irs/", "room.irs/");
+        open.edit(|p| *p = secs_project::Project::load_text(&text).unwrap());
+        SaveAs::copy(&open.path, &root.0.join("copy.secs"))
+            .unwrap()
+            .install(open)
+            .unwrap();
+        assert_eq!(
+            open.store.entry_for(1).unwrap().ir["L"],
+            "copy.irs/L_P1.wav"
+        );
+        open.store.ir_of("L", 1).unwrap();
+    }
+
+    /// Paths that name another computer, a device or a parent folder.
+    const OUTSIDE: [&str; 11] = [
+        r"\\server\share\x.wav",
+        "//server/share/x.wav",
+        r"\\?\UNC\server\share\x.wav",
+        "//?/UNC/server/share/x.wav",
+        r"\??\UNC\server\share\x.wav",
+        r"\\.\pipe\x",
+        "../other.irs/x.wav",
+        "room.irs/../x.wav",
+        r"room.irs\..\x.wav",
+        "room.irs/C:/x.wav",
+        r"room.irs\sub\C:\x.wav",
+    ];
+
+    #[test]
+    fn a_path_outside_the_project_is_never_resolved() {
+        let paths = IrPaths {
+            old: "/p/room.irs".into(),
+            resolved: Some("/p/room.irs".into()),
+            new_name: "copy.irs".into(),
+        };
+        for path in OUTSIDE {
+            let relative = paths.relative_using(path, true, |asked| {
+                panic!("{path} was looked up as {}", asked.display())
+            });
+            assert_eq!(relative, None, "{path}");
+        }
+        // What the folder holds is still found, by its name or by looking.
+        for path in ["room.irs/L_P1.wav", r"room.irs\L_P1.wav"] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, Some("L_P1.wav".into()), "{path}");
+        }
+        // Joined to a folder, the rest must not replace it: `//server/share`
+        // after the folder's name is a folder in it, not another computer.
+        for path in [
+            "room.irs///server/share/x.wav",
+            r"room.irs/\\server\share\x.wav",
+            r"room.irs\.\server//share\x.wav",
+        ] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, Some("server/share/x.wav".into()), "{path}");
+        }
+        for path in ["room.irs/", "room.irs//./"] {
+            let relative = paths.relative_using(path, true, |_| panic!("{path}"));
+            assert_eq!(relative, None, "{path}");
+        }
+        let relative = paths.relative_using("ROOM.irs/L_P1.wav", true, |_| {
+            Ok("/p/room.irs/L_P1.wav".into())
+        });
+        assert_eq!(relative, Some("L_P1.wav".into()));
+    }
+
+    #[test]
+    fn save_as_leaves_the_paths_outside_the_project_as_they_are() {
+        let root = Root::new("outside");
+        let mut session = root.project("room");
+        let open = session.require_mut().unwrap();
+        let mut expected = BTreeMap::from([("L".to_owned(), "copy.irs/L_P1.wav".to_owned())]);
+        open.edit(|project| {
+            let PyJson::Array(records) = &mut project.measurements else {
+                panic!()
+            };
+            let fields = records[0].object_mut().unwrap();
+            let (_, irs) = fields.iter_mut().find(|(key, _)| key == "ir").unwrap();
+            for (index, path) in OUTSIDE.into_iter().enumerate() {
+                let role = format!("X{index}");
+                irs.object_mut()
+                    .unwrap()
+                    .push((role.clone(), PyJson::Str(path.into())));
+                expected.insert(role, path.into());
+            }
+        });
+        let copy = root.0.join("copy.secs");
+        SaveAs::copy(&open.path, &copy)
+            .unwrap()
+            .install(open)
+            .unwrap();
+        assert_eq!(open.store.entry_for(1).unwrap().ir, expected);
+        let saved = MeasurementStore::open(&copy).unwrap();
+        assert_eq!(saved.entry_for(1).unwrap().ir, expected);
+    }
+
+    #[test]
+    fn save_as_takes_the_new_name_unless_the_user_chose_one() {
+        for (name, expected) in [("room", "copy"), ("My room", "My room")] {
+            let root = Root::new("name");
+            let mut session = root.project("room");
+            let open = session.require_mut().unwrap();
+            open.edit(|project| project.name = name.into());
+            let copy = root.0.join("copy.secs");
+            SaveAs::copy(&open.path, &copy)
+                .unwrap()
+                .install(open)
+                .unwrap();
+            assert_eq!(open.project().name, expected);
+            let saved = MeasurementStore::open(&copy).unwrap();
+            assert_eq!(saved.project().name, expected);
+        }
     }
 }

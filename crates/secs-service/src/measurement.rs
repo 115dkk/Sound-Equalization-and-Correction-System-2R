@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use secs_project::{Project, PyJson};
@@ -70,6 +70,7 @@ pub(crate) fn measure_error(
         } => measure_error(MeasureError::Rew(source), field, share)
             .with_param("subscribe_error", subscribe_error),
         MeasureError::Input(_) => input(field, detail),
+        MeasureError::File { reason, .. } => input(field, detail).with_param("reason", reason),
         MeasureError::InputField { field, .. } => input(field, detail),
         MeasureError::InvalidSamples { row, reason } => input(field, detail)
             .with_param("row", row)
@@ -128,7 +129,7 @@ fn share_name(share: secs_audio::SharePreference) -> &'static str {
         secs_audio::SharePreference::Shared => "shared",
     }
 }
-fn start_delay(project: &Project) -> u64 {
+pub(crate) fn start_delay(project: &Project) -> u64 {
     project
         .extra
         .iter()
@@ -156,6 +157,26 @@ const LENGTHS: [(usize, &str); 7] = [
     (2097152, "2M"),
     (4194304, "4M"),
 ];
+fn native_sweep_fits(
+    plan: &secs_project::MeasurementPlan,
+    window: secs_audio::MeasurementWindow,
+    samples: usize,
+) -> bool {
+    let Ok(rate) = u32::try_from(plan.sample_rate) else {
+        return false;
+    };
+    let highest = plan
+        .roles
+        .iter()
+        .map(|role| plan.output_for(role))
+        .max()
+        .unwrap_or(0);
+    let Ok(channels) = u16::try_from(highest) else {
+        return false;
+    };
+    secs_audio::measurement::sequence_fits(rate, window, samples, plan.roles.len(), channels)
+}
+
 fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
     let s = MeasurementSettings::from_project(project)
         .map_err(|e| measure_error(e, "settings", secs_audio::SharePreference::Auto))?;
@@ -187,12 +208,22 @@ fn settings(project: &Project) -> Result<MeasureConfigResult, IpcError> {
             .map_err(|_| input("repetitions", "invalid repetition count"))?,
         sample_rate: u32::try_from(p.sample_rate)
             .map_err(|_| input("sample_rate", "invalid sample rate"))?,
-        sweep_lengths: LENGTHS.iter().map(|(n, _)| *n).collect(),
+        sweep_lengths: LENGTHS
+            .iter()
+            .filter(|(n, name)| {
+                method(project) != "native"
+                    || *name == p.sweep_length
+                    || native_sweep_fits(&p, s.window, *n)
+            })
+            .map(|(n, _)| *n)
+            .collect(),
         timing: p.timing_reference.as_disk_str().into(),
         loopback_input_channel: s.loopback_input_channel,
         timing_ref_output: p.timing_ref_output.map(channel).transpose()?,
         share_mode: share_name(s.share).into(),
         rew_executable: rew_executable(project).map(|path| path.to_string_lossy().into_owned()),
+        // Not the project's: the callers add it from the app settings.
+        rew_executable_local: None,
     })
 }
 fn measurer(
@@ -285,7 +316,15 @@ impl Service {
 
     pub(crate) fn measure_config_get(&self) -> Result<MeasureConfigResult, IpcError> {
         let session = lock(&self.session);
-        settings(session.require()?.project())
+        let mut result = settings(session.require()?.project())?;
+        result.rew_executable_local = self.app_settings.get().rew_executable;
+        Ok(result)
+    }
+
+    /// The REW executable chosen on this computer. The one a project names is
+    /// never started: whoever wrote the file would choose the program.
+    fn chosen_rew(&self) -> Option<PathBuf> {
+        self.app_settings.get().rew_executable.map(PathBuf::from)
     }
 
     pub(crate) fn measure_configure(
@@ -365,6 +404,7 @@ impl Service {
             }
             values.push(("share".into(), PyJson::Str(share)));
         }
+        let chosen_rew = params.rew_executable.clone();
         if let Some(path) = params.rew_executable {
             if !path.is_empty() && !Path::new(&path).is_absolute() {
                 return Err(input("rew_executable", "executable path must be absolute"));
@@ -409,9 +449,16 @@ impl Service {
         }
         // A cable reference without a native loopback input is no longer an
         // error: only REW reads the timing reference (U15).
-        let result = settings(&project)?;
+        let mut result = settings(&project)?;
         open.edit(|stored| *stored = project);
+        // Storing app settings runs their effects, which may need the session.
         drop(session);
+        if let Some(path) = chosen_rew {
+            self.management.store(|stored| {
+                stored.rew_executable = Some(path.clone()).filter(|path| !path.is_empty());
+            })?;
+        }
+        result.rew_executable_local = self.app_settings.get().rew_executable;
 
         if open_rew_devices {
             let mut client = self.rew.client();
@@ -534,29 +581,25 @@ impl Service {
                 }
                 prepared.push((position, results));
             }
-            let info = session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
-                let existing = secs_project::measured_positions(open.project());
-                let mut store = open.store_mut();
-                for position in existing {
-                    if !embedded || position != 1 {
-                        store.clear_position(position);
-                    }
-                }
-                let mut done = 0;
-                for (position, results) in prepared {
-                    store.start_position(position);
-                    for result in results {
-                        let role = result.role.clone();
-                        store.record(result, Some(&roles)).map_err(|error| {
+            let (info, recorded) =
+                session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
+                    let recorded = prepared
+                        .iter()
+                        .flat_map(|(_, results)| results)
+                        .map(|result| result.role.clone())
+                        .collect::<Vec<_>>();
+                    // All positions or none: a failure must not cost a measurement.
+                    open.store_mut()
+                        .replace_positions(prepared, &roles)
+                        .map_err(|error| {
                             measure_error(error.into(), "record", secs_audio::SharePreference::Auto)
                         })?;
-                        done += 1;
-                        ctx.report_progress(&role, done, total);
-                    }
-                }
-                drop(store);
-                Ok((session::info(open), false))
-            })?;
+                    Ok(((session::info(open), recorded), false))
+                })?;
+            // A sink may ask for project info, which takes the session lock.
+            for (index, role) in recorded.iter().enumerate() {
+                ctx.report_progress(role, index as u64 + 1, total);
+            }
             Ok(JobResult::Measurement(info))
         })
     }
@@ -582,6 +625,15 @@ impl Service {
         let p = plan_for(&project, &s);
         if let Some(error) = p.validate().first() {
             return Err(input("plan", format!("{error:?}")));
+        }
+        if active_method == "native"
+            && let Some((samples, _)) = LENGTHS.iter().find(|(_, name)| *name == p.sweep_length)
+            && !native_sweep_fits(&p, s.window, *samples)
+        {
+            return Err(
+                input("sweep_length", "measurement sequence exceeds 512 MiB")
+                    .with_param("reason", "sweep_too_long"),
+            );
         }
         let share = s.share;
         let delay = start_delay(&project);
@@ -613,6 +665,35 @@ impl Service {
                 return Err(IpcError::new(ErrorCode::Cancelled, "cancelled"));
             }
             let mut count = 0;
+            let mut first_role = true;
+            let mut batch = Vec::new();
+            let mut report = |role: String, snr: Option<f64>, measurement_id: Option<String>| {
+                let mut params = std::collections::BTreeMap::from([
+                    ("role".to_owned(), role.clone()),
+                    ("position".to_owned(), params.position.to_string()),
+                ]);
+                if let Some(id) = measurement_id {
+                    params.insert("measurement_id".into(), id);
+                    // REW replaces the entire position on its first successful role.
+                    // Even a quiet commit (no warning) retires the previous take.
+                    if commit_boundary == measure::CommitBoundary::Role {
+                        ctx.log(Notice {
+                            code: "measurement_recorded".into(),
+                            params: params.clone(),
+                        });
+                    }
+                }
+                count += 1;
+                ctx.report_progress(&role, count, p.roles.len() as u64);
+                if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
+                    params.insert("snr_db".into(), snr.to_string());
+                    params.insert("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string());
+                    ctx.log(Notice {
+                        code: "measurement_low_snr".into(),
+                        params,
+                    });
+                }
+            };
             let mut failure = None;
             let measured = m.measure_recording(
                 &p,
@@ -635,54 +716,38 @@ impl Service {
                                 ))?
                             ));
                         }
+                        if commit_boundary == measure::CommitBoundary::Position {
+                            // Recorded below, all roles or none.
+                            batch.push(result);
+                            return Ok(());
+                        }
                         let role = result.role.clone();
                         let snr = result.snr_db;
-                        let first = count == 0;
+                        let measurement_id = result.uuid.clone();
+                        let first = std::mem::take(&mut first_role);
                         let record = |open: &mut session::OpenProject| -> Result<_, IpcError> {
                             let outcome = {
                                 let mut store = open.store_mut();
                                 if first {
-                                    store.start_position(params.position);
+                                    // Empties the position too, but puts it
+                                    // back if this cannot be saved.
+                                    store.record_position(params.position, vec![result], &p.roles)
+                                } else {
+                                    store.record(result, Some(&p.roles)).map(|_| ())
                                 }
-                                store
-                                    .record(result, Some(&p.roles))
-                                    .map_err(|e| measure_error(e.into(), "record", share))
+                                .map_err(|e| measure_error(e.into(), "record", share))
                             };
                             outcome?;
                             Ok(((), false))
                         };
-                        // An atomic method's position becomes non-cancellable
-                        // with its first record; REW keeps every role it recorded.
-                        if first && commit_boundary == measure::CommitBoundary::Position {
-                            session::commit(
-                                &session,
-                                ticket,
-                                &ctx,
-                                session::Finality::Final,
-                                record,
-                            )?;
-                        } else {
-                            session::commit(
-                                &session,
-                                ticket,
-                                &ctx,
-                                session::Finality::Streaming,
-                                record,
-                            )?;
-                        }
-                        count += 1;
-                        ctx.report_progress(&role, count, p.roles.len() as u64);
-                        if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
-                            ctx.log(Notice {
-                                code: "measurement_low_snr".into(),
-                                params: [
-                                    ("role".into(), role),
-                                    ("snr_db".into(), snr.to_string()),
-                                    ("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string()),
-                                ]
-                                .into(),
-                            });
-                        }
+                        session::commit(
+                            &session,
+                            ticket,
+                            &ctx,
+                            session::Finality::Streaming,
+                            record,
+                        )?;
+                        report(role, snr, measurement_id);
                         Ok(())
                     })();
                     if let Err(error) = recorded {
@@ -696,6 +761,21 @@ impl Service {
                 ctx.log(notice);
             }
             measured.map_err(|e| failure.unwrap_or_else(|| measure_error(e, "plan", share)))?;
+            if !batch.is_empty() {
+                let reports = batch
+                    .iter()
+                    .map(|r| (r.role.clone(), r.snr_db, r.uuid.clone()))
+                    .collect::<Vec<_>>();
+                session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
+                    open.store_mut()
+                        .record_position(params.position, batch, &p.roles)
+                        .map_err(|e| measure_error(e.into(), "record", share))?;
+                    Ok(((), false))
+                })?;
+                for (role, snr, measurement_id) in reports {
+                    report(role, snr, measurement_id);
+                }
+            }
             if rew {
                 rew_link.confirm_license();
             }
@@ -744,7 +824,7 @@ impl Service {
     pub(crate) fn undo(&self, params: UndoParams) -> Result<ProjectInfo, IpcError> {
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
-        let payload = open.take_undo(&params.token).ok_or_else(|| {
+        let payload = open.undo_payload(&params.token).cloned().ok_or_else(|| {
             IpcError::new(ErrorCode::InvalidRequest, "unknown or used undo token")
         })?;
         match payload {
@@ -771,16 +851,33 @@ impl Service {
                 }
                 drop(store);
             }
-            session::UndoPayload::Measurements(measurements) => {
+            session::UndoPayload::Measurements {
+                measurements,
+                mut config,
+                array,
+            } => {
+                // The job measures for the layout this would replace.
+                self.refuse_while_measuring()?;
                 if !measurement_entries(open.project()).is_empty() {
                     return Err(IpcError::new(
                         ErrorCode::InvalidRequest,
                         "measurements changed after destructive edit",
                     ));
                 }
-                open.edit(|project| project.measurements = measurements);
+                open.edit(|project| {
+                    project.measurements = measurements;
+                    // Choosing a device was no part of the change.
+                    config.device.clone_from(&project.config.device);
+                    project.config = config;
+                    if let Some(array) = array {
+                        crate::project_edit::set_extra(project, "array", array);
+                    } else {
+                        project.extra.retain(|(key, _)| key != "array");
+                    }
+                });
             }
         }
+        open.take_undo(&params.token);
         Ok(session::info(open))
     }
     pub(crate) fn rew_info(&self) -> RewInfoResult {
@@ -794,8 +891,10 @@ impl Service {
         if !info.reachable {
             self.rew.forget_license();
         }
-        let executable_path =
-            secs_rew::launch::find_rew_exe().map(|p| p.to_string_lossy().into_owned());
+        let executable_path = self
+            .chosen_rew()
+            .or_else(secs_rew::launch::find_rew_exe)
+            .map(|p| p.to_string_lossy().into_owned());
         info.running |= secs_rew::launch::rew_process_running(self.deps.process.as_ref());
         let devices = |items: Vec<secs_rew::DeviceInfo>| {
             items
@@ -867,11 +966,8 @@ impl Service {
         if status.running {
             return Ok(status);
         }
-        // The project's own executable (TD-221) is tried before the fixed install paths.
-        let executable = lock(&self.session)
-            .require()
-            .ok()
-            .and_then(|open| rew_executable(open.project()));
+        // The chosen executable (TD-221) is tried before the fixed install paths.
+        let executable = self.chosen_rew();
         self.deps
             .host
             .launch_rew(executable.as_deref())
@@ -897,15 +993,32 @@ impl Service {
     pub(crate) fn mdat_scan(&self, params: MdatScanParams) -> Result<MdatScanResult, IpcError> {
         let roles = ROLES.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let path = Path::new(&params.path);
-        let reader = read_file(path, &roles, None, 1)
-            .map_err(|e| measure_error(e, "path", secs_audio::SharePreference::Auto))?;
+        let reader = read_file(path, &roles, None, 1).map_err(|e| {
+            measure_error(e, "path", secs_audio::SharePreference::Auto)
+                .with_param("path", &params.path)
+        })?;
         let rows = reader.rows();
+        // Classify against all roles first: an unplanned centre must not
+        // become the first channel of a stereo project by file order.
+        let layout = lock(&self.session).require().ok().map(|open| {
+            let project = open.project();
+            (
+                plan_for(project, &Default::default()).roles,
+                measure::position_count(project),
+            )
+        });
         let result = MdatScanResult {
             suggestions: rows
                 .iter()
                 .enumerate()
                 .filter_map(|(index, row)| {
-                    row.role.as_ref().map(|role| MdatAssignment {
+                    let role = row.role.as_ref()?;
+                    if layout.as_ref().is_some_and(|(roles, count)| {
+                        !roles.contains(role) || !(1..=*count).contains(&row.position)
+                    }) {
+                        return None;
+                    }
+                    Some(MdatAssignment {
                         measurement: row.title.clone(),
                         role: role.clone(),
                         index: Some(index),
@@ -913,10 +1026,7 @@ impl Service {
                     })
                 })
                 .collect(),
-            problems: mdat_import::problem_notices(
-                &rows.iter().map(|row| row.role.clone()).collect::<Vec<_>>(),
-                &rows.iter().map(|row| row.position).collect::<Vec<_>>(),
-            ),
+            problems: mdat_import::scan_notices(rows),
             measurements: rows
                 .iter()
                 .enumerate()
@@ -952,7 +1062,10 @@ impl Service {
             // is held only for the import below (TD-37).
             let path = Path::new(&params.path);
             let plan = plan_for(&project, &Default::default());
-            let path_error = |e| measure_error(e, "path", secs_audio::SharePreference::Auto);
+            let path_error = |e| {
+                measure_error(e, "path", secs_audio::SharePreference::Auto)
+                    .with_param("path", &params.path)
+            };
             let scanned = file_identity(path).and_then(|identity| {
                 lock(&scanned_file)
                     .as_ref()
@@ -998,11 +1111,15 @@ impl Service {
                     || assignments[index].role.is_some()
                     || !plan.roles.contains(&a.role)
                 {
-                    return Err(input("assignments", "invalid row or role"));
+                    return Err(input("assignments", "invalid row or role")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 let position = a.position.unwrap_or(params.position);
                 if !(1..=measure::position_count(&project)).contains(&position) {
-                    return Err(input("position", "position outside layout"));
+                    return Err(input("position", "position outside layout")
+                        .with_param("row", a.measurement)
+                        .with_param("role", a.role));
                 }
                 assignments[index] = measurement_file::Assignment {
                     role: Some(a.role),
@@ -1033,6 +1150,9 @@ impl Service {
                 measure::position_count(&project),
             )
             .map_err(path_error)?;
+            if prepared.is_empty() {
+                return Err(input("assignments", "mdat_nothing_selected"));
+            }
             let (count, info) = session::commit(
                 &session,
                 ticket,
@@ -1075,6 +1195,16 @@ mod tests {
         use secs_audio::{AudioError as A, SharePreference as S};
         use secs_rew::RewError as R;
         let cases = [
+            (
+                MeasureError::File {
+                    reason: "file_format",
+                    detail: "bad file".into(),
+                },
+                S::Auto,
+                ErrorCode::MeasurementInput,
+                "reason",
+                "file_format",
+            ),
             (
                 MeasureError::Input("bad".into()),
                 S::Auto,
@@ -1148,6 +1278,39 @@ mod tests {
                 ErrorCode::RecordingFailed,
                 "reason",
                 "nonfinite",
+            ),
+            (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Silent,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Auto,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "silent",
+            ),
+            (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Silent,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Exclusive,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "silent",
+            ),
+            (
+                A::Recording {
+                    issue: secs_audio::RecordingIssue::Late,
+                    detail: "unusable".into(),
+                }
+                .into(),
+                S::Shared,
+                ErrorCode::RecordingFailed,
+                "reason",
+                "late",
             ),
             (
                 A::UnsupportedFormat("bad".into()).into(),

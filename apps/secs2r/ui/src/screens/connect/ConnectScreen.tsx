@@ -8,10 +8,11 @@
 // 측정·가져오기 only (P58); REW's own appears here as a read-only fact.
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import type { PrimaryAction } from "../../app/StepHeader";
-import { errorText } from "../../app/jobs/jobText";
+import { errorText, logText } from "../../app/jobs/jobText";
 import type { MessageKey } from "../../i18n";
 import type { Translate } from "../../i18n/react";
 import { useNumber, useT } from "../../i18n/react";
+import type { ErrorCode } from "../../ipc/bindings/ErrorCode";
 import type { MeasureDevice } from "../../ipc/bindings/MeasureDevice";
 import { Advanced, Button, Card, ErrorNotice, HelpTip, Icon, IconButton, LevelMeter, NumberField, Section, Segmented, Select, StatusPill, type Option, type PillTone } from "../../ui";
 import { Field, describedBy } from "../../ui/Field";
@@ -20,24 +21,12 @@ import { TextBox } from "../export/fields";
 import { roleName } from "../system/text";
 import { MicCalibrationField } from "./MicCalibrationField";
 import { MicMeterPanel, type MicMeterView } from "./MicMeterPanel";
-import { levelRoles, levelsPassed, missingLevels, pathReady } from "./state";
+import { levelRoles, levelsPassed, masterLevelMax, missingLevels, pathReady, selectedRewDevices } from "./state";
 import type { ConnectActions, ConnectPath, ConnectState, ConnectView, RewProblem } from "./types";
 import "./connect.css";
 
 /** REW's audio drivers (`POST /audio/driver`); a name REW reports beyond these (Core Audio and the like) is shown as is. */
 const REW_DRIVERS = ["ASIO", "Java"] as const;
-
-/**
- * The REW device the screen shows for one direction: the stored name when REW
- * lists it (REW opens it before each sweep), else the device REW has open now (R7).
- */
-function rewDevice(view: ConnectState, kind: "input" | "output"): string | null {
-  const details = view.rew.details;
-  const devices = (kind === "input" ? details.inputs : details.outputs) ?? [];
-  const stored = kind === "input" ? view.settings?.input_device : view.settings?.output_device;
-  if (stored && devices.some((d) => d.name === stored)) return stored;
-  return (kind === "input" ? details.current?.inputDevice : details.current?.outputDevice) ?? null;
-}
 
 const PATHS: readonly ConnectPath[] = ["native", "rew", "mock", "mdat"];
 
@@ -289,6 +278,11 @@ function deviceOption(t: Translate, device: MeasureDevice, channels: number): Op
   return { value: device.id, label: t("connect.device.option", { name: device.name, count: channels }) };
 }
 
+/** A stored native device that is not listed now. Its id is its name on macOS and Linux, and a code on Windows ("{0.0.1.00000000}.{…}"). */
+function missingDevice(t: Translate, id: string): string {
+  return id.includes("{") ? t("connect.device.missing") : t("connect.device.missing.named", { name: id });
+}
+
 /** A REW device by name; REW knows a Java device's channel count only once it has opened it (0 = name only). */
 function rewOption(t: Translate, device: MeasureDevice, channels: number): Option<string> {
   return { value: device.name, label: channels > 0 ? t("connect.device.option", { name: device.name, count: channels }) : device.name };
@@ -306,15 +300,18 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
   const empty = rew ? (methods?.rew.reachable ? t("connect.device.unreadable") : t("connect.device.after_rew")) : t("connect.device.none");
   const inputId = settings?.input_device ?? "";
   const outputId = settings?.output_device ?? "";
+  const fixedShareMode = !!settings?.share_mode && settings.share_mode !== "auto";
   const listOf = (devices: readonly MeasureDevice[], kind: "input" | "output", current: string): Option<string>[] => {
     if (devices.length === 0) return [{ value: current, label: empty }];
     const options = devices.map((d) => deviceOption(t, d, kind === "input" ? d.input_channels : d.output_channels));
     const withDefault = rew ? options : [{ value: "", label: t("connect.device.default") }, ...options];
-    return withDefault.some((o) => o.value === current) ? withDefault : [...withDefault, { value: current, label: current }];
+    return withDefault.some((o) => o.value === current) ? withDefault : [...withDefault, { value: current, label: missingDevice(t, current) }];
   };
-  const inputDevice = inputs.find((d) => d.id === inputId) ?? (inputId === "" ? inputs[0] : undefined);
+  const inputDevice = inputs.find((d) => d.id === inputId);
+  // The list does not say which input is the system's default: offer as many channels as the largest one has.
+  const inputChannels = inputDevice?.input_channels ?? (inputId === "" && inputs.length > 0 ? Math.max(...inputs.map((d) => d.input_channels)) : 8);
   const names = rew ? (view.rew.details.inputChannelNames ?? []) : [];
-  const channelCount = Math.max(names.length, inputDevice?.input_channels ?? 8, settings?.input_channel ?? 1, 1);
+  const channelCount = Math.max(names.length, inputChannels, settings?.input_channel ?? 1, 1);
   const channelOptions = Array.from({ length: channelCount }, (_, i) => ({ value: String(i + 1), label: inputLabel(t, i + 1, names) }));
   const cal = view.rew.details.micCalibration;
   // REW mode lists REW's own devices by name and opens the chosen one in REW; the input channel stays REW's (R7).
@@ -326,12 +323,12 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
     if (selected === null) return [{ value: "", label: t("connect.rew.unknown") }, ...options];
     return options.some((o) => o.value === selected) ? options : [...options, { value: selected, label: selected }];
   };
-  const rewInput = rew ? rewDevice(view, "input") : null;
-  const rewOutput = rew ? rewDevice(view, "output") : null;
   const driver = view.rew.details.driver ?? null;
+  const { input: rewInput, output: rewOutput } = selectedRewDevices(settings, view.rew.details);
+  const drivers: readonly string[] = view.rew.details.drivers ?? REW_DRIVERS;
   const driverOptions: Option<string>[] = driver === null
     ? [{ value: "", label: rewReachable ? t("connect.rew.unknown") : t("connect.device.after_rew") }]
-    : [...REW_DRIVERS, ...((REW_DRIVERS as readonly string[]).includes(driver) ? [] : [driver])].map((name) => ({ value: name, label: name }));
+    : [...drivers, ...(drivers.includes(driver) ? [] : [driver])].map((name) => ({ value: name, label: name }));
   const rewReadout = (id: string, label: string, value: string | null | undefined) => (
     <div className="ui-field" data-ui={id}>
       <span className="ui-field__label" id={`${id}-label`}>{label}</span>
@@ -464,13 +461,14 @@ function DevicesCard({ view, actions }: { view: ConnectView; actions: ConnectAct
         {!rew && <MicCalibrationField view={view.micCalibration} actions={actions} />}
       </div>
       {rew && <RewExecutableField view={view} actions={actions} />}
-      {!rew && (
-        <Advanced id="connect.devices.details" label={t("connect.share_mode")} defaultOpen={!!settings?.share_mode && settings.share_mode !== "auto"}>
+      {/* A choice stored where it does nothing (a project from Windows) stays visible, so it can be set back. */}
+      {!rew && (view.shareModes || fixedShareMode) && (
+        <Advanced id="connect.devices.details" label={t("connect.share_mode")} defaultOpen={fixedShareMode}>
           <Segmented
             id="connect.share_mode"
             label={t("connect.share_mode")}
             hideLabel
-            help={t("connect.share_mode.hint")}
+            help={t(view.shareModes ? "connect.share_mode.hint" : "connect.share_mode.hint.unused")}
             value={settings?.share_mode === "exclusive" || settings?.share_mode === "shared" ? settings.share_mode : "auto"}
             options={[
               { value: "auto", label: t("connect.share_mode.auto") },
@@ -490,18 +488,22 @@ const REW_EXECUTABLE_ID = "connect.rew_executable";
 /**
  * REW 실행 파일: the REW the service starts, a pasted path (no file dialog:
  * the host's open-file kinds have no executable). Empty means the installed
- * REW. Stored on Enter or when the field is left, only when it changed;
+ * REW. The path belongs to this computer; one that only the project names is
+ * never started and is shown under the field, to be pasted in by its owner.
+ * Stored on Enter or when the field is left, only when it changed;
  * Escape puts the stored path back. The service's refusal (a relative path)
  * shows under the field until the next edit, with the text kept to fix.
  */
 function RewExecutableField({ view, actions }: { view: ConnectView; actions: ConnectActions }) {
-  const stored = view.settings?.rew_executable ?? "";
+  const stored = view.settings?.rew_executable_local ?? "";
+  const named = view.settings?.rew_executable;
   // A path the service takes resets the draft; a refused one keeps it.
-  return <RewExecutableInput key={stored} stored={stored} refused={view.rew.executableError !== null} actions={actions} />;
+  return <RewExecutableInput key={stored} stored={stored} foreign={named && named !== stored ? named : null} refused={view.rew.executableError !== null} actions={actions} />;
 }
 
-function RewExecutableInput({ stored, refused, actions }: { stored: string; refused: boolean; actions: ConnectActions }) {
+function RewExecutableInput({ stored, foreign, refused, actions }: { stored: string; foreign: string | null; refused: boolean; actions: ConnectActions }) {
   const t = useT();
+  const hint = foreign && t("connect.rew_executable.in_project", { path: foreign });
   const [draft, setDraft] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
   const text = draft ?? stored;
@@ -522,7 +524,7 @@ function RewExecutableInput({ stored, refused, actions }: { stored: string; refu
     }
   };
   return (
-    <Field id={REW_EXECUTABLE_ID} label={t("connect.rew_executable")} help={t("connect.rew_executable.help")} error={error}>
+    <Field id={REW_EXECUTABLE_ID} label={t("connect.rew_executable")} help={t("connect.rew_executable.help")} hint={hint} error={error}>
       <TextBox
         id={REW_EXECUTABLE_ID}
         value={text}
@@ -534,7 +536,7 @@ function RewExecutableInput({ stored, refused, actions }: { stored: string; refu
         onBlur={commit}
         onKeyDown={onKeyDown}
         invalid={!!error}
-        describedBy={describedBy(REW_EXECUTABLE_ID, null, error, true)}
+        describedBy={describedBy(REW_EXECUTABLE_ID, hint, error, true)}
       />
     </Field>
   );
@@ -550,13 +552,13 @@ export function micInput(t: Translate, view: ConnectState): string | null {
   const settings = view.settings;
   if (!settings || view.path === "mdat" || view.path === null) return null;
   if (view.path === "rew") {
-    const device = rewDevice(view, "input");
+    const device = selectedRewDevices(settings, view.rew.details).input;
     const input = view.rew.details.current?.input;
     const names = view.rew.details.inputChannelNames ?? [];
     return t("connect.mic.input", { channel: input ?? inputLabel(t, settings.input_channel, names), device: device ?? t("connect.rew.unknown") });
   }
   const device = (view.methods?.native_devices ?? []).find((d) => d.id === settings.input_device);
-  const deviceName = view.path === "mock" ? t("connect.mock.device") : device ? device.name : t("connect.device.default");
+  const deviceName = view.path === "mock" ? t("connect.mock.device") : device ? device.name : settings.input_device && view.methods ? missingDevice(t, settings.input_device) : t("connect.device.default");
   return t("connect.mic.input", { channel: inputLabel(t, settings.input_channel, []), device: deviceName });
 }
 
@@ -615,7 +617,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
               label={t("connect.level.master")}
               value={level.masterDbfs}
               min={-40}
-              max={0}
+              max={masterLevelMax(view.path)}
               step={0.5}
               digits={1}
               unit="dBFS"
@@ -647,6 +649,7 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
             <MicMeterPanel view={meter} />
           </Section>
         </div>
+        {level.playFailure && <PlayFailure failure={level.playFailure} />}
         {missing > 0 && (
           <div className="connect-level__extras">
             <Section title={t("connect.level.skip.title")}>
@@ -659,5 +662,21 @@ function LevelCard({ view, actions }: { view: ConnectView; actions: ConnectActio
         )}
       </div>
     </Card>
+  );
+}
+
+/** Why the last check sound did not play (`level_play_end` with outcome `failed`), with its code's next step. */
+function PlayFailure({ failure }: { failure: Readonly<Record<string, string>> }) {
+  const t = useT();
+  const code = failure.error_code as ErrorCode;
+  const detail = failure.detail ?? "";
+  return (
+    <ErrorNotice
+      id="connect.level.error"
+      cause={logText(t, "level_play_end", { ...failure }).text}
+      next={errorText(t, { code, params: {}, retryable: false, detail }).next}
+      detail={detail}
+      code={code}
+    />
   );
 }

@@ -89,7 +89,13 @@ pub(crate) fn engine_new(path: &[u8]) -> u64 {
 }
 
 pub(crate) fn engine_free(handle: u64) {
-    remove(engines(), handle);
+    // Its own statement, so the table is open again while the engine ends.
+    let removed = lock(engines()).remove(&handle);
+    // Another thread's call can still hold the engine. Its jobs are cancelled
+    // now and not when that call returns, which may be waiting for one of them.
+    if let Some(Err(shared)) = removed.map(Arc::try_unwrap) {
+        shared.service().shutdown(Duration::from_secs(3));
+    }
 }
 
 pub(crate) fn engine_call(handle: u64, request: &[u8]) -> u64 {
@@ -101,15 +107,33 @@ pub(crate) fn engine_call(handle: u64, request: &[u8]) -> u64 {
 }
 
 pub(crate) fn engine_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 {
+    engine_wait_job_while(handle, job_id, timeout_ms, &|| true)
+}
+
+fn engine_wait_job_while(
+    handle: u64,
+    job_id: u64,
+    timeout_ms: u64,
+    keep_waiting: &dyn Fn() -> bool,
+) -> u64 {
     let engine = match get(engines(), handle) {
         Some(engine) => engine,
         None => return invalid_handle("engine", handle),
     };
-    wait_job(engine.as_ref(), job_id, timeout_ms)
+    wait_job(engine.as_ref(), job_id, timeout_ms, keep_waiting)
 }
 
-fn wait_job(secs: &impl Secs, job_id: u64, timeout_ms: u64) -> u64 {
-    match secs.wait_job_json(JobId(job_id), Duration::from_millis(timeout_ms), &|| true) {
+fn wait_job(
+    secs: &impl Secs,
+    job_id: u64,
+    timeout_ms: u64,
+    keep_waiting: &dyn Fn() -> bool,
+) -> u64 {
+    match secs.wait_job_json(
+        JobId(job_id),
+        Duration::from_millis(timeout_ms),
+        keep_waiting,
+    ) {
         Ok(event) => success!(event),
         Err(error) => api_error(error),
     }
@@ -195,7 +219,7 @@ pub(crate) fn client_wait_job(handle: u64, job_id: u64, timeout_ms: u64) -> u64 
         Some(client) => client,
         None => return invalid_handle("client", handle),
     };
-    wait_job(client.as_ref(), job_id, timeout_ms)
+    wait_job(client.as_ref(), job_id, timeout_ms, &|| true)
 }
 
 pub(crate) fn client_status(handle: u64) -> u64 {
@@ -475,6 +499,87 @@ mod tests {
                 .unwrap()
                 .contains("engine")
         );
+    }
+
+    /// Dispose promises to cancel the jobs, and another thread may be waiting
+    /// for one of them (contract-04).
+    #[test]
+    fn freeing_an_engine_cancels_a_job_another_thread_waits_for() {
+        use std::cell::Cell;
+        use std::sync::mpsc;
+
+        const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+        // Pause the export before it commits. The sample load uses its own UUIDs.
+        let (exporting, export_entered) = mpsc::channel();
+        let (resume_export, export_release) = mpsc::channel();
+        let mut export_gate = Some((exporting, export_release));
+        let mut next_uuid = 0;
+        let temp = TempDir::new();
+        let embedded = EngineBuilder::default()
+            .app_settings_path(temp.settings())
+            .uuid(Arc::new(Mutex::new(Box::new(move || {
+                if let Some((entered, release)) = export_gate.take() {
+                    entered.send(()).expect("report export entry");
+                    release
+                        .recv_timeout(Duration::from_secs(20))
+                        .expect("release the export");
+                }
+                next_uuid += 1;
+                Ok(next_uuid)
+            }))))
+            .build();
+        let engine = insert(engines(), Arc::new(embedded));
+        let ask = |method: &str, params: Value| {
+            let request = json!({ "method": method, "params": params }).to_string();
+            let reply = take_json(engine_call(engine, request.as_bytes()));
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+            reply["data"]["data"].clone()
+        };
+        let path = temp.0.join("room.secs").to_string_lossy().into_owned();
+        ask(
+            "project_new",
+            json!({ "path": path, "preset": "2.0", "sub_count": 0, "sample": false, "tutorial": false }),
+        );
+        let load = ask("sample_load", json!({ "positions": 2 }));
+        let loaded = take_json(engine_wait_job(
+            engine,
+            load["job"].as_u64().unwrap(),
+            60_000,
+        ));
+        assert_eq!(loaded["data"]["status"], "succeeded", "{loaded}");
+        let output = temp.0.join("export");
+        let job = ask(
+            "export",
+            json!({ "kind": "before_after_mdat", "folder": output, "mdat_scope": "measurements" }),
+        )["job"]
+            .as_u64()
+            .unwrap();
+        export_entered
+            .recv_timeout(HANDSHAKE_TIMEOUT)
+            .expect("export reached the UUID source before commit");
+
+        let (waiting, wait_entered) = mpsc::channel();
+        let waited = std::thread::scope(|scope| {
+            let waiter = scope.spawn(move || {
+                let entered = Cell::new(Some(waiting));
+                take_json(engine_wait_job_while(engine, job, 10_000, &|| {
+                    if let Some(signal) = entered.take() {
+                        signal
+                            .send(())
+                            .expect("report that the engine wait is active");
+                    }
+                    true
+                }))
+            });
+            wait_entered
+                .recv_timeout(HANDSHAKE_TIMEOUT)
+                .expect("the waiter entered the engine wait");
+            engine_free(engine);
+            resume_export.send(()).expect("resume the cancelled export");
+            waiter.join().unwrap()
+        });
+        assert_eq!(waited["data"]["status"], "cancelled", "{waited}");
+        assert!(!output.exists(), "cancelled export created output");
     }
 
     #[test]

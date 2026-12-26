@@ -5,7 +5,7 @@ import type { JobStarted } from "../ipc/bindings/JobStarted";
 import { IpcFailure, type ResponseOf } from "../ipc/client";
 import type { Session } from "./session";
 import { exportFinished } from "./exportRun";
-import type { FinishedJob, JobRequestContext, LedgerJob } from "./jobLedger";
+import { isMeasurementWarning, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import { mimoIncluded } from "../screens/calibrate/settingsView";
 import { computeUnavailableError, sessionGpuBlocked } from "./calibration";
@@ -24,10 +24,12 @@ const target = ["target_set_points", "target_apply_preset", "target_load"] as co
 const recorded = ["measure", "sample_load", "mdat_import"] as const;
 const inputs = [...measurements, ...settings, ...target, "dsp_set", "measure_configure"] as const;
 
+/** Jobs whose result only the project they started in can take. An export or an apply works from its own copy and goes on (ADR 0009). */
+export const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
 /** Project replacement reloads all project resources, including empty results. */
 const PROJECT_REPLACED = ["project_new", "project_open"] as const;
 const reloads = {
-  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo"] },
+  project: { mutations: [...inputs, "project_save", "levels_fill_defaults", "export_folder_set", "mic_calibration_set", "mic_calibration_clear"], finished: [...recorded, "calibrate", "mimo", "recommend_xo"] },
   config: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   notices: { mutations: [...config, "undo", "measure_configure"], finished: [] },
   dsp: { mutations: ["dsp_set"], finished: [] },
@@ -54,6 +56,10 @@ const reloads = {
 export type ResourceKey = keyof typeof reloads;
 export const projectEdits: readonly Request["method"][] = reloads.project.mutations;
 export const refreshInputs: readonly Request["method"][] = [...inputs, "mic_calibration_attach"];
+/** What writes to the project the service holds: the edits, and the jobs whose result it stores. */
+export const projectWrites: readonly Request["method"][] = [...projectEdits, "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
+/** Requests bound to the active project generation (writes plus the level monitor, which must not wait on `openings`). */
+export const projectGenerationMethods: readonly Request["method"][] = [...projectWrites, "level_monitor_start"];
 export const refreshMeasurements: readonly JobKind[] = recorded;
 /** A request with its response, keyed by `method` so a rule that checks the method reads the response's own type. */
 export type RequestSource = { [M in Request["method"]]: { method: M; request: Extract<Request, { method: M }>; data: ResponseOf<M> } }[Request["method"]];
@@ -81,6 +87,28 @@ export type Rule = {
   beforeReload?: (ctx: EffectContext) => void;
   apply?: (ctx: EffectContext) => void | Promise<void>;
 };
+/** New notices can be shown during a sweep. Only a committed replacement retires the old ones. */
+export function positionWarnings(host: Session["host"], job: LedgerJob, request: JobRequestContext | null) {
+  if (request?.method !== "measure_position") return;
+  const { position } = request.params;
+  const warnings = host.getSnapshot().warnings;
+  const notices = job.measurementWarnings ?? [];
+  const previous = warnings.find((w) => w.position === position)?.notices ?? [];
+  const old = previous.filter((notice) => !notices.includes(notice));
+  // The first streaming commit clears the old position, including unmeasured roles.
+  // A later cancellation keeps only warnings for this job’s committed recordings.
+  const committed = job.recordedRoles;
+  const replaced = committed && Object.keys(committed).some((key) => key.startsWith(position + ":"));
+  const current = replaced ? notices.filter(({ params }) =>
+    params.position === String(position) && !!params.measurement_id &&
+    committed[position + ":" + params.role] === params.measurement_id)
+    : job.status === "succeeded" ? notices
+    : job.status === "failed" || job.status === "cancelled" ? old
+    : [...old, ...notices];
+  const other = warnings.filter((w) => w.position !== position);
+  host.set({ warnings: current.length ? [...other, { position, notices: current }] : other });
+}
+
 const requested = (...methods: Request["method"][]) => (trigger: Trigger) => "request" in trigger && methods.includes(trigger.request);
 /** Preserve the old synchronous response/finish commits, then reload resources,
  * then apply follow-up requests in table order. The session owns epoch checks. */
@@ -97,22 +125,37 @@ export const RULES: readonly Rule[] = [
   {
     name: "project.replace", when: requested("project_new", "project_open"),
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
-    beforeReload: (ctx) => { ctx.replaceProject(); },
+    beforeReload: ({ replaceProject }) => replaceProject(),
     // Project replacement reads the stored method; tutorial setup owns writes.
     apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
-    name: "warnings.replace-position", when: requested("measure_position", "position_clear", "mdat_import"),
+    name: "warnings.replace-position", when: requested("position_clear", "undo", "config_apply_preset", "config_set_sub_count", "layout_set"),
     beforeReload: ({ source, host }) => {
-      if (!("data" in source)) return;
-      const request = source.request;
-      if (request.method !== "measure_position" && request.method !== "position_clear" && request.method !== "mdat_import") return;
-      const params = request.params;
-      const positions = new Set<number>([params.position, ...("assignments" in params ? params.assignments.flatMap((a) => (a.position === null ? [] : [a.position])) : [])]);
-      host.set({ warnings: host.getSnapshot().warnings.filter((w) => !positions.has(w.position)) });
+      if (!("method" in source)) return;
+      const warnings = host.getSnapshot().warnings;
+      if (source.method === "position_clear") {
+        host.set({ warnings: warnings.filter((w) => w.position !== source.request.params.position) });
+      } else if (source.method === "undo") {
+        host.set({ warnings: warnings.filter((w) => source.data.positions.includes(w.position)) });
+      } else if (source.method === "layout_set") {
+        host.set({ warnings: source.data.undo_token ? [] : warnings.filter((w) => w.position <= source.data.layout.count) });
+      } else if ((source.method === "config_apply_preset" || source.method === "config_set_sub_count") && source.data.undo_token) {
+        host.set({ warnings: [] });
+      }
     },
   },
-  { name: "warnings.replace-sample", when: requested("sample_load"), beforeReload: ({ host }) => { host.set({ warnings: [] }); } },
+  {
+    name: "warnings.replace-sample",
+    when: (trigger) => "finished" in trigger && trigger.status === "succeeded" && (trigger.finished === "sample_load" || trigger.finished === "mdat_import"),
+    beforeReload: ({ source, host }) => {
+      if (!("job" in source)) return;
+      const request = source.request;
+      const warnings = host.getSnapshot().warnings;
+      if (request?.method === "sample_load") host.set({ warnings: warnings.filter((w) => w.position > request.count) });
+      if (request?.method === "mdat_import") host.set({ warnings: warnings.filter((w) => !request.positions.includes(w.position)) });
+    },
+  },
   {
     name: "rew.driver-response", when: requested("rew_driver_set"),
     beforeReload: ({ source, stores }) => {
@@ -125,14 +168,10 @@ export const RULES: readonly Rule[] = [
     apply: async ({ stores, call }) => { if (stores.measurementSettings.getSnapshot()) await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },
   {
-    name: "warnings.low-snr", when: (trigger) => "log" in trigger && trigger.log === "measurement_low_snr",
+    name: "warnings.position",
+    when: (trigger) => ("log" in trigger && (isMeasurementWarning(trigger.log) || trigger.log === "measurement_recorded")) || ("finished" in trigger && trigger.finished === "measure"),
     beforeReload: ({ source, host }) => {
-      if (!("event" in source) || source.event.event !== "log" || source.request?.method !== "measure_position") return;
-      const { event, request } = source;
-      const h = host.getSnapshot();
-      const position = request.params.position;
-      const old = h.warnings.find((w) => w.position === position);
-      host.set({ warnings: [...h.warnings.filter((w) => w.position !== position), { position, notices: [...(old?.notices ?? []), { code: event.code, params: event.params }] }] });
+      if ("job" in source) positionWarnings(host, source.job, source.request);
     },
   },
   {
@@ -177,9 +216,12 @@ export const RULES: readonly Rule[] = [
         const target = request.method === "apply_camilla" ? "camilla" : "eqapo";
         const h = host.getSnapshot();
         if (event.result?.kind === "apply") {
-          const { outcome, design_id, folder } = event.result.data;
+          const { outcome, design_id, folder, notes = [] } = event.result.data;
           // 관리 with no CamillaDSP running hands the design to the service, which starts one with it.
-          const run = outcome.kind === "rolled_back" ? { status: "rolled_back" as const, error: outcome.error } : { status: "applied" as const, designId: design_id, folder, ...(outcome.kind === "handed_over" ? { handedOver: true as const } : {}) };
+          const managed = stores.appSettings.getSnapshot()?.apply[target].level === "manage";
+          const run = outcome.kind === "rolled_back"
+            ? { status: "rolled_back" as const, error: outcome.error, notes }
+            : { status: "applied" as const, designId: design_id, folder, notes, ...(outcome.kind === "handed_over" ? { handedOver: true as const } : {}), ...(managed ? { managed: true as const } : {}) };
           host.set({ applyRuns: { ...h.applyRuns, [target]: run } });
         } else if (event.status === "failed" && event.error) host.set({ applyRuns: { ...h.applyRuns, [target]: { status: "failed", error: event.error } } });
       }
@@ -205,7 +247,7 @@ export const RULES: readonly Rule[] = [
         return;
       }
       try {
-        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true });
+        await call({ method: "calibrate", params: { settings: null, subs_only: false, mimo, ...(request?.background ? { background: true } : {}) } }, { keepsErrors: true, followsFailure: source.event.status === "failed" });
       } catch (error) {
         if (request?.autoRefreshRevision !== undefined && error instanceof IpcFailure && error.error.code === "compute_unavailable") {
           onAutoRefreshGpuBlocked?.();

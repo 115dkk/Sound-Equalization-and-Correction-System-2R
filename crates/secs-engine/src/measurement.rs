@@ -185,6 +185,11 @@ impl Spectra {
             self.cells[p].push(role.to_owned(), value);
         }
     }
+    pub(crate) fn remove(&mut self, position: u32, role: &str) {
+        if let Ok(p) = self.positions.binary_search(&position) {
+            self.cells[p].remove(role);
+        }
+    }
     fn ensure_position(&mut self, position: u32) -> usize {
         match self.positions.binary_search(&position) {
             Ok(p) => p,
@@ -229,6 +234,7 @@ fn validate(set: &MeasurementSet, ctx: &secs_compute::Context) -> Result<(), Eng
             if m.samples.is_empty()
                 || !m.t0.is_finite()
                 || (0..m.samples.len()).any(|i| !m.samples.at(i).is_finite())
+                || (0..m.samples.len()).all(|i| m.samples.at(i) == 0.0)
             {
                 return Err(EngineError::InvalidMeasurement {
                     position: *pos,

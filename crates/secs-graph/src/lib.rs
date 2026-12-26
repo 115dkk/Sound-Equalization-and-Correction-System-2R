@@ -48,6 +48,12 @@ pub fn is_negative_delay(milliseconds: f64) -> bool {
     ((milliseconds * f64::from(SAMPLE_RATE) / 1000.0).round_ties_even() as i64) < 0
 }
 
+/// Convert a validated delay. Negative roundoff accepted at the design
+/// rate must remain zero even at higher output rates.
+pub fn output_delay_samples(milliseconds: f64, rate: u32) -> i64 {
+    secs_dsp::rate::delay_samples(milliseconds, rate).max(0)
+}
+
 /// The LFE input the export includes, as upstream's `make_plan` takes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LfeChoice {
@@ -82,6 +88,16 @@ pub enum GraphError {
     /// A number is NaN or infinite.
     #[error("non-finite export value: {0}")]
     NonFinite(String),
+    /// An IIR centre or cutoff cannot be represented at this output rate.
+    #[error("{field} = {hz} Hz must be below half the output rate ({rate} Hz)")]
+    AboveNyquist {
+        /// Channel and operation.
+        field: String,
+        /// Frequency as emitted, to at most two decimals.
+        hz: String,
+        /// Output samples per second.
+        rate: u32,
+    },
     /// Any other broken rule, or a plan its transfer functions cannot read.
     #[error("invalid export graph: {0}")]
     Invalid(String),
@@ -112,6 +128,7 @@ pub struct SupportGroup {
 /// MIMO feeds and support groups. Building it is the only validation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportGraph {
+    lfe: LfeChoice,
     chain: SignalChain,
     mimo: Option<MimoPaths>,
     plan: FilterPlan,
@@ -126,6 +143,7 @@ impl ExportGraph {
     /// 0 and below 24,000 Hz, where 0 instead turns off a sub's high-pass or
     /// low-pass and a MIMO path's protective high-pass; every Q above 0; every
     /// role and MIMO identifier non-empty ASCII letters, digits, `_` and `-`;
+    /// a main FIR is [1.0] or has more than one tap;
     /// no duplicate role and no role named `LFE`; a sub mode in ASCII without
     /// line breaks; polarities `1` or `-1`; delays not negative after rounding
     /// to whole samples ([`is_negative_delay`]), nor the sum of an IIR path's
@@ -143,11 +161,17 @@ impl ExportGraph {
         emit::guard::distinct_outputs(&plan.outputs)?;
         let support_groups = support_groups(&plan.outputs, mimo);
         Ok(Self {
+            lfe,
             chain: chain.clone(),
             mimo: mimo.cloned(),
             plan,
             support_groups,
         })
+    }
+
+    /// The LFE choice used to construct the plan.
+    pub fn lfe(&self) -> LfeChoice {
+        self.lfe
     }
 
     /// The validated chain.

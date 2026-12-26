@@ -538,8 +538,10 @@
 
 /* With 낡은 결과 자동 갱신 and the log folder the popover is taller than
    the smallest window (700 px): it scrolls inside the window instead of
-   running past its bottom edge. */
+   running past its bottom edge. It is as wide as its widest row, which in
+   English passes --popover-w with some skins or a scrollbar. */
 .ui-popover[data-ui="frame.settings.panel"]:not(.ui-popover--inline) {
+  min-width: min-content;
   max-height: calc(100vh - 2 * var(--space-2));
   max-height: calc(100dvh - 2 * var(--space-2));
   overflow-y: auto;

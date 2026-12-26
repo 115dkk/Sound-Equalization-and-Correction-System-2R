@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 use thiserror::Error;
 
@@ -183,12 +184,12 @@ impl MeasurementRecord {
 #[derive(Debug, Error)]
 pub enum RecordError {
     /// Nothing changed: the project, its WAV files and their sidecars are as
-    /// they were.
+    /// they were, also when the project file could not be saved and the files
+    /// this recording had replaced were put back.
     #[error("{0}")]
     Invalid(#[source] ProjectError),
-    /// The project changed but its file was not written: the measurement is in
-    /// it or, when its source could not be written and the old WAV not put
-    /// back, the position no longer has one for the role.
+    /// The project or its measurement files changed but the project file was
+    /// not written: a first take remains unsaved or a rollback was incomplete.
     #[error("{0}")]
     SaveFailed(#[source] ProjectError),
 }
@@ -214,6 +215,24 @@ pub struct MigrationWarning {
     pub entry: String,
 }
 
+/// A snapshot of one store's recordings. Readers may hold it across unlocked
+/// file I/O and check it after reacquiring the store lock. Relocation starts a
+/// separate generation for the new directory.
+#[derive(Clone, Debug, Default)]
+pub struct RecordingGeneration(Arc<AtomicBool>);
+
+impl RecordingGeneration {
+    /// True until a recording or its source changes, even transiently.
+    pub fn is_current(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    fn advance(&mut self) {
+        self.0.store(true, Ordering::Release);
+        *self = Self::default();
+    }
+}
+
 #[derive(Debug)]
 pub struct MeasurementStore {
     path: PathBuf,
@@ -224,6 +243,7 @@ pub struct MeasurementStore {
     source_parse_count: usize,
     warnings: Vec<MigrationWarning>,
     cache: IrCache,
+    generation: RecordingGeneration,
     saves: u64,
 }
 
@@ -238,10 +258,24 @@ pub struct RemovedPosition {
 }
 
 impl RemovedPosition {
+    /// The removed entries. Save As points their WAV paths at the new folder.
+    pub fn entries_mut(&mut self) -> impl Iterator<Item = &mut PyJson> {
+        self.entries.iter_mut().map(|(_, entry)| entry)
+    }
+
     /// The measurement position that was removed.
     pub fn position(&self) -> i64 {
         self.pos
     }
+}
+
+/// What one role's WAV and sidecar held before a recording replaced them.
+struct PreviousRecording {
+    role: String,
+    pos: i64,
+    path: PathBuf,
+    wav: Option<Vec<u8>>,
+    source: Option<Vec<u8>>,
 }
 
 impl MeasurementStore {
@@ -285,6 +319,15 @@ impl MeasurementStore {
         store.source_budget = SourceBudget::from_sources(source_budget, &store.sources);
         store.source_parse_count = parse_count;
         store.warnings.extend(warnings);
+        // Asked here for its warning alone: the readers work on a store of
+        // their own, whose warnings nobody sees (docs/DEVIATIONS.md F5).
+        for record in store.records() {
+            for (role, raw) in record.ir {
+                if !raw.is_empty() {
+                    let _ = store.ir_path_of(&role, record.pos);
+                }
+            }
+        }
         Ok(store)
     }
 
@@ -298,8 +341,14 @@ impl MeasurementStore {
             source_parse_count: 0,
             warnings: Vec::new(),
             cache: IrCache::default(),
+            generation: RecordingGeneration::default(),
             saves: 0,
         }
+    }
+
+    /// Captures the generation before reading the files of this store.
+    pub fn recording_generation(&self) -> RecordingGeneration {
+        self.generation.clone()
     }
 
     /// Moves an open store to another project path without reparsing source sidecars.
@@ -448,13 +497,159 @@ impl MeasurementStore {
         result: MeasurementResult,
         plan_roles: Option<&[String]>,
     ) -> Result<MeasurementRecord, RecordError> {
+        let pos = result.pos;
+        self.record_batch(vec![result], plan_roles, true, |_| {})?;
+        Ok(self
+            .entry_for(pos)
+            .expect("recorded entry has a valid position"))
+    }
+
+    /// Records all roles of one take in place of what the position held, and
+    /// saves the project once. If one of them cannot be recorded, the position
+    /// keeps its previous measurement.
+    pub fn record_position(
+        &mut self,
+        pos: i64,
+        results: Vec<MeasurementResult>,
+        plan_roles: &[String],
+    ) -> Result<(), RecordError> {
+        if results.is_empty() || results.iter().any(|result| result.pos != pos) {
+            return Err(RecordError::Invalid(ProjectError::Invalid(
+                "expected one measurement position".into(),
+            )));
+        }
+        // Keeping the take would lose the roles it does not have yet.
+        let measured = crate::measured_positions(&self.project).contains(&pos);
+        self.record_batch(results, Some(plan_roles), !measured, |store| {
+            store.start_position(pos);
+        })
+    }
+
+    /// Records the takes of several positions in place of everything measured
+    /// so far, and saves the project once: a measured position that is not
+    /// among them is cleared. If anything fails, the save included, every
+    /// position keeps its previous measurement. A position without results is
+    /// left empty.
+    pub fn replace_positions(
+        &mut self,
+        positions: Vec<(i64, Vec<MeasurementResult>)>,
+        plan_roles: &[String],
+    ) -> Result<(), RecordError> {
+        if positions
+            .iter()
+            .any(|(pos, results)| results.iter().any(|result| result.pos != *pos))
+        {
+            return Err(RecordError::Invalid(ProjectError::Invalid(
+                "a result is not of its measurement position".into(),
+            )));
+        }
+        let (kept, results): (Vec<_>, Vec<_>) = positions.into_iter().unzip();
+        let results = results.into_iter().flatten().collect();
+        self.record_batch(results, Some(plan_roles), false, |store| {
+            for pos in crate::measured_positions(&store.project) {
+                if !kept.contains(&pos) {
+                    store.clear_position(pos);
+                }
+            }
+            for pos in kept {
+                store.start_position(pos);
+            }
+        })
+    }
+
+    /// Records `results` and saves the project once, or puts back what the
+    /// files and the project held before. `empty` makes room for them first.
+    /// With `keep_unsaved`, a first take stays in the project when only the
+    /// save fails.
+    fn record_batch(
+        &mut self,
+        results: Vec<MeasurementResult>,
+        plan_roles: Option<&[String]>,
+        keep_unsaved: bool,
+        empty: impl FnOnce(&mut Self),
+    ) -> Result<(), RecordError> {
+        let previous = self.project.clone();
+        let sources = self.sources.clone();
+        let budget = self.source_budget.clone();
+        let snr = self.snr_db.clone();
+        let warnings = self.warnings.clone();
+        let mut written = Vec::new();
+        empty(self);
+        let mut failure = None;
+        for result in &results {
+            match self.write_record(result, plan_roles) {
+                Ok(files) => written.push(files),
+                Err(error) => {
+                    failure = Some((error, result));
+                    break;
+                }
+            }
+        }
+        let (error, failed) = match failure {
+            Some((error, result)) => (error, Some(result)),
+            None => match self.save() {
+                Ok(()) => {
+                    for (files, result) in written.iter().zip(&results) {
+                        // A cache miss only costs the next read.
+                        let _ = self
+                            .cache
+                            .remember(&files.path, &result.ir, result.sample_rate);
+                    }
+                    return Ok(());
+                }
+                // A first take must stay available for the user to save again.
+                Err(error) if keep_unsaved && written.iter().all(|files| files.wav.is_none()) => {
+                    return Err(RecordError::SaveFailed(error));
+                }
+                Err(error) => (RecordError::Invalid(error), None),
+            },
+        };
+        self.project = previous;
+        self.sources = sources;
+        self.source_budget = budget;
+        self.snr_db = snr;
+        self.warnings = warnings;
+        if let Some(result) = failed
+            && matches!(error, RecordError::SaveFailed(_))
+        {
+            self.forget(&result.role, result.pos);
+        }
+        let mut rollback_error = None;
+        for files in written.into_iter().rev() {
+            if let Err(restore) = self.restore_recording(files) {
+                rollback_error = Some(restore);
+            }
+        }
+        match rollback_error {
+            Some(restore) => Err(RecordError::SaveFailed(ProjectError::Invalid(format!(
+                "{error}; could not restore the previous measurement files: {restore}"
+            )))),
+            None => Err(error),
+        }
+    }
+
+    fn restore_recording(&mut self, files: PreviousRecording) -> Result<(), ProjectError> {
+        let source = put_back(&source_path(&files.path), files.source);
+        let wav = put_back(&files.path, files.wav);
+        if wav.is_err() {
+            // The old entry must not meet new samples (audit #266 TD-352).
+            let _ = fs::remove_file(&files.path);
+            self.forget(&files.role, files.pos);
+        }
+        wav.and(source)
+    }
+
+    fn write_record(
+        &mut self,
+        result: &MeasurementResult,
+        plan_roles: Option<&[String]>,
+    ) -> Result<PreviousRecording, RecordError> {
         let source_info = result.source_info.clone();
         let source_fingerprint = source_info.as_ref().and_then(calibration_fingerprint);
-        let previous = crate::irs::read_bounded(
-            &ir_file(&self.path, &result.role, result.pos),
-            MAX_IR_BYTES,
-            "WAV",
-        );
+        let path = ir_file(&self.path, &result.role, result.pos);
+        let previous = backup_file(&path, MAX_IR_BYTES, "WAV").map_err(RecordError::Invalid)?;
+        let old_source = backup_file(&source_path(&path), MAX_SOURCE_BYTES, "measurement source")
+            .map_err(RecordError::Invalid)?;
         let path = save_ir(
             &self.path,
             &result.role,
@@ -463,6 +658,9 @@ impl MeasurementStore {
             result.sample_rate,
         )
         .map_err(RecordError::Invalid)?;
+        // A concurrent reader can already see the new WAV. A failed sidecar
+        // write or project save must not roll the generation back with the data.
+        self.generation.advance();
         if let Err(error) = save_source(&path, result.source_info.as_ref()) {
             // The entry still holds the old t0 and level, which must not meet
             // the new samples (audit #266 TD-352).
@@ -475,9 +673,6 @@ impl MeasurementStore {
             self.forget(&result.role, result.pos);
             return Err(RecordError::SaveFailed(error));
         }
-        // A miss costs the next `ir_of` one file read; an error here would
-        // have to undo both files.
-        let _ = self.cache.remember(&path, &result.ir, result.sample_rate);
         let relative = relative_to_project(&self.path, &path);
         let label = position_label(result.pos);
         let role = result.role.clone();
@@ -497,7 +692,7 @@ impl MeasurementStore {
             entry,
             "uuid",
             &role,
-            result.uuid.map_or(PyJson::Null, PyJson::Str),
+            result.uuid.clone().map_or(PyJson::Null, PyJson::Str),
         );
         set_nested(entry, "ir", &role, PyJson::Str(relative));
         set_nested(
@@ -509,6 +704,10 @@ impl MeasurementStore {
         set_nested(entry, "t0", &role, PyJson::Float(result.t0_s));
         if let Some(value) = result.spl_offset_db {
             setdefault_nested(entry, "spl_offset", &role, PyJson::Float(value));
+        } else if let Some(offsets) =
+            value_for_mut(entry, "spl_offset").and_then(PyJson::object_mut)
+        {
+            offsets.retain(|(name, _)| name != &role);
         }
         set_value(
             entry,
@@ -526,7 +725,7 @@ impl MeasurementStore {
             },
         );
         set_value(entry, "done", PyJson::Bool(done));
-        if let Some(source) = result.source {
+        if let Some(source) = result.source.clone() {
             if !field(entry, "source").is_some_and(|value| matches!(value, PyJson::Object(_))) {
                 set_value(entry, "source", PyJson::Object(Vec::new()));
             }
@@ -550,11 +749,21 @@ impl MeasurementStore {
         }
         if let Some(value) = result.snr_db {
             self.snr_db.insert((result.pos, role), value);
+        } else {
+            self.snr_db.remove(&(result.pos, role));
         }
-        self.save().map_err(RecordError::SaveFailed)?;
-        Ok(self
-            .entry_for(result.pos)
-            .expect("recorded entry has a valid position"))
+        // The entry names a file inside the folder now.
+        let name = measurement_entry(result.pos, &result.role);
+        self.warnings.retain(|warning| {
+            warning.code != "measurement.ir_path.outside" || warning.entry != name
+        });
+        Ok(PreviousRecording {
+            role: result.role.clone(),
+            pos: result.pos,
+            path,
+            wav: previous,
+            source: old_source,
+        })
     }
 
     /// Takes one role's measurement out of its position.
@@ -625,6 +834,7 @@ impl MeasurementStore {
                 .sum(),
         );
         self.sources.retain(|(entry_pos, _), _| *entry_pos != pos);
+        self.generation.advance();
         Some(RemovedPosition {
             pos,
             entries,
@@ -652,6 +862,7 @@ impl MeasurementStore {
             )));
         }
         let records = measurement_values_mut(&mut self.project);
+        self.generation.advance();
         for (index, entry) in entries {
             records.insert(index.min(records.len()), entry);
         }
@@ -684,7 +895,9 @@ impl MeasurementStore {
         );
         if confined_ir_path(&self.path, &candidate).is_err() {
             let entry = measurement_entry(pos, role);
-            if !self.warnings.iter().any(|warning| warning.entry == entry) {
+            if !self.warnings.iter().any(|warning| {
+                warning.code == "measurement.ir_path.outside" && warning.entry == entry
+            }) {
                 self.warnings.push(MigrationWarning {
                     code: "measurement.ir_path.outside",
                     entry: entry.clone(),
@@ -785,6 +998,7 @@ impl MeasurementStore {
             });
         }
         save_source(&path, info)?;
+        self.generation.advance();
         let key = (pos, role.to_owned());
         if let Some(fingerprint) = info.and_then(calibration_fingerprint) {
             self.project
@@ -835,15 +1049,24 @@ use entries::*;
 use source::*;
 pub use source::{save_source, source_path};
 
+/// A missing file needs no backup. Every other read error prevents replacement.
+fn backup_file(path: &Path, limit: u64, kind: &str) -> Result<Option<Vec<u8>>, ProjectError> {
+    match crate::irs::read_bounded(path, limit, kind) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Gives `path` back what was read from it before it was replaced: its old
 /// bytes, or no file.
-fn put_back(path: &Path, previous: Result<Vec<u8>, ProjectError>) -> Result<(), ProjectError> {
+fn put_back(path: &Path, previous: Option<Vec<u8>>) -> Result<(), ProjectError> {
     match previous {
-        Ok(bytes) => atomic_write(path, &bytes),
-        Err(ProjectError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(fs::remove_file(path)?)
-        }
-        Err(error) => Err(error),
+        Some(bytes) => atomic_write(path, &bytes),
+        None => match fs::remove_file(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.map_err(ProjectError::from),
+        },
     }
 }
 
@@ -898,6 +1121,35 @@ mod source_budget_tests {
         project.measurements = PyJson::Array(vec![entry(1, format!("{name}.irs/L_P1.wav"))]);
         fs::write(&project_path, project.save_text()).unwrap();
         (root, project_path, sidecar_path)
+    }
+
+    #[test]
+    fn a_sidecar_restore_failure_keeps_the_restored_wav_and_entry() {
+        let (root, path, sidecar) = sidecar_project("restore-wav", b"{}");
+        let wav = ir_file(&path, "L", 1);
+        let original = crate::try_write_wav_float32(&[0.25], 48_000).unwrap();
+        fs::write(&wav, &original).unwrap();
+        let mut store = MeasurementStore::open(&path).unwrap();
+        let entry = store.entry_for(1).unwrap();
+        let files = PreviousRecording {
+            role: "L".into(),
+            pos: 1,
+            path: wav.clone(),
+            wav: backup_file(&wav, MAX_IR_BYTES, "WAV").unwrap(),
+            source: backup_file(&sidecar, MAX_SOURCE_BYTES, "measurement source").unwrap(),
+        };
+
+        fs::write(&wav, crate::try_write_wav_float32(&[0.5], 48_000).unwrap()).unwrap();
+        // The sidecar becomes unwritable between backup and rollback.
+        fs::remove_file(&sidecar).unwrap();
+        fs::create_dir(&sidecar).unwrap();
+        let restored = store.restore_recording(files);
+        let bytes = fs::read(&wav);
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(restored.is_err());
+        assert_eq!(bytes.unwrap(), original);
+        assert_eq!(store.entry_for(1).unwrap(), entry);
     }
 
     fn three_source_project(name: &str) -> (PathBuf, PathBuf) {

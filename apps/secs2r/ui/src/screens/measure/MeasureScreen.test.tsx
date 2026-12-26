@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { IpcFailure } from "../../ipc/client";
 import { PrefsScope } from "../../app/prefs";
 import { StepHeader } from "../../app/StepHeader";
 import { translate } from "../../i18n";
@@ -184,6 +185,38 @@ describe("측정·가져오기 screen", () => {
     expect(current).not.toBe(1);
   });
 
+  it("keeps rows without a position at position 1 when other names in the file carry one", () => {
+    const scan = mdatAssignView.mdat!.scan;
+    // Position 1 named as the help says ("L"), position 2 with its tag ("L_P2").
+    const mixed = [
+      { ...scan.measurements[0]!, title: "L", position: 1, position_tagged: false },
+      { ...scan.measurements[0]!, index: 1, title: "L_P2", position: 2, position_tagged: true },
+    ];
+    const view: MeasureView = { ...mdatAssignView, mdat: { ...mdatAssignView.mdat!, scan: { ...scan, measurements: mixed } } };
+    renderStep(view);
+    expect(currentPosition(view)).toBe(4);
+    const positions = [...document.querySelectorAll<HTMLElement>('[data-ui^="measure.mdat.row."][data-ui$=".position"]')].map(
+      (node) => (node instanceof HTMLSelectElement ? node : node.querySelector("select")!).value,
+    );
+    expect(positions).toEqual(["1", "2"]);
+  });
+
+  it("marks a channel the scan guessed until another one is picked", () => {
+    const pending = mdatAssignView.mdat!;
+    const problems = [{ code: "mdat_guessed_roles", params: { rows: "[1]" } }];
+    const measurements = pending.scan.measurements.slice(0, 2);
+    renderStep({ ...mdatAssignView, mdat: { ...pending, scan: { ...pending.scan, measurements, problems } } });
+    const mark = "짐작한 채널";
+    const row = (n: number) => ui(`measure.mdat.row.${n}.role`).closest("tr")!;
+    expect(row(1).textContent).not.toContain(mark);
+    expect(row(2).textContent).toContain(mark);
+    // A guess is a hint, not a problem that holds the import back.
+    expect((ui("measure.mdat.import") as HTMLButtonElement).disabled).toBe(false);
+    const node = ui("measure.mdat.row.2.role");
+    fireEvent.change(node instanceof HTMLSelectElement ? node : node.querySelector("select")!, { target: { value: "" } });
+    expect(row(2).textContent).not.toContain(mark);
+  });
+
   it("keeps measuring unavailable until a measurement method is chosen", () => {
     renderStep(noPathView);
     expect((ui("measure.position.start") as HTMLButtonElement).disabled).toBe(true);
@@ -307,6 +340,18 @@ describe("측정·가져오기 screen", () => {
     expect((ui("measure.redo") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it.each([
+    ["ko", "스윕 정지를 요청하며, 진행 중인 스윕은 저장하지 않습니다. REW에서 최대 2초간 재시도해도 정지가 확인되지 않으면 REW에서 직접 취소하십시오.", "측정을 멈추는 중입니다."],
+    ["en", "Requests a stop without saving the current sweep. If REW does not confirm the stop after up to 2 seconds of retries, cancel the measurement in REW.", "Stopping the measurement."],
+  ] as const)("distinguishes a stop request from REW confirmation and explains how to stop manually (%s, text_ui-03)", (locale, hint, cancelling) => {
+    renderStep(measuringView, makeActions(), { locale });
+    const described = ui("measure.cancel").getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ");
+    expect(described).toContain(hint);
+    cleanup();
+    renderStep({ ...measuringView, job: { ...measuringView.job!, status: "cancel_requested" } }, makeActions(), { locale });
+    expect(ui("measure.run").textContent).toContain(cancelling);
+  });
+
   it("names the sweep phase with its percent instead of reading it as a channel", () => {
     renderStep({ ...measuringView, job: { ...measuringView.job!, progress: { stage: "running", done: 40, total: 100 } } });
     expect(ui("measure.run").textContent).toContain("스윕 재생 40 %");
@@ -332,6 +377,27 @@ describe("측정·가져오기 screen", () => {
     expect(ui("measure.warning").textContent).toContain("SW2 신호 대 잡음비 17.2 dB: 기준 20 dB보다 낮습니다.");
   });
 
+  it("names clipped channels and asks for less gain, not for more", () => {
+    const clipped = { code: "measurement_clipped", params: { role: "Tfl" } };
+    renderStep({ ...lowSnrView, warnings: [{ position: 4, notices: [clipped, ...lowSnrView.warnings[0]!.notices] }] });
+    const text = ui("measure.warning").textContent;
+    expect(text).toContain("클리핑");
+    expect(text).toContain("Ltf");
+    expect(text).toContain("SW2");
+    expect(text).toContain("낮춘");
+    expect(text).not.toContain("올린");
+  });
+
+  it("says that the clocks could not be compared", () => {
+    renderStep({ ...lowSnrView, warnings: [{ position: 4, notices: [{ code: "measurement_clock_unreliable", params: {} }] }] });
+    const text = ui("measure.warning").textContent;
+    expect(text).toContain("클록");
+    expect(text).not.toContain("신호 대 잡음비");
+    cleanup();
+    renderStep({ ...lowSnrView, warnings: [{ position: 3, notices: [{ code: "measurement_clock_unreliable", params: {} }] }] });
+    expect(ui("measure.warning").textContent).toContain("위치 3");
+  });
+
   it("clears the last position after confirming and offers undo (U5)", async () => {
     const actions = renderStep(partialView);
     fireEvent.click(ui("measure.redo"));
@@ -346,6 +412,16 @@ describe("측정·가져오기 screen", () => {
       fireEvent.click(ui("measure.clear.undo"));
     });
     expect(actions.undo).toHaveBeenCalledWith("token-7");
+  });
+
+  it("offers the same undo again after a failed save", async () => {
+    const actions = renderStep(partialView);
+    vi.mocked(actions.undo).mockRejectedValueOnce(new IpcFailure({ code: "project_io", detail: "disk full", params: {}, retryable: true }));
+    fireEvent.click(ui("measure.redo"));
+    await act(async () => { fireEvent.click(ui("measure.clear.confirm")); });
+    await act(async () => { fireEvent.click(ui("measure.clear.undo")); });
+    await act(async () => { fireEvent.click(ui("measure.clear.undo")); });
+    expect(actions.undo).toHaveBeenNthCalledWith(2, "token-7");
   });
 
   it("changes the start delay, the sweep length and the repetitions", () => {

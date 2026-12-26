@@ -27,6 +27,7 @@ import {
   rewOffView,
   rewSwitchingView,
   rewExecutableView,
+  rewForeignExecutableView,
   rewExecutableRefusedView,
   rewUntestedView,
   umikFile,
@@ -190,6 +191,8 @@ describe("ConnectScreen", () => {
     const { unmount } = renderWith(<ConnectScreen view={rewNoApiView} actions={actionsMock()} />);
     expect(must("connect.rew.hint").textContent).toContain(ko("connect.rew.hint.no_api"));
     expect(must("connect.rew.launch").textContent).toBe(ko("connect.rew.recheck"));
+    // An open REW can turn its API on without closing (rew-09).
+    expect(must("connect.rew.hint").textContent).toContain("Preferences > API");
     unmount();
     const actions = setup(rewNotProView);
     expect(must("connect.rew.status").textContent).toBe(ko("connect.rew.connected"));
@@ -200,6 +203,12 @@ describe("ConnectScreen", () => {
     expect(must("connect.rew.settings").textContent).toContain("256k");
     fireEvent.click(must("connect.rew.read_settings"));
     expect(actions.readRewSettings).toHaveBeenCalled();
+  });
+
+  it.each(["ko", "en"] as const)("never says that only -api starts REW's API (%s, rew-09)", (locale) => {
+    for (const key of ["connect.rew.hint.no_api.next", "connect.rew.problem.manual", "connect.rew.problem.timed_out.next",
+      "help.connect.checks.1", "help.connect.trouble.1.fix", "help.connect.real.1"] as const) expect(translate(locale, key), key).toContain("Preferences > API");
+    expect(translate(locale, "tutorial.glossary.api")).not.toContain("-api");
   });
 
   it("keeps the licence unknown until REW answers a sweep, and still offers REW (R6)", () => {
@@ -219,6 +228,30 @@ describe("ConnectScreen", () => {
     // The input channel stays REW's own choice.
     expect(must("connect.input_channel").querySelector("select")).toBeNull();
     expect(must("connect.input_channel").textContent).toContain("Mic/Line 1");
+  });
+
+  it("shows the one device ASIO opens when a project stored two: the output's, else the input's (rew-04)", () => {
+    const device = (name: string) => ({ id: name, name, input_channels: 8, output_channels: 8 });
+    const asio = (stored: { input_device: string; output_device: string }): ConnectView => ({
+      ...rewUntestedView,
+      settings: { ...rewUntestedView.settings!, ...stored },
+      rew: { ...rewUntestedView.rew, details: { ...rewUntestedView.rew.details, inputs: [device("A"), device("B")], outputs: [device("A"), device("B")], current: { inputDevice: "A", outputDevice: "A", input: "1" } } },
+    });
+    const shown = () => ["connect.input_device", "connect.output_device"].map((id) => (must(id) as HTMLSelectElement).value);
+    setup(asio({ input_device: "A", output_device: "B" }));
+    expect(shown()).toEqual(["B", "B"]);
+    cleanupScreen();
+    setup(asio({ input_device: "B", output_device: "gone" }));
+    expect(shown()).toEqual(["B", "B"]);
+    cleanupScreen();
+    setup(asio({ input_device: "B", output_device: "" }));
+    expect(shown()).toEqual(["B", "B"]);
+    expect(must("connect.mic.input").textContent).toBe(translate("ko", "connect.mic.input", { channel: "1", device: "B" }));
+    cleanupScreen();
+    // Java opens one device for each direction.
+    const java = asio({ input_device: "A", output_device: "B" });
+    setup({ ...java, rew: { ...java.rew, details: { ...java.rew.details, driver: "Java" } } });
+    expect(shown()).toEqual(["A", "B"]);
   });
 
   it("opens a chosen REW device by name and names Java devices REW has not opened without a channel count", () => {
@@ -273,6 +306,18 @@ describe("ConnectScreen", () => {
     expect(ui("connect.rew_executable")).toBeNull();
   });
 
+  it("shows a REW path that only the project names without filling it in (sec_local-01)", () => {
+    setup(rewForeignExecutableView);
+    const input = must("connect.rew_executable") as HTMLInputElement;
+    expect(input.value).toBe("");
+    expect(document.getElementById("connect.rew_executable-hint")?.textContent).toBe(ko("connect.rew_executable.in_project", { path: "//nas/share/rew.exe" }));
+    expect(input.getAttribute("aria-describedby")).toContain("connect.rew_executable-hint");
+    cleanupScreen();
+    // The path chosen on this computer needs no word.
+    setup(rewExecutableView);
+    expect(document.getElementById("connect.rew_executable-hint")).toBeNull();
+  });
+
   it("switches REW's driver and keeps a driver name REW reports beyond ASIO and Java", () => {
     const actions = setup(rewJavaView);
     const driver = must("connect.rew_driver") as HTMLSelectElement;
@@ -284,6 +329,10 @@ describe("ConnectScreen", () => {
     cleanupScreen();
     setup({ ...rewJavaView, rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, driver: "CoreAudio" } } });
     expect([...(must("connect.rew_driver") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["ASIO", "Java", "CoreAudio"]);
+    cleanupScreen();
+    // Only the drivers this system has (rew-11).
+    setup({ ...rewJavaView, rew: { ...rewJavaView.rew, details: { ...rewJavaView.rew.details, drivers: ["Java"] } } });
+    expect([...(must("connect.rew_driver") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["Java"]);
   });
 
   it("holds the driver and device fields while REW switches its driver, and before REW answers", () => {
@@ -338,6 +387,42 @@ describe("ConnectScreen", () => {
     expect(must("connect.sample_rate").textContent).toContain("48,000 Hz");
   });
 
+  it("says that a chosen device is not connected instead of showing its Windows id, and keeps the choice (journeys-05)", () => {
+    const settings = { ...nativeView.settings!, input_device: "{0.0.1.00000000}.{abc}", output_device: "{0.0.0.00000000}.{def}" };
+    setup({ ...nativeView, settings });
+    expect(document.body.textContent).not.toContain("{0.0.");
+    for (const [id, stored] of [["connect.input_device", settings.input_device], ["connect.output_device", settings.output_device]] as const) {
+      const select = must(id) as HTMLSelectElement;
+      expect(select.value).toBe(stored);
+      expect(select.selectedOptions[0]?.textContent).toBe(ko("connect.device.missing"));
+    }
+    // The mic panel does not call a missing device the default one.
+    expect(must("connect.mic.input").textContent).toContain(ko("connect.device.missing"));
+    cleanupScreen();
+    // On macOS and Linux the id is the device's name, which says which one to connect.
+    setup({ ...nativeView, settings: { ...settings, input_device: "UMIK-2" } });
+    expect((must("connect.input_device") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe(ko("connect.device.missing.named", { name: "UMIK-2" }));
+    cleanupScreen();
+    setup({ ...nativeView, settings: { ...settings, input_device: "" } });
+    expect(must("connect.mic.input").textContent).toContain(ko("connect.device.default"));
+  });
+
+  it("offers every channel the system's default input could have, which the list does not mark (ui_flow-09)", () => {
+    const input = (id: string, input_channels: number) => ({ id, name: id, input_channels, output_channels: 0 });
+    const view = (native_devices: ReturnType<typeof input>[], input_device = ""): ConnectView => ({
+      ...nativeView, methods: { ...nativeView.methods!, native_devices }, settings: { ...nativeView.settings!, input_device },
+    });
+    const offered = () => (must("connect.input_channel") as HTMLSelectElement).options.length;
+    setup(view([input("Webcam", 1), input("Interface", 16)]));
+    expect(offered()).toBe(16);
+    cleanupScreen();
+    setup(view([input("Webcam", 1), input("Interface", 16)], "Webcam"));
+    expect(offered()).toBe(1);
+    cleanupScreen();
+    setup(view([input("Webcam", 1)]));
+    expect(offered()).toBe(1);
+  });
+
   it("keeps automatic device sharing folded until requested", () => {
     setup(nativeView);
     expect(ui("connect.share_mode")).toBeNull();
@@ -351,6 +436,21 @@ describe("ConnectScreen", () => {
     expect(must("connect.devices.details").getAttribute("aria-expanded")).toBe("true");
     expect(must(`connect.share_mode.${share_mode}`).getAttribute("aria-checked")).toBe("true");
     expect(actions.setShareMode).not.toHaveBeenCalled();
+  });
+
+  it("leaves out device sharing where no backend uses it, unless the project stores a choice to undo (text_ui-06)", () => {
+    const other = { ...nativeView, shareModes: false };
+    setup(other);
+    expect(ui("connect.devices.details")).toBeNull();
+    for (const locale of ["ko", "en"] as const) {
+      cleanupScreen();
+      const actions = setup({ ...other, settings: { ...other.settings!, share_mode: "exclusive" } }, { locale });
+      expect(must("connect.share_mode.exclusive").getAttribute("aria-checked")).toBe("true");
+      expect(document.body.textContent).toContain(translate(locale, "connect.share_mode.hint.unused"));
+      expect(document.body.textContent).not.toContain(translate(locale, "connect.share_mode.hint"));
+      fireEvent.click(must("connect.share_mode.auto"));
+      expect(actions.setShareMode).toHaveBeenCalledWith("auto");
+    }
   });
 
   it("offers the mic calibration file on the native path, with nothing chosen yet", () => {
@@ -453,6 +553,21 @@ describe("ConnectScreen", () => {
     expect(actions.skipLevels).toHaveBeenCalled();
   });
 
+  it("takes no check output that the native noise cannot reach without clipping (native_measure-07)", () => {
+    const actions = setup(nativeView);
+    const master = must("connect.level.master") as HTMLInputElement;
+    expect(master.getAttribute("aria-valuemax")).toBe("-13");
+    fireEvent.change(master, { target: { value: "-12.5" } });
+    fireEvent.keyDown(master, { key: "Enter" });
+    expect(actions.setMasterLevel).not.toHaveBeenCalled();
+    cleanupScreen();
+    setup(mockView);
+    expect(must("connect.level.master").getAttribute("aria-valuemax")).toBe("-13");
+    cleanupScreen();
+    setup(rewJavaView);
+    expect(must("connect.level.master").getAttribute("aria-valuemax")).toBe("0");
+  });
+
   it("holds the mic peak until it is cleared and names clipping", () => {
     const reading = (rms: number, peak: number): MeterReading => ({ rms_dbfs: rms, peak_dbfs: peak, spl_db: null, clipping: false });
     const view = (r: MeterReading) => ({ input: "입력 1 · UMIK-1", monitor: "receiving" as const, reading: r });
@@ -493,6 +608,19 @@ describe("ConnectScreen", () => {
     cleanupScreen();
     setup(levelMonitorFailedView, { locale: "en" });
     expect(must("connect.mic.error").textContent).toContain(translate("en", "error.measurement_input"));
+  });
+
+  it.each(["ko", "en"] as const)("says which channel's check sound did not play and why (%s, ui_flow-03)", (locale) => {
+    const playFailure = { role: "SW1", outcome: "failed", error_code: "device_unavailable", detail: "WASAPI: AUDCLNT_E_DEVICE_IN_USE" };
+    setup({ ...nativeView, level: { ...nativeView.level, playFailure } }, { locale });
+    const notice = must("connect.level.error");
+    expect(notice.querySelector(".ui-error__cause")?.textContent)
+      .toBe(translate(locale, "jobs.log.level_play_end.failed", { code: "SW1", cause: translate(locale, "error.device_unavailable") }));
+    expect(notice.querySelector(".ui-error__next")?.textContent).toBe(translate(locale, "error.device_unavailable.next"));
+    expect(notice.querySelector("details")?.textContent).toContain("AUDCLNT_E_DEVICE_IN_USE");
+    cleanupScreen();
+    setup(nativeView, { locale });
+    expect(ui("connect.level.error")).toBeNull();
   });
 
   it("names an unknown monitor failure as the monitor stopping, and keeps the offline hints to their method", () => {

@@ -33,6 +33,9 @@ impl<T> RoleMap<T> {
         self.0.iter().map(|(role, value)| (role.as_str(), value))
     }
 
+    pub(crate) fn remove(&mut self, role: &str) {
+        self.0.retain(|(name, _)| name != role);
+    }
     pub(crate) fn push(&mut self, role: String, value: T) {
         self.0.push((role, value));
     }

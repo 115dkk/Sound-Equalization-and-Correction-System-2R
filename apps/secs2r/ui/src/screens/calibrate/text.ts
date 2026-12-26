@@ -57,7 +57,7 @@ export function modeName(t: Translate, number: FormatNumber, mode: Mode, ultraMs
 
 /** The room-correction filter details from `mode_spec`; MIMO has its own section. */
 export function modeSpecText(t: Translate, number: FormatNumber, spec: ModeSpecResult): string {
-  if (spec.fir_taps <= 0) return t("calibrate.mode.spec.iir");
+  if (spec.fir_taps <= 0) return spec.peq_bands === null ? t("calibrate.mode.spec.iir") : t("calibrate.mode.spec.iir.bands", { bands: number(spec.peq_bands) });
   return t("calibrate.mode.spec.fir", { taps: number(spec.fir_taps) });
 }
 
@@ -268,8 +268,11 @@ export function noteTexts(t: Translate, number: FormatNumber, note: Note): strin
     case "phase_strength":
     case "phase_band":
       return phaseText(t, number, [note]);
-    case "long_mode_boost":
-      return note.modes.length === 0 ? [] : [t("notice.long_mode_boost", { cap_db: number(note.cap_db, 1), modes: note.modes.map(({ hz }) => `${number(hz)} Hz`).join(", "), count: note.modes.length })];
+    case "long_mode_boost": {
+      // Every main notes the room's mode for itself, and linear and ultra note it once per phase candidate: name each frequency once.
+      const modes = [...new Set([...note.modes].sort((a, b) => a.hz - b.hz).map(({ hz }) => `${number(hz)} Hz`))];
+      return modes.length === 0 ? [] : [t("notice.long_mode_boost", { cap_db: number(note.cap_db, 1), modes: modes.join(", "), count: modes.length })];
+    }
     case "gd_cuts":
       return note.cuts.length === 0 ? [] : [t("notice.gd_cuts", { code: roleCode(note.role), count: note.cuts.length })];
     case "ba_cost":
@@ -416,10 +419,22 @@ function serviceNoticeText(t: Translate, number: FormatNumber, { code, params: p
     case "calibration_curve_invalid":
       // A curve attached to a measurement's source that could not be read; the calculation left it out.
       return t("notice.calibration_curve_invalid", { code: role(), position: f("position") });
+    case "calibration_position_levels":
+      return t("notice.calibration_position_levels", { positions: p.positions ?? "", difference_db: f("difference_db") });
+    case "calibration_mixed_sources":
+      return t("notice.calibration_mixed_sources", { position: f("position"), roles: (p.roles ?? "").split(",").map(roleCode).join("·") });
     case "calibration_roles_unmeasured": {
       // Configured speakers with no measurement at the reference position: the engine and the exports leave them out (DEVIATIONS D60).
       const roles = (p.roles ?? "").split(",").filter(Boolean);
       return t(roles.length === 1 ? "notice.calibration_roles_unmeasured.one" : "notice.calibration_roles_unmeasured", { roles: roles.map(roleCode).join("·") });
+    }
+    case "calibration_positions_incomplete": {
+      // "2:L,SW1;4:SW2": the channels each position lacks (secs-service `incomplete_positions`).
+      const missing = (p.missing ?? "").split(";").filter(Boolean).map((entry) => {
+        const [position = "", roles = ""] = entry.split(":");
+        return t("notice.calibration_positions_incomplete.item", { position, roles: roles.split(",").map(roleCode).join("·") });
+      });
+      return t("notice.calibration_positions_incomplete", { missing: missing.join(", ") });
     }
     case "rc_room_volume":
       return t("notice.rc_room_volume", { volume_m3: f("volume_m3") });

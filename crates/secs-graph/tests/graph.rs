@@ -195,6 +195,24 @@ fn every_rule_rejects_its_input_and_names_the_field() {
     ExportGraph::build(&chain(), Some(&disabled_mimo_edge), LfeChoice::Omit).unwrap();
 
     let rows: &[(&str, Edit, Kind, &str)] = &[
+        (
+            "empty FIR",
+            |c, _, _| c.mains[0].fir.clear(),
+            INVALID,
+            "main.L.fir",
+        ),
+        (
+            "muting FIR",
+            |c, _, _| c.mains[0].fir = vec![0.],
+            INVALID,
+            "main.L.fir",
+        ),
+        (
+            "negative FIR",
+            |c, _, _| c.mains[0].fir = vec![-0.5],
+            INVALID,
+            "main.L.fir",
+        ),
         // 48 kHz.
         (
             "rate",
@@ -622,4 +640,49 @@ fn zero_low_edge_plans_no_high_pass_and_keeps_the_headroom_td354() {
         (headroom - 12.041_199_826_559_248).abs() < 1e-9,
         "{headroom}"
     );
+}
+
+#[test]
+fn output_rate_refuses_filters_at_or_above_half_the_rate() {
+    for hz in [22049.9, 22050., 22300.] {
+        let mut chain = chain();
+        chain.mains[0].input_peq = vec![(hz, 3.16, -17.)];
+        let graph = ExportGraph::build(&chain, None, LfeChoice::DOLBY).unwrap();
+        for rate in [44100, 48000, 96000] {
+            let check = graph.plan().check_output_rate(rate);
+            if hz >= f64::from(rate) / 2. {
+                assert!(
+                    matches!(check,Err(GraphError::AboveNyquist{field,rate:44100,..}) if field.contains("main.L"))
+                );
+            } else {
+                check.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn output_rate_checks_sub_mimo_and_lfe_operations() {
+    for index in 0..4 {
+        let mut chain = chain();
+        let mut paths = mimo();
+        let mut lfe = LfeChoice::DOLBY;
+        match index {
+            0 => chain.subs[0].allpass[0].0 = 22500.,
+            1 => chain.mains[0].xo_hz = Some(23100.),
+            2 => {
+                lfe = LfeChoice::Include {
+                    gain_db: 0.,
+                    lp_hz: 22050.,
+                }
+            }
+            _ => paths.paths[0].low_hz = 22100.,
+        }
+        let graph = ExportGraph::build(&chain, Some(&paths), lfe).unwrap();
+        assert!(matches!(
+            graph.plan().check_output_rate(44100),
+            Err(GraphError::AboveNyquist { .. })
+        ));
+        graph.plan().check_output_rate(48000).unwrap();
+    }
 }

@@ -222,6 +222,39 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.details.current?.outputDevice).toBe("Speakers (Realtek)");
   });
 
+  it("gives an ASIO device chosen for one direction to both, and a Java device to its own (rew-04)", async () => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    await perform(() => result.current.actions.choosePath("rew"));
+    await perform(() => session.stores.rew.load());
+    const last = () => mock.calls.flatMap((call) => (call.method === "measure_configure" ? [call.params] : [])).at(-1);
+    await perform(() => result.current.actions.setInputDevice("Line In (Realtek)"));
+    expect(last()).toMatchObject({ input_device: "Line In (Realtek)", output_device: null });
+    await perform(() => result.current.actions.setRewDriver("ASIO"));
+    await perform(() => result.current.actions.setInputDevice("MOTU Gen 5"));
+    expect(last()).toMatchObject({ input_device: "MOTU Gen 5", output_device: "MOTU Gen 5" });
+    await perform(() => result.current.actions.setOutputDevice("ASIO4ALL v2"));
+    expect(last()).toMatchObject({ input_device: "ASIO4ALL v2", output_device: "ASIO4ALL v2" });
+    // The native path has two devices whatever REW's driver is.
+    await perform(() => result.current.actions.choosePath("native"));
+    await perform(() => result.current.actions.setInputDevice("mic"));
+    expect(last()).toMatchObject({ input_device: "mic", output_device: null });
+  });
+
+  it.each([["windows", ["ASIO", "Java"]], ["macos", ["Java"]], ["linux", ["Java"]]] as const)("offers the audio drivers REW has on %s (rew-11)", async (os, drivers) => {
+    const bootstrap = session.stores.bootstrap.getSnapshot()!;
+    session.stores.bootstrap.set({ ...bootstrap, platform: { ...bootstrap.platform, os } });
+    await session.stores.rew.load();
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    expect(result.current.view?.rew.details.drivers).toEqual(drivers);
+  });
+
+  it.each([["windows", true], ["macos", false], ["linux", false]] as const)("offers device sharing on %s: %s (text_ui-06)", async (os, offered) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    const bootstrap = session.stores.bootstrap.getSnapshot()!;
+    act(() => session.stores.bootstrap.set({ ...bootstrap, platform: { ...bootstrap.platform, os } }));
+    expect(result.current.view?.shareModes).toBe(offered);
+  });
+
   it("sends the REW executable with the stored method only when it changes, an empty path to clear it, and keeps a refusal at the field (TD-221)", async () => {
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
     await perform(() => result.current.actions.choosePath("rew"));
@@ -234,11 +267,13 @@ describe("useConnectScreen", () => {
     mock.calls.length = 0;
     await perform(() => result.current.actions.setRewExecutable("D:/Tools/REW/roomeqwizard.exe"));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "D:/Tools/REW/roomeqwizard.exe", input_device: null, output_device: null })]);
-    expect(result.current.view?.settings?.rew_executable).toBe("D:/Tools/REW/roomeqwizard.exe");
+    expect(result.current.view?.settings?.rew_executable_local).toBe("D:/Tools/REW/roomeqwizard.exe");
+    // The card's executable line follows the project's path at once (rew-08).
+    expect(result.current.view?.rew.details.executable).toBe("D:/Tools/REW/roomeqwizard.exe");
     mock.calls.length = 0;
     await perform(() => result.current.actions.setRewExecutable(""));
     expect(configures()).toEqual([expect.objectContaining({ method: "rew", rew_executable: "" })]);
-    expect(result.current.view?.settings).not.toHaveProperty("rew_executable");
+    expect(result.current.view?.settings).not.toHaveProperty("rew_executable_local");
     // The service refuses a relative path with its field: kept at the field, not as a global notice.
     mock.failNext("measure_configure", "measurement_input", "executable path must be absolute", { field: "rew_executable" });
     await perform(() => result.current.actions.setRewExecutable("REW/roomeqwizard.exe"));
@@ -250,7 +285,7 @@ describe("useConnectScreen", () => {
   });
 
   it("refreshes REW on each opening, monitors only a ready active path, and stops on leaving", async () => {
-    await session.configure({ method: "mock" });
+    await session.configure({ method: "native" });
     const { result, rerender } = renderHook(({ active }) => useConnectView(active), { wrapper, initialProps: { active: false } });
     await perform(() => rerender({ active: true }));
     expect(mock.calls).toContainEqual({ method: "rew_info" });
@@ -264,6 +299,23 @@ describe("useConnectScreen", () => {
     await perform(() => rerender({ active: true }));
     expect(mock.calls).toContainEqual({ method: "rew_info" });
     expect(mock.calls).toContainEqual({ method: "level_monitor_start", params: { role: null } });
+  });
+
+  it("waits for a running measurement before it starts the monitor, and starts it when that ends (ui_flow-05)", async () => {
+    await session.configure({ method: "native" });
+    await session.call({ method: "measure_position", params: { position: 4 } });
+    mock.calls.length = 0;
+    const starts = () => mock.calls.filter((call) => call.method === "level_monitor_start").length;
+    const { result } = renderHook(() => useConnectView(true), { wrapper });
+    await perform(() => {});
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(result.current.view?.level.monitor).toBe("off");
+    expect(starts()).toBe(0);
+    await act(async () => { mock.drain(); });
+    await perform(() => {});
+    expect(starts()).toBe(1);
+    expect(result.current.view?.level.monitor).toBe("starting");
+    expect(session.errors.getSnapshot()).toBeNull();
   });
 
   it("restarts monitoring on path and device changes", async () => {
@@ -319,6 +371,14 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.rew.problem).toBeNull();
   });
 
+  it.each(["exe_not_found", "cannot_launch", "launch_failed"] as const)("shows a refused REW launch on the card alone (%s, text_ui-05)", async (reason) => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    mock.failNext("rew_launch", "rew_failed", "not started", { reason });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: reason, problemDetail: "not started" });
+    expect(session.errors.getSnapshot()).toBeNull();
+  });
+
   it("plays levels in row order and fills defaults", async () => {
     await session.configure({ method: "mock" });
     const { result } = renderHook(() => useConnectScreen(false), { wrapper });
@@ -345,6 +405,20 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false });
     await perform(a.skipLevels);
     expect(mock.calls).toContainEqual({ method: "levels_fill_defaults" });
+  });
+
+  it("keeps the output of a native or simulated burst below where its noise would clip, and leaves REW's alone (native_measure-07)", async () => {
+    await session.configure({ method: "native" });
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    // −5 dBFS was set while measuring with REW, which plays it.
+    await perform(() => { session.host.set({ path: "rew" }); result.current.actions.setMasterLevel(-5); });
+    expect(result.current.view?.level.masterDbfs).toBe(-5);
+    await perform(() => session.host.set({ path: "native" }));
+    expect(result.current.view?.level.masterDbfs).toBe(-13);
+    act(() => result.current.actions.playLevel("L"));
+    await waitFor(() => expect(mock.calls).toContainEqual({ method: "level_play", params: { role: "L", master_dbfs: -13 } }));
+    await act(async () => { ticks(5); });
+    await perform(() => {});
   });
 
   it("moves on when the monitor reports the burst ended, and stop ends the wait", async () => {
@@ -382,12 +456,16 @@ describe("useConnectScreen", () => {
     await session.configure({ method: "native" });
     const plays = () => mock.calls.filter((call) => call.method === "level_play");
     const { result } = renderHook(() => useConnectView(false), { wrapper });
-    mock.failLevelPlay("measurement_input", "format not supported: native Output 48000 Hz / 16 channels unavailable", { field: "level" });
     act(result.current.actions.playAllLevels);
     await waitFor(() => expect(plays()).toHaveLength(1));
     expect(result.current.view?.level).toMatchObject({ playing: "L", playingAll: true, error: null });
-    // The output cannot open: the job fails without ending the burst.
-    await act(async () => { mock.tick(); });
+    // The input is gone: the job fails without ending the burst.
+    const monitor = session.jobs.getSnapshot().jobs.find((job) => job.kind === "level_monitor")!;
+    await act(async () => {
+      mock.events.emit({ event: "finished", job: monitor.job, status: "failed", result: null,
+        error: { code: "measurement_input", params: { field: "level" }, retryable: false, detail: "format not supported: native Output 48000 Hz / 16 channels unavailable" } });
+    });
+    await mock.request({ method: "level_monitor_stop" });
     await perform(() => {});
     expect(result.current.view?.level).toMatchObject({
       monitor: "offline", playing: null, playingAll: false, reading: null,
@@ -411,6 +489,50 @@ describe("useConnectScreen", () => {
     expect(result.current.view?.levels.R).toBeTypeOf("number");
   });
 
+  it("stops the queue at a burst that failed to play and says why, until the next play (ui_flow-03)", async () => {
+    await session.configure({ method: "native" });
+    const plays = () => mock.calls.filter((call) => call.method === "level_play");
+    const { result } = renderHook(() => useConnectView(false), { wrapper });
+    mock.failLevelPlay("device_unavailable", "WASAPI: AUDCLNT_E_DEVICE_IN_USE");
+    act(result.current.actions.playAllLevels);
+    await waitFor(() => expect(plays()).toHaveLength(1));
+    // The service ends the burst as failed and keeps the monitor (P238).
+    await act(async () => { mock.tick(); });
+    await perform(() => {});
+    expect(plays()).toHaveLength(1);
+    expect(result.current.view?.level).toMatchObject({
+      playing: null, playingAll: false, error: null,
+      playFailure: { role: "L", outcome: "failed", error_code: "device_unavailable", detail: "WASAPI: AUDCLNT_E_DEVICE_IN_USE" },
+    });
+    expect(result.current.view?.level.monitor).not.toBe("offline");
+    // The next play drops it before it ends, and plays through.
+    act(() => result.current.actions.playLevel("R"));
+    await waitFor(() => expect(plays()).toHaveLength(2));
+    expect(result.current.view?.level.playFailure).toBeNull();
+    await act(async () => { ticks(5); });
+    await perform(() => {});
+    expect(result.current.view?.level).toMatchObject({ playing: null, playFailure: null });
+    expect(result.current.view?.levels.R).toBeTypeOf("number");
+  });
+
+  it("ends the queue when REW does not stop, and leaves the message to the app's notice", async () => {
+    await session.configure({ method: "native" });
+    const plays = () => mock.calls.filter((call) => call.method === "level_play");
+    const { result } = renderHook(() => useConnectView(false), { wrapper });
+    act(result.current.actions.playAllLevels);
+    await waitFor(() => expect(plays()).toHaveLength(1));
+    const job = session.jobs.getSnapshot().jobs.find((known) => known.kind === "level_monitor")!.job;
+    await act(async () => { mock.events.emit({ event: "log", job, code: "level_play_end", params: { role: "L", outcome: "failed", reason: "stop", error_code: "rew_unreachable", detail: "timeout" } }); });
+    await perform(() => {});
+    expect(plays()).toHaveLength(1);
+    expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false, playFailure: null });
+    expect(session.errors.getSnapshot()).toBeNull();
+    expect(session.host.getSnapshot().rewStopFailure).toMatchObject({
+      reason: "stop",
+      error: { code: "rew_failed", params: { reason: "stop", role: "L" } },
+    });
+  });
+
   it("awaits each blocking burst and a stop cancels the remaining local queue", async () => {
     await session.configure({ method: "mock" });
     const original = mock.request;
@@ -428,5 +550,122 @@ describe("useConnectScreen", () => {
     await act(async () => { releases[0]!(); await session.settled(); });
     expect(mock.calls.filter((call) => call.method === "level_play")).toHaveLength(1);
     expect(result.current.view?.level).toMatchObject({ playing: null, playingAll: false });
+  });
+});
+
+describe("useConnectScreen REW status", () => {
+  type RewStatus = { running: boolean; reachable: boolean; pro: boolean | null };
+  /** What REW is now, and what rew_launch leaves behind, as the service answers them. */
+  let rew: RewStatus;
+  let afterLaunch: RewStatus;
+  let listsDevices: boolean;
+  /** The status watch's event after REW changed. */
+  const report = () => session.stores.methods.set({ ...session.stores.methods.getSnapshot()!, rew: { ...rew } });
+  const reads = () => mock.calls.filter((call) => call.method === "rew_info").length;
+
+  beforeEach(async () => {
+    rew = { running: false, reachable: false, pro: null }; afterLaunch = rew; listsDevices = true;
+    const original = mock.request;
+    vi.spyOn(mock, "request").mockImplementation((async (request: Parameters<typeof original>[0]) => {
+      const reply = await original(request);
+      if (request.method === "rew_launch") { rew = afterLaunch; return { ...rew }; }
+      if (request.method === "measure_methods") return { ...(reply as object), rew: { ...rew } };
+      if (request.method === "rew_info") return rew.reachable
+        ? { ...(reply as object), ...(listsDevices ? {} : { input_devices: [], output_devices: [] }) }
+        : { ...(reply as object), running: rew.running, reachable: false, version: null, driver: null, input_devices: null, output_devices: null };
+      return reply;
+    }) as typeof original);
+    await session.configure({ method: "rew" });
+    report();
+  });
+
+  it("does not wait for a REW that was already open without its API (rew-01)", async () => {
+    rew = { running: true, reachable: false, pro: null }; afterLaunch = rew; report();
+    const { result } = renderHook(() => useConnectScreen(true), { wrapper });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+  });
+
+  it("gives up after 40 s when a started REW never answers, and drops that when it answers later (rew-01)", async () => {
+    afterLaunch = { running: true, reachable: false, pro: null };
+    const { result, rerender } = renderHook(({ active }) => useConnectScreen(active), { wrapper, initialProps: { active: true } });
+    vi.useFakeTimers();
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew.launch).toBe("launching");
+    // Another screen meanwhile does not stop the wait.
+    await perform(() => rerender({ active: false }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(39_999); });
+    expect(result.current.view?.rew.launch).toBe("launching");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: "timed_out", problemDetail: null });
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+  });
+
+  it("ends the 40 s wait when REW answers or the hook unmounts (rew-01)", async () => {
+    afterLaunch = { running: true, reachable: false, pro: null };
+    const { result, unmount } = renderHook(() => useConnectScreen(false), { wrapper });
+    vi.useFakeTimers();
+    await perform(result.current.actions.launchRew);
+    expect(vi.getTimerCount()).toBe(1);
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ launch: "idle", problem: null });
+    expect(vi.getTimerCount()).toBe(0);
+    rew = { running: false, reachable: false, pro: null };
+    await perform(report);
+    await perform(result.current.actions.launchRew);
+    expect(vi.getTimerCount()).toBe(1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("drops a failed launch once a REW started by hand answers (rew-x1)", async () => {
+    const { result } = renderHook(() => useConnectScreen(false), { wrapper });
+    mock.failNext("rew_launch", "rew_failed", "not installed", { reason: "exe_not_found" });
+    await perform(result.current.actions.launchRew);
+    expect(result.current.view?.rew).toMatchObject({ problem: "exe_not_found", problemDetail: "not installed" });
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(result.current.view?.rew).toMatchObject({ problem: null, problemDetail: null });
+  });
+
+  it("reads REW's details when it starts answering, and again only while a device list is empty (rew-03)", async () => {
+    const { result } = renderHook(() => useConnectScreen(true), { wrapper });
+    await perform(() => {});
+    expect(result.current.view?.rew.details.version).toBeNull();
+    vi.useFakeTimers();
+    mock.calls.length = 0; listsDevices = false;
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    expect(reads()).toBe(1);
+    expect(result.current.view?.rew.details.version).not.toBeNull();
+    expect(result.current.view?.rew.details.outputs).toEqual([]);
+    listsDevices = true;
+    await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(2);
+    expect(result.current.view?.rew.details.outputs?.length).toBeGreaterThan(0);
+    await perform(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(2);
+  });
+
+  it("stops reading after 15 empty answers, and as soon as the screen is left (rew-03)", async () => {
+    const { rerender } = renderHook(({ active }) => useConnectScreen(active), { wrapper, initialProps: { active: true } });
+    await perform(() => {});
+    vi.useFakeTimers();
+    mock.calls.length = 0; listsDevices = false;
+    rew = { running: true, reachable: true, pro: null };
+    await perform(report);
+    for (let i = 0; i < 20; i++) await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(16);
+    // Opening the screen again asks anew, and leaving it ends that.
+    await perform(() => rerender({ active: false }));
+    await perform(() => rerender({ active: true }));
+    await perform(() => vi.advanceTimersByTimeAsync(2000));
+    expect(reads()).toBe(18);
+    await perform(() => rerender({ active: false }));
+    await perform(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(reads()).toBe(18);
   });
 });

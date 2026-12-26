@@ -133,6 +133,11 @@ pub(crate) fn graph(
         for (tap, value) in fir.iter().enumerate() {
             finite(&format!("main.{role}.fir[{tap}]"), *value)?;
         }
+        if fir.is_empty() || (fir.len() == 1 && fir[0] != 1.0) {
+            return Err(GraphError::Invalid(format!(
+                "main.{role}.fir must be [1.0] or hold more than one tap"
+            )));
+        }
     }
     let mut roles = Vec::new();
     for (index, main) in chain.mains.iter().enumerate() {

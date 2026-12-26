@@ -228,7 +228,7 @@ pub(crate) fn load_project_sources_within(
             };
             let sidecar = source_path(&path);
             // F5: neither the IR nor its sidecar may lead outside the `.irs`.
-            if !path.is_file() || confined_ir_path(project_path, &path).is_err() {
+            if confined_ir_path(project_path, &path).is_err() || !path.is_file() {
                 continue;
             }
             let metadata = match fs::symlink_metadata(&sidecar) {

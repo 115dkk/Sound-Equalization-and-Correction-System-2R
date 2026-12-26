@@ -13,14 +13,14 @@ import { createSession } from "../../state/session";
 import type { RcBand } from "../../ipc/bindings/RcBand";
 import type { Translate } from "../../i18n/react";
 import { renderWith } from "../../test/render";
-import { settingEdit } from "../../state/settingsEdits";
+import { createSubFilterTargets, settingEdit } from "../../state/settingsEdits";
 import type { PlotScale, ToastInput } from "../../ui";
 import { CalibrateScreen, calibrateHeader } from "./CalibrateScreen";
 import { LOADING_DELAY_MS } from "./ResultGraph";
 import { CALIBRATION_LIMITS } from "../../ipc/bindings/rules";
 import * as fx from "./fixtures";
 import { SETTING_ROWS } from "./settingRows";
-import { LOW_LIMIT_MANUAL_START_HZ, rangeRejection, type RangeRejection } from "./settingsView";
+import { LOW_LIMIT_MANUAL_START_HZ, normalizeSub, rangeRejection, type RangeRejection } from "./settingsView";
 import { calibrateStepState, type CalibrateActions, type CalibrateView } from "./types";
 
 // uPlot needs a canvas; a stub draws the figure, its toolbar and the overlay
@@ -113,8 +113,11 @@ function setup(
   } = {},
 ) {
   const actions = mockActions();
+  const filters = createSubFilterTargets();
   const changeSetting: CalibrateActions["changeSetting"] = async (change, accepted) => {
-    const edit = settingEdit(change, view.settings);
+    const edit = change.kind === "sub_filter"
+      ? filters.resolve(change, view.settings, filters.get(change))?.edit
+      : settingEdit(change, view.settings);
     if (!edit || !await actions.changeSetting(edit)) return false;
     accepted?.(edit);
     return true;
@@ -236,6 +239,49 @@ describe("보정 screen", () => {
     expect((must("calibrate.channel") as HTMLSelectElement).value).toBe("L");
     expect(must("calibrate.plot.preview").textContent).toContain("위치 1");
     expect(must("calibrate.plot.preview").textContent).not.toBe("위치 1의 측정이 없어 미리 볼 곡선이 없습니다.");
+  });
+
+  it("does not say the BA curves are pending while a subs-only run draws them (numbers-08)", () => {
+    setup({ ...fx.emptyView, tab: "ba", curves: fx.subsOnlyView.curves, lines: { ...fx.emptyView.lines, ba: fx.subsOnlyView.lines.ba } });
+    expect(must("calibrate.ba.subs_only").textContent).toBe("서브만 계산한 결과");
+    expect(ui("calibrate.plot.preview")).toBeNull();
+  });
+
+  it("distinguishes zero seat spread from an unavailable measurement", () => {
+    const withSpread = (sub_roles: string[], position_spread_db: number | null): CalibrateView => {
+      const calibration = fx.splView.results.calibration!;
+      return { ...fx.splView, results: { ...fx.splView.results, calibration: { ...calibration, sub_roles, verdict: { ...calibration.verdict, position_spread_db } } } };
+    };
+    const spread = (view: CalibrateView, locale: "ko" | "en" = "ko") => {
+      cleanupAll();
+      setup(view, { locale });
+      return must("calibrate.verdict.spread").textContent;
+    };
+    expect(fx.splView.positions.length).toBeGreaterThan(2);
+    expect(spread(withSpread([], null))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], null))).toBe("좌석 편차서브 2대부터");
+    expect(spread(withSpread(["SW1"], null), "en")).toBe("Seat spreadNeeds two subs");
+    // Two subs, but only one position has both.
+    expect(spread(withSpread(["SW1", "SW2"], null))).toBe("좌석 편차서브를 모두 측정한 위치 1곳");
+    expect(spread({ ...withSpread(["SW1", "SW2"], null), positions: [1] })).toBe("좌석 편차측정 위치 1곳");
+    expect(spread(withSpread(["SW1", "SW2"], 0))).toBe("좌석 편차0.0 dB");
+    const legacy = withSpread(["SW1", "SW2"], null);
+    legacy.results.calibration!.notices = [{ code: "legacy_spread_unknown", params: {} }];
+    expect(spread(legacy)).toBe("좌석 편차확인하려면 다시 계산하십시오.");
+    expect(spread(legacy, "en")).toBe("Seat spreadRecalculate to check seat spread.");
+    for (const roles of [[], ["SW1"]]) {
+      const legacyFewSubs = withSpread(roles, null);
+      legacyFewSubs.results.calibration!.notices = [{ code: "legacy_spread_unknown", params: {} }];
+      expect(spread(legacyFewSubs)).toBe("좌석 편차서브 2대부터");
+      expect(spread(legacyFewSubs, "en")).toBe("Seat spreadNeeds two subs");
+    }
+    expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
+  });
+
+  it("says one position has every sub when the BA seat spread is missing (numbers-09)", () => {
+    const lines = { ...fx.baTwoSubsView.lines, ba: { ...fx.baTwoSubsView.lines.ba!, seat_spread_db: null, positions: 1 } };
+    setup({ ...fx.baTwoSubsView, tab: "ba", positions: [1, 2, 3], lines });
+    expect(must("calibrate.ba.metrics").textContent).toContain("좌석 편차 없음(서브를 모두 측정한 위치 1곳)");
   });
 
   it("keeps the last curves while new ones load: busy at once, dimmed with a status only after the delay", () => {
@@ -1027,6 +1073,34 @@ describe("MIMO 함께 계산", () => {
   });
 });
 
+describe("MIMO on a reopened result (mimo-03)", () => {
+  const reopened = (view: CalibrateView, results: Partial<CalibrateView["results"]> = {}): CalibrateView => ({
+    ...view, results: { ...view.results, ...results, calibration: { ...view.results.calibration!, cached: true } },
+  });
+  const recalculate = "보정 결과부터 다시 계산해야 합니다. '다시 보정하기'를 누르면 MIMO도 함께 계산합니다.";
+
+  it.each([
+    ["stale", reopened(fx.mimoStaleView)],
+    ["missing", reopened(fx.mimoStaleView, { mimo: null, mimo_export: "none" })],
+  ] as const)("asks for 다시 보정하기 instead of MIMO만 계산 while MIMO is %s", (_, view) => {
+    const actions = setup(view);
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    fireEvent.click(alone);
+    expect(actions.computeMimo).not.toHaveBeenCalled();
+    expect(must("calibrate.mimo.state").textContent).toBe(recalculate);
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe(recalculate);
+  });
+
+  it("keeps the figures of a current MIMO result and says why MIMO만 계산 is off", () => {
+    setup(reopened(fx.mimoView));
+    const alone = must("calibrate.mimo.compute") as HTMLButtonElement;
+    expect(alone.disabled).toBe(true);
+    expect(must("calibrate.mimo.state").textContent).toContain("IIR 서포트 24개");
+    expect(document.getElementById(alone.getAttribute("aria-describedby")!)?.textContent).toBe("'MIMO만 계산'은 프로젝트를 연 뒤 보정을 계산해야 쓸 수 있습니다. '다시 보정하기'는 MIMO도 함께 계산합니다.");
+  });
+});
+
 /* ── XO 추천 포함 and the stale recommendation (ADR 0028) ───────────────── */
 
 describe("XO 추천 포함", () => {
@@ -1130,7 +1204,7 @@ describe("XO recommendation grid", () => {
     // The metrics behind a score ride on the cell as its description.
     const tip = document.getElementById(cellOf("프론트", 100).getAttribute("aria-describedby")!.split(" ").at(-1)!);
     expect(tip?.textContent).toContain("평탄도");
-    expect(tip?.textContent).toContain("군지연 폭");
+    expect(tip?.textContent).toContain("GD 폭");
     expect(tip?.textContent).toContain("후기 에너지");
     // Every group on its recommendation: no apply button.
     expect(ui("calibrate.xo.rec.apply")).toBeNull();
@@ -2915,5 +2989,82 @@ describe("advanced inline summaries, dynamic counts and Hide != Reset", () => {
       await session.settled();
       mock.dispose();
     }
+  });
+});
+
+describe("settings whose effect the card has to show (audit uiplot)", () => {
+  const withSettings = (view: CalibrateView, settings: Partial<CalibrateView["settings"]>): CalibrateView => ({ ...view, settings: { ...view.settings, ...settings } });
+
+  it("shows a lone sub's manual alignment, which still acts, and the way back to automatic", () => {
+    const sub = (mode: "auto" | "fixed" | "bundle") =>
+      withSettings(fx.planViews.oneSub, { subs_manual: { SW1: normalizeSub({ mode, gain_db: -20, delay_ms: 35, polarity: -1 }) }, sub_main_delay_ms: 12 });
+    const actions = setup(sub("fixed"));
+    expect((must("calibrate.ba.gain") as HTMLInputElement).value).toBe("−20.00");
+    expect((must("calibrate.ba.delay") as HTMLInputElement).value).toBe("35.00");
+    expect((must("calibrate.ba.main_delay") as HTMLInputElement).value).toBe("12.00");
+    expect(must("calibrate.ba.single_notice").textContent).toContain("직접 정한 정렬 값");
+    fireEvent.change(must("calibrate.ba.mode.SW1"), { target: { value: "auto" } });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub_mode", role: "SW1", mode: "auto" });
+    cleanupAll();
+
+    // The main delay acts only while a sub is fixed, as in the card for more subs.
+    setup(sub("bundle"));
+    expect(ui("calibrate.ba.mode.SW1")).not.toBeNull();
+    expect(ui("calibrate.ba.values")).not.toBeNull();
+    expect(ui("calibrate.ba.main_delay")).toBeNull();
+    cleanupAll();
+
+    // Values taken from a calculation stay automatic and do not act (서브 1대의 기존 카드).
+    setup(sub("auto"));
+    expect(must("calibrate.ba.single_notice").textContent).toContain("서브가 1대이므로");
+    for (const id of ["calibrate.ba.mode.SW1", "calibrate.ba.values", "calibrate.ba.main_delay"]) expect(ui(id), id).toBeNull();
+  });
+
+  it("leaves out a band label whose edge is outside the shown axis", () => {
+    setup({ ...fx.splView, curves: { ...fx.splView.curves!, rc_bands_hz: [[3, 4]] } });
+    expect(ui("calibrate.plot.band.lower")).not.toBeNull();
+    // The plot starts at 5 Hz.
+    expect(ui("calibrate.plot.band.extra.1")).toBeNull();
+  });
+
+  it("says which groups the crossover PEQ skips because its limits cross, also with 고급 folded", () => {
+    const xo = { ...fx.splView.settings.xo, 프론트: 80, 센터: 120 };
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(must("calibrate.xo.advanced").getAttribute("aria-expanded")).toBe("false");
+    const text = must("calibrate.xo.peq_empty").textContent;
+    expect(text).toContain("프론트");
+    // 120 Hz ends its band at 480 Hz, above the 400 Hz lower limit.
+    expect(text).not.toContain("센터");
+    expect(text).toContain("크로스오버 PEQ를 적용하지 않습니다");
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: true, xo_peq_lo: 0, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+    cleanupAll();
+    setup(withSettings(fx.splView, { xo_peq_on: false, xo_peq_lo: 400, xo_peq_hi: 0, xo }));
+    expect(ui("calibrate.xo.peq_empty")).toBeNull();
+  });
+
+  it("keeps the Q and gain typed into an empty filter row until its frequency sends them", async () => {
+    const actions = mockActions();
+    renderWith(<SettingsHarness initial={fx.planViews.oneSub} actions={actions} />);
+    const shown = (id: string) => (must(id) as HTMLInputElement).value;
+    commitNumber("calibrate.ba.peq.1.gain", "-6");
+    commitNumber("calibrate.ba.peq.1.q", "4");
+    expect([shown("calibrate.ba.peq.1.gain"), shown("calibrate.ba.peq.1.q")]).toEqual(["−6.0", "4.00"]);
+    // A row without a frequency is no filter: nothing to store yet.
+    expect(actions.changeSetting).not.toHaveBeenCalled();
+    await act(async () => commitNumber("calibrate.ba.peq.1.hz", "45"));
+    expect(actions.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub_filter", role: "SW1", filter: "peq", field: "hz", value: 45, row: { draft: expect.any(Object), q: 4, gain: -6 } }]);
+    cleanupAll();
+
+    const two = mockActions();
+    renderWith(<SettingsHarness initial={withSettings(fx.planViews.threeSubs, { subs_manual: { SW1: normalizeSub({ mode: "fixed" }), SW2: normalizeSub({ mode: "fixed" }) } })} actions={two} />);
+    commitNumber("calibrate.ba.allpass.1.q", "2");
+    // Another sub has rows of its own.
+    fireEvent.click(must("calibrate.ba.edit.SW2"));
+    expect(shown("calibrate.ba.allpass.1.q")).not.toBe("2.00");
+    commitNumber("calibrate.ba.allpass.1.q", "3");
+    await act(async () => commitNumber("calibrate.ba.allpass.1.hz", "60"));
+    expect(two.changeSetting.mock.calls.map(([edit]) => edit)).toEqual([{ kind: "sub_filter", role: "SW2", filter: "allpass", field: "hz", value: 60, row: { draft: expect.any(Object), q: 3, gain: 0 } }]);
   });
 });

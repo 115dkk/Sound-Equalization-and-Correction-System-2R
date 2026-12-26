@@ -40,7 +40,12 @@ pub use crate::settings_edit::CalibrationSettingsEditParams;
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, TS, strum::VariantNames, strum::IntoStaticStr,
 )]
-#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+#[serde(
+    remote = "Self",
+    tag = "method",
+    content = "params",
+    rename_all = "snake_case"
+)]
 #[strum(serialize_all = "snake_case")]
 #[ts(export)]
 pub enum Request {
@@ -79,8 +84,15 @@ pub enum Request {
     /// That needs `mimo_on` in the settings and three measured positions
     /// (`engine_input` at once). When it designs FIR supports and
     /// [`AppSettings::compute`] demands a GPU, it also needs one that works
-    /// (`compute_unavailable` at once, with a `params.reason`). A setting out of
-    /// its range fails with `invalid_request` and its name in `params.field`.
+    /// (`compute_unavailable` at once, with a `params.reason`). `rc_hi`,
+    /// `low_limit`, `rc_hi_transition`, `mimo_early_ms` and active subwoofer filter
+    /// frequencies fail with `invalid_request` and the setting's name in
+    /// `params.field` when out of range. For `rc_bands`, calculation overrides
+    /// discard invalid intervals, sort by lower then upper frequency and keep
+    /// the first four (ADR 0024). Other numeric settings are
+    /// moved to the nearest end of their range, and a `room_volume_m3` at or below
+    /// the lower end counts as not set. [`Request::CalibrationSettingsSet`] answers
+    /// with the values it stored.
     Calibrate(CalibrateParams),
     /// Scores the crossover candidates of each speaker group and stores the best
     /// ones in the project's settings. The job ends with [`JobResult::Xo`], the
@@ -211,9 +223,13 @@ pub enum Request {
     TargetLoad(PathParams),
     /// Returns calibration settings stored in the project.
     CalibrationSettingsGet,
-    /// Stores calibration settings in the project.
+    /// Stores calibration settings in the project. Rejects more than four
+    /// `rc_bands` or any band outside `20 <= lo < hi <= 20000` Hz with
+    /// `invalid_request` and `params.field = "rc_bands"`.
     CalibrationSettingsSet(CalibrationSettingsParams),
     /// Applies one upstream calibration-screen edit and stores the settings.
+    /// An `rc_bands` edit has the same limits as [`Request::CalibrationSettingsSet`]
+    /// and returns `invalid_request` with reason `rc_band_count` or `rc_band_range`.
     CalibrationSettingsEdit(CalibrationSettingsEditParams),
     /// Filter warnings from current settings (gain warnings require a run).
     SubWarnings,
@@ -299,22 +315,85 @@ pub enum Request {
     ExportFolderGet,
     /// Stores the export base folder in the open project.
     ExportFolderSet(ExportFolderSetParams),
+    /// Internal representation of the optional wire precondition. Not a method.
+    #[serde(skip)]
+    #[ts(skip)]
+    ForProject(u64, Box<Request>),
+}
+
+/// Optional top-level IPC metadata, including for methods without params.
+/// Generation zero means the screen expects no open project.
+#[derive(Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectCondition {
+    /// The open instance which owns this write. Omitted by legacy callers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub project_generation: Option<u64>,
+}
+
+// Keep the ordinary method enum and Rust constructors intact. Serde's
+// remote derive reads/writes the method and params alongside the condition.
+impl<'de> Deserialize<'de> for Request {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(default)]
+            project_generation: Option<u64>,
+            #[serde(flatten, with = "Request")]
+            request: Request,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(match wire.project_generation {
+            Some(generation) => Self::ForProject(generation, Box::new(wire.request)),
+            None => wire.request,
+        })
+    }
+}
+
+impl Serialize for Request {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            #[serde(flatten)]
+            condition: ProjectCondition,
+            #[serde(flatten, with = "Request")]
+            request: &'a Request,
+        }
+        match self {
+            Self::ForProject(generation, request) => Wire {
+                condition: ProjectCondition {
+                    project_generation: Some(*generation),
+                },
+                request,
+            }
+            .serialize(serializer),
+            _ => Self::serialize(self, serializer),
+        }
+    }
 }
 
 impl Request {
     /// Every method name, as it appears on the wire, derived from the
     /// variants. `secs-policy` checks that each one is registered in
     /// `features.toml` as `ipc.<method>`.
-    pub const METHODS: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
+    pub const METHODS: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS
+        .split_last()
+        .unwrap()
+        .1;
 
     /// The wire name of this request's method.
     pub fn method(&self) -> &'static str {
-        self.into()
+        match self {
+            Self::ForProject(_, request) => request.method(),
+            _ => self.into(),
+        }
     }
 
     /// Local-API policy carried by this request variant.
     pub const fn access(&self) -> MethodAccess {
         match self {
+            Self::ForProject(_, request) => request.access(),
             Self::Bootstrap => MethodAccess {
                 ui_only: false,
                 mutates: false,
@@ -1581,6 +1660,10 @@ pub struct ProjectSaveParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProjectInfo {
+    /// Changes on every open or creation, even when the path stays the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub generation: Option<u64>,
     /// Open `.secs` file path.
     pub path: String,
     /// Project display name.
@@ -1893,6 +1976,10 @@ pub struct Notice {
     pub params: BTreeMap<String, String>,
 }
 
+/// A legacy zero may mean either no calculation or a measured zero.
+/// Accompanies a missing spread in the calibration notices.
+pub const LEGACY_SPREAD_UNKNOWN: &str = "legacy_spread_unknown";
+
 /// The screen-facing summary of one calibration design.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1942,8 +2029,10 @@ pub struct VerdictSummary {
     pub low_band_time_spread_after_ms: f64,
     /// Delay added by correction, in milliseconds.
     pub added_delay_ms: f64,
-    /// Across-position level spread after correction, in dB.
-    pub position_spread_db: f64,
+    /// Across-position level spread after correction, in dB. Zero is a valid
+    /// result. Requires at least two subs and two positions with every sub.
+    #[serde(default)]
+    pub position_spread_db: Option<f64>,
 }
 /// Before-and-after scorecard metrics for one speaker role.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -2613,7 +2702,9 @@ pub struct MeasureConfigureParams {
     /// Optional share preference: auto, exclusive, or shared.
     pub share_mode: Option<String>,
     /// Optional absolute path of the REW executable to start instead of the
-    /// installed one; an empty string clears it (audit #186 TD-221).
+    /// installed one; an empty string clears it (audit #186 TD-221). It is
+    /// stored in this computer's app settings, which alone decide what starts,
+    /// and noted in the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
@@ -2642,7 +2733,7 @@ pub struct MeasureConfigResult {
     pub repetitions: u8,
     /// Sweep sample rate in Hz.
     pub sample_rate: u32,
-    /// Supported sweep lengths in samples.
+    /// Supported sweep lengths in samples, including the stored choice even if it exceeds the native playback budget.
     pub sweep_lengths: Vec<usize>,
     /// Timing-reference mode.
     pub timing: String,
@@ -2652,10 +2743,16 @@ pub struct MeasureConfigResult {
     pub timing_ref_output: Option<u16>,
     /// Share preference: auto, exclusive, or shared.
     pub share_mode: String,
-    /// The REW executable the project names, when it names one.
+    /// The REW executable the project names, when it names one. Never started:
+    /// a project file can come from someone else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rew_executable: Option<String>,
+    /// The REW executable chosen on this computer, the one `rew_launch` starts
+    /// instead of the installed REW.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable_local: Option<String>,
 }
 /// Recording status and upstream source values for one arranged position.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2739,6 +2836,7 @@ pub struct RewDriverSetParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
 #[ts(export)]
 pub struct RewInfoResult {
+    /// The file `rew_launch` starts: the one chosen on this computer, else the installed REW.
     pub executable_path: Option<String>,
     pub running: bool,
     pub reachable: bool,
@@ -3624,7 +3722,7 @@ pub enum ApplyOutcome {
     RolledBack { error: IpcError },
 }
 
-/// Completed application job result.
+/// Completed application job result, including notices from the export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ApplyResult {
@@ -3632,6 +3730,8 @@ pub struct ApplyResult {
     pub design_id: String,
     pub folder: String,
     pub stale: bool,
+    #[serde(default)]
+    pub notes: Vec<Notice>,
 }
 
 /// Application-local settings, independent of an open project.
@@ -3668,6 +3768,11 @@ pub struct AppSettings {
     pub recent_projects: Vec<String>,
     /// Last window size in logical pixels.
     pub last_window_size: Option<(u32, u32)>,
+    /// REW executable to start instead of the installed one. Only
+    /// `measure_configure` changes it; `app_settings_set` keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rew_executable: Option<String>,
 }
 impl Default for AppSettings {
     fn default() -> Self {
@@ -3683,6 +3788,7 @@ impl Default for AppSettings {
             auto_refresh: false,
             recent_projects: Vec::new(),
             last_window_size: None,
+            rew_executable: None,
         }
     }
 }
@@ -4031,6 +4137,18 @@ mod tests {
     }
 
     #[test]
+    fn conditional_requests_keep_their_method_params_and_policy() {
+        for request in Request::examples() {
+            let mut wire = serde_json::to_value(&request).unwrap();
+            wire["project_generation"] = 42.into();
+            let parsed: Request = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(parsed.method(), request.method());
+            assert_eq!(parsed.access(), request.access());
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+        }
+    }
+
+    #[test]
     fn method_names_match_the_wire() {
         let examples = Request::examples();
         assert_eq!(examples.len(), Request::METHODS.len());
@@ -4110,6 +4228,18 @@ mod tests {
             scoped
         );
     }
+    #[test]
+    fn legacy_apply_result_defaults_to_no_notes() {
+        let result: ApplyResult = serde_json::from_value(serde_json::json!({
+            "outcome": { "kind": "applied" },
+            "design_id": "test",
+            "folder": "applied",
+            "stale": false
+        }))
+        .unwrap();
+        assert!(result.notes.is_empty());
+    }
+
     #[test]
     fn envelope_wire_shape() {
         let ok = Envelope::Ok(Box::new(Response::Bootstrap(BootstrapInfo {

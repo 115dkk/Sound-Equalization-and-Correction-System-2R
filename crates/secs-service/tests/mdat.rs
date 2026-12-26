@@ -78,6 +78,35 @@ fn optional(v: &Value) -> Vec<Option<String>> {
         .map(|v| v.as_str().map(str::to_owned))
         .collect()
 }
+/// Project text without the values of its `uuid` objects: an imported row is
+/// identified by its content here and by its row number upstream (D37).
+fn without_uuids(text: &str) -> String {
+    let mut inside = false;
+    text.lines()
+        .map(|line| {
+            let value = inside && line.contains("\": ");
+            inside = line.trim() == "\"uuid\": {" || inside && value;
+            if value {
+                line.split("\": ").next().unwrap().to_owned() + "\":\n"
+            } else {
+                line.to_owned() + "\n"
+            }
+        })
+        .collect()
+}
+/// Upstream drops the SPL offset a file gives its measurements. The
+/// comparisons with it are about everything else.
+fn forget_spl_offsets(store: &mut MeasurementStore) {
+    let PyJson::Array(entries) = &mut store.project_mut().measurements else {
+        return;
+    };
+    for entry in entries {
+        if let PyJson::Object(fields) = entry {
+            fields.retain(|(name, _)| name != "spl_offset");
+        }
+    }
+    store.save().unwrap();
+}
 /// The sentence upstream's dialog shows for what `problem_notices` reports.
 fn problem_sentence(assignment: &[Option<String>], positions: &[i64]) -> String {
     let notices = problem_notices(assignment, positions);
@@ -313,6 +342,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                 out["import_count"].as_u64().unwrap()
             );
             if let Some(text) = out["secs"].as_str() {
+                forget_spl_offsets(&mut store);
                 let saved = std::fs::read_to_string(&target).unwrap();
                 let legacy = saved
                     .lines()
@@ -320,7 +350,7 @@ fn service_mdat_every_oracle_value_and_imported_secs_bytes() {
                     .collect::<Vec<_>>()
                     .join("\n")
                     + "\n";
-                assert_eq!(legacy, text, "{name}");
+                assert_eq!(without_uuids(&legacy), without_uuids(text), "{name}");
             }
         }
         count += 1;
@@ -351,6 +381,7 @@ fn side_mdat_bytes_match_upstream_for_every_import_case() {
             load_mdat(&mut store, &source, None).unwrap() as u64,
             fixture.outputs()["import_count"].as_u64().unwrap()
         );
+        forget_spl_offsets(&mut store);
         let mut next = 1_u128;
         let deps = secs_service::Deps {
             uuid: std::sync::Arc::new(std::sync::Mutex::new(Box::new(move || {
@@ -555,35 +586,28 @@ fn test_mdat_dialog_repeated_duplicate_skip_and_cancel() {
     }
 }
 
-/// A REW file whose subwoofer rows carry a side instead of a number ("SUB L",
-/// "SUB R", the titles of the 2026-11-08 forum report) and whose subs play
-/// full range (low-pass off): the titles name subs, so the rows take the free
-/// sub roles in file order even though the spectral check says otherwise.
-#[test]
-fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
-    let dir = TempDir::new("mdat-sub-sides");
-    let path = dir.0.join("sides.mdat");
-    let impulse = |at: usize| {
-        let mut samples = vec![0.0; 4096];
-        samples[at] = 1.0;
-        samples
-    };
-    let rows = ["L", "R", "SUB L", "SUB R"]
-        .into_iter()
+/// An mdat with one full-range impulse per title.
+fn full_range_rows(titles: &[&str], spl_offset_db: Option<f64>) -> Vec<u8> {
+    let rows = titles
+        .iter()
         .enumerate()
-        .map(|(index, title)| secs_mdat::MeasurementInput {
-            title: title.into(),
-            notes: String::new(),
-            sample_rate_hz: 48_000,
-            samples: impulse(100 + index),
-            start_time_s: 0.0,
-            spl_offset_db: None,
-            source_info: None,
-            computed: false,
+        .map(|(index, title)| {
+            let mut samples = vec![0.0; 4096];
+            samples[100 + index] = 1.0;
+            secs_mdat::MeasurementInput {
+                title: (*title).into(),
+                notes: String::new(),
+                sample_rate_hz: 48_000,
+                samples,
+                start_time_s: 0.0,
+                spl_offset_db,
+                source_info: None,
+                computed: false,
+            }
         })
         .collect::<Vec<_>>();
     let mut uuid = 0_u128;
-    let bytes = secs_mdat::build(
+    secs_mdat::build(
         &rows,
         secs_mdat::TEMPLATE,
         None,
@@ -594,7 +618,18 @@ fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
         },
         &secs_compute::Context::serial(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// A REW file whose subwoofer rows carry a side instead of a number ("SUB L",
+/// "SUB R", the titles of the 2026-11-08 forum report) and whose subs play
+/// full range (low-pass off): the titles name subs, so the rows take the free
+/// sub roles in file order even though the spectral check says otherwise.
+#[test]
+fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
+    let dir = TempDir::new("mdat-sub-sides");
+    let path = dir.0.join("sides.mdat");
+    let bytes = full_range_rows(&["L", "R", "SUB L", "SUB R"], None);
     std::fs::write(&path, bytes).unwrap();
     let roles = ["L", "R", "SW1", "SW2"].map(String::from);
     let scan = scan_for(&path, &roles, None, 1).unwrap();
@@ -613,4 +648,323 @@ fn sub_rows_titled_with_a_side_take_the_free_sub_roles() {
             .collect::<Vec<_>>(),
         [Some("L"), Some("R"), Some("SW1"), Some("SW2")]
     );
+}
+
+/// The oracle's three rows (L, Tfl, SW1) with the second one's IR and the
+/// third one's group delay taken out, as REW saves an average and an
+/// excess-phase copy.
+#[test]
+fn a_row_without_an_ir_does_not_stop_the_other_rows() {
+    let dir = TempDir::new("mdat-no-ir");
+    let bytes =
+        std::fs::read(root().join("oracle/goldens/mdat/build_3_real_48000_bytes.bin")).unwrap();
+    let mut stream = secs_jos::parse(&bytes, &Default::default()).unwrap();
+    let rows = stream
+        .values
+        .iter()
+        .filter_map(|value| match value {
+            secs_jos::Value::Node(id)
+                if stream.class_name(*id) == Some("roomeqwizard.MeasData") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // Named like the readable row, which must keep the channel.
+    let title = stream.get(rows[0], "shortDesc").unwrap().clone();
+    assert!(stream.set(rows[1], "shortDesc", title));
+    assert!(stream.set(rows[1], "irData", secs_jos::Value::Null));
+    assert!(stream.set(rows[2], "gdValues", secs_jos::Value::Null));
+    let path = dir.0.join("average.mdat");
+    std::fs::write(&path, secs_jos::write(&stream)).unwrap();
+
+    let roles = ["L", "R", "SW1"].map(String::from);
+    let reader = measurement_file::open(&path, &roles, None, 1).unwrap();
+    assert_eq!(
+        reader
+            .rows()
+            .iter()
+            .map(|row| (row.looks_like_sub.is_some(), row.role.as_deref()))
+            .collect::<Vec<_>>(),
+        [(true, Some("L")), (false, None), (true, Some("SW1"))]
+    );
+    let target = dir.0.join("average.secs");
+    let mut store = MeasurementStore::new(&target, Project::from_preset("2.1").unwrap());
+    let project_before = store.project().save_text();
+    let no_assignment = Assignment {
+        role: None,
+        position: None,
+    };
+    let unreadable_assignment = Assignment {
+        role: Some("R".into()),
+        position: Some(1),
+    };
+    let readable_assignment = Assignment {
+        role: Some("L".into()),
+        position: Some(1),
+    };
+    for assignments in [
+        [no_assignment, unreadable_assignment.clone()],
+        [readable_assignment, unreadable_assignment],
+    ] {
+        let error = load_mdat(&mut store, &path, Some(&assignments)).unwrap_err();
+        assert!(matches!(
+            error,
+            secs_service::MeasureError::InputField { field: "assignments", detail }
+                if detail.contains("has no IR")
+        ));
+        assert!(store.records().is_empty());
+        assert_eq!(store.project().save_text(), project_before);
+        assert!(!target.exists());
+    }
+
+    // The job must fail even when the only selected role names an existing
+    // row, and the index disambiguates it from the readable row.
+    use secs_types::ipc::{
+        Envelope, ErrorCode, JobEvent, JobStatus, MdatAssignment, MdatImportParams,
+        ProjectPathParams, Request, Response,
+    };
+    std::fs::write(&target, &project_before).unwrap();
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    assert!(matches!(
+        service.call(
+            Request::ProjectOpen(ProjectPathParams {
+                path: target.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ),
+        Envelope::Ok(_)
+    ));
+    let saved_before = std::fs::read_to_string(&target).unwrap();
+    let assignments = vec![MdatAssignment {
+        measurement: reader.rows()[1].title.clone(),
+        role: "R".into(),
+        index: Some(1),
+        position: None,
+    }];
+    for (assignments, detail) in [
+        (assignments, "has no IR"),
+        (vec![], "mdat_nothing_selected"),
+    ] {
+        let (send, receive) = std::sync::mpsc::channel();
+        let response = service.call(
+            Request::MdatImport(MdatImportParams {
+                path: path.to_string_lossy().into_owned(),
+                assignments,
+                position: 1,
+            }),
+            std::sync::Arc::new(SaveEvents(send)),
+        );
+        let Envelope::Ok(response) = response else {
+            panic!("import job must be accepted: {response:?}");
+        };
+        let Response::MdatImport(started) = *response else {
+            panic!("expected mdat import job");
+        };
+        loop {
+            if let JobEvent::Finished {
+                job,
+                status,
+                result,
+                error,
+            } = receive
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+            {
+                assert_eq!(job, started.job);
+                assert_eq!(status, JobStatus::Failed);
+                assert!(result.is_none());
+                let error = error.unwrap();
+                assert_eq!(error.code, ErrorCode::MeasurementInput);
+                assert_eq!(
+                    error.params.get("field").map(String::as_str),
+                    Some("assignments")
+                );
+                assert!(error.detail.contains(detail));
+                break;
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), saved_before);
+    }
+
+    assert_eq!(load_mdat(&mut store, &path, None).unwrap(), 2);
+    assert_eq!(
+        store
+            .entry_for(1)
+            .unwrap()
+            .ir
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["L", "SW1"]
+    );
+}
+
+#[test]
+fn rows_titled_with_channel_words_keep_their_channel() {
+    let dir = TempDir::new("mdat-words");
+    let path = dir.0.join("words.mdat");
+    let roles = ["L", "R", "C", "SW1"].map(String::from);
+    for titles in [["Right", "Left"], ["오른쪽", "왼쪽"]] {
+        std::fs::write(&path, full_range_rows(&titles, None)).unwrap();
+        let scan = scan_for(&path, &roles, None, 1).unwrap();
+        assert_eq!(
+            scan.measurements
+                .iter()
+                .map(|m| m.role.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("R"), Some("L")],
+            "{titles:?}"
+        );
+    }
+}
+
+fn scan_ipc(path: &std::path::Path) -> secs_types::ipc::MdatScanResult {
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    let secs_types::ipc::Envelope::Ok(response) = service.call(
+        secs_types::ipc::Request::MdatScan(secs_types::ipc::MdatScanParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+        std::sync::Arc::new(secs_service::NoEvents),
+    ) else {
+        panic!("scan IPC failed")
+    };
+    let secs_types::ipc::Response::MdatScan(result) = *response else {
+        panic!()
+    };
+    result
+}
+
+/// REW's own names say nothing about the channel, so the rows take the
+/// channels in file order (upstream), and the scan says which ones did.
+#[test]
+fn channels_picked_without_a_name_are_reported_as_guessed() {
+    let dir = TempDir::new("mdat-guessed");
+    let path = dir.0.join("guessed.mdat");
+    std::fs::write(
+        &path,
+        full_range_rows(&["Right side sweep", "Dec 25 10:01:02"], None),
+    )
+    .unwrap();
+    let scan = scan_ipc(&path);
+    assert_eq!(
+        scan.measurements
+            .iter()
+            .map(|m| m.role.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("L"), Some("R")]
+    );
+    let guessed = scan
+        .problems
+        .iter()
+        .find(|notice| notice.code == "mdat_guessed_roles")
+        .expect("the guesses are reported");
+    assert_eq!(guessed.params["rows"], "[0,1]");
+
+    // Named rows are not guesses; a sub that names no number is one.
+    std::fs::write(&path, full_range_rows(&["L", "R Fin", "SUB L"], None)).unwrap();
+    let scan = scan_ipc(&path);
+    assert_eq!(scan.problems.len(), 1);
+    assert_eq!(scan.problems[0].params["rows"], "[2]");
+    std::fs::write(&path, full_range_rows(&["L", "Right"], None)).unwrap();
+    assert!(scan_ipc(&path).problems.is_empty());
+}
+
+/// The offset between the stored samples and the level REW draws belongs to
+/// the measurement: the side mdat must show it at the level it had in REW.
+#[test]
+fn an_imported_measurement_keeps_its_spl_offset() {
+    let dir = TempDir::new("mdat-spl-offset");
+    let source = dir.0.join("rew.mdat");
+    let target = dir.0.join("room.secs");
+    std::fs::write(&source, full_range_rows(&["L"], Some(125.0))).unwrap();
+    let mut store = MeasurementStore::new(&target, Project::from_preset("2.1").unwrap());
+    assert_eq!(load_mdat(&mut store, &source, None).unwrap(), 1);
+    let service = secs_service::Service::new(secs_service::Deps::default());
+    assert!(matches!(
+        service.call(
+            secs_types::ipc::Request::ProjectOpen(secs_types::ipc::ProjectPathParams {
+                path: target.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ),
+        secs_types::ipc::Envelope::Ok(_)
+    ));
+    save_and_wait(&service);
+    let side = secs_mdat::load(
+        &std::fs::read(target.with_extension("mdat")).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let ir = side.measurements[0].impulse_response.as_ref().unwrap();
+    assert_eq!(ir.spl_offset_db, 125.0);
+    assert_eq!(
+        store.entry_for(1).unwrap().spl_offset.get("L"),
+        Some(&125.0)
+    );
+}
+
+/// The reason tells a damaged file from a missing one and from one that holds
+/// nothing to import.
+#[test]
+fn a_refused_mdat_says_what_is_wrong_with_the_file() {
+    let dir = TempDir::new("mdat-refused");
+    let whole = full_range_rows(&["L"], None);
+    let damaged = dir.0.join("damaged.mdat");
+    std::fs::write(&damaged, &whole[..whole.len() / 2]).unwrap();
+    let mut stream = secs_jos::parse(&whole, &Default::default()).unwrap();
+    let id = stream
+        .values
+        .iter()
+        .find_map(|value| match value {
+            secs_jos::Value::Node(id)
+                if stream.class_name(*id) == Some("roomeqwizard.MeasData") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let ir = match stream.get(id, "irData") {
+        Some(secs_jos::Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    let sampled = match stream.get(ir, "ir") {
+        Some(secs_jos::Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    let bad_timing = dir.0.join("nonfinite-start.mdat");
+    assert!(stream.set(sampled, "startTime", secs_jos::Value::Double(f64::NAN)));
+    std::fs::write(&bad_timing, secs_jos::write(&stream)).unwrap();
+    assert!(stream.set(id, "irData", secs_jos::Value::Null));
+    let averages = dir.0.join("averages.mdat");
+    std::fs::write(&averages, secs_jos::write(&stream)).unwrap();
+    let dirac = dir.0.join("damaged.liveproject");
+    std::fs::write(&dirac, b"half a file").unwrap();
+    for (path, reason) in [
+        (&dirac, "file_format"),
+        (&damaged, "file_format"),
+        (&bad_timing, "file_format"),
+        (&averages, "no_measurements"),
+        (&dir.0.join("missing.mdat"), "file_unreadable"),
+    ] {
+        let service = secs_service::Service::new(secs_service::Deps::default());
+        let secs_types::ipc::Envelope::Err(error) = service.call(
+            secs_types::ipc::Request::MdatScan(secs_types::ipc::MdatScanParams {
+                path: path.to_string_lossy().into_owned(),
+            }),
+            std::sync::Arc::new(secs_service::NoEvents),
+        ) else {
+            panic!("{path:?} must be refused")
+        };
+        assert_eq!(
+            error.params.get("reason").map(String::as_str),
+            Some(reason),
+            "{path:?}"
+        );
+        if path == &bad_timing {
+            assert!(error.detail.contains("startTime"), "{error:?}");
+        }
+    }
 }

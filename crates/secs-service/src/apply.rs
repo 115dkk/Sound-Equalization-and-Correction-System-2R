@@ -87,8 +87,10 @@ impl Service {
             None
         };
         check_level(settings.level, "camilladsp")?;
-        let managed_port = port_from_address(&settings.address)?;
-        let final_folder = self.app_data_path().join("applied/camilladsp");
+        let managed_port = port_from_address(&settings.address, settings.level)?;
+        refuse_placeholder_devices(params.camilla_devices.as_ref())?;
+        let app_data = self.app_data_path();
+        let final_folder = app_data.join("applied/camilladsp");
         let stage = crate::design_export::staging_folder(&final_folder);
         let address = settings.address;
         let final_for_job = final_folder.clone();
@@ -124,6 +126,9 @@ impl Service {
             })?;
             let text = fs::read_to_string(stage.join(relative))
                 .map_err(|error| io_error(stage.join(relative), &error))?;
+            // The app and CLI share these generations. Keep the file open
+            // through the selection, hand-over, retention and retirement.
+            let _exclusive = lock_camilla_apply(&app_data)?;
             // CamillaDSP identifies a convolution filter by its absolute file
             // name, so every attempt gets another generation even when the
             // design id is unchanged.
@@ -240,6 +245,7 @@ impl Service {
                 design_id,
                 folder: generation.dir.to_string_lossy().into_owned(),
                 stale: result.stale,
+                notes: result.notes,
             }))
         })
     }
@@ -343,6 +349,7 @@ impl Service {
                 design_id,
                 folder: generation.dir.to_string_lossy().into_owned(),
                 stale: result.stale,
+                notes: result.notes,
             }))
         })
     }
@@ -353,14 +360,16 @@ impl Service {
                 .with_param("target", "equalizer_apo")
         })?;
         let path = eqapo_config_root(&install.config_path)?.join("config.txt");
-        // A file that cannot be read ends no management.
+        // A file that cannot be read ends no management. A missing one has no
+        // lines to take out.
         read_eqapo_config(&path)?;
         // A service that watches config.txt puts the lines back within seconds.
         self.management.release(&[HostTarget::Eqapo])?;
         // Read again: until it let go, which can take seconds, the service
         // repaired the lines and other editors could save the file.
-        let text = read_eqapo_config(&path)?;
-        if let Some(updated) = self.deps.apply.eqapo_without_include(&text)? {
+        if let Some(text) = read_eqapo_config(&path)?
+            && let Some(updated) = self.deps.apply.eqapo_without_include(&text)?
+        {
             write_changed(&path, updated.as_bytes())?;
         }
         Ok(())
@@ -462,6 +471,28 @@ impl Service {
     }
 }
 
+/// Keep this file outside the directory pruned after a successful apply.
+/// Unlinking even an idle lock would let two processes lock different files.
+fn lock_camilla_apply(app_data: &Path) -> Result<fs::File, IpcError> {
+    let path = app_data.join("camilladsp-apply.lock");
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| io_error(&path, &error))?;
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => IpcError::new(
+            ErrorCode::ApplyFailed,
+            "another CamillaDSP apply is in progress",
+        )
+        .with_param("reason", "apply_busy"),
+        fs::TryLockError::Error(error) => io_error(&path, &error),
+    })?;
+    Ok(file)
+}
+
 fn check_level(level: ApplyLevel, target: &str) -> Result<(), IpcError> {
     if level == ApplyLevel::Files {
         return Err(IpcError::new(
@@ -480,8 +511,35 @@ fn check_level(level: ApplyLevel, target: &str) -> Result<(), IpcError> {
     Ok(())
 }
 
-fn port_from_address(address: &str) -> Result<u16, IpcError> {
+/// Without real devices the export writes file placeholders. CamillaDSP cannot
+/// open those, so applying them would always fail at the end of the job.
+fn refuse_placeholder_devices(devices: Option<&CamillaDevices>) -> Result<(), IpcError> {
+    let side = match devices {
+        None => "capture",
+        Some(devices) if devices.capture == CamillaCaptureDevice::File => "capture",
+        Some(devices) if devices.playback == CamillaPlaybackDevice::File => "playback",
+        Some(_) => return Ok(()),
+    };
+    Err(IpcError::new(
+        ErrorCode::InvalidRequest,
+        format!("applying to CamillaDSP needs a real {side} device"),
+    )
+    .with_param("field", format!("apply.camilla.{side}")))
+}
+
+/// The port that a managed CamillaDSP listens on. The service starts it on this
+/// computer, so `manage` takes no address of another one.
+pub(crate) fn port_from_address(address: &str, level: ApplyLevel) -> Result<u16, IpcError> {
     validate_address(address)?;
+    // The managed host starts CamillaDSP with "-a 127.0.0.1". Even
+    // localhost can select a different listener (e.g. IPv6).
+    if level == ApplyLevel::Manage && !address.starts_with("127.0.0.1:") {
+        return Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            "managed CamillaDSP requires 127.0.0.1",
+        )
+        .with_param("field", "apply.camilla.address"));
+    }
     address
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse().ok())
@@ -746,18 +804,23 @@ fn decode_eqapo_config(path: &Path, bytes: Vec<u8>) -> Result<String, IpcError> 
     })
 }
 
-fn read_eqapo_config(path: &Path) -> Result<String, IpcError> {
-    let bytes = fs::read(path).map_err(|error| io_error(path, &error))?;
-    decode_eqapo_config(path, bytes)
+/// `None` when there is no such file, which Equalizer APO reads as an empty one.
+fn read_eqapo_config(path: &Path) -> Result<Option<String>, IpcError> {
+    match fs::read(path) {
+        Ok(bytes) => decode_eqapo_config(path, bytes).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error(path, &error)),
+    }
 }
 
 fn ensure_eqapo_include(config: &Path, apply: &dyn ApplyAdapter) -> Result<(), IpcError> {
-    let text = read_eqapo_config(config)?;
-    let Some(updated) = apply.eqapo_with_include(&text)? else {
+    let current = read_eqapo_config(config)?;
+    let text = current.as_deref().unwrap_or_default();
+    let Some(updated) = apply.eqapo_with_include(text)? else {
         return Ok(());
     };
     let backup = config.with_file_name(EQAPO_BACKUP);
-    if !backup.exists() {
+    if current.is_some() && !backup.exists() {
         write_changed(&backup, text.as_bytes())?;
     }
     write_changed(config, updated.as_bytes())
@@ -776,6 +839,31 @@ fn write_changed(path: &Path, bytes: &[u8]) -> Result<(), IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manage_requires_the_hosts_bind_address() {
+        for port in [1, 9000, u16::MAX] {
+            assert_eq!(
+                port_from_address(&format!("127.0.0.1:{port}"), ApplyLevel::Manage).unwrap(),
+                port
+            );
+        }
+        for address in [
+            "127.2.3.4:9000",
+            "127.0.0.10:9000",
+            "localhost:9000",
+            "LOCALHOST:9000",
+            "[::1]:9000",
+            "[0::1]:9000",
+            "192.0.2.1:9000",
+            "127.example:9000",
+            "[::2]:9000",
+        ] {
+            assert_eq!(port_from_address(address, ApplyLevel::Apply).unwrap(), 9000);
+            let error = port_from_address(address, ApplyLevel::Manage).unwrap_err();
+            assert_eq!(error.params["field"], "apply.camilla.address");
+        }
+    }
 
     #[test]
     fn addresses_require_a_nonzero_port() {

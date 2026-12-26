@@ -1,18 +1,20 @@
 import type { StepId } from "../app/model";
 import { IpcFailure, internalError, type ResponseOf } from "../ipc/client";
 import type { Ipc } from "../ipc/context";
+import type { ProjectCondition } from "../ipc/bindings/ProjectCondition";
 import type { Request } from "../ipc/bindings/Request";
+import type { CalibrationSettings } from "../ipc/bindings/CalibrationSettings";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import type { MeasureConfigureParams } from "../ipc/bindings/MeasureConfigureParams";
 import type { ResultCurvesParams } from "../ipc/bindings/ResultCurvesParams";
 import type { ResultCurvesResult } from "../ipc/bindings/ResultCurvesResult";
 import type { CalibrateActions } from "../screens/calibrate/types";
 import { isRangeEdit, rangeRejection } from "../screens/calibrate/settingsView";
-import { createBandTargets, settingEdit } from "./settingsEdits";
+import { createBandTargets, createSubFilterTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, projectEdits, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, positionWarnings, PROJECT_JOBS, projectEdits, projectGenerationMethods, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -20,7 +22,9 @@ import type { AppSettings } from "../ipc/bindings/AppSettings";
 import type { ApplySettings } from "../ipc/bindings/ApplySettings";
 import type { DspFields } from "../ipc/bindings/DspFields";
 import type { LayoutSetParams } from "../ipc/bindings/LayoutSetParams";
+import { runsAfterStatus } from "../screens/export/types";
 import { wrongOutput } from "../screens/tutorial/questHost";
+import { CURVE_SOURCES, curveSelection, type CurveSources } from "./curveSelection";
 import { coalesceExternalChanges, externalRefresh } from "./externalChanges";
 import { PROJECT_RESOURCES, projectHostDefaults, replaceProject, type HostState } from "./projectScope";
 import type { IpcError } from "../ipc/bindings/IpcError";
@@ -36,6 +40,8 @@ export type LevelMonitorState = {
   meter: MeterReading | null; monitor: MonitorState; playing: string | null; playingAll: boolean; masterDbfs: number;
   /** Why the level monitor job failed (the level check shows it); null once the monitor starts again or is switched off. */
   monitorError: IpcError | null;
+  /** The params of the `level_play_end` that said the last burst could not play (the monitor goes on, P238); null once another play or a stop is asked for. */
+  playFailure: Record<string, string> | null;
 };
 
 /** A DSP edit: a preset to select, or fields over the latest ones (`preset: null`). */
@@ -57,7 +63,9 @@ type SessionCall = <M extends Request["method"]>(
  * The automatic refresh's calculations (`background`) count as such without it.
  */
 export type RequestContext = { ownsFailure?: (error: IpcError) => boolean; keepsErrors?: boolean };
-type CallContext = Pick<JobRequestContext, "calibrateOnFailure"> & RequestContext;
+type CallContext = Pick<JobRequestContext, "calibrateOnFailure" | "followsFailure"> & RequestContext & {
+  publishEditedSettings?: (settings: CalibrationSettings) => boolean;
+};
 /** For a request the user did not ask for. */
 const AUTOMATIC: RequestContext = { keepsErrors: true };
 
@@ -130,18 +138,20 @@ export function createSession(ipc: Ipc) {
     computeLoading: true, computeSaving: false, computeError: null,
     ...projectHostDefaults(),
     current: "system", graphHidden: false, plotRange: { x: null, y: null },
-    tab: "spl", targetEdit: "idle", xoEdit: "idle",
+    tab: "spl",
     camillaDevices: { capture: { type: "file" }, playback: { type: "file" } }, extraRates: [], exportTab: null,
     applyAddressDraft: null, applyChecking: false, applyReverting: false,
     applyExeDraft: null, hostInstalling: false, hostStopping: false, hostFailure: null,
     rewLaunch: "idle", rewProblem: null, rewProblemDetail: null, readingRew: false, switchingRewDriver: false, opened: 0,
+    rewStopFailure: null,
   });
-  const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null });
+  const level = createPatchStore<LevelMonitorState>({ meter: null, monitor: "off", playing: null, playingAll: false, masterDbfs: -20, monitorError: null, playFailure: null });
   const errors = createStore<Failure | null>(null);
   const ready = createStore(false);
   const tutorialReady = createStore(false);
   let tutorialStart: Promise<void> | null = null;
   let errorId = 0;
+  let rewStopFailureId = 0;
   const report = (error: unknown) => {
     const value = error instanceof IpcFailure ? error.error : internalError(String(error));
     if (value.code !== "project_not_open") errors.set({ id: ++errorId, error: value });
@@ -206,8 +216,11 @@ export function createSession(ipc: Ipc) {
     applyStatus: createResource(async () => {
       const ticket = ++applyVersion;
       host.set({ applyChecking: true });
-      try { return await ipc.request({ method: "apply_status" }); }
-      finally { if (ticket === applyVersion) host.set({ applyChecking: false }); }
+      try {
+        const status = await ipc.request({ method: "apply_status" });
+        if (ticket === applyVersion) host.set({ applyRuns: runsAfterStatus(host.getSnapshot().applyRuns, status) });
+        return status;
+      } finally { if (ticket === applyVersion) host.set({ applyChecking: false }); }
     }, ...noticed()),
     appSettings: read({ method: "app_settings_get" }),
   };
@@ -220,31 +233,46 @@ export function createSession(ipc: Ipc) {
   /** The session's own part of a project replacement (ADR 0056); `replaceProject` empties the table's stores and host fields after it. */
   function resetProjectRuntime() {
     jobs.replaceProject();
+    // Both local and external replacements retire work tied to the previous project.
+    for (const job of jobs.getSnapshot().jobs) cancelReplacedJob(job);
     projectFailures.clear();
     invalidateProjectFollowUps();
     lastAutoRefreshGpuBlockKey = null;
     autoRefresh?.changed();
     curveVersion++;
     tutorialReady.set(false);
+    // An external replacement sends no request that would clear it; the reads that follow raise their own.
+    errors.set(null);
+  }
+  function cancelReplacedJob({ job, kind, epoch, status, cancellable }: LedgerJob) {
+    if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
   }
   const scope = { host, stores, resetProjectRuntime };
+  const curveSources = (): CurveSources => ({
+    results: stores.results.getSnapshot(), lines: stores.lines.getSnapshot(), config: stores.config.getSnapshot(), records: stores.records.getSnapshot(),
+  });
   function curveParams(): ResultCurvesParams {
     const h = host.getSnapshot();
-    return { tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
+    return { ...curveSelection(h, curveSources()), group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
   }
   async function reload(keys: (keyof typeof stores)[]) {
-    // mode_spec depends on the settings read, not a potentially stale snapshot.
-    await Promise.all(keys.filter((key) => key !== "modeSpec" && key !== "measurementSettings").map((key) => {
-      const store = stores[key]; return "load" in store ? store.load() : Promise.resolve();
-    }));
+    // mode_spec depends on the settings read, not a potentially stale snapshot, and the curves on the channels read.
+    const load = (key: keyof typeof stores) => { const store = stores[key]; return "load" in store ? store.load() : Promise.resolve(); };
+    const reads = new Map<keyof typeof stores, Promise<unknown>>(keys.filter((key) => key !== "modeSpec" && key !== "measurementSettings" && key !== "resultCurves").map((key) => [key, load(key)]));
+    if (keys.includes("resultCurves")) reads.set("resultCurves", Promise.all(CURVE_SOURCES.map((key) => reads.get(key))).then(() => load("resultCurves")));
+    await Promise.all(reads.values());
     if (keys.includes("modeSpec") && stores.settings.getSnapshot()) await stores.modeSpec.load();
   }
-  const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job) => {
+  const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
+    // A start reply can identify an old job after the replacement's cancellation pass.
+    if (job.epoch < jobs.epoch) { cancelReplacedJob(job); return; }
+    if ((job.measurementWarnings?.length || job.recordedRoles) && isActiveJob(job.status)) positionWarnings(host, job, request);
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
-    if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind)) host.set({ failure: null });
+    if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
   let pendingProjectEdits = 0;
   const projectWork = new Map<Promise<boolean>, number>();
+  /** An edit refused while the save question is open stops that save; an earlier refusal was already shown. */
   const projectFailures = new Set<number>();
   const projectReplacements = new Set<() => void>();
   function trackProjectEdit<T>(work: Promise<T>, epoch: number): Promise<T> {
@@ -252,12 +280,20 @@ export function createSession(ipc: Ipc) {
     projectWork.set(done, epoch);
     void done.then((ok) => {
       projectWork.delete(done);
-      if (!ok && epoch === jobs.epoch) projectFailures.add(epoch);
+      if (!ok && savePromptOpen && epoch === jobs.epoch) projectFailures.add(epoch);
     });
     return work;
   }
+  // Only a replacement may change the owner. A routine project_info reload
+  // can already describe B before A has received the external notification.
+  let projectGeneration = 0;
   let projectVersion = 0;
   let pendingProjectReplacement = false;
+  let replacementsAnnounced = 0;
+  function onProjectReplacement(listener: () => void) {
+    projectReplacements.add(listener);
+    return () => { projectReplacements.delete(listener); };
+  }
   function invalidateProjectFollowUps() {
     projectVersion++;
     for (const replaced of projectReplacements) replaced();
@@ -266,7 +302,10 @@ export function createSession(ipc: Ipc) {
     const epoch = jobs.epoch;
     const version = projectVersion;
     const pending = pendingProjectReplacement;
-    return { alive: () => !pending && !pendingProjectReplacement && epoch === jobs.epoch && version === projectVersion };
+    return {
+      alive: () => !pending && !pendingProjectReplacement && epoch === jobs.epoch && version === projectVersion,
+      replacedOnce: () => !pending && !pendingProjectReplacement && epoch + 1 === jobs.epoch && version + 1 === projectVersion,
+    };
   }
   async function projectEditsSettled(): Promise<boolean> {
     const epoch = jobs.epoch;
@@ -289,8 +328,11 @@ export function createSession(ipc: Ipc) {
       return false;
     } finally { projectReplacements.delete(replaced); }
   }
+  /** The project_open and project_new requests sent from here and not answered yet. */
+  const openings = new Set<Promise<void>>();
   const call: SessionCall = (request, context) => {
     const owner = jobs.epoch;
+    let generation = projectGeneration;
     const work = track(async () => {
       let epoch = jobs.epoch;
       const saveDialog = request.method === "dialog_save_project" || request.method === "dialog_save_file";
@@ -302,20 +344,60 @@ export function createSession(ipc: Ipc) {
         pendingStart.context.mimo = calibrationMimo(stores);
         if (context?.calibrateOnFailure) pendingStart.context.calibrateOnFailure = true;
       }
+      if (pendingStart && context?.followsFailure) pendingStart.context.followsFailure = true;
       if (pendingStart?.context.background && autoRefresh) pendingStart.context.autoRefreshRevision = autoRefresh.revision;
       const keepsErrors = context?.keepsErrors || pendingStart?.context.background;
       if (refreshInputs.includes(request.method)) autoRefresh?.changed();
       const xoWasIncluded = stores.settings.getSnapshot()?.xo_rec_include !== false;
       const edit = request.method === "target_set_points" ? "targetEdit" : request.method === "calibration_settings_edit" && (request as Extract<Request, { method: "calibration_settings_edit" }>).params.edit.kind === "xo" ? "xoEdit" : null;
       if (edit) host.set({ [edit]: "saving" });
+      const opens = request.method === "project_new" || request.method === "project_open";
+      let opened = () => {};
+      let answered = false;
       try {
+        if (opens) {
+          const earlier = [...openings];
+          const announced = replacementsAnnounced;
+          const opening = new Promise<void>((resolve) => { opened = resolve; });
+          openings.add(opening);
+          void opening.then(() => openings.delete(opening));
+          // Two explicit opens are ordered. Only the next open may follow the
+          // local predecessor, never a creation or a write owned by A.
+          if (request.method === "project_open" && earlier.length) {
+            await Promise.all(earlier);
+            if (announced !== replacementsAnnounced) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while waiting to open" });
+            generation = projectGeneration;
+          }
+        } else if (projectGenerationMethods.includes(request.method)) {
+          const guard = projectGuard();
+          if (projectWrites.includes(request.method)) {
+            // The previous project's screens stay usable until the next one is there, and the service
+            // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
+            while (guard.alive() && openings.size) await Promise.all(openings);
+          }
+          if (epoch !== jobs.epoch || !guard.alive()) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
+        }
         // A monitor that cannot be stopped must not keep the next project from opening.
-        if (request.method === "project_new" || request.method === "project_open") await monitor(false).catch(() => {});
-        const data = await ipc.request(request);
+        if (opens) {
+          const guard = projectGuard();
+          await monitor(false).catch(() => {});
+          if (!guard.alive()) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while stopping the monitor" });
+        }
+        const condition: ProjectCondition = opens || projectGenerationMethods.includes(request.method)
+          ? { project_generation: generation } : {};
+        const wire: typeof request = { ...request, ...condition };
+        const sentVersion = projectVersion;
+        const data = await ipc.request(wire);
+        answered = true;
         const source = requestSource(request, data);
+        if (source.method === "project_new" || source.method === "project_open") {
+          // A response delayed past another replacement no longer owns the session.
+          if (sentVersion !== projectVersion) return data;
+          projectGeneration = source.data.generation ?? 0;
+        }
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
-        if (epoch !== jobs.epoch) return data;
+        if (epoch !== jobs.epoch && !opens) return data;
         if (keepsErrors) automaticNotices.get(request.method)?.withdraw();
         else errors.set(null);
         if (source.method === "calibration_settings_edit" || source.method === "calibration_settings_set") {
@@ -334,13 +416,16 @@ export function createSession(ipc: Ipc) {
           onAutoRefreshGpuBlocked: () => { lastAutoRefreshGpuBlockKey = autoRefreshGpuKey(); },
         };
         for (const rule of effects.rules) rule.beforeReload?.(ctx);
-        await reload(effects.reload);
+        opened();
+        // A queued filter edit publishes its row identities and settings together.
+        const published = source.method === "calibration_settings_edit" && context?.publishEditedSettings?.(source.data);
+        await reload(published ? effects.reload.filter((key) => key !== "settings") : effects.reload);
         if (epoch !== jobs.epoch) return data;
         for (const rule of effects.rules) if (rule.apply) await rule.apply(ctx);
         if (edit && epoch === jobs.epoch) host.set({ [edit]: "idle" });
         return data;
       } catch (error) {
-        if (epoch === jobs.epoch) {
+        if (epoch === jobs.epoch || (opens && !answered)) {
           if (edit) host.set({ [edit]: "failed" });
           // The mic calibration field owns typed action failures, including its
           // file dialog. Do not publish a second copy as a global notice.
@@ -363,6 +448,7 @@ export function createSession(ipc: Ipc) {
         }
         throw error;
       } finally {
+        opened();
         if (projectEdit) pendingProjectEdits--;
         if (saveDialog) saveDialogs--;
         jobs.settle(pendingStart);
@@ -411,11 +497,12 @@ export function createSession(ipc: Ipc) {
     return {
       edit(patch, context) {
         const epoch = jobs.epoch;
+        const guard = projectBundle ? projectGuard() : null;
         if (projectBundle) pendingProjectEdits++;
         const work = track(async () => {
           try {
             return await ordered.edit((latest) => {
-              if (projectBundle && epoch !== jobs.epoch) throw new Error("the project was replaced before this edit was sent");
+              if (guard && !guard.alive()) throw new Error("the project was replaced before this edit was sent");
               return typeof patch === "function" ? patch(latest) : patch;
             }, context);
           } finally { if (projectBundle) pendingProjectEdits--; }
@@ -498,10 +585,17 @@ export function createSession(ipc: Ipc) {
   };
   const settingsQueue = createWriterQueue();
   const bandTargets = createBandTargets();
+  let subFilterTargets = createSubFilterTargets();
+  let subFilterProject = projectVersion;
   const editSetting: CalibrateActions["changeSetting"] = (change, accepted) => {
     const epoch = jobs.epoch;
     const guard = projectGuard();
     const target = change.kind === "rc_band_edge" || change.kind === "rc_band_remove" ? bandTargets.get(change.band) : null;
+    if (subFilterProject !== projectVersion) {
+      subFilterProject = projectVersion;
+      subFilterTargets = createSubFilterTargets();
+    }
+    const filterTarget = change.kind === "sub_filter" ? subFilterTargets.get(change) : undefined;
     pendingProjectEdits++;
     const work = track(async () => {
       try {
@@ -509,13 +603,26 @@ export function createSession(ipc: Ipc) {
           const latest = stores.settings.getSnapshot();
           if (!guard.alive() || !latest) return false;
           const index = target ? bandTargets.index(latest.rc_bands, target) : -1;
-          const edit = settingEdit(change, latest, index);
+          const filterEdit = change.kind === "sub_filter" ? subFilterTargets.resolve(change, latest, filterTarget) : null;
+          const edit = filterEdit?.edit ?? settingEdit(change, latest, index);
           if (!edit) return false;
           const range = isRangeEdit(edit);
           host.set({ previewHz: null, ...(range || edit.kind === "rc_hi_basis" ? { rangeRejection: null } : {}) });
           try {
-            const settings = await call({ method: "calibration_settings_edit", params: { edit } });
+            const settings = await call({ method: "calibration_settings_edit", params: { edit } }, filterEdit ? {
+              publishEditedSettings: (settings) => {
+                if (!guard.alive()) return false;
+                const observed = stores.settings.getSnapshot();
+                filterEdit.accept(settings, observed);
+                const unchanged = observed === latest;
+                // Another entry point may have published a newer settings reply.
+                if (unchanged) stores.settings.set(settings);
+                accepted?.(edit);
+                return unchanged;
+              },
+            } : undefined);
             if (!guard.alive()) return false;
+            if (filterEdit) return true;
             bandTargets.commit(latest.rc_bands, edit, change, index, settings.rc_bands);
             stores.settings.set(settings);
             accepted?.(edit);
@@ -569,7 +676,7 @@ export function createSession(ipc: Ipc) {
     if (project?.path || project?.tutorial) return true;
     const path = await call({ method: "dialog_save_project", params: { suggested: "" } });
     if (!path || !guard.alive()) return false;
-    await call({ method: "project_save", params: { path } }); return true;
+    await call({ method: "project_save", params: { path } }); return guard.alive();
   }); }
   function refreshCurves(params: ResultCurvesParams) { return track(async () => {
     const ticket = ++curveVersion;
@@ -596,14 +703,18 @@ export function createSession(ipc: Ipc) {
   // restarts on silence (monitor.rs rew_loop forwards its 0.25 s level
   // callbacks). The native monitor streams 0.1 s readings while idle (P138)
   // but pauses them for the length of a play, and the mock reads only during
-  // a play, so a gap there is normal and never restarts them.
+  // a play, so a gap there is normal and never restarts them. REW's loop
+  // sends no reading while it asks REW to set up a play (play_pink), so a
+  // play holds this watch off, and its end (at most the queue's 8 s) starts it.
   const staleMeterMs = 1000;
+  /** The first reading waits for the requests that start REW's meter; one of them alone may take this long (secs-rew READ_TIMEOUT). */
+  const firstMeterMs = 5000;
   /** A failed monitor finish that carries no error of its own. */
   const unknownMonitorFailure = internalError("level monitor failed without an error", true);
   function clearMeterTimer() { clearTimeout(meterTimer); meterTimer = undefined; }
-  function armMeterTimer() {
+  function armMeterTimer(silence = staleMeterMs) {
     clearMeterTimer();
-    if (!monitorWanted || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
+    if (!monitorWanted || meterHeld || stores.measurementSettings.getSnapshot()?.method !== "rew") return;
     const epoch = monitorEpoch;
     meterTimer = setTimeout(() => {
       meterTimer = undefined;
@@ -619,13 +730,25 @@ export function createSession(ipc: Ipc) {
         throw error;
       }).finally(() => { restartingMonitor = false; });
       run(() => monitorQueue);
-    }, staleMeterMs);
+    }, silence);
   }
+  /** A play is on: no reading is expected until it ends. */
+  let meterHeld = false;
+  level.subscribe(() => {
+    const held = level.getSnapshot().playing !== null;
+    if (held === meterHeld) return;
+    meterHeld = held;
+    if (held) clearMeterTimer();
+    else if (monitoring) armMeterTimer(firstMeterMs);
+  });
   async function startMonitor() {
     const started = await call({ method: "level_monitor_start", params: { role: null } }, AUTOMATIC);
     monitorJob = started.job;
     monitoring = !jobs.getSnapshot().jobs.some((job) => job.job === started.job && !isActiveJob(job.status));
-    if (monitoring) armMeterTimer();
+    if (!monitoring) return;
+    armMeterTimer(firstMeterMs);
+    // The mock reads only during a play, so no reading would ever say that it runs.
+    if (stores.measurementSettings.getSnapshot()?.method === "mock") level.set({ monitor: "receiving" });
   }
   async function stopMonitor() {
     clearMeterTimer();
@@ -652,6 +775,21 @@ export function createSession(ipc: Ipc) {
     monitoring = false;
     monitorJob = null;
   }
+  /**
+   * A window loaded again finds the monitors of the page before it: they hold
+   * their job groups and send their events to a channel nobody reads. They end
+   * before this page starts its own, and their end is polled for that reason.
+   */
+  async function endLeftMonitors(left: readonly LedgerJob[]) {
+    for (const { job, kind } of left) {
+      await call({ method: kind === "level_monitor" ? "level_monitor_stop" : "status_watch_stop" }, AUTOMATIC);
+      for (let waited = 0; waited < 5000; waited += 100) {
+        await jobs.readSnapshots({ reconcile: job });
+        if (!jobs.getSnapshot().jobs.some((known) => known.job === job && isActiveJob(known.status))) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
   function monitor(active: boolean) {
     if (active !== monitorWanted) { monitorEpoch++; monitorWanted = active; }
     if (!active) clearMeterTimer();
@@ -666,7 +804,7 @@ export function createSession(ipc: Ipc) {
         catch (error) { level.set({ monitor: "offline" }); throw error; }
       } else {
         await stopMonitor();
-        level.set({ monitor: "off", meter: null, playing: null, playingAll: false, monitorError: null });
+        level.set({ monitor: "off", meter: null, playing: null, playingAll: false, monitorError: null, playFailure: null });
       }
     });
     return track(() => monitorQueue);
@@ -682,6 +820,19 @@ export function createSession(ipc: Ipc) {
     }
     jobs.event(event);
     if (event.event !== "log") return;
+    // REW may still be playing. Said for the whole app: a stop has already ended the screen's wait for the play.
+    // Kept outside `errors` so a following request or project switch does not wipe the warning away.
+    const stopFailed = event.code === "level_play_end" && event.params.outcome === "failed" && event.params.reason === "stop";
+    if (stopFailed || event.code === "measurement_cancel_failed") {
+      const reason = stopFailed ? "stop" : "cancel";
+      host.set({
+        rewStopFailure: {
+          id: ++rewStopFailureId,
+          reason,
+          error: { code: "rew_failed", params: { ...event.params, reason }, detail: event.params.detail ?? "", retryable: false },
+        },
+      });
+    }
     const job = jobs.getSnapshot().jobs.find((candidate) => candidate.job === event.job);
     if (!job || !isActiveJob(job.status)) return;
     const effects = effectsOf({ log: event.code });
@@ -734,14 +885,19 @@ export function createSession(ipc: Ipc) {
     if (replacesProject) {
       replaceProject(scope, "external");
     }
-    const replacementVersion = projectVersion;
+    const announced = replacementsAnnounced;
+    const version = projectVersion;
     const keys = [...new Set(plans.flatMap((plan) => plan.resources))];
     await Promise.all([
       reload(keys),
       call({ method: "measure_config_get" }, AUTOMATIC).catch(() => {}),
       jobs.readSnapshots({ external: true }).catch(report),
     ]);
-    if (replacesProject && replacementVersion === projectVersion) pendingProjectReplacement = false;
+    // A project opened here meanwhile moves projectVersion too, and nothing else would clear the flag.
+    if (replacesProject && announced === replacementsAnnounced) {
+      if (version === projectVersion) projectGeneration = stores.project.getSnapshot()?.generation ?? 0;
+      pendingProjectReplacement = false;
+    }
     // The shell sends external mutations, but external jobs have no UI
     // Channel. Poll only while such jobs run, to recover their final results.
     if (externalBatch && hasExternalJobs()) {
@@ -763,6 +919,7 @@ export function createSession(ipc: Ipc) {
         try { offExternal = await ipc.externalChanges.subscribe((method) => {
           if (externalRefresh(method).replaceProject) {
             pendingProjectReplacement = true;
+            replacementsAnnounced++;
             invalidateProjectFollowUps();
           }
           externalBatch?.push(method);
@@ -772,7 +929,16 @@ export function createSession(ipc: Ipc) {
       await Promise.all([stores.bootstrap.load(), stores.appSettings.load(), stores.computeStatus.load(), stores.methods.load(),
         jobs.readSnapshots().catch(report),
       ]);
-      try { stores.project.set(await ipc.request({ method: "project_info" })); }
+      const left = jobs.getSnapshot().jobs.filter((job) => isMonitorJob(job.kind) && isActiveJob(job.status) && job.job !== monitorJob);
+      if (left.length) monitorQueue = monitorQueue.catch(() => {}).then(() => endLeftMonitors(left)).catch(report);
+      const initial = projectGuard();
+      try {
+        const project = await ipc.request({ method: "project_info" });
+        if (initial.alive()) {
+          projectGeneration = project.generation ?? 0;
+          stores.project.set(project);
+        }
+      }
       catch (error) { report(error); }
       if (stores.project.getSnapshot()) {
         // The project's resources: measurementSettings comes from measure_config_get below, apply_status only when a target is set to 적용.
@@ -783,7 +949,7 @@ export function createSession(ipc: Ipc) {
       }
       ready.set(true);
       if (hasExternalJobs()) externalBatch?.push("jobs");
-      run(() => call({ method: "status_watch_start" }, AUTOMATIC));
+      run(async () => { await monitorQueue.catch(() => {}); await call({ method: "status_watch_start" }, AUTOMATIC); });
     });
     return startPromise;
   }
@@ -805,9 +971,9 @@ export function createSession(ipc: Ipc) {
       startPromise = null;
     });
   }
-  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, ensureSaved, monitor, start, dispose, resetProjectRuntime,
-    canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
-    setSavePromptOpen: (open: boolean) => { savePromptOpen = open; autoRefresh?.check(); },
+  return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, curveParams, curveSources, ensureSaved, monitor, start, dispose, resetProjectRuntime,
+    canContinueRefresh, projectEditsSettled, projectGuard, onProjectReplacement, editSetting,
+    setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,
     navigate: (current: StepId) => host.set({ current }) };
 }

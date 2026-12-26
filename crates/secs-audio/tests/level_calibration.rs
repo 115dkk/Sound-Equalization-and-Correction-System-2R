@@ -193,6 +193,16 @@ fn band_noise_accepts_every_pink_level() {
 }
 
 #[test]
+fn band_noise_plays_at_the_highest_level_of_the_screen() {
+    // masterLevelMax in the connect screen's state.ts stops the control at -13 dBFS.
+    for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+        for signal in [LevelSignal::MainNoise, LevelSignal::SubNoise] {
+            assert!(level_signal(signal, rate, -13.0, 2.5).is_ok(), "{rate} Hz");
+        }
+    }
+}
+
+#[test]
 fn sub_noise_resists_a_50_hz_room_null() {
     // Remove only the 50 Hz bin on a 2 Hz grid, center the impulse and
     // match the flat path's broadband (white noise) gain by Parseval's theorem.

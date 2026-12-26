@@ -215,25 +215,61 @@ impl<'a> Adapter<'a, '_> {
         ))
     }
 
+    /// A response curve, empty when REW saved none: an excess-phase copy has no
+    /// group delay, an average no phase. Another kind of value stays an error.
+    fn curve(&mut self, value: Option<&Value>, label: &str) -> Result<Vec<f64>, MdatError> {
+        match value {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            value => self.array(value, label),
+        }
+    }
+
+    /// `None` for a measurement that is only a magnitude (an average, an RTA
+    /// capture, an imported response text): it must not cost the file its
+    /// other measurements.
+    fn impulse_response(
+        &mut self,
+        value: Option<&Value>,
+    ) -> Result<Option<ImpulseResponse>, MdatError> {
+        let s = self.stream;
+        if matches!(value, None | Some(Value::Null)) {
+            return Ok(None);
+        }
+        let ir = object(s, value)
+            .filter(|id| s.class_name(*id) == Some("roomeqwizard.IRData"))
+            .ok_or_else(|| {
+                MdatError::Schema("irData does not contain roomeqwizard.IRData".into())
+            })?;
+        if matches!(s.get(ir, "ir"), None | Some(Value::Null)) {
+            return Ok(None);
+        }
+        let sampled = object(s, s.get(ir, "ir"))
+            .filter(|id| s.class_name(*id) == Some("roomeqwizard.SampledData"))
+            .ok_or_else(|| {
+                MdatError::Schema("IRData.ir does not contain roomeqwizard.SampledData".into())
+            })?;
+        let start_time_s = number(s.get(sampled, "startTime"), "startTime")?;
+        if !start_time_s.is_finite() {
+            return Err(MdatError::Schema("startTime must be finite".into()));
+        }
+        Ok(Some(ImpulseResponse {
+            samples: self.array(s.get(sampled, "data"), "IRData.ir.data")?,
+            sample_interval_s: number(s.get(sampled, "T"), "T")?,
+            start_time_s,
+            measurement_delay_s: number(s.get(ir, "measurementDelay"), "measurementDelay")?,
+            spl_offset_db: number(s.get(ir, "splOffset"), "splOffset")?,
+            peak_index: integer(s.get(sampled, "absMaxIndex"), "absMaxIndex")?,
+            meanings: meanings(&[
+                ("samples", "IRData.ir.data"),
+                ("measurement_delay_s", "IRData.measurementDelay"),
+                ("spl_offset_db", "IRData.splOffset"),
+            ]),
+        }))
+    }
+
     fn measurement(&mut self, obj: NodeId, version: (i32, i32)) -> Result<Measurement, MdatError> {
         let s = self.stream;
         let get = |name| s.get(obj, name);
-        let missing: Vec<_> = [
-            "splValues",
-            "phaseValues",
-            "unwPhaseValues",
-            "gdValues",
-            "irData",
-        ]
-        .into_iter()
-        .filter(|name| matches!(get(name), None | Some(Value::Null)))
-        .collect();
-        if !missing.is_empty() {
-            return Err(MdatError::Schema(format!(
-                "MeasData is missing required fields: {}",
-                missing.join(", ")
-            )));
-        }
         self.charge_object(obj)?;
         let num = |name| number(get(name), name);
         let int = |name| integer(get(name), name);
@@ -249,10 +285,10 @@ impl<'a> Adapter<'a, '_> {
         };
         let response = FrequencyResponse {
             spacing,
-            spl_db: self.array(get("splValues"), "splValues")?,
-            phase_deg: self.array(get("phaseValues"), "phaseValues")?,
-            unwrapped_phase_deg: self.array(get("unwPhaseValues"), "unwPhaseValues")?,
-            group_delay_s: self.array(get("gdValues"), "gdValues")?,
+            spl_db: self.curve(get("splValues"), "splValues")?,
+            phase_deg: self.curve(get("phaseValues"), "phaseValues")?,
+            unwrapped_phase_deg: self.curve(get("unwPhaseValues"), "unwPhaseValues")?,
+            group_delay_s: self.curve(get("gdValues"), "gdValues")?,
             meanings: meanings(&[
                 ("spl_db", "splValues"),
                 ("phase_deg", "phaseValues"),
@@ -260,29 +296,7 @@ impl<'a> Adapter<'a, '_> {
                 ("group_delay_s", "gdValues"),
             ]),
         };
-        let ir = object(s, get("irData"))
-            .filter(|id| s.class_name(*id) == Some("roomeqwizard.IRData"))
-            .ok_or_else(|| {
-                MdatError::Schema("irData does not contain roomeqwizard.IRData".into())
-            })?;
-        let sampled = object(s, s.get(ir, "ir"))
-            .filter(|id| s.class_name(*id) == Some("roomeqwizard.SampledData"))
-            .ok_or_else(|| {
-                MdatError::Schema("IRData.ir does not contain roomeqwizard.SampledData".into())
-            })?;
-        let impulse = ImpulseResponse {
-            samples: self.array(s.get(sampled, "data"), "IRData.ir.data")?,
-            sample_interval_s: number(s.get(sampled, "T"), "T")?,
-            start_time_s: number(s.get(sampled, "startTime"), "startTime")?,
-            measurement_delay_s: number(s.get(ir, "measurementDelay"), "measurementDelay")?,
-            spl_offset_db: number(s.get(ir, "splOffset"), "splOffset")?,
-            peak_index: integer(s.get(sampled, "absMaxIndex"), "absMaxIndex")?,
-            meanings: meanings(&[
-                ("samples", "IRData.ir.data"),
-                ("measurement_delay_s", "IRData.measurementDelay"),
-                ("spl_offset_db", "IRData.splOffset"),
-            ]),
-        };
+        let impulse = self.impulse_response(get("irData"))?;
         let distortion = if let Some(d) = object(s, get("distortionData")) {
             self.charge_object(d)?;
             let mut harmonic_arrays = Vec::new();

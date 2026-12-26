@@ -52,6 +52,7 @@ import {
   upperEdits,
   usesSchroeder,
   xoCurrent,
+  xoPeqBand,
   xoRecInclude,
   xoRecOffByEdit,
   type LowLimitKind,
@@ -60,7 +61,7 @@ import {
 } from "./settingsView";
 import { FAILED_TEXT, MODE_EFFECT, MODE_NAME, bandTypeText, filterSpec, groupName, modeSpecText, noteLines, noticeText, rangeRejectionText, subRoles, targetEffect, targetLevels, targetName, targetPresets, xoGroups } from "./text";
 import { DESIGN_RATE, rateText, rateTaps, overTapBudget } from "../system/outputRate";
-import type { BandTypeChoice, CalibrateActions, CalibrateJob, CalibrateView, SettingEdit, SubLayout, SubModeChoice } from "./types";
+import { SUB_FILTER_ROWS, type BandTypeChoice, type CalibrateActions, type CalibrateJob, type CalibrateView, type SettingEdit, type SubFilterField, type SubLayout, type SubModeChoice } from "./types";
 import { SettingRow, TargetShape, scrollToTop } from "./controls";
 import { XoRecommendation } from "./XoRecommendation";
 import { rowShown, settingRow, type SettingRowId } from "./settingRows";
@@ -992,6 +993,13 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
       ]
     : [];
   const xoAdvancedControls = [xoPeqToggle, ...xoPeqFields];
+  // The two limits hold for every group, the crossovers they are read against do not.
+  const peqEmpty = s.xo_peq_on
+    ? groups.filter((g) => {
+        const [lo, hi] = xoPeqBand(s, g);
+        return hi <= lo;
+      })
+    : [];
   return (
     <SettingsCard id="xo" title={t("calibrate.xo.title")} help={t("calibrate.xo.description")}>
       <div className="calibrate-fields">
@@ -1046,6 +1054,12 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
         {xoPeqToggle}
         {xoPeqFields.length > 0 && <div className="calibrate-fields">{xoPeqFields}</div>}
       </Advanced>
+      {/* Below 고급, not in it: the PEQ counts as on while it does nothing, also with the limits folded away. */}
+      {peqEmpty.length > 0 && (
+        <p className="calibrate-hint calibrate-hint--warning" data-ui="calibrate.xo.peq_empty" role="status">
+          {t("calibrate.xo.peq_empty", { groups: peqEmpty.map((g) => groupName(t, g)).join(", ") })}
+        </p>
+      )}
     </SettingsCard>
   );
 }
@@ -1079,6 +1093,27 @@ function subSummary(t: ReturnType<typeof useT>, number: ReturnType<typeof useNum
   return parts.join(" · ");
 }
 
+/** How one sub is aligned: 자동, 고정 or a bundle, with the sub's summary under it. */
+function SubModeSelect({ view, actions, role, token }: Props & { role: string; token: string | undefined }) {
+  const t = useT();
+  const number = useNumber();
+  return (
+    <Select
+      id={`calibrate.ba.mode.${role}`}
+      label={
+        <span className="calibrate-sub-name">
+          <SubSwatch token={token} />
+          {t("calibrate.ba.mode.label", { code: roleCode(role) })}
+        </span>
+      }
+      value={subModeChoice(subOf(view.settings, role))}
+      options={MODE_CHOICES.map((value) => ({ value, label: t(CHOICE_TEXT[value]) }))}
+      hint={subSummary(t, number, view.settings, role) || undefined}
+      onChange={(mode) => actions.changeSetting({ kind: "sub_mode", role, mode })}
+    />
+  );
+}
+
 function SubEditor({ view, actions, role, singleSub = false }: Props & { role: string; singleSub?: boolean }) {
   const t = useT();
   const s = view.settings;
@@ -1086,11 +1121,41 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
   const change = (patch: Extract<SettingEdit, { kind: "sub" }>["patch"]) => actions.changeSetting({ kind: "sub", role, patch });
   const bandOptions: Option<BandTypeChoice>[] = [{ value: "off", label: t("calibrate.ba.filter.off") }, ...BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))];
   const layout = e.mode === "bundle" ? layoutOf(s, e.bundle) : "values";
-  const allpass = [0, 1].map((k) => e.allpass[k] ?? ([0, ALLPASS_Q_DEFAULT] as [number, number]));
-  const setAllpass = (k: number, value: [number, number]) =>
-    change({ allpass: allpass.map((ap, i) => (i === k ? value : ap)).filter(([hz]) => hz > 0) });
-  const peq = [0, 1, 2].map((k) => e.peq[k] ?? ([0, 1, 0] as [number, number, number]));
-  const setPeq = (k: number, value: [number, number, number]) => change({ peq: peq.map((band, i) => (i === k ? value : band)).filter(([hz]) => hz > 0) });
+  type Filter = SubFilterField["filter"];
+  type Draft = { token: object; hz: number; q: number; gain: number; pending: boolean };
+  const [held, setHeld] = useState<Record<Filter, Partial<Record<number, Draft>>>>({ allpass: {}, peq: {} });
+  const drafts = useRef(held);
+  const defaultDraft = (filter: Filter): Draft => ({ token: {}, hz: 0, q: filter === "allpass" ? ALLPASS_Q_DEFAULT : 1, gain: 0, pending: false });
+  const rows = (filter: Filter) => Array.from({ length: SUB_FILTER_ROWS[filter] }, (_, index) => {
+    const draft = held[filter][index] ?? defaultDraft(filter);
+    return e[filter][index] ?? [draft.hz, draft.q, draft.gain] as const;
+  });
+  const keep = (filter: Filter, index: number, draft?: Draft) => {
+    const next = { ...drafts.current[filter] };
+    if (draft) next[index] = draft;
+    else delete next[index];
+    drafts.current = { ...drafts.current, [filter]: next };
+    setHeld(drafts.current);
+  };
+  const changeFilter = async (index: number, edit: SubFilterField) => {
+    const { filter, field, value } = edit;
+    if (e[filter][index]) {
+      await actions.changeSetting({ kind: "sub_filter", role, ...edit, row: { settings: s, index } });
+      return;
+    }
+    const before = drafts.current[filter][index] ?? defaultDraft(filter);
+    const pending = before.pending || (field === "hz" && value > 0);
+    const draft = { ...before, [field]: value, pending };
+    keep(filter, index, draft);
+    // Q and gain on a blank row stay local until a frequency is supplied.
+    if (!pending) return;
+    const stored = await actions.changeSetting({
+      kind: "sub_filter", role, ...edit, row: { draft: draft.token, q: draft.q, gain: draft.gain },
+    }, () => {
+      if (field === "hz" && drafts.current[filter][index]?.token === draft.token) keep(filter, index);
+    });
+    if (!stored && drafts.current[filter][index] === draft) keep(filter, index, { ...draft, hz: 0, pending: false });
+  };
   return (
     <div className="calibrate-sub-editor" data-ui="calibrate.ba.editor">
       {!singleSub && e.mode === "bundle" && (
@@ -1147,7 +1212,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               onChange={(value) => change({ polarity: value === "inverted" ? -1 : 1 })}
             />
           </div>
-          {allpass.map(([hz, q], k) => (
+          {rows("allpass").map(([hz, q], k) => (
             <div key={k} className="calibrate-fields calibrate-fields--tight">
               <NumberField
                 id={`calibrate.ba.allpass.${k + 1}.hz`}
@@ -1159,9 +1224,9 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
                 unit="Hz"
                 size={5}
                 hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
-                onChange={(value) => setAllpass(k, [value, q])}
+                onChange={(value) => changeFilter(k, { filter: "allpass", field: "hz", value })}
               />
-              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => setAllpass(k, [hz, value])} />
+              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "allpass", field: "q", value })} />
             </div>
           ))}
         </fieldset>
@@ -1199,7 +1264,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
             </div>
           );
         })}
-        {peq.map(([hz, q, gain], k) => (
+        {rows("peq").map(([hz, q, gain], k) => (
           <div key={k} className="calibrate-fields calibrate-fields--tight">
             <NumberField
               id={`calibrate.ba.peq.${k + 1}.hz`}
@@ -1211,20 +1276,20 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               unit="Hz"
               size={5}
               hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
-              onChange={(value) => setPeq(k, [value, q, gain])}
+              onChange={(value) => changeFilter(k, { filter: "peq", field: "hz", value })}
             />
-            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => setPeq(k, [hz, value, gain])} />
+            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "peq", field: "q", value })} />
             <NumberField
               id={`calibrate.ba.peq.${k + 1}.gain`}
               label={t("calibrate.ba.peq.gain")}
-              value={gain}
+              value={gain ?? 0}
               min={SUB_LIMITS.peqGain[0]}
               max={SUB_LIMITS.peqGain[1]}
               step={0.5}
               digits={1}
               unit="dB"
               size={5}
-              onChange={(value) => setPeq(k, [hz, q, value])}
+              onChange={(value) => changeFilter(k, { filter: "peq", field: "gain", value })}
             />
           </div>
         ))}
@@ -1247,6 +1312,8 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
   const s = view.settings;
   const subs = subRoles(view.config);
   const [editing, setEditing] = useState<string | null>(editSub ?? null);
+  // Keys the editor: what is typed for one sub does not move to another sub, or to another project's.
+  const project = useProjectIdentity();
   if (subs.length === 0) {
     return (
       <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
@@ -1256,13 +1323,27 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
       </SettingsCard>
     );
   }
+  const tokens = colorTokens(subs, () => true);
+  const mainDelay = rowShown("calibrate.ba.main_delay", view) && (
+    <div className="calibrate-fields">
+      <SettingRow id="calibrate.ba.main_delay" view={view} change={actions.changeSetting} />
+    </div>
+  );
   if (subs.length === 1) {
+    const only = subs[0]!;
+    // The engine uses a manual entry with one sub too, for example one left from a layout with more subs.
+    const manual = subOf(s, only).mode !== "auto";
     const warnings = view.subWarnings;
     return (
       <SettingsCard id="ba" title={t("calibrate.ba.title")} help={t("calibrate.ba.description")}>
         <p className="calibrate-hint" data-ui="calibrate.ba.single_notice">
-          {t("calibrate.ba.single_notice")}
+          {t(manual ? "calibrate.ba.single_notice.manual" : "calibrate.ba.single_notice")}
         </p>
+        {manual && (
+          <div className="calibrate-sub-modes" data-ui="calibrate.ba.subs">
+            <SubModeSelect view={view} actions={actions} role={only} token={tokens.get(only)} />
+          </div>
+        )}
         {warnings.length > 0 && (
           <ul className="calibrate-warnings" data-ui="calibrate.ba.settings_warnings">
             {warnings.map((w) => (
@@ -1273,11 +1354,11 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
             ))}
           </ul>
         )}
-        <SubEditor view={view} actions={actions} role={subs[0]!} singleSub />
+        <SubEditor key={`${project}.${only}`} view={view} actions={actions} role={only} singleSub={!manual} />
+        {mainDelay}
       </SettingsCard>
     );
   }
-  const tokens = colorTokens(subs, () => true);
   const role = editing && subs.includes(editing) ? editing : subs[0]!;
   const infra = infraState(s, subs);
   const warnings = view.subWarnings;
@@ -1337,20 +1418,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
     <SettingsCard id="ba" title={t("calibrate.ba.title")} help={<>{t("calibrate.ba.description")}<p>{t("calibrate.ba.actions.hint")}</p></>}>
       <div className="calibrate-sub-modes" data-ui="calibrate.ba.subs">
         {subs.map((r) => (
-          <Select
-            key={r}
-            id={`calibrate.ba.mode.${r}`}
-            label={
-              <span className="calibrate-sub-name">
-                <SubSwatch token={tokens.get(r)} />
-                {t("calibrate.ba.mode.label", { code: roleCode(r) })}
-              </span>
-            }
-            value={subModeChoice(subOf(s, r))}
-            options={MODE_CHOICES.map((value) => ({ value, label: t(CHOICE_TEXT[value]) }))}
-            hint={subSummary(t, number, s, r) || undefined}
-            onChange={(mode) => actions.changeSetting({ kind: "sub_mode", role: r, mode })}
-          />
+          <SubModeSelect key={r} view={view} actions={actions} role={r} token={tokens.get(r)} />
         ))}
       </div>
       <div className="calibrate-actions">
@@ -1389,12 +1457,8 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
         options={subs.map((r) => ({ value: r, label: roleCode(r) }))}
         onChange={setEditing}
       />
-      <SubEditor view={view} actions={actions} role={role} />
-      {rowShown("calibrate.ba.main_delay", view) && (
-        <div className="calibrate-fields">
-          <SettingRow id="calibrate.ba.main_delay" view={view} change={actions.changeSetting} />
-        </div>
-      )}
+      <SubEditor key={`${project}.${role}`} view={view} actions={actions} role={role} />
+      {mainDelay}
       {/* 고급 keeps only the infra sub, a rare setup (ADR 0038); the tutorial opens it for its infra quest (App.tsx). */}
       <Advanced id="calibrate.ba.advanced" count={baGroups.length} defaultOpen={advancedOpen}>
         {baGroups}
@@ -1425,6 +1489,8 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
   const busy = view.running !== null;
   const [open, setOpen] = useProjectOpen(advancedOpen ?? false);
   const gpuBlocked = requestedGpuBlocked(view);
+  // MIMO alone needs a current correction calculated since the project was opened; the service refuses a stale or a reopened one.
+  const recalculate = !!result && (result.stale || result.cached);
   const activeItems: string[] = [];
   if (on) {
     if (s.mimo_seat_guard) activeItems.push(t("calibrate.mimo.seat_guard"));
@@ -1443,12 +1509,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
   const state = (): ReactNode => {
     if (view.running === "mimo" || view.runningMimo || view.failure?.job === "mimo") return null;
     if (!result) return <p className="calibrate-hint" data-ui="calibrate.mimo.reason">{t("calibrate.mimo.needs_result")}</p>;
-    if (!mimo) return <p className="calibrate-hint" data-ui="calibrate.mimo.state">{t("calibrate.mimo.state.none")}</p>;
-    if (mimo.stale) {
-      // A changed correction needs 다시 보정하기, which computes MIMO with it; with the correction current only MIMO is behind.
+    if (!mimo && !result.cached) return <p className="calibrate-hint" id="calibrate.mimo.state" data-ui="calibrate.mimo.state">{t("calibrate.mimo.state.none")}</p>;
+    if (!mimo || mimo.stale) {
+      // Such a correction needs 다시 보정하기, which computes MIMO with it; otherwise only MIMO is behind.
       return (
-        <p className="calibrate-hint calibrate-hint--warning" data-ui="calibrate.mimo.state">
-          {t(result.stale ? "calibrate.mimo.state.stale.calibration" : "calibrate.mimo.state.stale")}
+        <p className="calibrate-hint calibrate-hint--warning" id="calibrate.mimo.state" data-ui="calibrate.mimo.state">
+          {t(recalculate ? "calibrate.mimo.state.stale.calibration" : "calibrate.mimo.state.stale")}
         </p>
       );
     }
@@ -1466,9 +1532,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
       );
     }
     return (
-      <p className="calibrate-line tabular" data-ui="calibrate.mimo.state">
-        {parts.join(" · ")}
-      </p>
+      <>
+        <p className="calibrate-line tabular" data-ui="calibrate.mimo.state">
+          {parts.join(" · ")}
+        </p>
+        {result.cached && <p className="calibrate-hint" id="calibrate.mimo.reopened" data-ui="calibrate.mimo.reopened">{t("calibrate.mimo.reopened")}</p>}
+      </>
     );
   };
   return (
@@ -1492,13 +1561,12 @@ export function MimoSection({ view, actions, onSampleRateSettings, advancedOpen 
             <SettingRow id="calibrate.mimo.fsiso" view={view} change={actions.changeSetting} />
           </div>
           <div className="calibrate-actions">
-            {/* MIMO alone, on the current correction: the service refuses it on a stale one (다시 보정하기 computes both). */}
             <Button
               id="calibrate.mimo.compute"
               data-ui="calibrate.mimo.compute"
               busy={view.running === "mimo"}
-              disabled={busy || !result || result.stale || view.compute.saving || gpuBlocked}
-              aria-describedby={gpuBlocked ? "calibrate.compute.unavailable_reason" : undefined}
+              disabled={busy || !result || recalculate || view.compute.saving || gpuBlocked}
+              aria-describedby={gpuBlocked ? "calibrate.compute.unavailable_reason" : recalculate ? (mimo && !mimo.stale ? "calibrate.mimo.reopened" : "calibrate.mimo.state") : undefined}
               onClick={actions.computeMimo}
             >
               {t("calibrate.mimo.compute")}

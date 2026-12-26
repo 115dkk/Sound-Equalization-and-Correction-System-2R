@@ -524,7 +524,7 @@
     },
     "data": {
       "policy": "auto",
-      "phase": "checking"
+      "phase": "ready"
     }
   },
   {

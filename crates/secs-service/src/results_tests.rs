@@ -53,7 +53,7 @@ fn calibration_summary() -> CalibrationSummary {
             low_band_time_spread_before_ms: 0.0,
             low_band_time_spread_after_ms: 0.0,
             added_delay_ms: 0.0,
-            position_spread_db: 0.0,
+            position_spread_db: None,
         },
         scorecard: vec![],
         late_energy: vec![],
@@ -472,6 +472,64 @@ fn calibration_signature_keeps_old_caches_without_curves() {
 }
 
 #[test]
+fn only_legacy_runs_with_a_missing_crossover_sub_require_recalculation() {
+    let cpu = ComputeIdentity::default();
+    let mut current = Project::from_preset("2.1").unwrap();
+    for (reference, other, affected) in [
+        (r#""L":"l","SW1":"s""#, r#""L":"l""#, true),
+        (r#""L":"l","SW1":"s""#, r#""L":"l","SW1":"s""#, false),
+        (r#""L":"l""#, r#""L":"l","SW1":"s""#, false),
+        (r#""L":"l","SW1":"s""#, r#""R":"r""#, false),
+    ] {
+        current.measurements = secs_project::loads(&format!(
+            r#"[{{"pos":10,"ir":{{{other}}}}},{{"pos":2,"ir":{{{reference}}}}}]"#
+        ))
+        .unwrap();
+        let mut saved = cache(&current, 1, cpu.clone());
+        let fresh = ResultBook::from_cache(Some(saved.clone()));
+        assert!(!fresh.calibration(&current).unwrap().stale());
+        // The previous algorithm used just the measurement and UUID signature.
+        saved.measurement_signature = format!("{:?}:[None, None]", measurement_signature(&current));
+        let mut old_keys = ProjectKeys::of(&current);
+        old_keys.signature.clone_from(&saved.measurement_signature);
+        saved.run_key = Some(old_keys.run(&calibration_from_project(&current)));
+        saved.mimo_calibration_key.clone_from(&saved.run_key);
+        let old = ResultBook::from_cache(Some(saved));
+        assert_eq!(old.calibration(&current).unwrap().stale(), affected);
+        assert_eq!(old.summary(&current, &cpu).mimo.unwrap().stale, affected);
+        for kind in [ExportKind::BeforeAfterMdat, ExportKind::StagedMdat] {
+            assert_eq!(fresh.export_block(&current, &cpu, kind), None);
+            assert_eq!(
+                old.export_block(&current, &cpu, kind),
+                affected.then_some(ExportBlock::StaleCache)
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_user_cpu_only_ignores_device_changes_for_iir_paths() {
+    let current = project(3, true);
+    let mut saved = cache(&current, 2, ComputeIdentity::default());
+    let report = &mut saved.mimo.as_mut().unwrap().compute;
+    report.requested = ComputePreference::Cpu;
+    report.reason = Some(ComputeReason::UserCpu);
+    let switched = |saved| ResultBook::from_cache(Some(saved)).summary(&current, &gpu_compute());
+    let summary = switched(saved.clone());
+    assert!(!summary.mimo.unwrap().stale);
+    assert_eq!(summary.mimo_export, MimoExportDecision::Included);
+    // Changing a setting still invalidates this IIR run.
+    let mut edited = saved.clone();
+    edited.mimo_key = None;
+    assert!(switched(edited).mimo.unwrap().stale);
+    // A stale summary label cannot turn a FIR path into an IIR one.
+    saved.mimo_paths.as_mut().unwrap().paths[1].filter = MimoFilter::Fir {
+        taps_48k: vec![1.0],
+    };
+    assert!(switched(saved).mimo.unwrap().stale);
+}
+
+#[test]
 fn stale_reasons_prioritize_measurements_then_config_settings_and_target() {
     let project = Project::default();
     let keys = ProjectKeys::of(&project);
@@ -855,4 +913,70 @@ fn recorded_fir_fixture_taps() {
         serde_json::json!({ "params": { "taps": taps }, "data": mimo_taps_by_rate(&support_paths, true) })
     }).collect();
     crate::recorded_answers::check("fir_fixture_taps", &serde_json::json!(entries));
+}
+
+#[test]
+fn the_export_note_names_the_mimo_runs_own_support_cap() {
+    let mut project = project(3, true);
+    let mut settings = calibration_from_project(&project);
+    settings.mimo_max_supports = 2;
+    store_calibration(&mut project, &settings);
+    let compute = ComputeIdentity::default();
+    let mut cached = cache(&project, 1, compute.clone());
+    cached.labels.mimo_max_supports = 4;
+    let book = ResultBook::from_cache(Some(cached));
+    let now = crate::LocalTime {
+        year: 2024,
+        month: 1,
+        day: 2,
+        hour: 3,
+        minute: 4,
+        second: 5,
+    };
+    let note = crate::export_run::describe(&book, &project, &compute, now)
+        .unwrap()
+        .camilla()
+        .note;
+    assert!(note.contains("max 2 per input"), "{note}");
+}
+
+#[test]
+fn cached_rc_pieces_use_the_basis_recorded_at_calibration() {
+    use secs_types::calibration::RcHiBasis;
+    let project = project(3, false);
+    let compute = ComputeIdentity::default();
+    let pieces = |basis, hz| {
+        let mut cached = cache(&project, 0, compute.clone());
+        cached.calibration.notes = vec![secs_types::notes::Note::RcLimit {
+            hz,
+            auto: true,
+            schroeder_hz: Some(280.),
+            basis,
+            factor: 2,
+            band_hz: Some(310.),
+            band_t60_s: Some(0.8),
+            positions: Some(3),
+        }];
+        let book = ResultBook::from_cache(Some(cached));
+        let now = crate::LocalTime {
+            year: 2024,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+            second: 5,
+        };
+        crate::export_run::describe(&book, &project, &compute, now)
+            .unwrap()
+            .filters()
+            .rc_pieces
+            .join(" ")
+    };
+    let agreement = pieces(RcHiBasis::Agreement, 210.);
+    assert!(
+        agreement.contains("3곳") && !agreement.contains("룸 볼륨"),
+        "{agreement}"
+    );
+    let lenient = pieces(RcHiBasis::Lenient, 500.);
+    assert!(lenient.contains("대역 310 Hz × 2"), "{lenient}");
 }

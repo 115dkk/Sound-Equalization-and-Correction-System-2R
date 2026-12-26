@@ -1362,7 +1362,13 @@ fn design_rejects_invalid_settings_before_allocation() {
             &context,
             &*design::production_fitters(&context),
         );
-        if !matches!(&result, Err(crate::EngineError::Input(m)) if m.starts_with(&prefix)) {
+        // The filter order has a variant of its own, with the same message.
+        let refused = matches!(
+            &result,
+            Err(error @ (crate::EngineError::Input(_) | crate::EngineError::SubFilterOrder { .. }))
+                if error.to_string().starts_with(&format!("invalid input: {prefix}"))
+        );
+        if !refused {
             failures.push(format!("{prefix}: {:?}", result.err()));
         }
     }
@@ -1407,4 +1413,211 @@ fn room_volume_predicate_ignores_zero_and_nonfinite() {
     }
     config.room_volume_m3 = Some(120.0);
     assert_eq!(crate::levels::room_volume(&config), Some(120.0));
+}
+
+/// A main with a crossover is corrected as if a position without every sub had
+/// not measured it. Averaging the bare main there raised the bass by several dB.
+#[test]
+fn rc_skips_positions_without_every_sub() {
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let ctx = Context::serial();
+    let run = |measurements: &crate::MeasurementSet, config: &crate::EngineConfig| {
+        crate::design(
+            &DesignRequest {
+                measurements,
+                config,
+                tuning: &case.tuning,
+                subs_only: false,
+                adapter_notes: &[],
+            },
+            &ctx,
+            &*design::production_fitters(&ctx),
+        )
+        .unwrap()
+    };
+    let others = || case.measurements.positions.iter().map(|(p, _)| *p).skip(1);
+    assert_eq!(case.measurements.positions[0].0, case.config.main_position);
+    // One position of several, then every one but the reference.
+    for incomplete in [vec![others().next().unwrap()], others().collect()] {
+        let without = |gone: &dyn Fn(&str) -> bool| {
+            let mut set = case.measurements.clone();
+            for (position, roles) in &mut set.positions {
+                roles.retain(|(role, _)| !incomplete.contains(position) || !gone(role));
+            }
+            set
+        };
+        let partial = run(&without(&|role| role == "SW2"), &case.config);
+        let is_main = |role: &str| case.config.mains.iter().any(|main| main == role);
+        let expected = run(
+            &without(&|role| role == "SW2" || is_main(role)),
+            &case.config,
+        );
+        assert_eq!(partial.ref_level.to_bits(), expected.ref_level.to_bits());
+        assert_eq!(
+            serde_json::to_value(partial.signal_chain()).unwrap(),
+            serde_json::to_value(expected.signal_chain()).unwrap(),
+            "{incomplete:?}"
+        );
+    }
+    // Without a crossover the main plays alone, so no sub is missing.
+    let mut config = case.config.clone();
+    config.xo.clear();
+    let mut set = case.measurements.clone();
+    set.positions[1].1.retain(|(role, _)| role != "SW2");
+    let (partial, full) = (run(&set, &config), run(&case.measurements, &config));
+    for (partial, full) in partial.mains.iter().zip(&full.mains) {
+        assert_eq!(partial.gain_db.to_bits(), full.gain_db.to_bits());
+        assert!(partial.response == full.response, "{}", partial.role);
+    }
+}
+
+#[test]
+fn inactive_sub_filters_do_not_block_design() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_manual").config;
+    let (role, sub) = &mut config.sub_manual[0];
+    (sub.hp_hz, sub.lp_hz) = (90.0, 80.0);
+    let role = &role.clone();
+    let result = design::check_config(&config);
+    assert!(
+        matches!(&result, Err(crate::EngineError::SubFilterOrder { role: r, .. }) if *r == *role)
+    );
+    config.subs.retain(|r| r != role);
+    design::check_config(&config).unwrap();
+}
+
+#[test]
+fn active_manual_sub_values_must_be_finite() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_manual").config;
+    config.sub_manual[0].1.delay_ms = f64::NAN;
+    assert!(matches!(
+        design::check_config(&config),
+        Err(crate::EngineError::Input(_))
+    ));
+}
+
+#[test]
+fn calibrate_rejects_bad_manual_filters_before_design() {
+    use secs_compute::{CancelToken, MemoryBudget, NoProgress};
+    use secs_types::calibration::{CalibrationSettings, SubEntry};
+
+    let case = cases::load(&crate::tests::Oracle, "room_manual");
+    let role = &case.config.subs[0];
+    let view = crate::ProjectView {
+        groups: &case.config.groups,
+        project_xo: &case.config.xo,
+        target: &case.config.target,
+        inverted: &[],
+    };
+    let ctx = Context::new(
+        1,
+        MemoryBudget::new(1024),
+        Arc::new(NoProgress),
+        CancelToken::new(),
+    );
+    for (field, hz, q, db) in [
+        ("peq", 60.0, 0.0, 3.0),
+        ("peq", 9.9, 1.0, 3.0),
+        ("peq", 501.0, 1.0, 3.0),
+        ("peq", 60.0, 20.01, 3.0),
+        ("peq", 60.0, 1.0, -30.1),
+        ("peq", 60.0, 1.0, 12.1),
+        ("peq", 60.0, 1.0, f64::INFINITY),
+        ("allpass", 0.0, 1.0, 0.0),
+        ("allpass", 80.0, 0.09, 0.0),
+        ("allpass", 80.0, f64::NAN, 0.0),
+    ] {
+        let mut sub = SubEntry {
+            mode: "fixed".into(),
+            ..Default::default()
+        };
+        if field == "peq" {
+            sub.peq.push((hz, q, db));
+        } else {
+            sub.allpass.push((hz, q));
+        }
+        let settings = CalibrationSettings {
+            subs_manual: vec![(role.clone(), sub)],
+            ..Default::default()
+        };
+        let error = crate::calibrate(
+            &crate::CalibrationRequest {
+                view: &view,
+                irs: &case.measurements,
+                settings: &settings,
+                subs_only: true,
+            },
+            &ctx,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, crate::EngineError::Input(message)
+                if message.starts_with(&format!("sub_manual.{role}.{field}"))),
+            "{field}: {hz} {q} {db}: {error}"
+        );
+    }
+    let mut config = case.config;
+    let sub = &mut config.sub_manual[0].1;
+    sub.allpass = vec![(10.0, 0.1), (500.0, 20.0)];
+    sub.peq = vec![(10.0, 20.0, -30.0), (500.0, 0.1, 12.0)];
+    design::check_config(&config).unwrap();
+}
+
+#[test]
+fn calibrate_refuses_nonfinite_filtered_response_from_finite_input() {
+    let mut case = cases::load(&crate::tests::Oracle, "room_manual");
+    let role = &case.config.subs[0];
+    let sub = case.measurements.positions[0]
+        .1
+        .iter_mut()
+        .find(|(r, _)| r == role)
+        .unwrap();
+    // The samples and the filter are valid in isolation. Together the 12 dB
+    // peak near 60 Hz overflows the filtered spectrum.
+    sub.1.samples = crate::Samples::F64(vec![f64::MAX / 2.0].into());
+    let settings = secs_types::calibration::CalibrationSettings {
+        subs_manual: vec![(
+            role.clone(),
+            secs_types::calibration::SubEntry {
+                peq: vec![(60.0, 1.0, 12.0)],
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let error = crate::calibrate(
+        &crate::CalibrationRequest {
+            view: &crate::ProjectView {
+                groups: &case.config.groups,
+                project_xo: &case.config.xo,
+                target: &case.config.target,
+                inverted: &[],
+            },
+            irs: &case.measurements,
+            settings: &settings,
+            subs_only: true,
+        },
+        &Context::serial(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, crate::EngineError::Input(message)
+            if message.contains(role) && message.contains("non-finite response")),
+        "{error}"
+    );
+}
+
+#[test]
+fn bundle_layout_rear_trim_must_be_finite() {
+    let mut config = cases::load(&crate::tests::Oracle, "room_dba").config;
+    for trim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        config.bundle_layouts[0].1.rear_trim_ms = trim;
+        assert!(
+            matches!(
+                design::check_config(&config),
+                Err(crate::EngineError::Input(ref message))
+                    if message.contains("bundle_layouts.") && message.contains("rear_trim_ms")
+            ),
+            "{trim}"
+        );
+    }
 }

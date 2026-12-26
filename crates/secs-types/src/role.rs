@@ -458,30 +458,34 @@ fn python_words(text: &str) -> Vec<&str> {
 
 fn lookup_title(key: &str) -> Option<&'static str> {
     for role in ROLES {
-        if title_key(role) == key || title_key(role_code(role)) == key {
+        if [role, role_code(role), role_label(role)]
+            .into_iter()
+            .any(|name| title_key(name) == key)
+        {
             return Some(role);
         }
     }
     let direct = match key {
-        "FL" => "L",
-        "FR" => "R",
-        "FC" | "CEN" | "CENTER" => "C",
-        "SL" | "LSS" | "SIDEL" => "Ls",
-        "SR" | "RSS" | "SIDER" => "Rs",
-        "SBL" | "LSB" | "BL" => "Lb",
-        "SBR" | "RSB" | "BR" => "Rb",
-        "FWL" => "Lw",
-        "FWR" => "Rw",
-        "TFL" => "Tfl",
-        "TFR" => "Tfr",
-        "TML" => "Tml",
-        "TMR" => "Tmr",
-        "TRL" | "TBL" => "Tbl",
-        "TRR" | "TBR" => "Tbr",
-        "FHL" => "Hfl",
-        "FHR" => "Hfr",
-        "RHL" | "HRL" => "Hbl",
-        "RHR" | "HRR" => "Hbr",
+        // The Korean names are the ones the app shows (ko.json measure.role.*).
+        "FL" | "왼쪽" => "L",
+        "FR" | "오른쪽" => "R",
+        "FC" | "CEN" | "CENTER" | "센터" => "C",
+        "SL" | "LSS" | "SIDEL" | "왼쪽서라운드" => "Ls",
+        "SR" | "RSS" | "SIDER" | "오른쪽서라운드" => "Rs",
+        "SBL" | "LSB" | "BL" | "왼쪽리어서라운드" => "Lb",
+        "SBR" | "RSB" | "BR" | "오른쪽리어서라운드" => "Rb",
+        "FWL" | "왼쪽와이드" => "Lw",
+        "FWR" | "오른쪽와이드" => "Rw",
+        "TFL" | "왼쪽탑프론트" => "Tfl",
+        "TFR" | "오른쪽탑프론트" => "Tfr",
+        "TML" | "왼쪽탑미들" => "Tml",
+        "TMR" | "오른쪽탑미들" => "Tmr",
+        "TRL" | "TBL" | "왼쪽탑리어" => "Tbl",
+        "TRR" | "TBR" | "오른쪽탑리어" => "Tbr",
+        "FHL" | "왼쪽프론트하이트" => "Hfl",
+        "FHR" | "오른쪽프론트하이트" => "Hfr",
+        "RHL" | "HRL" | "왼쪽리어하이트" => "Hbl",
+        "RHR" | "HRR" | "오른쪽리어하이트" => "Hbr",
         "SUB" | "SW" | "LFE" | "SUBWOOFER" | "서브" | "서브우퍼" => "SW1",
         _ => {
             for prefix in ["LFE", "SUB", "SUBWOOFER", "서브", "서브우퍼"] {
@@ -603,5 +607,40 @@ mod tests {
         assert_eq!(role_from_title("SUB01", None), None);
         assert_eq!(role_from_title("서브우퍼02", None), None);
         assert_eq!(role_from_title("DBA L", None), None);
+    }
+
+    #[test]
+    fn titles_with_the_channel_names_on_screen_name_their_role() {
+        for (title, role) in [
+            ("Left", "L"),
+            ("right", "R"),
+            ("Center 3", "C"),
+            ("Left Surround 2", "Ls"),
+            ("Right Top Front", "Tfr"),
+            ("왼쪽", "L"),
+            ("오른쪽", "R"),
+            ("센터", "C"),
+            ("왼쪽 서라운드", "Ls"),
+            ("오른쪽서라운드 2", "Rs"),
+            ("왼쪽 리어 서라운드", "Lb"),
+            ("오른쪽 리어 서라운드", "Rb"),
+            ("왼쪽 와이드", "Lw"),
+            ("오른쪽 와이드", "Rw"),
+            ("왼쪽 탑 프론트", "Tfl"),
+            ("오른쪽 탑 프론트", "Tfr"),
+            ("왼쪽 탑 미들", "Tml"),
+            ("오른쪽 탑 미들", "Tmr"),
+            ("왼쪽 탑 리어", "Tbl"),
+            ("오른쪽 탑 리어", "Tbr"),
+            ("왼쪽 프론트 하이트", "Hfl"),
+            ("오른쪽 프론트 하이트", "Hfr"),
+            ("왼쪽 리어 하이트", "Hbl"),
+            ("오른쪽 리어 하이트", "Hbr"),
+        ] {
+            assert_eq!(role_from_title(title, None), Some(role), "{title}");
+        }
+        for title in ["Hallway 1", "Left over", "왼쪽 벽", "Custom"] {
+            assert_eq!(role_from_title(title, None), None, "{title}");
+        }
     }
 }

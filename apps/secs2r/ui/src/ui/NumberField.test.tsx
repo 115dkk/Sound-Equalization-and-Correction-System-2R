@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, fireEvent, screen } from "@testing-library/react";
-import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { useRef, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWith } from "../test/render";
 import { NumberField, checkNumber, stepNumber } from "./NumberField";
 
@@ -13,6 +13,21 @@ describe("number field", () => {
     expect(checkNumber("−12,5", -30, 30)).toEqual({ ok: true, value: -12.5 });
     expect(checkNumber("12dB", 0, 100)).toEqual({ ok: false, reason: "nan" });
     expect(checkNumber(" ", 0, 100)).toEqual({ ok: false, reason: "empty" });
+  });
+
+  it("reads commas between groups of three as grouping in a whole-number field only (ui_flow-06)", () => {
+    expect(checkNumber("65,536", 0, 4194304, 0)).toEqual({ ok: true, value: 65536 });
+    expect(checkNumber("1,048,576", 0, 4194304, 0)).toEqual({ ok: true, value: 1048576 });
+    expect(checkNumber("−1,000", -5000, 0, 0)).toEqual({ ok: true, value: -1000 });
+    expect(checkNumber("12,5", 0, 100, 0)).toEqual({ ok: true, value: 12.5 });
+    expect(checkNumber("−12,5", -30, 30, 1)).toEqual({ ok: true, value: -12.5 });
+    expect(checkNumber("1,234", 0, 10, 3)).toEqual({ ok: true, value: 1.234 });
+    const onChange = vi.fn();
+    renderWith(<NumberField id="fir_budget" label="FIR 탭 예산" value={0} onChange={onChange} min={0} max={4194304} step={1024} />);
+    const input = screen.getByRole("spinbutton", { name: "FIR 탭 예산" });
+    fireEvent.change(input, { target: { value: "65,536" } });
+    fireEvent.blur(input);
+    expect(onChange.mock.calls).toEqual([[65536]]);
   });
 
   it("steps inside the range and rounds to the shown decimals", () => {
@@ -129,5 +144,103 @@ describe("number field", () => {
     // Clearing rejection after upper limit is raised keeps the stored value 95.
     act(() => setProps({ rejectionToken: null }));
     expect(input.value).toBe("95");
+  });
+});
+
+describe("number field while the stored value lags behind the keys", () => {
+  afterEach(() => vi.useRealTimers());
+
+  /** A field whose host stores each value `lag` ms after the previous one, as `store` keeps it. */
+  function setup(lag: number, store: (value: number) => number = (value) => value) {
+    vi.useFakeTimers();
+    const sent: number[] = [];
+    let external!: (value: number) => void;
+    function Host() {
+      const [value, setValue] = useState(80);
+      external = setValue;
+      const queue = useRef(Promise.resolve());
+      const onChange = (next: number) => {
+        sent.push(next);
+        queue.current = queue.current.then(() => new Promise<void>((done) => setTimeout(() => {
+          setValue(store(next));
+          done();
+        }, lag)));
+      };
+      return <NumberField id="xo" label="XO" value={value} onChange={onChange} min={40} max={200} step={5} unit="Hz" />;
+    }
+    renderWith(<Host />);
+    const input = screen.getByRole("spinbutton") as HTMLInputElement;
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    return { sent, input, wait, external: (value: number) => act(() => external(value)) };
+  }
+
+  it("takes ten steps for ten held keys", async () => {
+    const { sent, input, wait } = setup(80);
+    for (let i = 0; i < 10; i++) {
+      fireEvent.keyDown(input, { key: "ArrowUp" });
+      await wait(33);
+    }
+    await wait(2000);
+    expect(sent).toEqual([85, 90, 95, 100, 105, 110, 115, 120, 125, 130]);
+    expect(input.value).toBe("130");
+  });
+
+  it.each(["Enter", "blur"])("keeps the outstanding step across an untouched %s", async (event) => {
+    const { sent, input, wait } = setup(80);
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    if (event === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+    else {
+      fireEvent.blur(input);
+      fireEvent.focus(input);
+    }
+    expect(input.value).toBe("85");
+    expect(sent).toEqual([85]);
+
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(sent).toEqual([85, 90]);
+    await wait(80);
+    expect(input.getAttribute("aria-valuenow")).toBe("85");
+    expect(input.value).toBe("90");
+    await wait(80);
+    expect(input.getAttribute("aria-valuenow")).toBe("90");
+  });
+
+  it("does not repeat a step to the upper limit before its reply", async () => {
+    const { sent, input, wait } = setup(80);
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(sent).toEqual([130, 180, 200]);
+    expect(input.value).toBe("200");
+    await wait(240);
+    expect(input.getAttribute("aria-valuenow")).toBe("200");
+  });
+
+  it("goes back a step before the first one is stored, by key or by typing", async () => {
+    const { sent, input, wait } = setup(50);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    await wait(500);
+    expect(sent).toEqual([85, 80]);
+    expect(input.value).toBe("80");
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.change(input, { target: { value: "80" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await wait(500);
+    expect(sent).toEqual([85, 80, 85, 80]);
+    expect(input.value).toBe("80");
+  });
+
+  it("still shows a clamped value and an outside change", async () => {
+    const { input, wait, external } = setup(50, (value) => Math.min(value, 88));
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    await wait(500);
+    expect(input.value).toBe("88");
+    external(60);
+    expect(input.value).toBe("60");
   });
 });

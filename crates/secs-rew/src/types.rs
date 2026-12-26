@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -105,22 +105,115 @@ impl RewError {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    gate: Mutex<()>,
+    changed: Condvar,
+}
+
 impl CancelToken {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        let _gate = self.0.gate.lock().unwrap();
+        self.0.cancelled.store(true, Ordering::Release);
+        self.0.changed.notify_all();
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire)
     }
     pub(crate) fn wait(&self, duration: Duration) -> bool {
-        let start = std::time::Instant::now();
-        while !self.is_cancelled() && start.elapsed() < duration {
-            std::thread::sleep(
-                (duration - start.elapsed().min(duration)).min(Duration::from_millis(10)),
-            );
-        }
+        let gate = self.0.gate.lock().unwrap();
+        drop(
+            self.0
+                .changed
+                .wait_timeout_while(gate, duration, |_| !self.is_cancelled())
+                .unwrap(),
+        );
         self.is_cancelled()
+    }
+
+    /// Commits the start attempt under the cancellation watcher's lock.
+    /// An interrupt can reach the server ahead of the start on another connection,
+    /// so keep interrupting while the reply is pending and confirm afterwards.
+    /// Join the watcher before returning so it cannot affect a later operation.
+    pub(crate) fn watch_start<S, T, I: Send>(
+        &self,
+        start: impl FnOnce() -> S,
+        operation: impl FnOnce(S) -> T,
+        retry_interval: Duration,
+        interrupt: impl Fn(bool) -> I + Send,
+    ) -> std::io::Result<Option<(T, Option<I>)>> {
+        let start_pending = AtomicBool::new(false);
+        let finished = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let gate = self.0.gate.lock().unwrap();
+            if self.is_cancelled() {
+                return Ok(None);
+            }
+            let finished = &finished;
+            let start_pending = &start_pending;
+            let watcher = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let gate = self.0.gate.lock().unwrap();
+                let mut gate = self
+                    .0
+                    .changed
+                    .wait_while(gate, |_| {
+                        !self.is_cancelled() && !finished.load(Ordering::Relaxed)
+                    })
+                    .unwrap();
+                if finished.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let pending =
+                    || start_pending.load(Ordering::Relaxed) && !finished.load(Ordering::Relaxed);
+                while pending() {
+                    drop(gate);
+                    let _ = interrupt(false);
+                    gate = self.0.gate.lock().unwrap();
+                    (gate, _) = self
+                        .0
+                        .changed
+                        .wait_timeout_while(gate, retry_interval, |_| pending())
+                        .unwrap();
+                }
+                drop(gate);
+                Some(interrupt(true))
+            })?;
+            // The decision to dispatch and cancel() share the gate. Do not
+            // hold it over a blocking SPL request: only Cancel may unblock it.
+            start_pending.store(true, Ordering::Relaxed);
+            let guard = CancelWatch {
+                state: &self.0,
+                finished,
+            };
+            drop(gate);
+            let reply = start();
+            {
+                let _gate = self.0.gate.lock().unwrap();
+                start_pending.store(false, Ordering::Relaxed);
+                self.0.changed.notify_all();
+            }
+            let result = operation(reply);
+            drop(guard);
+            Ok(Some((result, watcher.join().unwrap())))
+        })
+    }
+}
+
+// The completion flag is synchronized by the same lock the watcher waits on.
+// Signal completion even if the operation panics before its normal return.
+struct CancelWatch<'a> {
+    state: &'a CancelState,
+    finished: &'a AtomicBool,
+}
+
+impl Drop for CancelWatch<'_> {
+    fn drop(&mut self) {
+        let _gate = self.state.gate.lock().unwrap();
+        self.finished.store(true, Ordering::Relaxed);
+        self.state.changed.notify_all();
     }
 }
 
@@ -294,6 +387,8 @@ pub struct RoleOutcome {
     pub result: Result<Option<MeasurementResult>, RewError>,
     /// Why subscribing to REW's progress failed; the sweep still ran.
     pub subscribe_error: Option<String>,
+    /// Why REW took no Cancel although its sweep may still be running.
+    pub cancel_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

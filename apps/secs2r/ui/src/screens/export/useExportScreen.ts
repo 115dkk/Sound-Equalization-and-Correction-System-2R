@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ApplySettings } from "../../ipc/bindings/ApplySettings";
 import { IpcFailure } from "../../ipc/client";
 import { managedTargets } from "../../host/model";
 import { useHost, useResource, useSession } from "../../state/react";
+import type { LedgerState } from "../../state/jobLedger";
 import { useJobLedger } from "../../state/useJobLedger";
 import { isActiveJob } from "../../state/jobRetention";
+import { createStore } from "../../state/store";
 import type { Patch } from "../../state/writers";
 import { startCalibration } from "../../state/calibration";
 import { activeExport, startExport } from "../../state/exportRun";
 import { CAMILLA_EXE_FILE, DEFAULT_APPLY, addressProblem, applyWanted, defaultExportTab, withExePath, type ApplyTarget, type ExportActions, type ExportView, type HostFailure } from "./types";
+
+function activeApply(ledger: LedgerState): ApplyTarget | null {
+  const request = ledger.starting.find((start) => start.method === "apply_camilla" || start.method === "apply_eqapo")
+    ?? ledger.jobs.find((job) => job.kind === "apply" && job.request !== null && isActiveJob(job.status))?.request;
+  return request?.method === "apply_camilla" ? "camilla" : request?.method === "apply_eqapo" ? "eqapo" : null;
+}
 
 export function useExportScreen(): { view: ExportView | null; actions: ExportActions } {
   const session = useSession();
@@ -24,6 +32,10 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
   const appSettings = useResource("appSettings");
   const applyStatus = useResource("applyStatus");
   const dsp = useResource("dsp");
+  // 다시 확인 is busy with its own read only, not with the poll of 관리.
+  const [rereading, setRereading] = useState(false);
+  const applyStarting = useMemo(() => createStore<ApplyTarget | null>(null), [session]);
+  const startingApply = useSyncExternalStore(applyStarting.subscribe, applyStarting.getSnapshot);
   const methodsRead = useRef<typeof session | null>(null);
   useEffect(() => {
     // Session startup normally reads this already. A screen with no snapshot
@@ -130,6 +142,26 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       if (epoch !== session.jobs.epoch || !(error instanceof IpcFailure)) return;
       session.host.set({ applyRuns: { ...session.host.getSnapshot().applyRuns, [target]: { status: "failed", error: error.error } } });
     };
+    const runApply = (target: ApplyTarget, call: () => Promise<unknown>) => {
+      if (applyStarting.getSnapshot() !== null || activeApply(session.jobs.getSnapshot()) !== null) return;
+      const epoch = session.jobs.epoch;
+      const guard = session.projectGuard();
+      // The ledger takes over once the service replies; hold from the first press through that reply.
+      applyStarting.set(target);
+      session.run(async () => {
+        try {
+          if (!await saving) return;
+          // Blurring either field normally saves it; the button also handles drafts still on screen.
+          if (target === "camilla" && (!await saveAddress() || !await saveExe() || !await saving)) return;
+          if (guard.alive()) await call();
+        } catch (error) {
+          refused(target, epoch, error);
+          throw error;
+        } finally {
+          applyStarting.set(null);
+        }
+      });
+    };
     return {
       selectTab: (tab) => session.host.set({ exportTab: tab }),
       exportFiles: (kind) => startExport(session, kind),
@@ -155,31 +187,15 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       },
       setCamillaAddress: (text) => session.host.set({ applyAddressDraft: text === storedAddress() ? null : text }),
       saveCamillaAddress: () => void saveAddress(),
-      refreshApplyStatus: () => void session.stores.applyStatus.load(),
-      applyCamilla: () => session.run(async () => {
-        const epoch = session.jobs.epoch;
-        // Leaving the address or executable field for this button already saves it; Enter-less keyboard paths save here.
-        const guard = session.projectGuard();
-        if (!await saving || !await saveAddress() || !await saveExe() || !await saving || !guard.alive()) return;
+      refreshApplyStatus: () => {
+        setRereading(true);
+        void session.stores.applyStatus.load().finally(() => setRereading(false));
+      },
+      applyCamilla: () => runApply("camilla", () => {
         const devices = session.host.getSnapshot().camillaDevices;
-        try {
-          await session.call({ method: "apply_camilla", params: devices.capture.type !== "file" || devices.playback.type !== "file" ? { camilla_devices: devices } : {} });
-        } catch (error) {
-          refused("camilla", epoch, error);
-          throw error;
-        }
+        return session.call({ method: "apply_camilla", params: devices.capture.type !== "file" || devices.playback.type !== "file" ? { camilla_devices: devices } : {} });
       }),
-      applyEqapo: () => session.run(async () => {
-        const epoch = session.jobs.epoch;
-        const guard = session.projectGuard();
-        if (!await saving || !guard.alive()) return;
-        try {
-          await session.call({ method: "apply_eqapo" });
-        } catch (error) {
-          refused("eqapo", epoch, error);
-          throw error;
-        }
-      }),
+      applyEqapo: () => runApply("eqapo", () => session.call({ method: "apply_eqapo" })),
       revertEqapo: () => session.run(async () => {
         const epoch = session.jobs.epoch;
         session.host.set({ applyReverting: true });
@@ -205,10 +221,9 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
       installHost: (target) => hostAction("install", target, () => session.call({ method: "host_install" })),
       stopManaging: (target) => hostAction("stop", target, () => session.call({ method: "host_stop_managing" })),
     };
-  }, [session]);
+  }, [session, applyStarting]);
   const jobs = ledger.jobs.filter((job) => isActiveJob(job.status));
   const recalibrating = jobs.some((job) => ["calibrate", "recommend_xo", "mimo"].includes(job.kind));
-  const applyRequest = jobs.find((job) => job.kind === "apply")?.request;
   return { view: results && settings && project ? {
     tab: host.exportTab ?? defaultExportTab({ tutorial, apply: { settings: applySettings, windows } }),
     results, settings: { mode: results.calibration?.mode ?? settings.mode, ultra_ms: results.calibration?.ultra_ms ?? settings.ultra_ms, mimo_on: settings.mimo_on },
@@ -220,12 +235,12 @@ export function useExportScreen(): { view: ExportView | null; actions: ExportAct
     nativeDevices: bootstrap?.platform.os === "windows" && !methods?.native_error && methods?.native_devices.length ? methods.native_devices : null,
     outputRate: dsp?.fields.output_rate ?? null, extraRates: host.extraRates,
     apply: {
-      settings: applySettings, addressDraft: host.applyAddressDraft, exeDraft: host.applyExeDraft, status: applyStatus, checking: host.applyChecking, windows,
+      settings: applySettings, addressDraft: host.applyAddressDraft, exeDraft: host.applyExeDraft, status: applyStatus, checking: applyStatus === null ? host.applyChecking : rereading, windows,
       host: {
         service: applyStatus?.host ?? null, status: applyStatus?.host === "running" ? applyStatus.host_status ?? null : null,
         installing: host.hostInstalling, stopping: host.hostStopping, failure: host.hostFailure, now: Date.now(),
       },
-      applying: applyRequest?.method === "apply_camilla" ? "camilla" : applyRequest?.method === "apply_eqapo" ? "eqapo" : null,
+      applying: startingApply ?? activeApply(ledger),
       reverting: host.applyReverting, runs: host.applyRuns,
     },
   } : null, actions };

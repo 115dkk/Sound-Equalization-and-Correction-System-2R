@@ -210,6 +210,13 @@ fn explicit_gpu_without_a_gpu_refuses_fir_supports_only() {
     // IIR supports run on the CPU, so the request gets past the device check
     // and stops at the next precondition: no calibration has run yet.
     assert_eq!(code(false), ErrorCode::EngineInput);
+    settings.mimo_fir = false;
+    settings.mimo_max_supports = 1;
+    support::calibrate_and_run_mimo(&service, &settings);
+    assert_eq!(
+        support::read_results(&service).mimo.unwrap().compute.reason,
+        Some(ComputeReason::IirReference)
+    );
     drop(service);
     fs::remove_dir_all(root).unwrap();
 }
@@ -459,5 +466,73 @@ fn a_gpu_failure_is_remembered_when_the_cpu_retry_is_cancelled() {
     let status = status(&service);
     assert!(!status.gpu_available);
     assert_eq!(status.reason, ComputeReason::DeviceFailure);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cpu_iir_stays_current_after_switching_preference() {
+    let root = support::temp_root("cpu-iir-switch-pref");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = support::write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_fir = false;
+    settings.mimo_max_supports = 1;
+    let service = Service::new(Deps {
+        acceleration: Arc::new(fake_gpu),
+        ..Default::default()
+    });
+    support::open(&service, &path);
+    let set_pref = |compute| {
+        call(
+            &service,
+            Request::AppSettingsSet(AppSettingsParams {
+                settings: AppSettings {
+                    compute,
+                    ..Default::default()
+                },
+            }),
+        );
+    };
+    set_pref(ComputePreference::Cpu);
+    let events = Arc::new(support::Events::default());
+    let Response::Calibrate(started) = support::call_ok(
+        &service,
+        Request::Calibrate(CalibrateParams {
+            settings: Some(settings),
+            mimo: true,
+            ..Default::default()
+        }),
+        events.clone(),
+    ) else {
+        panic!()
+    };
+    let finished = events.wait(started.job, std::time::Duration::from_secs(120));
+    assert!(matches!(
+        finished,
+        JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            ..
+        }
+    ));
+    let initial = support::read_results(&service);
+    let initial_mimo = initial.mimo.expect("initial IIR MIMO result");
+    assert!(!initial_mimo.stale);
+    assert_eq!(
+        initial_mimo.compute.reason,
+        Some(ComputeReason::IirReference)
+    );
+    for preference in [ComputePreference::Auto, ComputePreference::Gpu] {
+        set_pref(preference);
+        let after = support::read_results(&service);
+        let mimo = after.mimo.expect("IIR MIMO result after preference switch");
+        assert!(
+            !mimo.stale,
+            "IIR MIMO became stale after switching from Cpu to {preference:?}"
+        );
+        assert_eq!(
+            after.mimo_export, initial.mimo_export,
+            "IIR MIMO export decision changed after switching from Cpu to {preference:?}"
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }

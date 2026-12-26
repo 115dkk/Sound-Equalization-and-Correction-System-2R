@@ -53,6 +53,7 @@ const PHASES: Record<string, UpdatePhase> = {
 
 function makeApi(status: Partial<UpdateStatus> = {}, view: Partial<Omit<UpdateView, "status">> = {}) {
   const actions = {
+    editsPending: vi.fn(() => false),
     check: vi.fn(async () => {}),
     download: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
@@ -206,6 +207,70 @@ describe("update badge", () => {
     expect(ui("update.restart.confirm")).toBeNull();
     await settle();
     expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+  });
+
+  it("counts a calculation before the start reply and permits restarting after its refusal", async () => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => {
+      await session.start();
+      await session.call({ method: "project_open", params: { path: "/saved.secs" } });
+    });
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+
+    const request = mock.request;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (sent) => {
+      if (sent.method === "calibrate") { await held; throw new Error("calculation refused"); }
+      return request(sent);
+    });
+    try {
+      let start!: Promise<unknown>;
+      act(() => { start = session.call({ method: "calibrate", params: { settings: null, subs_only: false } }); });
+      const outcome = start.catch((error: unknown) => error);
+      expect(session.jobs.getSnapshot().starting.map((job) => job.method)).toEqual(["calibrate"]);
+      expect(session.jobs.getSnapshot().jobs.map((job) => job.kind)).toEqual(["status_watch"]);
+
+      fireEvent.click(need("update.restart"));
+      expect(need("update.restart.confirm").textContent).toContain("진행 중인 작업은 멈춥니다.");
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(false);
+      fireEvent.click(need("update.restart.confirm.cancel"));
+
+      await act(async () => { release(); expect(await outcome).toEqual(new Error("calculation refused")); });
+      expect(session.jobs.getSnapshot().starting).toEqual([]);
+      fireEvent.click(need("update.restart"));
+      expect(ui("update.restart.confirm")).toBeNull();
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+    } finally { release(); spy.mockRestore(); }
+  });
+
+  it.each(["accepted", "refused"] as const)("asks before restarting while an edit is still being answered (%s)", async (end) => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => { await session.start(); await session.call({ method: "project_save", params: { path: "/saved.secs" } }); });
+    const request = mock.request;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    // The writer queues the edit: it counts as pending before its request is sent.
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (sent) => {
+      if (sent.method === "dsp_set") { await held; if (end === "refused") throw new Error("edit refused"); }
+      return request(sent);
+    });
+    try {
+      let edit!: Promise<unknown>;
+      act(() => { edit = session.writers.dsp.edit({ fir_taps: 4096 }); });
+      expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+      fireEvent.click(need("update.restart"));
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(false);
+      expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
+      await act(async () => { release(); await edit; });
+      // The question keeps its reason while it is open.
+      expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
+    } finally { release(); spy.mockRestore(); }
   });
 
   it("opens a portable copy's release page through openRelease and draws a plain bar while downloading", () => {
@@ -377,6 +442,18 @@ describe("update settings", () => {
     expect(session.stores.appSettings.getSnapshot()?.updates).toBe("notify");
     expect(mock.calls.some((call) => call.method === "app_settings_set" && call.params.settings.updates === "notify")).toBe(true);
     expect(need("settings.updates.notify").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the downloaded release instead of offering another check", () => {
+    for (const status of [updateStates.readyOnExit, updateStates.readyOnRequest]) {
+      renderWith(
+        <StaticUpdateScope api={makeApi(status).api}>
+          <SettingsButton initiallyOpen inline />
+        </StaticUpdateScope>,
+      );
+      expect(need("update.check").hasAttribute("disabled")).toBe(true);
+      cleanup();
+    }
   });
 
   it("calls setPolicy, check and download, and shows the version and the last check", () => {

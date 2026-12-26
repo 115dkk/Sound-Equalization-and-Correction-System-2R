@@ -15,7 +15,7 @@ use secs_types::chain::{MimoPaths, SignalChain};
 use secs_types::ipc::{CalibrationSummary, MimoSummary};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CachedRunLabels {
@@ -69,6 +69,27 @@ struct CacheFile {
     results: CachedResults,
 }
 
+impl CacheFile {
+    fn into_results(mut self) -> CachedResults {
+        // Through v6, zero also meant "not computed". The saved summary
+        // cannot distinguish that sentinel from identical responses.
+        let spread = &mut self.results.calibration.verdict.position_spread_db;
+        if self.version < 7 && *spread == Some(0.0) {
+            *spread = None;
+            if self.results.calibration.sub_roles.len() >= 2 {
+                self.results
+                    .calibration
+                    .notices
+                    .push(secs_types::ipc::Notice {
+                        code: secs_types::ipc::LEGACY_SPREAD_UNKNOWN.into(),
+                        params: Default::default(),
+                    });
+            }
+        }
+        self.results
+    }
+}
+
 fn valid_fir_recipes(results: &CachedResults) -> bool {
     results.mimo_paths.as_ref().is_none_or(|mimo| {
         mimo.paths.iter().all(|path| match &path.filter {
@@ -105,10 +126,10 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
         // adds result metrics; serde defaults those lists when reading v4/v5.
         return (valid_fir_recipes(&file.results)
             && ((file.version == 4 && !has_lowrate_fir(&file.results))
-                || ([5, VERSION].contains(&file.version)
+                || ((5..=VERSION).contains(&file.version)
                     && file.fir_materialization_version
                         == secs_dsp::fir::LOWRATE_MATERIALIZATION_VERSION)))
-            .then_some(file.results);
+            .then(|| file.into_results());
     }
     let mut value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let version = value.get("version")?.as_u64()?;
@@ -168,18 +189,35 @@ pub(crate) fn load(project_path: &Path) -> Option<CachedResults> {
         );
     }
     let cache: CacheFile = serde_json::from_value(value).ok()?;
-    (!has_lowrate_fir(&cache.results)).then_some(cache.results)
+    (!has_lowrate_fir(&cache.results)).then(|| cache.into_results())
 }
 
-pub(crate) fn save(project_path: &Path, results: &CachedResults) -> Result<(), std::io::Error> {
+#[cfg(test)]
+fn save(project_path: &Path, results: &CachedResults) -> std::io::Result<()> {
     save_with_limit(project_path, results, MAX_CACHE_BYTES)
 }
 
+#[cfg(test)]
 fn save_with_limit(
     project_path: &Path,
     results: &CachedResults,
     limit: u64,
-) -> Result<(), std::io::Error> {
+) -> std::io::Result<()> {
+    stage_with_limit(project_path, results, limit)?.publish(&path(project_path))
+}
+
+pub(crate) fn stage(
+    project_path: &Path,
+    results: &CachedResults,
+) -> std::io::Result<crate::session::StagedFile> {
+    stage_with_limit(project_path, results, MAX_CACHE_BYTES)
+}
+
+fn stage_with_limit(
+    project_path: &Path,
+    results: &CachedResults,
+    limit: u64,
+) -> std::io::Result<crate::session::StagedFile> {
     if !valid_fir_recipes(results) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -189,7 +227,8 @@ fn save_with_limit(
     let destination = path(project_path);
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    secs_types::fs::write_atomic(&destination, |file| {
+    // A concurrent Save As copies the IR tree. Keep the unpublished file out of it.
+    crate::session::StagedFile::write(project_path, |file| {
         let mut writer = LimitedWriter {
             inner: BufWriter::new(file),
             remaining: limit,
@@ -232,17 +271,17 @@ impl<W: Write> Write for LimitedWriter<W> {
     }
 }
 
-fn path(project_path: &Path) -> PathBuf {
+pub(crate) fn path(project_path: &Path) -> PathBuf {
     project_path.with_extension("irs").join(CACHE_NAME)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use secs_types::chain::SignalChain;
     use secs_types::ipc::{ChannelScore, VerdictSummary};
 
-    fn sample() -> CachedResults {
+    pub(crate) fn sample() -> CachedResults {
         CachedResults {
             calibration: CalibrationSummary {
                 cached: false,
@@ -256,7 +295,7 @@ mod tests {
                     low_band_time_spread_before_ms: 2.0,
                     low_band_time_spread_after_ms: 1.0,
                     added_delay_ms: 4.0,
-                    position_spread_db: 0.0,
+                    position_spread_db: None,
                 },
                 scorecard: Vec::<ChannelScore>::new(),
                 late_energy: vec![],
@@ -697,6 +736,46 @@ mod tests {
             (secs_dsp::fir::LOWRATE_MATERIALIZATION_VERSION + 1).into();
         fs::write(path(&project), serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(load(&project).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_distinguishes_computed_zero_spread_from_legacy_zero() {
+        let root = std::env::temp_dir().join(format!("secs-cache-spread-{}", std::process::id()));
+        let project = root.join("project.secs");
+        let mut results = sample();
+        results.calibration.verdict.position_spread_db = Some(0.0);
+        save(&project, &results).unwrap();
+        let spread = || {
+            let summary = load(&project).unwrap().calibration;
+            (
+                summary.verdict.position_spread_db,
+                summary
+                    .notices
+                    .iter()
+                    .any(|n| n.code == secs_types::ipc::LEGACY_SPREAD_UNKNOWN),
+            )
+        };
+        assert_eq!(spread(), (Some(0.0), false));
+        results.calibration.verdict.position_spread_db = None;
+        save(&project, &results).unwrap();
+        assert_eq!(spread(), (None, false));
+
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&fs::read(path(&project)).unwrap()).unwrap();
+        old["version"] = 6.into();
+        for (sub_roles, expects_notice) in [
+            (vec!["SW1", "SW2"], true),
+            (vec!["SW1"], false),
+            (vec![], false),
+        ] {
+            old["results"]["calibration"]["sub_roles"] = sub_roles.into();
+            for (value, expected) in [(0.0, None), (1.25, Some(1.25))] {
+                old["results"]["calibration"]["verdict"]["position_spread_db"] = value.into();
+                fs::write(path(&project), serde_json::to_vec(&old).unwrap()).unwrap();
+                assert_eq!(spread(), (expected, value == 0.0 && expects_notice));
+            }
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -1,4 +1,5 @@
 import { resultFixture } from "./fixtures";
+import { exportDevicesWasapi } from "../screens/export/fixtures";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,23 @@ import type { ExportParams } from "./bindings/ExportParams";
 import type { Request } from "./bindings/Request";
 import { NEW_PROJECT_DIP_LIMIT } from "./bindings/rules";
 import { umikFile } from "../screens/connect/fixtures";
+
+it.each([["mock", 0], ["native", 3], ["rew", 3]] as const)("the level monitor on the %s method sends %i readings between plays, as monitor.rs does (uirest-03)", async (method, readings) => {
+  const mock = createMockService({ tickMs: 0 });
+  try {
+    const events: JobEvent[] = [];
+    mock.events.subscribe((event) => events.push(event));
+    await mock.request({ method: "measure_configure", params: { method, input_device: null, output_device: null, input_channel: null, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
+    await mock.request({ method: "level_monitor_start", params: { role: null } });
+    const meters = () => events.filter((event) => event.event === "meter").length;
+    for (let tick = 0; tick < 3; tick++) mock.tick();
+    expect(meters()).toBe(readings);
+    // Every method reads while a check sound plays.
+    await mock.request({ method: "level_play", params: { role: "L", master_dbfs: -20 } });
+    mock.tick();
+    expect(meters()).toBe(readings + 1);
+  } finally { mock.dispose(); }
+});
 
 describe("mock MIMO early interval", () => {
   it("defaults to 60 ms from recorded settings and persists edits when reopening a saved project", async () => {
@@ -54,8 +72,8 @@ describe("mock job groups", () => {
     [{ method: "mdat_import", params: { path: "/room.mdat", position: 1, assignments: [] } }, { method: "level_monitor_start", params: { role: null } }],
     [{ method: "level_monitor_start", params: { role: null } }, { method: "measure_position", params: { position: 1 } }],
     [{ method: "measure_position", params: { position: 1 } }, { method: "sample_load", params: { positions: 1 } }],
-    [{ method: "export", params: { kind: "camilla_dsp", folder: "" } }, { method: "apply_camilla", params: {} }],
-    [{ method: "apply_camilla", params: {} }, { method: "export", params: { kind: "camilla_dsp", folder: "" } }],
+    [{ method: "export", params: { kind: "camilla_dsp", folder: "" } }, { method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }],
+    [{ method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }, { method: "export", params: { kind: "camilla_dsp", folder: "" } }],
   ] satisfies [import("./bindings/Request").Request, import("./bindings/Request").Request][]) ("refuses a different job in the same group: %j then %j", async (first, second) => {
     const mock = createMockService({ tickMs: 0 });
     try {
@@ -190,6 +208,8 @@ describe("mock MIMO export state", () => {
   it("marks a MIMO run included, a later change stale, and a new project off", async () => {
     const mock = createMockService({ tickMs: 0 });
     await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
+    // An IIR result does not depend on the device; FIR supports do.
+    await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
     await mock.request({ method: "mimo", params: { settings: null } });
@@ -458,6 +478,9 @@ describe("mock service", () => {
       expect((await mock.request({ method: "results" })).mimo?.compute).toMatchObject({
         requested: "gpu", backend: "cpu", stage: null, reason: "iir_reference", accelerated_systems: 0,
       });
+      await mock.request({ method: "app_settings_set", params: { settings: { ...settings, compute: "cpu" } } });
+      expect((await mock.request({ method: "results" })).mimo?.stale).toBe(false);
+      await mock.request({ method: "app_settings_set", params: { settings: { ...settings, compute: "gpu" } } });
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } });
       await mock.request({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_fir", on: true } } });
       await mock.request({ method: "mimo", params: { settings: null } }); mock.drain();
@@ -764,6 +787,7 @@ describe("mock service", () => {
     mock.drain();
     await mock.request({ method: "calibrate", params: { settings: null, subs_only: false } });
     mock.drain();
+    expect((await mock.request({ method: "results" })).calibration?.verdict.position_spread_db).toBeNull();
     const request = { method: "result_curves", params: { tab: "ba", channel: null, group: null, xo_hz: null, corrected: null } } as const;
     const first = await mock.request(request);
     expect(await mock.request(request)).toEqual(first);
@@ -1065,7 +1089,7 @@ describe("mock export progress", () => {
     { request: { method: "export", params: { kind: "convolution", folder: "" } }, stage: "filters.convolution", contents: 338, bytes: 64 * 1024 ** 2, files: 341 },
     { request: { method: "export", params: { kind: "before_after_mdat", folder: "" } }, stage: "export.prepare", contents: 234, bytes: 32 * 1024 ** 2 },
     { request: { method: "export", params: { kind: "staged_mdat", folder: "" } }, stage: "export.prepare", contents: 585, bytes: 80 * 1024 ** 2 },
-    { request: { method: "apply_camilla", params: {} }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
+    { request: { method: "apply_camilla", params: { camilla_devices: exportDevicesWasapi.camillaDevices } }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
     { request: { method: "apply_eqapo" }, stage: "export.prepare", contents: 11, bytes: 8 * 1024 ** 2, files: 14 },
   ];
 

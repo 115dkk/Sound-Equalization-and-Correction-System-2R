@@ -1073,6 +1073,68 @@ fn reopened_fresh_cache_keeps_mimo_in_mdat() {
 }
 
 #[test]
+fn reopened_results_keep_the_scorecard_and_sub_values() {
+    let root = temp_root("reopened-lines");
+    fs::create_dir_all(&root).unwrap();
+    let (source, mut settings) = write_case(&root, "room_dba");
+    settings.mimo_on = true;
+    settings.mimo_max_supports = 1;
+    let mut store = secs_project::MeasurementStore::open(&source).unwrap();
+    let mut project_settings = secs_project::calibration_from_project(store.project());
+    project_settings.mimo_on = true;
+    project_settings.mimo_max_supports = 1;
+    secs_project::store_calibration(store.project_mut(), &project_settings);
+    store.save().unwrap();
+    let lines = |service: &Service| {
+        let Response::ResultLines(lines) =
+            call_ok(service, Request::ResultLines, Arc::new(NoEvents))
+        else {
+            panic!()
+        };
+        lines
+    };
+    let running = deterministic_service();
+    open(&running, &source);
+    calibrate_and_run_mimo(&running, &settings);
+    let live = lines(&running);
+    assert!(!live.channels.is_empty());
+    assert!(
+        live.channels
+            .iter()
+            .any(|line| line.mimo_support_count.is_some_and(|count| count > 0))
+    );
+    let Response::SubTakeValues(taken) =
+        call_ok(&running, Request::SubTakeValues, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+
+    let reopened = deterministic_service();
+    open(&reopened, &source);
+    assert!(read_results(&reopened).calibration.unwrap().cached);
+    let cached = lines(&reopened);
+    assert_eq!(cached.channels, live.channels);
+    assert_eq!(cached.total_delay_ms, live.total_delay_ms);
+    assert!(!cached.stale);
+    let Response::SubTakeValues(from_cache) =
+        call_ok(&reopened, Request::SubTakeValues, Arc::new(NoEvents))
+    else {
+        panic!()
+    };
+    assert_eq!(from_cache.subs_manual, taken.subs_manual);
+    assert_eq!(from_cache.sub_main_delay_ms, taken.sub_main_delay_ms);
+    call_ok(
+        &reopened,
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    );
+    let behind = lines(&reopened);
+    assert!(behind.stale);
+    assert_eq!(behind.channels.len(), live.channels.len());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reopened_stale_cache_blocks_mdat_but_allows_camilla() {
     let root = temp_root("stale-cached-mdat");
     fs::create_dir_all(&root).unwrap();
@@ -1169,7 +1231,8 @@ fn cached_resample_replay_releases_read_memory_before_calibrating_td130() {
     let calibration = start_calibration(&running, calibration_events.clone(), settings);
     finished_result(calibration_events.wait(calibration, Duration::from_secs(120)));
 
-    let large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
+    let mut large_samples = vec![0.0_f32; 5 * 1024 * 1024 / std::mem::size_of::<f32>()];
+    large_samples[100] = 1.0;
     fs::write(
         secs_project::ir_file(&path, "L", 1),
         secs_project::try_write_wav_float32(&large_samples, 44_100).unwrap(),
@@ -1531,5 +1594,413 @@ fn commit_results_saves_the_cache_outside_the_lock_and_reports_a_failed_save_onc
             .iter()
             .all(|notice| notice.code != "cache_save_failed")
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_new_project_over_a_calibrated_one_starts_without_its_results() {
+    let root = temp_root("create-over-cache");
+    fs::create_dir_all(&root).unwrap();
+    let (path, settings) = write_case(&root, "room");
+    let service = deterministic_service();
+    open(&service, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    assert!(
+        path.with_extension("irs")
+            .join("secs_run_cache.json")
+            .is_file()
+    );
+    call_ok(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: path.to_string_lossy().into_owned(),
+            preset: "2.0".into(),
+            sub_count: 0,
+            sample: false,
+            tutorial: false,
+        }),
+        Arc::new(NoEvents),
+    );
+    let fresh = deterministic_service();
+    open(&fresh, &path);
+    assert!(read_results(&fresh).calibration.is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn new_params(path: &Path, preset: &str) -> ProjectNewParams {
+    ProjectNewParams {
+        path: path.to_string_lossy().into_owned(),
+        preset: preset.into(),
+        sub_count: 0,
+        sample: false,
+        tutorial: false,
+    }
+}
+
+#[test]
+fn exclusive_create_refuses_existing_project_and_preserves_its_cache() {
+    let root = temp_root("exclusive-existing");
+    let path = root.join("project.secs");
+    let service = service();
+    service
+        .create_project(new_params(&path, "2.0"), false)
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    let collision = || {
+        service
+            .create_project(new_params(&path, "7.1.4"), false)
+            .unwrap_err()
+    };
+    assert_eq!(collision().code, ErrorCode::ConfirmRequired);
+    let cache = path.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"original").unwrap();
+    let error = collision();
+    assert_eq!(error.code, ErrorCode::ConfirmRequired);
+    assert_eq!(error.params["path"], path.to_string_lossy());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read(&cache).unwrap(), b"original");
+
+    service
+        .create_project(new_params(&path, "7.1.4"), true)
+        .unwrap();
+    assert_ne!(fs::read(&path).unwrap(), original);
+    assert!(!cache.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn two_services_cannot_both_create_the_same_project_exclusively() {
+    let root = temp_root("exclusive-race");
+    let path = root.join("project.secs");
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let workers = ["2.0", "7.1.4"].map(|preset| {
+        let barrier = start.clone();
+        let params = new_params(&path, preset);
+        std::thread::spawn(move || {
+            let service = service();
+            barrier.wait();
+            service
+                .create_project(params, false)
+                .map(|info| info.preset)
+        })
+    });
+    let results = workers.map(|worker| worker.join().unwrap());
+    let (winners, losers): (Vec<_>, Vec<_>) = results.iter().partition(|r| r.is_ok());
+    assert_eq!((winners.len(), losers.len()), (1, 1));
+    assert_eq!(
+        losers[0].as_ref().unwrap_err().code,
+        ErrorCode::ConfirmRequired
+    );
+    let saved = MeasurementStore::open(&path).unwrap();
+    assert_eq!(saved.project().config.preset, *winners[0].as_ref().unwrap());
+    assert!(root.join(".project.secs2r.lock").is_file());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_project_replacement_restores_the_cache_and_keeps_the_session() {
+    let root = temp_root("cache-rollback");
+    let path = root.join("project.secs");
+    let service = service();
+    let info = service
+        .create_project(new_params(&path, "2.0"), true)
+        .unwrap();
+    let cache = path.with_extension("irs").join("secs_run_cache.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"previous results").unwrap();
+    // A directory in the way forces the atomic rename to fail even as root.
+    fs::rename(&path, path.with_extension("bak")).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(
+        service
+            .create_project(new_params(&path, "7.1.4"), true)
+            .is_err()
+    );
+    assert_eq!(fs::read(&cache).unwrap(), b"previous results");
+    assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents)),
+        Response::ProjectInfo(info)
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn another_process_replacing_identical_project_blocks_prepared_cache() {
+    const CHILD_CREATE: &str = "SECS_TEST_REPLACE_CREATE_PROJECT";
+    const CHILD_SAVE_AS: &str = "SECS_TEST_REPLACE_SAVE_AS_PROJECT";
+    const CHILD_SOURCE: &str = "SECS_TEST_REPLACE_SOURCE_PROJECT";
+    if let Some(path) = std::env::var_os(CHILD_CREATE) {
+        let service = service();
+        service
+            .create_project(new_params(Path::new(&path), "2.0"), true)
+            .unwrap();
+        return;
+    }
+    if let Some(target) = std::env::var_os(CHILD_SAVE_AS) {
+        let source = std::env::var_os(CHILD_SOURCE).unwrap();
+        let service = deterministic_service();
+        open(&service, Path::new(&source));
+        call_ok(
+            &service,
+            Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+                path: Some(PathBuf::from(target).to_string_lossy().into_owned()),
+            }),
+            Arc::new(NoEvents),
+        );
+        assert!(service.shutdown(Duration::from_secs(30)));
+        return;
+    }
+
+    let root = temp_root("cache-external");
+    let source_dir = root.join("source");
+    let live_dir = root.join("live");
+    fs::create_dir_all(&source_dir).unwrap();
+    fs::create_dir_all(&live_dir).unwrap();
+    let (source, settings) = write_case(&source_dir, "room");
+    let path = live_dir.join("room.secs");
+    let lock_path = live_dir.join(".room.secs2r.lock");
+    let cache_path = path.with_extension("irs").join("secs_run_cache.json");
+
+    let service = deterministic_service();
+    open(&service, &source);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams {
+            path: Some(path.to_string_lossy().into_owned()),
+        }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
+
+    let before = fs::read(&path).unwrap();
+    let lock_before = fs::read(&lock_path).unwrap();
+    let events = Arc::new(PausedProgress::default());
+    let job = start_calibration(&service, events.clone(), settings);
+    events.wait_until_paused();
+
+    let test_name = std::thread::current().name().unwrap().to_owned();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_ne!(fs::read(&lock_path).unwrap(), lock_before);
+
+    events.release();
+    let finished = events.events.wait(job, Duration::from_secs(120));
+    assert!(matches!(
+        finished,
+        JobEvent::Finished {
+            status: JobStatus::Succeeded,
+            error: None,
+            ..
+        }
+    ));
+    assert!(!cache_path.exists());
+    assert!(has_cache_warning(
+        &read_results(&service).calibration.unwrap().notices
+    ));
+
+    let snapshot_tree = |dir: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        if !dir.exists() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(current) = stack.pop() {
+            for entry in fs::read_dir(&current).unwrap() {
+                let entry_path = entry.unwrap().path();
+                if entry_path.is_dir() {
+                    stack.push(entry_path);
+                } else {
+                    files.push((
+                        entry_path.strip_prefix(dir).unwrap().to_owned(),
+                        fs::read(&entry_path).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        files
+    };
+    let irs_before = snapshot_tree(&path.with_extension("irs"));
+
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("saving over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(error.params["path"], path.to_string_lossy());
+
+    let Envelope::Err(error) = service.call(
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("clearing a position over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(snapshot_tree(&path.with_extension("irs")), irs_before);
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(info.positions.contains(&1));
+
+    let sample_events = Arc::new(Events::default());
+    let Response::SampleLoad(sample_job) = call_ok(
+        &service,
+        Request::SampleLoad(secs_types::ipc::SampleLoadParams { positions: None }),
+        sample_events.clone(),
+    ) else {
+        panic!("sample load must start as a job");
+    };
+    let sample_finished = sample_events.wait(sample_job.job, Duration::from_secs(120));
+    assert!(matches!(
+        sample_finished,
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            error: Some(ref error),
+            ..
+        } if error.code == ErrorCode::ProjectIo
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(snapshot_tree(&path.with_extension("irs")), irs_before);
+
+    open(&service, &path);
+    // Clean project replaced cross-process: PositionClear and Undo(Position) rollbacks must preserve dirty == false.
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let Response::ProjectInfo(before_clear) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!before_clear.dirty);
+    let Envelope::Err(error) = service.call(
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("clearing a clean project over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    let Response::ProjectInfo(after_clear) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!after_clear.dirty);
+    assert!(after_clear.positions.contains(&1));
+
+    open(&service, &path);
+    let Response::PositionClear(cleared) = call_ok(
+        &service,
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("position clear on current generation must succeed");
+    };
+    assert!(!cleared.project.dirty);
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_SAVE_AS, &path)
+        .env(CHILD_SOURCE, &source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let Envelope::Err(error) = service.call(
+        Request::Undo(secs_types::ipc::UndoParams {
+            token: cleared.token,
+        }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("undoing a position over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    let Response::ProjectInfo(after_undo) =
+        call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(!after_undo.dirty);
+    assert!(!after_undo.positions.contains(&1));
+
+    open(&service, &path);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
+
+    // Also cover cross-process byte-identical `ProjectNew` replacement.
+    let created = root.join("created.secs");
+    let created_lock = root.join(".created.secs2r.lock");
+    service
+        .create_project(new_params(&created, "2.0"), true)
+        .unwrap();
+    let created_before = fs::read(&created).unwrap();
+    let created_lock_before = fs::read(&created_lock).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env(CHILD_CREATE, &created)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read(&created).unwrap(), created_before);
+    assert_ne!(fs::read(&created_lock).unwrap(), created_lock_before);
+    let created_irs_before = snapshot_tree(&created.with_extension("irs"));
+    let Envelope::Err(error) = service.call(
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("saving over a replaced ProjectNew generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(error.params["path"], created.to_string_lossy());
+    let sample_events = Arc::new(Events::default());
+    let Response::SampleLoad(sample_job) = call_ok(
+        &service,
+        Request::SampleLoad(secs_types::ipc::SampleLoadParams { positions: None }),
+        sample_events.clone(),
+    ) else {
+        panic!("sample load must start as a job");
+    };
+    let sample_finished = sample_events.wait(sample_job.job, Duration::from_secs(120));
+    assert!(matches!(
+        sample_finished,
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            error: Some(ref error),
+            ..
+        } if error.code == ErrorCode::ProjectIo
+    ));
+    assert_eq!(fs::read(&created).unwrap(), created_before);
+    assert_eq!(
+        snapshot_tree(&created.with_extension("irs")),
+        created_irs_before
+    );
+    open(&service, &created);
+    call_ok(
+        &service,
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+        Arc::new(NoEvents),
+    );
+    assert!(service.shutdown(Duration::from_secs(30)));
     fs::remove_dir_all(root).unwrap();
 }

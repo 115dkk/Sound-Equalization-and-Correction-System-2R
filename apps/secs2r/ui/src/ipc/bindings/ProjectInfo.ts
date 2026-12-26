@@ -6,6 +6,10 @@ import type { MigrationWarning } from "./MigrationWarning";
  */
 export type ProjectInfo = { 
 /**
+ * Changes on every open or creation, even when the path stays the same.
+ */
+generation?: number, 
+/**
  * Open `.secs` file path.
  */
 path: string, 

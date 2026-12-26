@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useHost, useResource, useSession } from "../../state/react";
+import { curveChannels, curveSelection } from "../../state/curveSelection";
 import { useJobLedger } from "../../state/useJobLedger";
 import { isActiveJob, isMonitorJob } from "../../state/jobRetention";
 import type { ResultCurvesParams } from "../../ipc/bindings/ResultCurvesParams";
@@ -29,28 +30,32 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
   const records = useResource("records");
   const dsp = useResource("dsp");
   const subWarnings = useResource("subWarnings");
+  const previewRef = useRef<{
+    session: typeof session;
+    running: boolean;
+    runningGuard: ReturnType<typeof session.projectGuard> | null;
+    token: number;
+    queued: { xoGroup: string; previewHz: number; guard: ReturnType<typeof session.projectGuard> } | null;
+  }>({ session, running: false, runningGuard: null, token: 0, queued: null });
+  if (previewRef.current.session !== session) {
+    previewRef.current = { session, running: false, runningGuard: null, token: 0, queued: null };
+  }
   const actions = useMemo<CalibrateActions>(() => {
     const selectedGroup = (channel: string | null) => {
       const config = session.stores.config.getSnapshot();
       if (!config) return null;
-      const measured = new Set(session.stores.records.getSnapshot()?.records.find((record) => record.position === 1)?.roles);
-      const channels = session.stores.results.getSnapshot()?.calibration
-        ? session.stores.lines.getSnapshot()?.channels.map((line) => line.role) ?? []
-        : config.speakers.map((speaker) => speaker.role).filter((role) => measured.has(role));
+      const channels = curveChannels(session.curveSources());
       const role = channel && channels.includes(channel) ? channel : channels[0];
       const group = role ? groupOf(config, role) : null;
       return group && xoGroups(config).includes(group) ? group : null;
     };
-    const curveParams = (): ResultCurvesParams => {
-      const h = session.host.getSnapshot();
-      return { tab: h.tab, channel: h.channel, group: h.xoGroup, xo_hz: h.previewHz, corrected: null };
-    };
-    const refresh = () => session.run(() => session.refreshCurves(curveParams()));
+    const refresh = () => session.run(() => session.refreshCurves(session.curveParams()));
+    const clearQueuedPreview = () => { previewRef.current.queued = null; };
     /** The graph shows, or is waiting for, the curves the selection asks for. A read that failed left none. */
     const curvesAsked = () => {
       const held = session.stores.resultCurves.getSnapshot();
       const asked = held?.pending ?? (held?.curves ? held.params : null);
-      const wanted = curveParams();
+      const wanted = session.curveParams();
       return asked !== null && (Object.keys(wanted) as (keyof ResultCurvesParams)[]).every((key) => asked[key] === wanted[key]);
     };
     return {
@@ -85,16 +90,49 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
         return session.call({ method: "mimo", params: { settings: null } });
       }),
       selectTab: (tab) => {
+        clearQueuedPreview();
         session.host.set({ tab, previewHz: null, ...(tab === "xo" ? { xoGroup: selectedGroup(session.host.getSnapshot().channel) } : {}) });
         // The tutorial chooses its card's tab over and over; pressing a tab again retries a failed read.
         if (!curvesAsked()) refresh();
       },
       selectChannel: (channel) => {
+        clearQueuedPreview();
         session.host.set({ channel, previewHz: null, ...(session.host.getSnapshot().tab === "xo" ? { xoGroup: selectedGroup(channel) } : {}) });
         refresh();
       },
-      selectXoGroup: (xoGroup) => { session.host.set({ xoGroup, previewHz: null }); refresh(); },
-      previewXo: (xoGroup, previewHz) => { session.host.set({ tab: "xo", xoGroup, previewHz }); refresh(); },
+      selectXoGroup: (xoGroup) => { clearQueuedPreview(); session.host.set({ xoGroup, previewHz: null }); refresh(); },
+      previewXo: (xoGroup, previewHz) => {
+        const guard = session.projectGuard();
+        if (!guard.alive()) return;
+        session.host.set({ tab: "xo", xoGroup, previewHz });
+        const state = previewRef.current;
+        if (state.running && state.runningGuard?.alive()) {
+          state.queued = { xoGroup, previewHz, guard };
+          return;
+        }
+        const myToken = ++state.token;
+        state.running = true;
+        state.runningGuard = guard;
+        state.queued = null;
+        session.run(async () => {
+          try {
+            await session.refreshCurves(session.curveParams());
+            while (state.token === myToken && state.queued) {
+              const next = state.queued;
+              state.queued = null;
+              const h = session.host.getSnapshot();
+              if (!next.guard.alive() || h.tab !== "xo" || h.xoGroup !== next.xoGroup || h.previewHz !== next.previewHz) continue;
+              state.runningGuard = next.guard;
+              await session.refreshCurves(session.curveParams());
+            }
+          } finally {
+            if (state.token === myToken) {
+              state.running = false;
+              state.runningGuard = null;
+            }
+          }
+        });
+      },
       changeSetting: session.editSetting,
       takeSubValues: () => session.run(() => session.call({ method: "sub_take_values" })),
       flipPolarity: (role) => session.run(async () => {
@@ -114,7 +152,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
       applyTargetPreset: (preset) => session.run(() => session.call({ method: "target_apply_preset", params: { preset } })),
       saveTarget: () => session.run(async () => {
         const guard = session.projectGuard();
-        const path = await session.call({ method: "dialog_save_file", params: { kind: "target", suggested: "타겟.json" } });
+        const path = await session.call({ method: "dialog_save_file", params: { kind: "target", suggested: "target.json" } });
         if (path !== null && guard.alive()) await session.call({ method: "target_save", params: { path } });
       }),
       loadTarget: () => session.run(async () => {
@@ -139,6 +177,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
     : host.failure;
   // The roles recorded at position 1, from measurement_records: the curves are read only for the measure screen.
   const measuredRoles = new Set(records?.records.find((record) => record.position === 1)?.roles);
+  const { tab, channel } = curveSelection(host, { results, lines, config, records });
   return { view: results && lines && settings && modeSpec && target && config && project ? {
     compute: { preference: appSettings?.compute ?? "auto", status: computeStatus, loading: host.computeLoading || !appSettings, saving: host.computeSaving, error: host.computeError,
       locked: jobs.some((job) => !isMonitorJob(job.kind)) },
@@ -150,7 +189,7 @@ export function useCalibrateScreen(goToMeasurements?: () => void, openPolarity?:
     failure, targetEdit: host.targetEdit, xoEdit: host.xoEdit,
     staleReason: results.calibration?.stale_reason === "settings" || results.calibration?.stale_reason === "target" || results.calibration?.stale_reason === "measurements" || results.calibration?.stale_reason === "config" ? results.calibration.stale_reason : null,
     resultMode: results.calibration ? { mode: results.calibration.mode, ultra_ms: results.calibration.ultra_ms } : null,
-    tab: host.tab, channel: host.channel, xoGroup: host.xoGroup, subWarnings: subWarnings ?? [], rangeRejection: host.rangeRejection,
-    curvesLoading: curves?.pending != null && curves.pending.tab === host.tab && curves.pending.channel === host.channel && curves.pending.group === host.xoGroup,
+    tab, channel, xoGroup: host.xoGroup, subWarnings: subWarnings ?? [], rangeRejection: host.rangeRejection,
+    curvesLoading: curves?.pending != null && curves.pending.tab === tab && curves.pending.channel === channel && curves.pending.group === host.xoGroup,
   } : null, actions };
 }

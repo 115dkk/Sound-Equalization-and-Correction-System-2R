@@ -6,7 +6,7 @@ use secs_project::{MeasurementPlan, Project, PyJson, TimingReference};
 /// second service-owned settings file. REW's acoustic reference is not confused
 /// with a native loopback input channel. The native path no longer reads that
 /// channel (U15): the screen shows the timing reference only for REW, and a
-/// native session already keeps every channel's arrival time on one clock.
+/// multi-role native session checks clock drift with its own repeated sweep.
 #[derive(Debug, Clone)]
 pub struct MeasurementSettings {
     pub positions: Option<Vec<i64>>,
@@ -97,7 +97,8 @@ fn devices(project: &Project) -> Option<&PyJson> {
         .map(|(_, v)| v)
 }
 /// The REW executable the project names (`devices.rew_executable`), when the
-/// value is not empty (audit #186 TD-221).
+/// value is not empty (audit #186 TD-221). Only shown: the file can come from
+/// someone else, so what starts is the path in this computer's app settings.
 pub fn rew_executable(project: &Project) -> Option<std::path::PathBuf> {
     devices(project)
         .and_then(|d| d.get("rew_executable"))
@@ -160,7 +161,11 @@ pub fn plan_for(project: &Project, settings: &MeasurementSettings) -> Measuremen
     }
     let d = devices(project);
     let get = |key| d.and_then(|d| d.get(key));
-    plan.output_device = string(get("output"), &project.config.device);
+    // An explicitly empty output selects the system default.
+    plan.output_device = get("output")
+        .and_then(PyJson::str)
+        .unwrap_or(&project.config.device)
+        .into();
     plan.input_device = string(get("input"), "");
     plan.input_channel = number(get("input_channel"), 1.0) as i64;
     if plan.input_channel == 0 {
@@ -280,9 +285,8 @@ pub fn to_audio_plan(
         u16::try_from(positive(v, name)?)
             .map_err(|_| MeasureError::Input(format!("{name} exceeds u16")))
     };
-    // The timing reference and the repetitions are REW's (U15). A native
-    // session plays every channel of a position against one clock, so their
-    // arrival times need no reference, and it records one sweep per channel.
+    // These timing and repetition settings belong to REW (U15). A multi-role
+    // native session repeats the first sweep to estimate capture clock drift.
     // Values an REW setup stored stay in the project for REW and are not read
     // here: the screen does not show them on this path.
     Ok(secs_audio::MeasurementPlan {

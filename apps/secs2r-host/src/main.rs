@@ -36,6 +36,8 @@ use secs_types::ipc::{
 #[cfg(windows)]
 use secs_types::rules::HostLogEvent;
 #[cfg(windows)]
+use setup::SetupStep;
+#[cfg(windows)]
 use transitions::{
     ConsoleEvent as TransitionConsoleEvent, Input as TransitionInput,
     Platform as TransitionPlatform, SessionEvent as TransitionSessionEvent, SessionUser,
@@ -65,6 +67,12 @@ enum Action {
     /// Finish replacing the stopped service executable. Service-internal.
     #[command(hide = true)]
     FinishUpdate,
+    /// Wait for the per-user NSIS installer outside its installation folder.
+    #[command(hide = true)]
+    InstallAppUpdate {
+        #[arg(last = true)]
+        restart: Vec<std::ffi::OsString>,
+    },
 }
 
 #[cfg(windows)]
@@ -127,7 +135,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("secs2r-host: {}", error.detail);
-            ExitCode::FAILURE
+            ExitCode::from(setup::exit_code(&error))
         }
     }
 }
@@ -136,7 +144,8 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), IpcError> {
     match cli.action {
         Action::Install => {
-            prepare_state_directory(&program_data_root())?;
+            prepare_state_directory(&program_data_root())
+                .map_err(setup::failed_at(SetupStep::StateFolder))?;
             let source = std::env::current_exe().map_err(|error| {
                 IpcError::new(
                     ErrorCode::ApplyFailed,
@@ -144,7 +153,8 @@ fn run(cli: Cli) -> Result<(), IpcError> {
                 )
             })?;
             let paths = rules::host_install_paths(&program_files_root()?);
-            prepare_service_directory(&paths.directory)?;
+            prepare_service_directory(&paths.directory)
+                .map_err(setup::failed_at(SetupStep::ServiceFolder))?;
             setup::install(&mut OsSetup {
                 stopping: None,
                 replace: &|| {
@@ -156,27 +166,13 @@ fn run(cli: Cli) -> Result<(), IpcError> {
         }
         Action::Uninstall => {
             let paths = rules::host_install_paths(&program_files_root()?);
-            validate_service_directory_if_present(&paths.directory)?;
-            secs_sys::host::unregister_service()?;
-            // A scanner or the exiting service can hold the file briefly.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                match files::remove_host_copy(&paths) {
-                    Ok(()) => return Ok(()),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::PermissionDenied
-                            && Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    Err(error) => {
-                        return Err(IpcError::new(
-                            ErrorCode::ApplyFailed,
-                            format!("remove {}: {error}", paths.executable.display()),
-                        ));
-                    }
-                }
-            }
+            validate_service_directory_if_present(&paths.directory)
+                .map_err(setup::failed_at(SetupStep::ServiceFolder))?;
+            setup::uninstall(
+                secs_sys::host::unregister_service,
+                || forget_managed_state(&program_data_root()),
+                || remove_host_copy(&paths),
+            )
         }
         Action::Run => {
             let paths = Paths::from_env();
@@ -213,6 +209,31 @@ fn run(cli: Cli) -> Result<(), IpcError> {
         }
         Action::RepairEqapo { config_folder } => repair_eqapo_as_user(&config_folder),
         Action::FinishUpdate => finish_update(),
+        Action::InstallAppUpdate { restart } => secs_sys::host::run_update_worker(&restart)
+            .map_err(|error| IpcError::new(ErrorCode::ApplyFailed, error.to_string())),
+    }
+}
+
+#[cfg(windows)]
+fn remove_host_copy(paths: &rules::HostInstallPaths) -> Result<(), IpcError> {
+    // A scanner or the exiting service can hold the file briefly.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match files::remove_host_copy(paths) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => {
+                return Err(IpcError::new(
+                    ErrorCode::ApplyFailed,
+                    format!("remove {}: {error}", paths.executable.display()),
+                ));
+            }
+        }
     }
 }
 
@@ -249,6 +270,10 @@ impl setup::ServiceSetup for OsSetup<'_> {
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    fn forget_managed_state(&mut self) -> Result<(), IpcError> {
+        forget_managed_state(&program_data_root())
     }
 
     fn replace_executable(&mut self) -> Result<(), IpcError> {
@@ -356,7 +381,97 @@ fn prepare_state_directory(path: &Path) -> Result<(), IpcError> {
             ),
         ));
     }
-    secs_sys::host::secure_state_directory(path)
+    // Secured first: otherwise the files could be planted again.
+    secs_sys::host::secure_state_directory(path)?;
+    let discarded = if rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) {
+        discard_foreign_state_files(path, |file| {
+            secs_sys::host::inspect_state_file(file).is_ok_and(|facts| {
+                rules::state_file_trusted(
+                    facts.is_file,
+                    facts.is_reparse_point,
+                    facts.owner_is_system_or_administrators,
+                )
+            })
+        })
+    } else {
+        files::discard_state_directory(path)
+    };
+    discarded.map_err(|error| {
+        IpcError::new(
+            ErrorCode::PermissionDenied,
+            format!("discard the old files in {}: {error}", path.display()),
+        )
+    })
+}
+
+/// Removes what the service would read but did not write. A locked folder can
+/// still hold it when an earlier attempt was stopped, or could not remove it.
+#[cfg(any(target_os = "windows", test))]
+fn discard_foreign_state_files(
+    directory: &std::path::Path,
+    trusted: impl Fn(&std::path::Path) -> bool,
+) -> std::io::Result<()> {
+    for name in rules::STATE_FILES {
+        let path = directory.join(name);
+        if !trusted(&path) {
+            files::remove_state(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prepares the state folder again only when it is not as the service left it.
+#[cfg(windows)]
+fn keep_state_directory(path: &Path) -> Result<(), IpcError> {
+    match secs_sys::host::inspect_state_directory(path) {
+        Ok(facts)
+            if rules::state_directory_allowed(
+                facts.is_directory,
+                facts.is_reparse_point,
+                facts.owner_is_system_or_administrators,
+            ) && rules::state_contents_trusted(facts.dacl_is_protected, facts.other_access) =>
+        {
+            Ok(())
+        }
+        _ => prepare_state_directory(path),
+    }
+}
+
+/// Removes `host.json` from the service's own state folder. `SECS2R_HOST_STATE`
+/// is left out: this runs elevated for whoever started it.
+#[cfg(windows)]
+fn forget_managed_state(root: &Path) -> Result<(), IpcError> {
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(IpcError::new(
+                ErrorCode::ApplyFailed,
+                format!("inspect {}: {error}", root.display()),
+            ));
+        }
+    }
+    let facts = secs_sys::host::inspect_state_directory(root)?;
+    let state = root.join("host.json");
+    if !rules::state_directory_allowed(
+        facts.is_directory,
+        facts.is_reparse_point,
+        facts.owner_is_system_or_administrators,
+    ) {
+        return Err(IpcError::new(
+            ErrorCode::PermissionDenied,
+            format!(
+                "{} was kept: the folder is not the service's",
+                state.display()
+            ),
+        ));
+    }
+    files::remove_state(&state).map_err(|error| {
+        IpcError::new(
+            ErrorCode::ApplyFailed,
+            format!("remove {}: {error}", state.display()),
+        )
+    })
 }
 
 #[cfg(windows)]
@@ -497,6 +612,11 @@ impl OsPlatform<'_> {
 #[cfg(windows)]
 impl TransitionPlatform for OsPlatform<'_> {
     fn save_state(&mut self, managed: &HostManaged) -> Result<(), IpcError> {
+        // The folder may have been deleted while the service ran, and a new one
+        // takes the access entries of ProgramData, which let anyone add files.
+        if let Some(root) = &self.paths.program_data_root {
+            keep_state_directory(root)?;
+        }
         files::save_state(&self.paths.state, managed)
     }
 
@@ -778,6 +898,8 @@ impl ServiceLoop<'_> {
         match request {
             HostRequest::SetManaged(update) => {
                 authorize_mutation(identity)?;
+                let registered = secs_sys::eqapo_install().map(|install| install.config_path);
+                rules::validate_managed_paths(&update, registered.as_deref())?;
                 if let Some(eqapo) = &update.eqapo {
                     validate_eqapo_path(Path::new(&eqapo.config_path))?;
                 }
@@ -851,7 +973,10 @@ fn service_loop(
     service_events: &mpsc::Receiver<secs_sys::host::ServiceEvent>,
 ) -> Result<(), IpcError> {
     remove_old_host_copy(paths);
-    let managed = match files::load_state(&paths.state) {
+    let registered = secs_sys::eqapo_install().map(|install| install.config_path);
+    let managed = match files::load_state(&paths.state)
+        .and_then(|saved| rules::accept_saved_state(saved, registered.as_deref()))
+    {
         Ok(managed) => managed,
         Err(error) => {
             let line = rules::log_line(
@@ -1020,19 +1145,11 @@ fn update_rejection_error(rejection: &rules::UpdateReject) -> IpcError {
 
 #[cfg(windows)]
 fn authorize_mutation(identity: secs_sys::host::PipeClientIdentity) -> Result<(), IpcError> {
-    if rules::client_session_allowed(
+    rules::authorize_mutation(
         secs_sys::host::active_console_session(),
         identity.session_id,
-    ) {
-        Ok(())
-    } else {
-        Err(IpcError::new(
-            ErrorCode::PermissionDenied,
-            "managed-host mutation requires the active console session",
-        )
-        .with_param("client_pid", identity.process_id.to_string())
-        .with_param("client_session", identity.session_id.to_string()))
-    }
+        identity.process_id,
+    )
 }
 
 #[cfg(windows)]
@@ -1218,12 +1335,7 @@ fn repair_eqapo_work(
 ) -> Result<transitions::RepairWork, IpcError> {
     let config_root = validate_eqapo_path(Path::new(&managed.config_path))?;
     let config = config_root.join("config.txt");
-    let text = std::fs::read_to_string(&config).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("read {}: {error}", config.display()),
-        )
-    })?;
+    let text = files::read_eqapo_config(&config)?.unwrap_or_default();
     let state = include_state(&text);
     if rules::repair_text(&text).is_none() {
         return Ok(transitions::RepairWork {
@@ -1255,10 +1367,10 @@ fn repair_eqapo_work(
         ));
     }
 
-    let repaired = std::fs::read_to_string(&config).map_err(|error| {
+    let repaired = files::read_eqapo_config(&config)?.ok_or_else(|| {
         IpcError::new(
             ErrorCode::ApplyFailed,
-            format!("read repaired {}: {error}", config.display()),
+            format!("repaired {} is missing", config.display()),
         )
     })?;
     let timestamp = secs_service::utc_rfc3339(std::time::SystemTime::now());
@@ -1285,28 +1397,7 @@ fn include_state(text: &str) -> IncludeState {
 #[cfg(windows)]
 fn repair_eqapo_as_user(config_folder: &Path) -> Result<(), IpcError> {
     let config_root = validate_eqapo_path(config_folder)?;
-    let config = config_root.join("config.txt");
-    if secs_sys::host::is_reparse_point(&config)? {
-        return Err(IpcError::new(
-            ErrorCode::PermissionDenied,
-            format!("{} must not be a reparse point", config.display()),
-        ));
-    }
-    let text = std::fs::read_to_string(&config).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("read {}: {error}", config.display()),
-        )
-    })?;
-    let Some(repaired) = rules::repair_text(&text) else {
-        return Ok(());
-    };
-    secs_types::fs::write_atomic_bytes(&config, repaired.as_bytes()).map_err(|error| {
-        IpcError::new(
-            ErrorCode::ApplyFailed,
-            format!("repair {}: {error}", config.display()),
-        )
-    })
+    files::repair_eqapo_config(&config_root.join("config.txt"))
 }
 
 #[cfg(windows)]
@@ -1320,6 +1411,74 @@ fn println_json(value: &impl serde::Serialize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn securing_inherited_state_discards_old_files_only_once() {
+        let root = std::env::temp_dir().join(format!(
+            "secs2r-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let facts = secs_sys::host::inspect_state_directory(&root).unwrap();
+        if !facts.owner_is_system_or_administrators {
+            assert!(prepare_state_directory(&root).is_err());
+            std::fs::remove_dir(&root).unwrap();
+            eprintln!("Run elevated to check preservation on the second start");
+            return;
+        }
+        for name in ["host.json", "host.log", "host.log.1"] {
+            std::fs::write(root.join(name), b"old").unwrap();
+        }
+        prepare_state_directory(&root).unwrap();
+        for name in ["host.json", "host.log", "host.log.1"] {
+            assert!(!root.join(name).exists());
+        }
+        let state = root.join("host.json");
+        files::save_state(&state, &HostManaged::default()).unwrap();
+        let bytes = std::fs::read(&state).unwrap();
+        prepare_state_directory(&root).unwrap();
+        keep_state_directory(&root).unwrap();
+        assert_eq!(std::fs::read(&state).unwrap(), bytes);
+
+        // The folder is locked now. What is not the service's file and cannot
+        // be removed must fail every attempt, not only the first.
+        std::fs::remove_file(&state).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        for _ in 0..2 {
+            assert!(prepare_state_directory(&root).is_err());
+        }
+        std::fs::remove_dir(&state).unwrap();
+        prepare_state_directory(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn foreign_state_files_are_removed_until_none_is_left() {
+        let root = std::env::temp_dir().join(format!("secs2r-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // Missing files are no error.
+        discard_foreign_state_files(&root, |_| false).unwrap();
+        for name in rules::STATE_FILES {
+            std::fs::write(root.join(name), b"state").unwrap();
+        }
+        let own = |path: &std::path::Path| path.ends_with("host.log");
+        discard_foreign_state_files(&root, own).unwrap();
+        for name in rules::STATE_FILES {
+            assert_eq!(root.join(name).exists(), name == "host.log", "{name}");
+        }
+        // What cannot be removed is an error at every attempt.
+        std::fs::create_dir(root.join("host.json")).unwrap();
+        for _ in 0..2 {
+            assert!(discard_foreign_state_files(&root, own).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn commands_parse() {
@@ -1340,6 +1499,20 @@ mod tests {
                 .action,
             Action::RepairEqapo {
                 config_folder: std::path::PathBuf::from(r"C:\apo")
+            }
+        );
+        assert_eq!(
+            Cli::try_parse_from([
+                "secs2r-host",
+                "install-app-update",
+                "--",
+                "SECS 2R.exe",
+                "--test"
+            ])
+            .unwrap()
+            .action,
+            Action::InstallAppUpdate {
+                restart: vec!["SECS 2R.exe".into(), "--test".into()]
             }
         );
         assert_eq!(

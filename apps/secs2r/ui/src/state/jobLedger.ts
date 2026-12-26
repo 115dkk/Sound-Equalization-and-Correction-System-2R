@@ -5,6 +5,7 @@ import { isVisibleLog } from "../app/jobs/jobText";
 import type { IpcError } from "../ipc/bindings/IpcError";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
 import type { JobId } from "../ipc/bindings/JobId";
+import type { Notice } from "../ipc/bindings/Notice";
 import type { JobKind } from "../ipc/bindings/JobKind";
 import type { JobSnapshot } from "../ipc/bindings/JobSnapshot";
 import type { JobStarted } from "../ipc/bindings/JobStarted";
@@ -17,11 +18,22 @@ export type FinishedJob = Extract<JobEvent, { event: "finished" }>;
 export type JobRequestContext = (
   | Extract<Request, { method: "measure_position" | "export" }>
   | { method: "calibrate"; params: { subs_only: boolean; mimo: boolean } }
-  | { method: "sample_load" | "mdat_import" | "recommend_xo" | "mimo" }
+  | { method: "sample_load"; count: number }
+  | { method: "mdat_import"; positions: number[] }
+  | { method: "recommend_xo" | "mimo" }
   /** 적용 (ADR 0018): which target the `apply` job pushes to. */
   | { method: "apply_camilla" | "apply_eqapo" }
-) & { epoch: number; background?: boolean; autoRefreshRevision?: number; mimo?: boolean; calibrateOnFailure?: boolean };
+) & { epoch: number; background?: boolean; autoRefreshRevision?: number; mimo?: boolean; calibrateOnFailure?: boolean;
+  /** Started by itself after a failed recommendation, whose reason stays on show (ADR 0028). */
+  followsFailure?: boolean };
+export const isMeasurementWarning = (code: string) =>
+  ["measurement_low_snr", "measurement_clipped", "measurement_clock_unreliable"].includes(code);
+
 export type LedgerJob = JobSnapshot & {
+  /** Bound to the job ID even when the start reply has not identified its position yet. */
+  measurementWarnings?: Notice[];
+  /** Streaming commits are independent of progress, warnings and the final job status. */
+  recordedRoles?: Record<string, string>;
   epoch: number; request: JobRequestContext | null;
   completionHandled: boolean; completionOrder: number | null;
   startedAt: number; stageStartedAt: number; stageStartDone: number; finishedAt: number | null;
@@ -30,9 +42,11 @@ export type HistoryEntry =
   | { id: string; at: number; job: JobId; kind: JobKind; type: "log"; code: string; params: Record<string, string> }
   | { id: string; at: number; job: JobId; kind: JobKind; type: "finished"; status: JobStatus; error: IpcError | null }
   | { id: string; at: number; job: JobId | null; kind: JobKind | null; type: "request_failed"; error: IpcError };
-export type LedgerState = { jobs: LedgerJob[]; history: HistoryEntry[]; seq: number; observedOrder: number; retention: JobRetention };
+/** `starting` holds the start requests the service has not answered yet: a screen counts them as begun, so a second press sends nothing. */
+export type LedgerState = { starting: readonly JobRequestContext[]; jobs: LedgerJob[]; history: HistoryEntry[]; seq: number; observedOrder: number; retention: JobRetention };
 type SnapshotFinish = { event: FinishedJob; at: number; order: number };
 export type LedgerAction =
+  | { type: "starting"; starting: readonly JobRequestContext[] }
   | { type: "snapshots"; jobs: readonly JobSnapshot[]; at: number; epoch: number; fence: SnapshotFence; finished: readonly SnapshotFinish[] }
   | { type: "event"; event: JobEvent; at: number; epoch?: number; order?: number }
   | { type: "reply"; value: JobStarted; context: JobRequestContext; at: number }
@@ -42,7 +56,7 @@ export type LedgerAction =
   | { type: "cancel_requested"; job: JobId }
   | { type: "cancel_reply"; snapshot: JobSnapshot; at: number }
   | { type: "request_failed"; job: JobId | null; error: IpcError; at: number };
-export const initialLedger: LedgerState = { jobs: [], history: [], seq: 0, observedOrder: 0, retention: initialRetention };
+export const initialLedger: LedgerState = { starting: [], jobs: [], history: [], seq: 0, observedOrder: 0, retention: initialRetention };
 const blank = (job: JobId, kind: JobKind, at: number, epoch: number): LedgerJob => ({
   job, kind, status: "running", cancellable: true, progress: null, error: null,
   epoch, request: null, completionHandled: false, completionOrder: null,
@@ -60,6 +74,7 @@ function push(state: LedgerState, entry: WithoutId<HistoryEntry>): LedgerState {
 
 /** Pure lifecycle and retention rules, also used to replay gallery specimens. */
 export function ledgerReducer(state: LedgerState, action: LedgerAction): LedgerState {
+  if (action.type === "starting") return { ...state, starting: action.starting };
   if (action.type === "clear_history") return { ...state, history: [] };
   if (action.type === "missing") return { ...state, jobs: state.jobs.filter((job) => job.job !== action.job) };
   if (action.type === "cancel_requested") return { ...state, jobs: state.jobs.map((job) =>
@@ -126,8 +141,17 @@ export function ledgerReducer(state: LedgerState, action: LedgerAction): LedgerS
     } : job) };
   }
   if (event.event === "log") {
+    if (known.kind === "measure" && event.code === "measurement_recorded") {
+      const { position, role, measurement_id } = event.params;
+      if (!position || !role || !measurement_id) return state;
+      const recordedRoles = { ...known.recordedRoles, [position + ":" + role]: measurement_id };
+      return { ...state, observedOrder: order, jobs: state.jobs.map((job) => job === known ? { ...job, recordedRoles } : job) };
+    }
     if (isMonitorJob(known.kind) || !isVisibleLog(event.code)) return state;
-    return push({ ...state, observedOrder: order }, { at, job: event.job, kind: known.kind, type: "log", code: event.code, params: event.params });
+    const jobs = known.kind === "measure" && isMeasurementWarning(event.code)
+      ? state.jobs.map((job) => job === known ? { ...job, measurementWarnings: [...(job.measurementWarnings ?? []), { code: event.code, params: event.params }] } : job)
+      : state.jobs;
+    return push({ ...state, jobs, observedOrder: order }, { at, job: event.job, kind: known.kind, type: "log", code: event.code, params: event.params });
   }
   if (event.event !== "finished") return state;
   const next = keep({ ...state, observedOrder: order }, [...state.jobs.filter((job) => job.job !== event.job), {
@@ -169,7 +193,9 @@ const contextFor = (request: Request, epoch: number): JobRequestContext | null =
   switch (request.method) {
     case "measure_position": case "export": return { ...request, epoch };
     case "calibrate": return { method: request.method, params: { subs_only: request.params.subs_only, mimo: request.params.mimo ?? false }, epoch };
-    case "sample_load": case "mdat_import": case "recommend_xo": case "mimo": case "apply_camilla": case "apply_eqapo": return { method: request.method, epoch };
+    case "sample_load": return { method: request.method, epoch, count: request.params.positions ?? 1 };
+    case "mdat_import": return { method: request.method, epoch, positions: [...new Set(request.params.assignments.map((a) => a.position ?? request.params.position))] };
+    case "recommend_xo": case "mimo": case "apply_camilla": case "apply_eqapo": return { method: request.method, epoch };
     default: return null;
   }
 };
@@ -177,7 +203,7 @@ const contextFor = (request: Request, epoch: number): JobRequestContext | null =
 /** Pending promises own early completion payloads; retained jobs never do. */
 export function createJobLedger(deps: {
   request: RequestFn; now: () => number;
-  started: (job: LedgerJob) => void;
+  started: (job: LedgerJob, request: JobRequestContext | null) => void;
   finished: (job: LedgerJob, event: FinishedJob, request: JobRequestContext | null) => void;
 }) {
   let state = initialLedger;
@@ -193,13 +219,16 @@ export function createJobLedger(deps: {
     state = next;
     listeners.forEach((listener) => listener());
   }
+  const announceStarts = () => dispatch({ type: "starting", starting: [...pending].map((item) => item.context) });
   function begin(request: Request): PendingStart | null {
     const context = contextFor(request, epoch);
     const kind = kindFor(request);
     if (!context || !kind) return null;
     if (isBackgroundRequest(request)) context.background = true;
     const item: PendingStart = { context, kind, observation: null, replied: false, afterId: highestSeenId };
-    pending.add(item); return item;
+    pending.add(item);
+    announceStarts();
+    return item;
   }
   function reply(item: PendingStart, value: JobStarted) {
     if (item.replied) return;
@@ -216,13 +245,13 @@ export function createJobLedger(deps: {
     if (finished) {
       if (known) dispatch({ type: "resolved", job: value.job, epoch: item.context.epoch });
       const job = { ...finished.job, epoch: item.context.epoch };
-      deps.started(job);
+      deps.started(job, item.context);
       deps.finished(job, finished.event, item.context);
       return;
     }
     if (known && !isActiveJob(known.status)) return;
     dispatch({ type: "reply", value, context: item.context, at: deps.now() });
-    deps.started(state.jobs.find((job) => job.job === value.job)!);
+    deps.started(state.jobs.find((job) => job.job === value.job)!, item.context);
   }
   function event(event: JobEvent) {
     const at = deps.now();
@@ -235,7 +264,7 @@ export function createJobLedger(deps: {
       if (owner) owner.observation = { job: event.job, kind: event.kind, finished: null };
       for (const read of snapshotReads) observeSnapshotStart(read.fence, event.job);
       dispatch({ type: "event", event, at, order, epoch: owner?.context.epoch ?? epoch });
-      if (!owner) deps.started(state.jobs.find((job) => job.job === event.job)!);
+      if (!owner) deps.started(state.jobs.find((job) => job.job === event.job)!, null);
       return;
     }
     if (event.event === "finished" && !known) {
@@ -312,6 +341,7 @@ export function createJobLedger(deps: {
   function settle(item: PendingStart | null) {
     if (!item) return;
     pending.delete(item);
+    announceStarts();
     if (!item.replied && item.observation) {
       const next = [...pending].find((candidate) => candidate.kind === item.kind && candidate.observation === null && item.observation!.job > candidate.afterId);
       if (next) next.observation = item.observation;

@@ -582,26 +582,217 @@ pub fn launch_eqapo_repair(
     Err(unsupported("Equalizer APO repair launch"))
 }
 
-/// Whether one of the named executables runs in the caller's interactive session.
+/// Admission to Windows app startup and updater hand-off. Opening the same
+/// file separately also serializes the main app and the tray shell. It lives
+/// in the main app's per-user configuration directory, across installations.
+fn gate_file(config: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(config)?;
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.join(name))
+}
+
+// The launching process owns update.lock until its helper reports success.
+// The helper already owns the second lock by then and keeps it across the
+// launcher's exit. Never wait for the primary lock while holding the second.
+fn check_installer(config: &Path) -> std::io::Result<()> {
+    gate_file(config, "update-worker.lock")?.try_lock_shared()?;
+    Ok(())
+}
+
+/// Hold during startup, before accepting work. Multiple copies may start
+/// together. An installer already at the hand-off must prevent startup.
+pub fn begin_app_start(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = gate_file(config, "update.lock")?;
+    file.try_lock_shared()?;
+    check_installer(config)?;
+    Ok(file)
+}
+
+/// Hold until the installer is launched. Count running copies again while
+/// holding this lock: an earlier startup may already have released its lock.
+pub fn begin_update_install(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = gate_file(config, "update.lock")?;
+    file.try_lock()?;
+    check_installer(config)?;
+    Ok(file)
+}
+
+#[doc(hidden)]
+pub fn wait_for_installer(
+    config: &Path,
+    run: impl FnOnce(&mut dyn FnMut()) -> std::io::Result<()>,
+    ready: impl FnOnce() -> std::io::Result<()>,
+    started: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let worker = gate_file(config, "update-worker.lock")?;
+    worker.try_lock()?;
+    // Ask the parent to authorize launch only after the locks overlap. If
+    // the parent died before the handoff there can be no late installation.
+    ready()?;
+    let mut started = Some(started);
+    let mut on_started = || {
+        if let Some(started) = started.take() {
+            // NSIS can end the original process before it reads the acknowledgement.
+            // Even a broken pipe must not release the lock early.
+            let _ = started();
+        }
+    };
+    let result = run(&mut on_started);
+    // A failed spawn can transiently retain a duplicate descriptor.
+    worker.unlock()?;
+    result
+}
+
+/// Run from the per-user copy of secs2r-host, outside the directory NSIS
+/// replaces. The main app and tray shell can both be killed by its hooks.
 #[cfg(windows)]
-pub fn process_running_in_current_session(names: &[&str]) -> Result<bool, IpcError> {
+pub fn run_update_worker(restart: &[std::ffi::OsString]) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+
+    let current = std::env::current_exe()?;
+    if current.file_name() != Some(std::ffi::OsStr::new("update-worker.exe")) {
+        return Err(std::io::Error::other("expected the staged update worker"));
+    }
+    let config = current
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing worker folder"))?;
+    let setup = config.join("update-installer.exe");
+    let signal = |bytes: &[u8]| {
+        let mut out = std::io::stdout().lock();
+        out.write_all(bytes)?;
+        out.flush()
+    };
+    wait_for_installer(
+        config,
+        |on_started| crate::process::run_hidden_and_wait(&setup, &["/S", "/UPDATE"], on_started),
+        || {
+            signal(b"RD")?;
+            let mut permission = [0; 2];
+            std::io::stdin().read_exact(&mut permission)?;
+            if &permission != b"GO" {
+                return Err(std::io::Error::other("installer handoff refused"));
+            }
+            Ok(())
+        },
+        || signal(b"OK"),
+    )?;
+    let _ = std::fs::remove_file(&setup);
+    // NSIS /R would race the lock when it launches the app before exiting.
+    if let Some((app, args)) = restart.split_first() {
+        crate::process::hidden_command(Path::new(app))
+            .args(args)
+            .spawn()?;
+    }
+    Ok(())
+}
+
+/// Stage verified bytes and pin the exact image against replacement until
+/// CreateProcess has opened it. The copied helper is reused on the next update.
+#[cfg(windows)]
+fn stage_image(path: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    secs_types::fs::write_atomic_bytes(path, bytes)?;
+    let mut image = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    if image.metadata()?.len() != bytes.len() as u64 {
+        return Err(std::io::Error::other("staged image size changed"));
+    }
+    let mut buffer = [0; 8192];
+    for chunk in bytes.chunks(buffer.len()) {
+        image.read_exact(&mut buffer[..chunk.len()])?;
+        if chunk != &buffer[..chunk.len()] {
+            return Err(std::io::Error::other("staged image changed"));
+        }
+    }
+    Ok(image)
+}
+
+/// Called with the startup gate held, after Update::verify. Only a successful
+/// NSIS launch in a separately locked worker may terminate the calling app.
+#[cfg(windows)]
+pub fn launch_verified_update(config: &Path, bytes: &[u8], restart: bool) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    if !bytes.starts_with(b"MZ") {
+        return Err(std::io::Error::other("expected a signed NSIS executable"));
+    }
+    let current = std::env::current_exe()?;
+    let host = std::fs::read(crate::embed::host_executable(&current))?;
+    let worker = config.join("update-worker.exe");
+    let _worker_image = stage_image(&worker, &host)?;
+    let _installer_image = stage_image(&config.join("update-installer.exe"), bytes)?;
+    let mut command = crate::process::hidden_command(&worker);
+    command.arg("install-app-update");
+    if restart {
+        command
+            .arg("--")
+            .arg(current)
+            .args(std::env::args_os().skip(1));
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ack = [0; 2];
+    let mut output = child.stdout.take().expect("piped stdout");
+    let mut input = child.stdin.take().expect("piped stdin");
+    if output.read_exact(&mut ack).is_ok()
+        && &ack == b"RD"
+        && input.write_all(b"GO").is_ok()
+        && output.read_exact(&mut ack).is_ok()
+        && &ack == b"OK"
+    {
+        std::process::exit(0);
+    }
+    drop(input);
+    let status = child.wait()?;
+    Err(std::io::Error::other(format!(
+        "could not start installer: {status}"
+    )))
+}
+
+/// The executable names of the desktop app: the portable copy and the installed one.
+pub const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
+
+/// How many processes with one of these executable names run in the caller's
+/// interactive session, the caller included.
+#[cfg(windows)]
+pub fn processes_in_current_session(names: &[&str]) -> Result<usize, IpcError> {
     let session = win_custody::current_session_id()
         .map_err(|error| ipc_error(format!("read current session: {error}")))?;
     let processes = win_custody::session_processes()
         .map_err(|error| ipc_error(format!("enumerate session processes: {error}")))?;
-    Ok(processes.iter().any(|process| {
-        process.session_id == session
-            && process.name.as_deref().is_some_and(|name| {
-                names
-                    .iter()
-                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
-            })
-    }))
+    Ok(processes
+        .iter()
+        .filter(|process| {
+            process.session_id == session
+                && process.name.as_deref().is_some_and(|name| {
+                    names
+                        .iter()
+                        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                })
+        })
+        .count())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn process_running_in_current_session(_names: &[&str]) -> Result<bool, IpcError> {
-    Ok(false)
+pub fn processes_in_current_session(_names: &[&str]) -> Result<usize, IpcError> {
+    Ok(0)
+}
+
+/// Whether one of the named executables runs in the caller's interactive session.
+pub fn process_running_in_current_session(names: &[&str]) -> Result<bool, IpcError> {
+    processes_in_current_session(names).map(|count| count > 0)
 }
 
 #[must_use]
@@ -685,6 +876,19 @@ pub struct StateDirectoryFacts {
     pub is_directory: bool,
     pub is_reparse_point: bool,
     pub owner_is_system_or_administrators: bool,
+    /// Whether the folder takes no access entries from its parent.
+    pub dacl_is_protected: bool,
+    /// Every access right granted to anyone but SYSTEM and Administrators.
+    /// `None` when the access entries could not be read as plain grants.
+    pub other_access: Option<u32>,
+}
+
+/// Facts used to accept a file the host reads from its state directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateFileFacts {
+    pub is_file: bool,
+    pub is_reparse_point: bool,
+    pub owner_is_system_or_administrators: bool,
 }
 
 /// Facts used to accept an existing protected service executable directory.
@@ -711,13 +915,35 @@ pub fn is_reparse_point(_path: &Path) -> Result<bool, IpcError> {
     Err(unsupported("reparse-point inspection"))
 }
 
-/// Reads the kind and owner of an existing state directory without following a
-/// directory reparse point as an acceptable host root.
+/// SYSTEM and Administrators, the owners of what the service writes.
+#[cfg(windows)]
+fn state_owners() -> Result<[win_custody::OwnedSid; 2], IpcError> {
+    let sid = |sddl, name| {
+        win_custody::OwnedSid::from_string(sddl)
+            .map_err(|error| ipc_error(format!("construct {name} SID: {error}")))
+    };
+    Ok([sid("SY", "SYSTEM")?, sid("BA", "Administrators")?])
+}
+
+#[cfg(windows)]
+fn owned_by_any(
+    descriptor: &win_custody::ObjectSecurityDescriptor,
+    owners: &[win_custody::OwnedSid],
+    path: &Path,
+) -> Result<bool, IpcError> {
+    let owner = descriptor
+        .owner()
+        .map_err(|error| ipc_error(format!("read {} owner: {error}", path.display())))?;
+    Ok(owners.iter().any(|allowed| owner.matches(allowed)))
+}
+
+/// Reads the kind, owner and access of an existing state directory without
+/// following a directory reparse point as an acceptable host root.
 #[cfg(windows)]
 pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcError> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use win_custody::{ObjectSecurityDescriptor, OwnedSid};
+    use win_custody::ObjectSecurityDescriptor;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     };
@@ -725,7 +951,17 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|error| ipc_error(format!("inspect {}: {error}", path.display())))?;
     let is_reparse_point = metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    let owner_is_system_or_administrators = if metadata.is_dir() && !is_reparse_point {
+    let mut facts = StateDirectoryFacts {
+        is_directory: metadata.is_dir(),
+        is_reparse_point,
+        owner_is_system_or_administrators: false,
+        dacl_is_protected: false,
+        other_access: None,
+    };
+    if metadata.is_dir() && !is_reparse_point {
+        /// winnt.h
+        const SE_DACL_PROTECTED: u16 = 0x1000;
+
         let directory = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
@@ -733,27 +969,61 @@ pub fn inspect_state_directory(path: &Path) -> Result<StateDirectoryFacts, IpcEr
             .map_err(|error| ipc_error(format!("open {}: {error}", path.display())))?;
         let descriptor = ObjectSecurityDescriptor::query_kernel_object(&directory)
             .map_err(|error| ipc_error(format!("query {} security: {error}", path.display())))?;
-        let owner = descriptor
-            .owner()
-            .map_err(|error| ipc_error(format!("read {} owner: {error}", path.display())))?;
-        let system = OwnedSid::from_string("SY")
-            .map_err(|error| ipc_error(format!("construct SYSTEM SID: {error}")))?;
-        let administrators = OwnedSid::from_string("BA")
-            .map_err(|error| ipc_error(format!("construct Administrators SID: {error}")))?;
-        owner.matches(&system) || owner.matches(&administrators)
-    } else {
-        false
-    };
-    Ok(StateDirectoryFacts {
-        is_directory: metadata.is_dir(),
-        is_reparse_point,
-        owner_is_system_or_administrators,
-    })
+        let owners = state_owners()?;
+        facts.owner_is_system_or_administrators = owned_by_any(&descriptor, &owners, path)?;
+        facts.dacl_is_protected = descriptor
+            .control()
+            .map_err(|error| ipc_error(format!("read {} access: {error}", path.display())))?
+            & SE_DACL_PROTECTED
+            != 0;
+        facts.other_access = descriptor.dacl().ok().map(|dacl| {
+            dacl.allowed_aces()
+                .filter(|ace| !owners.iter().any(|owner| ace.trustee_matches(owner)))
+                .fold(0, |granted, ace| granted | ace.mask())
+        });
+    }
+    Ok(facts)
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn inspect_state_directory(_path: &Path) -> Result<StateDirectoryFacts, IpcError> {
     Err(unsupported("state directory inspection"))
+}
+
+/// Reads the kind and owner of a file in the state directory, not of what a
+/// link there leads to.
+#[cfg(windows)]
+pub fn inspect_state_file(path: &Path) -> Result<StateFileFacts, IpcError> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use win_custody::ObjectSecurityDescriptor;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, READ_CONTROL,
+    };
+
+    // No access to the data: a program that shares the file with nobody, such
+    // as a scanner, must not make the service's own file look foreign.
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| ipc_error(format!("open {}: {error}", path.display())))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| ipc_error(format!("inspect {}: {error}", path.display())))?;
+    let descriptor = ObjectSecurityDescriptor::query_kernel_object(&file)
+        .map_err(|error| ipc_error(format!("query {} security: {error}", path.display())))?;
+    Ok(StateFileFacts {
+        is_file: metadata.is_file(),
+        is_reparse_point: metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0,
+        owner_is_system_or_administrators: owned_by_any(&descriptor, &state_owners()?, path)?,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn inspect_state_file(_path: &Path) -> Result<StateFileFacts, IpcError> {
+    Err(unsupported("state file inspection"))
 }
 
 /// Reads the kind and owner of an existing Program Files service directory.
@@ -878,19 +1148,56 @@ pub fn uninstall_service_elevated(_executable: &Path) -> Result<(), IpcError> {
     Err(unsupported("service removal"))
 }
 
+/// The steps of the elevated `secs2r-host install` and `uninstall`, by the exit
+/// code that each leaves when it fails (`SetupStep` in `apps/secs2r-host`).
+#[cfg(any(target_os = "windows", test))]
+const SETUP_STEPS: [(i32, &str); 8] = [
+    (10, "prepare the state folder"),
+    (11, "prepare the service folder"),
+    (12, "stop the service"),
+    (13, "replace the program file"),
+    (14, "register the service"),
+    (15, "start the service"),
+    (16, "remove the service"),
+    (17, "clear the managed state (host.json)"),
+];
+
+/// What the exit code of the elevated program says. `runas` reports a program
+/// that never ran (a declined prompt, a blocked file) as -1.
+#[cfg(any(target_os = "windows", test))]
+fn setup_failure(argument: &str, exit_code: i32) -> IpcError {
+    if exit_code == -1 {
+        return ipc_error(format!(
+            "elevated {argument} was not started: declined, or blocked by Windows"
+        ))
+        .with_param("reason", "not_started");
+    }
+    let step = SETUP_STEPS.iter().find(|(code, _)| *code == exit_code);
+    ipc_error(match step {
+        Some((_, step)) => {
+            format!("elevated {argument} failed to {step} (exit code {exit_code})")
+        }
+        None => {
+            format!("elevated {argument} failed with exit code {exit_code} (0x{exit_code:08X})")
+        }
+    })
+    .with_param("reason", "failed")
+    .with_param("exit_code", exit_code.to_string())
+}
+
 #[cfg(windows)]
 fn elevated(executable: &Path, argument: &str) -> Result<(), IpcError> {
     let status = runas::Command::new(executable)
         .arg(argument)
         .gui(true)
+        // The host is a console program; its window would only flash.
+        .show(false)
         .status()
         .map_err(|error| ipc_error(format!("elevated {argument}: {error}")))?;
     if status.success() {
         Ok(())
     } else {
-        Err(ipc_error(format!(
-            "elevated {argument} exited with {status}"
-        )))
+        Err(setup_failure(argument, status.code().unwrap_or(1)))
     }
 }
 
@@ -1427,6 +1734,60 @@ mod tests {
             service_dispatch::session_event(SessionChangeReason::ConsoleDisconnect, 8),
             Some(ServiceEvent::ConsoleDisconnect(8))
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_counts_itself_in_its_session() {
+        let own = std::env::current_exe().unwrap();
+        let own = own.file_name().unwrap().to_str().unwrap();
+        assert!(processes_in_current_session(&[own]).unwrap() >= 1);
+        assert_eq!(
+            processes_in_current_session(&["no such program.exe"]).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn app_start_and_update_install_exclude_each_other_in_both_orders() {
+        let root = std::env::temp_dir().join(format!("secs-update-gate-{}", std::process::id()));
+        let one = begin_app_start(&root).unwrap();
+        let two = begin_app_start(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        drop(one);
+        assert!(begin_update_install(&root).is_err());
+        drop(two);
+        let install = begin_update_install(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        assert!(begin_app_start(&root).is_err());
+        drop(install);
+        drop(begin_app_start(&root).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setup_failure_tells_a_declined_prompt_from_a_failed_step() {
+        let reason = |code| setup_failure("install", code).params.get("reason").cloned();
+        assert_eq!(reason(-1).as_deref(), Some("not_started"));
+        for (code, step) in [
+            (10, "state folder"),
+            (11, "service folder"),
+            (12, "stop"),
+            (13, "replace"),
+            (14, "register"),
+            (15, "start"),
+        ] {
+            let error = setup_failure("install", code);
+            assert_eq!(error.params["reason"], "failed");
+            assert_eq!(error.params["exit_code"], code.to_string());
+            assert!(error.detail.contains(step));
+        }
+        for action in ["install", "uninstall"] {
+            let error = setup_failure(action, 17);
+            assert_eq!(error.params["exit_code"], "17");
+            assert!(error.detail.contains("host.json"));
+        }
+        assert_eq!(reason(1).as_deref(), Some("failed"));
     }
 
     #[test]
