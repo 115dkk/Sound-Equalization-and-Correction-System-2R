@@ -10,8 +10,8 @@ pub mod token;
 
 pub use runtime::Runtime;
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,13 +29,14 @@ use axum::routing::{get, post};
 use secs_service::{EventSink, NoEvents, Service};
 use secs_types::ipc::{Envelope, ErrorCode, IpcError};
 use secs_types::local_api::{self, ServerEvent};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 const MAX_BODY: usize = 1024 * 1024;
 const BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_SHUTDOWN_POLL: Duration = Duration::from_millis(250);
 const OVERSIZE_CLOSE_GRACE: Duration = Duration::from_millis(50);
 const EVENT_CAPACITY: usize = 256;
+const WEBSOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Broadcast event sink shared by the app service and the local API server.
@@ -139,8 +140,7 @@ pub enum LocalApiError {
 /// Running server. Dropping it performs a blocking graceful stop.
 pub struct ServerHandle {
     port: u16,
-    shutdown_requested: Arc<AtomicBool>,
-    shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    shutdown: watch::Sender<bool>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -162,10 +162,7 @@ impl ServerHandle {
     /// requests and runtime shutdown together (apart from thread scheduling).
     /// Blocking service calls cannot be aborted and may finish after this returns.
     pub fn stop(&self) {
-        self.shutdown_requested.store(true, Ordering::Release);
-        if let Some(shutdown) = lock(&self.shutdown).take() {
-            let _ = shutdown.send(());
-        }
+        self.shutdown.send_replace(true);
         if let Some(thread) = lock(&self.thread).take() {
             let _ = thread.join();
         }
@@ -182,7 +179,7 @@ impl Drop for ServerHandle {
 struct AppState {
     port: u16,
     token: Arc<str>,
-    shutdown_requested: Arc<AtomicBool>,
+    shutdown_requested: watch::Receiver<bool>,
     service: Arc<Service>,
     hub: EventHub,
     on_change: Arc<dyn Fn(&str) + Send + Sync>,
@@ -227,7 +224,7 @@ pub fn start(config: ServerConfig) -> Result<ServerHandle, LocalApiError> {
             source,
         })?
     };
-    let shutdown_requested = Arc::new(AtomicBool::new(false));
+    let (shutdown, mut shutdown_requested) = watch::channel(false);
     let log = config.service.log_sink();
     let state = AppState {
         port,
@@ -245,7 +242,6 @@ pub fn start(config: ServerConfig) -> Result<ServerHandle, LocalApiError> {
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(auth_state, authenticate))
         .with_state(state);
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let thread = std::thread::Builder::new()
         .name("secs-local-api".into())
         .spawn(move || {
@@ -253,8 +249,8 @@ pub fn start(config: ServerConfig) -> Result<ServerHandle, LocalApiError> {
                 let (started_tx, started_rx) = oneshot::channel();
                 let serve = async move {
                     let result = axum::serve(listener, router)
-                        .with_graceful_shutdown(async {
-                            let _ = shutdown_rx.await;
+                        .with_graceful_shutdown(async move {
+                            wait_for_shutdown(&mut shutdown_requested).await;
                             let _ = started_tx.send(Instant::now());
                         })
                         .await;
@@ -282,8 +278,7 @@ pub fn start(config: ServerConfig) -> Result<ServerHandle, LocalApiError> {
         .map_err(LocalApiError::Thread)?;
     Ok(ServerHandle {
         port,
-        shutdown_requested,
-        shutdown: Mutex::new(Some(shutdown_tx)),
+        shutdown,
         thread: Mutex::new(Some(thread)),
     })
 }
@@ -373,12 +368,12 @@ enum ReadBodyError {
 
 async fn read_body(
     mut body: Body,
-    shutdown_requested: &AtomicBool,
+    shutdown_requested: &watch::Receiver<bool>,
 ) -> Result<Vec<u8>, ReadBodyError> {
     let mut bytes = Vec::new();
     let mut last_progress = tokio::time::Instant::now();
     loop {
-        if shutdown_requested.load(Ordering::Acquire) {
+        if *shutdown_requested.borrow() {
             return Err(ReadBodyError::Shutdown);
         }
         let idle_remaining = BODY_IDLE_TIMEOUT.saturating_sub(last_progress.elapsed());
@@ -505,30 +500,36 @@ async fn status(State(state): State<AppState>) -> HttpResponse {
 async fn events(State(state): State<AppState>, upgrade: WebSocketUpgrade) -> HttpResponse {
     let receiver = state.hub.subscribe();
     upgrade
-        .on_upgrade(move |socket| websocket(socket, receiver))
+        .on_upgrade(move |socket| websocket(socket, receiver, state.shutdown_requested))
         .into_response()
 }
 
-async fn websocket(mut socket: WebSocket, mut receiver: broadcast::Receiver<ServerEvent>) {
+async fn websocket(
+    mut socket: WebSocket,
+    mut receiver: broadcast::Receiver<ServerEvent>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     loop {
         tokio::select! {
+            () = wait_for_shutdown(&mut shutdown) => return,
             event = receiver.recv() => match event {
                 Ok(event) => {
                     let Ok(text) = serde_json::to_string(&event) else { continue };
-                    if socket.send(Message::Text(text.into())).await.is_err() {
+                    if !send_websocket_frame(socket.send(Message::Text(text.into())), &mut shutdown).await {
                         return;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
                     let text = serde_json::to_string(&ServerEvent::Lagged { missed })
                         .expect("lagged event serialization");
-                    if socket.send(Message::Text(text.into())).await.is_err() {
+                    if !send_websocket_frame(socket.send(Message::Text(text.into())), &mut shutdown).await {
                         return;
                     }
-                    let _ = socket.send(Message::Close(Some(CloseFrame {
+                    let close = Message::Close(Some(CloseFrame {
                         code: 1013,
                         reason: format!("missed {missed} events").into(),
-                    }))).await;
+                    }));
+                    let _ = send_websocket_frame(socket.send(close), &mut shutdown).await;
                     return;
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -537,6 +538,25 @@ async fn websocket(mut socket: WebSocket, mut receiver: broadcast::Receiver<Serv
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                 Some(Ok(_)) => {}
             }
+        }
+    }
+}
+
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    let _ = shutdown.wait_for(|&requested| requested).await;
+}
+
+// Dropping a send may leave an incomplete frame. The caller drops the socket
+// on failure, including timeout or shutdown, without trying to send again.
+async fn send_websocket_frame(
+    send: impl Future<Output = Result<(), axum::Error>>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = wait_for_shutdown(shutdown) => false,
+        result = tokio::time::timeout(WEBSOCKET_SEND_TIMEOUT, send) => {
+            matches!(result, Ok(Ok(())))
         }
     }
 }
@@ -561,7 +581,14 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::constant_time_eq;
+    use std::cell::Cell;
+    use std::future::{pending, poll_fn, ready};
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use tokio::sync::watch;
+
+    use super::{WEBSOCKET_SEND_TIMEOUT, constant_time_eq, send_websocket_frame};
 
     #[test]
     fn token_comparison_checks_contents_and_length() {
@@ -569,5 +596,45 @@ mod tests {
         assert!(!constant_time_eq(b"Bearer abd", b"Bearer abc"));
         assert!(!constant_time_eq(b"Bearer abc0", b"Bearer abc"));
         assert!(!constant_time_eq(b"Bearer ab", b"Bearer abc"));
+    }
+
+    #[tokio::test]
+    async fn websocket_send_times_out_with_a_stalled_writer() {
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        let sent = tokio::time::timeout(
+            WEBSOCKET_SEND_TIMEOUT + Duration::from_secs(5),
+            send_websocket_frame(pending(), &mut shutdown),
+        )
+        .await
+        .expect("stalled send must finish at the write deadline");
+        assert!(!sent);
+        assert!(!*shutdown_tx.borrow());
+    }
+
+    #[tokio::test]
+    async fn websocket_shutdown_interrupts_a_stalled_send() {
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        let send_polled = Cell::new(false);
+        let stalled = poll_fn(|_| {
+            send_polled.set(true);
+            Poll::Pending
+        });
+        let mut send = std::pin::pin!(send_websocket_frame(stalled, &mut shutdown));
+        assert_eq!(futures_util::poll!(send.as_mut()), Poll::Pending);
+        assert!(send_polled.get());
+
+        shutdown_tx.send_replace(true);
+        assert_eq!(futures_util::poll!(send.as_mut()), Poll::Ready(false));
+    }
+
+    #[tokio::test]
+    async fn websocket_send_completes_while_running_and_skips_after_shutdown() {
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        assert!(send_websocket_frame(ready(Ok(())), &mut shutdown).await);
+
+        shutdown_tx.send_replace(true);
+        let mut late_subscriber = shutdown_tx.subscribe();
+        let send = poll_fn(|_| panic!("writer polled after shutdown"));
+        assert!(!send_websocket_frame(send, &mut late_subscriber).await);
     }
 }
