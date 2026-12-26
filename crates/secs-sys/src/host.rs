@@ -585,30 +585,190 @@ pub fn launch_eqapo_repair(
 /// Admission to Windows app startup and updater hand-off. Opening the same
 /// file separately also serializes the main app and the tray shell. It lives
 /// in the main app's per-user configuration directory, across installations.
-fn update_gate(config: &Path) -> std::io::Result<std::fs::File> {
+fn gate_file(config: &Path, name: &str) -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(config)?;
     std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(config.join("update.lock"))
+        .open(config.join(name))
+}
+
+// The launching process owns update.lock until its helper reports success.
+// The helper already owns the second lock by then and keeps it across the
+// launcher's exit. Never wait for the primary lock while holding the second.
+fn check_installer(config: &Path) -> std::io::Result<()> {
+    gate_file(config, "update-worker.lock")?.try_lock_shared()?;
+    Ok(())
 }
 
 /// Hold during startup, before accepting work. Multiple copies may start
 /// together. An installer already at the hand-off must prevent startup.
 pub fn begin_app_start(config: &Path) -> std::io::Result<std::fs::File> {
-    let file = update_gate(config)?;
+    let file = gate_file(config, "update.lock")?;
     file.try_lock_shared()?;
+    check_installer(config)?;
     Ok(file)
 }
 
 /// Hold until the installer is launched. Count running copies again while
 /// holding this lock: an earlier startup may already have released its lock.
 pub fn begin_update_install(config: &Path) -> std::io::Result<std::fs::File> {
-    let file = update_gate(config)?;
+    let file = gate_file(config, "update.lock")?;
     file.try_lock()?;
+    check_installer(config)?;
     Ok(file)
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_installer(
+    config: &Path,
+    command: &mut std::process::Command,
+    ready: impl FnOnce() -> std::io::Result<()>,
+    started: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let worker = gate_file(config, "update-worker.lock")?;
+    worker.try_lock()?;
+    // Ask the parent to authorize launch only after the locks overlap. If
+    // the parent died before the handoff there can be no late installation.
+    ready()?;
+    let mut installer = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            // A failed spawn can transiently retain a duplicate descriptor.
+            worker.unlock()?;
+            return Err(error);
+        }
+    };
+    // NSIS can end the original process before it reads the acknowledgement.
+    // Even a broken pipe must not release the lock early.
+    let _ = started();
+    let status = installer.wait()?;
+    worker.unlock()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "installer exited with {status}"
+        )));
+    }
+    Ok(())
+}
+
+/// Run from the per-user copy of secs2r-host, outside the directory NSIS
+/// replaces. The main app and tray shell can both be killed by its hooks.
+#[cfg(windows)]
+pub fn run_update_worker(restart: &[std::ffi::OsString]) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let current = std::env::current_exe()?;
+    if current.file_name() != Some(std::ffi::OsStr::new("update-worker.exe")) {
+        return Err(std::io::Error::other("expected the staged update worker"));
+    }
+    let config = current
+        .parent()
+        .ok_or_else(|| std::io::Error::other("missing worker folder"))?;
+    let setup = config.join("update-installer.exe");
+    let mut command = crate::process::hidden_command(&setup);
+    command.args(["/S", "/UPDATE"]).stdout(Stdio::null());
+    let signal = |bytes: &[u8]| {
+        let mut out = std::io::stdout().lock();
+        out.write_all(bytes)?;
+        out.flush()
+    };
+    wait_for_installer(
+        config,
+        &mut command,
+        || {
+            signal(b"RD")?;
+            let mut permission = [0; 2];
+            std::io::stdin().read_exact(&mut permission)?;
+            if &permission != b"GO" {
+                return Err(std::io::Error::other("installer handoff refused"));
+            }
+            Ok(())
+        },
+        || signal(b"OK"),
+    )?;
+    let _ = std::fs::remove_file(&setup);
+    // NSIS /R would race the lock when it launches the app before exiting.
+    if let Some((app, args)) = restart.split_first() {
+        crate::process::hidden_command(Path::new(app))
+            .args(args)
+            .spawn()?;
+    }
+    Ok(())
+}
+
+/// Stage verified bytes and pin the exact image against replacement until
+/// CreateProcess has opened it. The copied helper is reused on the next update.
+#[cfg(windows)]
+fn stage_image(path: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    secs_types::fs::write_atomic_bytes(path, bytes)?;
+    let mut image = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    if image.metadata()?.len() != bytes.len() as u64 {
+        return Err(std::io::Error::other("staged image size changed"));
+    }
+    let mut buffer = [0; 8192];
+    for chunk in bytes.chunks(buffer.len()) {
+        image.read_exact(&mut buffer[..chunk.len()])?;
+        if chunk != &buffer[..chunk.len()] {
+            return Err(std::io::Error::other("staged image changed"));
+        }
+    }
+    Ok(image)
+}
+
+/// Called with the startup gate held, after Update::verify. Only a successful
+/// NSIS launch in a separately locked worker may terminate the calling app.
+#[cfg(windows)]
+pub fn launch_verified_update(config: &Path, bytes: &[u8], restart: bool) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    if !bytes.starts_with(b"MZ") {
+        return Err(std::io::Error::other("expected a signed NSIS executable"));
+    }
+    let current = std::env::current_exe()?;
+    let host = std::fs::read(crate::embed::host_executable(&current))?;
+    let worker = config.join("update-worker.exe");
+    let _worker_image = stage_image(&worker, &host)?;
+    let _installer_image = stage_image(&config.join("update-installer.exe"), bytes)?;
+    let mut command = crate::process::hidden_command(&worker);
+    command.arg("install-app-update");
+    if restart {
+        command
+            .arg("--")
+            .arg(current)
+            .args(std::env::args_os().skip(1));
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut ack = [0; 2];
+    let mut output = child.stdout.take().expect("piped stdout");
+    let mut input = child.stdin.take().expect("piped stdin");
+    if output.read_exact(&mut ack).is_ok()
+        && &ack == b"RD"
+        && input.write_all(b"GO").is_ok()
+        && output.read_exact(&mut ack).is_ok()
+        && &ack == b"OK"
+    {
+        std::process::exit(0);
+    }
+    drop(input);
+    let status = child.wait()?;
+    Err(std::io::Error::other(format!(
+        "could not start installer: {status}"
+    )))
 }
 
 /// The executable names of the desktop app: the portable copy and the installed one.
@@ -1613,6 +1773,67 @@ mod tests {
         drop(install);
         drop(begin_app_start(&root).unwrap());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn installer_keeps_startup_closed_after_the_launching_app_exits() {
+        use std::io::{Read, Write};
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc;
+
+        const MOCK_INSTALLER: &str = "SECS_MOCK_INSTALLER";
+        // The child receives only the installer pipe, no launcher handles.
+        if std::env::var_os(MOCK_INSTALLER).is_some() {
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            return;
+        }
+        let config = std::env::temp_dir().join(format!("secs-worker-gate-{}", std::process::id()));
+        let primary = begin_update_install(&config).unwrap();
+        let (ready, received) = mpsc::channel();
+        let (resume, mut release) = std::io::pipe().unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        std::thread::scope(|scope| {
+            let path = &config;
+            let task = scope.spawn(move || {
+                let mut command = Command::new(std::env::current_exe().unwrap());
+                command
+                    .arg("--exact")
+                    .arg(name)
+                    .env(MOCK_INSTALLER, "1")
+                    .stdin(resume)
+                    .stdout(Stdio::null());
+                wait_for_installer(
+                    path,
+                    &mut command,
+                    || Ok(()),
+                    || {
+                        ready.send(()).unwrap();
+                        Err(std::io::ErrorKind::BrokenPipe.into())
+                    },
+                )
+            });
+            received.recv_timeout(Duration::from_secs(10)).unwrap();
+            drop(primary);
+            assert!(begin_app_start(&config).is_err());
+            assert!(begin_update_install(&config).is_err());
+            release.write_all(&[1]).unwrap();
+            task.join().unwrap().unwrap();
+        });
+        drop(begin_app_start(&config).unwrap());
+        let mut missing = Command::new(config.join("missing"));
+        assert!(
+            wait_for_installer(
+                &config,
+                &mut missing,
+                || Err(std::io::ErrorKind::BrokenPipe.into()),
+                || panic!("no ack")
+            )
+            .is_err()
+        );
+        drop(begin_update_install(&config).unwrap());
+        assert!(wait_for_installer(&config, &mut missing, || Ok(()), || panic!("no ack")).is_err());
+        drop(begin_update_install(&config).unwrap());
+        std::fs::remove_dir_all(config).unwrap();
     }
 
     #[test]

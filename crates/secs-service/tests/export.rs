@@ -696,6 +696,38 @@ fn save_to(service: &Service, path: Option<&Path>, events: Arc<dyn EventSink>) {
 }
 
 #[test]
+fn reopening_during_a_side_save_does_not_retry_it_when_saving_another_project() {
+    let root = temp_root("side-mdat-reopened");
+    fs::create_dir_all(&root).unwrap();
+    let (a, _) = write_case(&root.join("a.secs"), "room");
+    let (b, _) = write_case(&root.join("b.secs"), "room");
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &a);
+    let events = Arc::new(Events::default());
+    save_to(&service, None, events.clone());
+    gate.wait();
+    open(&service, &a);
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("the reopened project must invalidate the in-flight save")
+    };
+    assert_eq!(error.code, ErrorCode::StaleInputs);
+    assert!(!a.with_extension("mdat").exists());
+
+    open(&service, &b);
+    save_side_mdat(&service);
+    assert!(b.with_extension("mdat").is_file());
+    assert!(!a.with_extension("mdat").exists(), "retried a stale save");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_side_mdat_that_fails_does_not_hold_back_the_save_behind_it_td408() {
     let root = temp_root("side-mdat-failed-first");
     fs::create_dir_all(&root).unwrap();

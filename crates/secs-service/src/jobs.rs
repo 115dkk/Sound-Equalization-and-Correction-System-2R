@@ -67,10 +67,18 @@ struct Inner {
     jobs: Vec<JobRecord>,
     completed: VecDeque<JobId>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobPhase {
+    Preparing,
+    Running,
+    Finishing,
+}
+
 #[derive(Debug)]
 struct JobRecord {
     snapshot: JobSnapshot,
     group: JobGroup,
+    phase: JobPhase,
     cancel: CancelToken,
     measurement_cancel: crate::measure::CancelToken,
     attached: Option<crate::measure::CancelToken>,
@@ -164,6 +172,11 @@ impl JobContext {
 
     pub fn id(&self) -> JobId {
         self.id
+    }
+
+    /// Closes job-specific input while keeping the job and its group active.
+    pub(crate) fn close_input(&self) {
+        self.registry.set_phase(self.id, JobPhase::Finishing);
     }
 
     pub fn begin_commit(&self) -> Result<(), IpcError> {
@@ -277,7 +290,8 @@ impl JobRegistry {
         self.start_after_setup(kind, events, memory, || Ok(()), body)
     }
 
-    /// Admits the job before synchronous setup so it owns its group during setup too.
+    /// Reserves the group before synchronous setup. The reservation is kept
+    /// out of snapshots and cannot accept job-specific input.
     /// A setup error is returned directly, before any job events are sent.
     pub(crate) fn start_after_setup(
         &self,
@@ -301,7 +315,7 @@ impl JobRegistry {
                 )
                 .with_param("kind", format!("{kind:?}")));
             }
-            self.admit(&mut inner, kind, group)
+            self.admit(&mut inner, kind, group, JobPhase::Preparing)
         };
         let setup =
             catch_unwind(AssertUnwindSafe(setup)).unwrap_or_else(|panic| Err(panic_error(panic)));
@@ -318,10 +332,21 @@ impl JobRegistry {
     /// Puts a side mdat job on the list. The side mdat queue starts one job at a
     /// time, so there is no other to refuse it for.
     pub(crate) fn admit_side_mdat(&self) -> Admitted {
-        self.admit(&mut lock(&self.inner), JobKind::Export, JobGroup::SideMdat)
+        self.admit(
+            &mut lock(&self.inner),
+            JobKind::Export,
+            JobGroup::SideMdat,
+            JobPhase::Running,
+        )
     }
 
-    fn admit(&self, inner: &mut Inner, kind: JobKind, group: JobGroup) -> Admitted {
+    fn admit(
+        &self,
+        inner: &mut Inner,
+        kind: JobKind,
+        group: JobGroup,
+        phase: JobPhase,
+    ) -> Admitted {
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let cancel = CancelToken::new();
         let measurement_cancel = crate::measure::CancelToken::default();
@@ -335,6 +360,7 @@ impl JobRegistry {
                 error: None,
             },
             group,
+            phase,
             cancel: cancel.clone(),
             measurement_cancel: measurement_cancel.clone(),
             attached: None,
@@ -359,7 +385,6 @@ impl JobRegistry {
             measurement_cancel,
         } = admitted;
         let JobStarted { job: id, kind } = started;
-        events.send(JobEvent::Started { job: id, kind });
         let sink = Arc::new(JobProgressSink {
             id,
             registry: self.clone(),
@@ -385,19 +410,39 @@ impl JobRegistry {
         };
         let registry = self.clone();
         let worker_events = events.clone();
+        // Publish only once a worker exists, while still sending Started
+        // before the worker can send progress or finish.
+        let (start, wait_for_start) = std::sync::mpsc::channel();
         let spawn = std::thread::Builder::new()
             .name(format!("secs-job-{}", id.0))
             .spawn(move || {
+                if wait_for_start.recv().is_err() {
+                    return;
+                }
                 let outcome = catch_unwind(AssertUnwindSafe(|| body(context.clone())))
                     .unwrap_or_else(|panic| Err(panic_error(panic)));
                 registry.finish(id, outcome, worker_events);
             });
         if let Err(error) = spawn {
             let failure = IpcError::new(ErrorCode::Internal, error.to_string());
+            events.send(JobEvent::Started { job: id, kind });
             self.finish(id, Err(failure.clone()), events);
             return Err(failure);
         }
+        self.set_phase(id, JobPhase::Running);
+        events.send(JobEvent::Started { job: id, kind });
+        let _ = start.send(());
         Ok(JobStarted { job: id, kind })
+    }
+
+    fn set_phase(&self, id: JobId, phase: JobPhase) {
+        if let Some(job) = lock(&self.inner)
+            .jobs
+            .iter_mut()
+            .find(|job| job.snapshot.job == id)
+        {
+            job.phase = phase;
+        }
     }
 
     pub fn cancel(&self, id: JobId) -> Result<JobSnapshot, IpcError> {
@@ -425,8 +470,22 @@ impl JobRegistry {
         lock(&self.inner)
             .jobs
             .iter()
+            .filter(|job| job.phase != JobPhase::Preparing)
             .map(|job| job.snapshot.clone())
             .collect()
+    }
+
+    /// Returns a job that can still accept new work from its caller.
+    pub(crate) fn accepting(&self, kind: JobKind) -> Option<JobId> {
+        lock(&self.inner)
+            .jobs
+            .iter()
+            .find(|job| {
+                job.snapshot.kind == kind
+                    && job.phase == JobPhase::Running
+                    && job.snapshot.status == JobStatus::Running
+            })
+            .map(|job| job.snapshot.job)
     }
 
     pub fn running(&self, kind: JobKind) -> Option<JobId> {
@@ -529,6 +588,7 @@ impl JobRegistry {
                 }
                 Err(error) => (JobStatus::Failed, None, Some(error)),
             };
+            job.phase = JobPhase::Finishing;
             job.snapshot.status = status;
             job.snapshot.cancellable = false;
             job.snapshot.error = error.clone();
@@ -554,7 +614,7 @@ impl JobRegistry {
     }
 }
 
-fn panic_error(panic: Box<dyn std::any::Any + Send>) -> IpcError {
+pub(crate) fn panic_error(panic: Box<dyn std::any::Any + Send>) -> IpcError {
     let detail = panic
         .downcast_ref::<String>()
         .cloned()

@@ -133,41 +133,47 @@ impl SaveAs {
                 source,
             })?;
 
-        let mut moved = Vec::new();
-        let swapped = (|| {
-            for path in [&self.destination, &destination_irs] {
-                moved.push((path, set_aside(path, &mut rename)?));
-            }
-            rename(&self.staged_irs, &destination_irs)?;
-            // Last, so the project file never appears without its measurements.
-            rename(&self.staged_project, &self.destination)
-        })();
-        if let Err(source) = swapped {
-            let mut backups = Vec::new();
-            let mut restore = None;
-            for (path, aside) in moved.into_iter().rev() {
-                // What is at `path` now is this copy or nothing.
-                let cleared = remove_path(path);
-                let Some(aside) = aside else { continue };
-                if let Err(error) = cleared.and_then(|()| rename(&aside, path)) {
-                    backups.push(aside);
-                    restore = Some(error);
+        let mut guard = super::ProjectLock::acquire(&self.destination).map_err(failed)?;
+        check_destination(&self.destination, &destination_irs)?;
+        let (generation, moved) = guard.replace(|| {
+            let mut moved = Vec::new();
+            let swapped = (|| {
+                for path in [&self.destination, &destination_irs] {
+                    moved.push((path, set_aside(path, &mut rename)?));
                 }
+                rename(&self.staged_irs, &destination_irs)?;
+                // Last, so the project file never appears without its measurements.
+                rename(&self.staged_project, &self.destination)
+            })();
+            if let Err(source) = swapped {
+                let mut backups = Vec::new();
+                let mut restore = None;
+                for (path, aside) in moved.into_iter().rev() {
+                    // What is at `path` now is this copy or nothing.
+                    let cleared = remove_path(path);
+                    let Some(aside) = aside else { continue };
+                    if let Err(error) = cleared.and_then(|()| rename(&aside, path)) {
+                        backups.push(aside);
+                        restore = Some(error);
+                    }
+                }
+                return Err(match restore {
+                    None => failed(source),
+                    Some(restore) => ServiceError::SaveRollback {
+                        path: self.destination.clone(),
+                        source,
+                        backups,
+                        restore,
+                    },
+                });
             }
-            return Err(match restore {
-                None => failed(source),
-                Some(restore) => ServiceError::SaveRollback {
-                    path: self.destination.clone(),
-                    source,
-                    backups,
-                    restore,
-                },
-            });
-        }
+            Ok(moved)
+        })?;
         let replaced = moved.into_iter().filter_map(|(_, aside)| aside).collect();
         open.undo = undo;
         open.store = open.store().relocated(self.destination.clone(), project);
         open.path = self.destination.clone();
+        open.disk_generation = generation;
         open.mark_saved();
         Ok(replaced)
     }
@@ -617,7 +623,9 @@ mod tests {
         let copied = files(&root.0.join("copy/moved.irs"));
         assert_eq!(copied, files(&source_irs));
         assert_eq!(copied[Path::new("secs_run_cache.json")], b"after");
-        assert_eq!(files(&root.0.join("copy")).len(), 2, "staging was left");
+        let mut installed = files(&root.0.join("copy"));
+        assert!(installed.remove(Path::new(".moved.secs2r.lock")).is_some());
+        assert_eq!(installed.len(), 2, "staging was left");
     }
 
     #[test]

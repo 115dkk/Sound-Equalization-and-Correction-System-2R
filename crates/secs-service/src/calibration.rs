@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use secs_compute::{Context, FixedMemory, MemoryBudget};
 use secs_engine::{
@@ -15,7 +15,7 @@ use secs_types::ipc::{
 
 use crate::jobs::JobContext;
 use crate::results::{CacheOwner, CalibrationRun, MimoResult, ProjectKeys, calibration_stale};
-use crate::session::{self, ProjectSnapshot, ProjectTicket};
+use crate::session::{self, ProjectSnapshot, ProjectTicket, Session};
 use crate::settings_edit::received_settings;
 use crate::{EventSink, Service, lock};
 
@@ -74,7 +74,7 @@ impl Service {
         self.start_job(JobKind::Calibrate, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
-            let prepared = snapshot.load(&job, ctx.budget())?;
+            let prepared = snapshot.load(&session, &job, ctx.budget())?;
             let groups = project_groups(&prepared.project);
             let inverted = prepared.project.config.inverted_mains();
             let view = ProjectView {
@@ -180,7 +180,7 @@ impl Service {
         self.start_job(JobKind::RecommendXo, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
-            let prepared = snapshot.load(&job, ctx.budget())?;
+            let prepared = snapshot.load(&session, &job, ctx.budget())?;
             let groups = project_groups(&prepared.project);
             let inverted = prepared.project.config.inverted_mains();
             let view = ProjectView {
@@ -477,13 +477,14 @@ fn summarize_mimo(run: &secs_engine::MimoRun) -> MimoSummary {
 
 impl Snapshot {
     /// Reads every IR of the snapshot without the session lock, checking for
-    /// cancellation between files. The commit checks the ticket.
+    /// cancellation between files and for replacement after reading.
     pub(crate) fn load(
         self,
+        session: &Mutex<Session>,
         job: &JobContext,
         budget: &secs_compute::MemoryBudget,
     ) -> Result<Prepared, IpcError> {
-        let loaded = self.project.load_measurements(job, budget)?;
+        let loaded = self.project.load_measurements(session, job, budget)?;
         check_rc_agreement(&loaded.project, &self.settings, &loaded.values)?;
         let project = loaded.project;
         let keys = ProjectKeys::of(&project);

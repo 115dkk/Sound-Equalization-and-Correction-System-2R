@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use secs_types::ipc::{
 };
 use secs_types::rules::METER_FLOOR_DBFS;
 
-use crate::jobs::JobContext;
+use crate::jobs::{JobContext, panic_error};
 use crate::measure::{MeasurementSettings, plan_for};
 use crate::measurement::{input, measure_error as level_error, method};
 use crate::session::{self, ProjectTicket};
@@ -130,6 +131,29 @@ impl<'a> Monitor<'a> {
         Ok(())
     }
 
+    fn close(&mut self, outcome: &Result<JobResult, IpcError>) {
+        let pending = {
+            let mut state = lock(self.state);
+            // Close admission and take the last request under the same lock
+            // the caller holds while submitting it.
+            self.job.close_input();
+            state.play.take().filter(|play| {
+                play.job == self.job.id() && play.generation != self.handled_generation
+            })
+        };
+        if let Some(play) = pending {
+            play.cancel.cancel();
+            match outcome {
+                Err(error)
+                    if error.code != ErrorCode::Cancelled && !self.job.cancel().is_cancelled() =>
+                {
+                    self.end_play(play, "failed", Some(error));
+                }
+                _ => self.end_play(play, "stopped", None),
+            }
+        }
+    }
+
     fn end_play(&mut self, play: PlayRequest, outcome: &str, error: Option<&IpcError>) {
         send_play_end(self.job, &play.role, outcome, error);
         self.handled_generation = play.generation;
@@ -193,8 +217,11 @@ impl Service {
             },
             move |job| {
                 let mut monitor = Monitor::new(&session, &state, ticket, &job, &plan);
-                let outcome = monitor_loop(&deps, &project, settings, &mut monitor, &rew);
-                lock(&state).play = None;
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    monitor_loop(&deps, &project, settings, &mut monitor, &rew)
+                }))
+                .unwrap_or_else(|panic| Err(panic_error(panic)));
+                monitor.close(&outcome);
                 outcome
             },
         )
@@ -243,13 +270,13 @@ impl Service {
         if !params.master_dbfs.is_finite() || !(-120.0..=0.0).contains(&params.master_dbfs) {
             return Err(input("master_dbfs", "level outside -120..0 dBFS"));
         }
-        let Some(job) = self.jobs.running(JobKind::LevelMonitor) else {
+        let mut state = lock(&self.level.inner);
+        let Some(job) = self.jobs.accepting(JobKind::LevelMonitor) else {
             return Err(IpcError::new(
                 ErrorCode::JobNotFound,
                 "level monitor is not running",
             ));
         };
-        let mut state = lock(&self.level.inner);
         state.next_generation = state.next_generation.wrapping_add(1);
         let generation = state.next_generation;
         if let Some(play) = state.play.take() {
@@ -678,7 +705,205 @@ fn put_extra_map(project: &mut Project, key: &str, role: &str, value: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secs_types::ipc::MeasureConfigureParams;
+    use secs_types::ipc::{JobStatus, MeasureConfigureParams};
+    use std::sync::{Weak, mpsc};
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const DEVICE_SWITCH: &str = "/audio/java/output-device";
+    const SUBSCRIBE: &str = "/input-levels/subscribe";
+    const SETUP_FAILURE: &str = "injected monitor setup failure";
+
+    #[derive(Clone)]
+    struct FailingSetup {
+        path: &'static str,
+        entered: mpsc::Sender<()>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+    }
+
+    impl secs_rew::Transport for FailingSetup {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            if request.path == self.path && request.method == "POST" {
+                self.entered.send(()).unwrap();
+                lock(&self.release).recv_timeout(WAIT).unwrap();
+                return Err(secs_rew::RewError::Connection {
+                    path: request.path.clone(),
+                    message: SETUP_FAILURE.into(),
+                });
+            }
+            let body = match request.path.as_str() {
+                "/audio/driver" => serde_json::json!({"driver": "Java"}),
+                "/audio/java/output-devices" => serde_json::json!(["wanted", "current"]),
+                "/audio/java/output-channels" => serde_json::json!(["L", "R"]),
+                DEVICE_SWITCH => serde_json::json!("current"),
+                path => panic!("unexpected REW request: {path}"),
+            };
+            Ok(secs_rew::Response::ok(body))
+        }
+    }
+
+    type RecordedEvent = (JobEvent, Option<Result<(), IpcError>>);
+
+    #[derive(Debug)]
+    struct TestEvents {
+        service: Weak<Service>,
+        events: mpsc::Sender<RecordedEvent>,
+    }
+
+    impl EventSink for TestEvents {
+        fn send(&self, event: JobEvent) {
+            // Probe admission while the monitor is notifying the pending
+            // request, before the registry sends the job's Finished event.
+            let during_close = match &event {
+                JobEvent::Log { code, .. } if code == "level_play_end" => {
+                    Some(self.service.upgrade().unwrap().level_play(play_params("R")))
+                }
+                _ => None,
+            };
+            self.events.send((event, during_close)).unwrap();
+        }
+    }
+
+    fn play_params(role: &str) -> LevelPlayParams {
+        LevelPlayParams {
+            role: role.into(),
+            master_dbfs: -30.0,
+        }
+    }
+
+    struct SetupTest {
+        dir: std::path::PathBuf,
+        service: Arc<Service>,
+        events: Arc<TestEvents>,
+        received: mpsc::Receiver<RecordedEvent>,
+        entered: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    }
+
+    impl SetupTest {
+        fn new(path: &'static str, name: &str) -> Self {
+            let (entered, setup_entered) = mpsc::channel();
+            let (release, setup_release) = mpsc::channel();
+            let transport = FailingSetup {
+                path,
+                entered,
+                release: Arc::new(Mutex::new(setup_release)),
+            };
+            let service = Arc::new(Service::new(crate::Deps {
+                rew_transport: Arc::new(move || Box::new(transport.clone())),
+                ..Default::default()
+            }));
+            let dir = std::env::temp_dir().join(format!("secs-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut session = lock(&service.session);
+            session
+                .create(dir.join("room.secs"), "2.0", 0, false, false, &dir)
+                .unwrap();
+            session.require_mut().unwrap().edit(|project| {
+                let mut devices = vec![("method".into(), PyJson::Str("rew".into()))];
+                if path == DEVICE_SWITCH {
+                    devices.push(("output".into(), PyJson::Str("wanted".into())));
+                }
+                crate::measure::store_devices(project, devices);
+            });
+            drop(session);
+
+            let (events, received) = mpsc::channel();
+            Self {
+                dir,
+                events: Arc::new(TestEvents {
+                    service: Arc::downgrade(&service),
+                    events,
+                }),
+                service,
+                received,
+                entered: setup_entered,
+                release,
+            }
+        }
+    }
+
+    impl Drop for SetupTest {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn pending_device_setup_owns_the_group_without_accepting_play() {
+        let test = SetupTest::new(DEVICE_SWITCH, "monitor-switch-fail");
+        let (play, competing, snapshots, reserved, start) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                test.service
+                    .start_level_monitor(Default::default(), test.events.clone())
+            });
+            test.entered.recv_timeout(WAIT).unwrap();
+            let play = test.service.level_play(play_params("L"));
+            let competing =
+                test.service
+                    .start_job(JobKind::Measure, Arc::new(crate::NoEvents), |_| {
+                        panic!("the reservation excludes any other device job")
+                    });
+            let snapshots = test.service.jobs.snapshots();
+            let reserved = test.service.jobs.running_in_device_group();
+            test.release.send(()).unwrap();
+            (play, competing, snapshots, reserved, worker.join().unwrap())
+        });
+
+        assert_eq!(play.unwrap_err().code, ErrorCode::JobNotFound);
+        assert_eq!(competing.unwrap_err().code, ErrorCode::JobBusy);
+        assert!(snapshots.is_empty());
+        assert!(reserved);
+        let error = start.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RewUnreachable);
+        assert!(error.detail.contains(SETUP_FAILURE));
+        assert!(!test.service.jobs.running_in_device_group());
+        assert!(test.service.jobs.snapshots().is_empty());
+        assert!(lock(&test.service.level.inner).play.is_none());
+        assert!(matches!(
+            test.received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn failed_subscription_finishes_the_play_accepted_while_it_was_pending() {
+        let test = SetupTest::new(SUBSCRIBE, "monitor-subscribe-fail");
+        let started = test
+            .service
+            .start_level_monitor(Default::default(), test.events.clone())
+            .unwrap();
+        test.entered.recv_timeout(WAIT).unwrap();
+        let accepted = test.service.level_play(play_params("L"));
+        test.release.send(()).unwrap();
+        accepted.unwrap();
+
+        assert!(matches!(
+            test.received.recv_timeout(WAIT).unwrap(),
+            (JobEvent::Started { job, kind: JobKind::LevelMonitor }, None) if job == started.job
+        ));
+        let (end, during_close) = test.received.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            during_close.unwrap().unwrap_err().code,
+            ErrorCode::JobNotFound
+        );
+        assert!(matches!(
+            end,
+            JobEvent::Log { job, code, params }
+                if job == started.job && code == "level_play_end"
+                    && params["role"] == "L" && params["outcome"] == "failed"
+                    && params["error_code"] == "rew_unreachable"
+                    && params["detail"].contains(SETUP_FAILURE)
+        ));
+        assert!(matches!(
+            test.received.recv_timeout(WAIT).unwrap(),
+            (JobEvent::Finished { job, status: JobStatus::Failed, .. }, None)
+                if job == started.job
+        ));
+        assert!(lock(&test.service.level.inner).play.is_none());
+    }
 
     #[test]
     fn a_request_arriving_after_the_active_play_check_waits_for_stop() {
