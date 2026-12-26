@@ -757,11 +757,11 @@ impl Service {
         &self,
         params: CalibrationSettingsParams,
     ) -> Result<CalibrationSettings, IpcError> {
-        let settings = params.settings.checked()?;
         let mut session = lock(&self.session);
         let open = session.require_mut()?;
         let open_project = open.project();
-        let mut settings = received_settings(open_project, settings);
+        // Strip inherited values before checked() rounds new crossover edits.
+        let mut settings = received_settings(open_project, params.settings).checked()?;
         settings.keep_sent_xo(&calibration_from_project(open_project));
         open.edit(|project| store_calibration(project, &settings));
         Ok(shown_settings(open.project()))

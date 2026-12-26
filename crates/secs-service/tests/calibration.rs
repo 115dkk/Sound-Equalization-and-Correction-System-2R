@@ -393,6 +393,9 @@ fn an_answered_old_crossover_sent_back_still_matches_the_result() {
     fs::create_dir_all(&root).unwrap();
     // The case keeps its crossovers at the top level, as older SECS 2 projects do.
     let (path, _) = write_case(&root, "room_dba");
+    let mut legacy = MeasurementStore::open(&path).unwrap();
+    legacy.project_mut().xo[0].1 = 87.5;
+    legacy.save().unwrap();
     let service = service();
     open(&service, &path);
     let stored = |path: &Path| {
@@ -409,7 +412,7 @@ fn an_answered_old_crossover_sent_back_still_matches_the_result() {
     ) else {
         panic!()
     };
-    assert!(!shown.xo.is_empty());
+    assert!(shown.xo.iter().any(|(_, hz)| *hz == 87.5));
 
     // The project's own settings, then the same ones as the client got them.
     let events = Arc::new(Events::default());
