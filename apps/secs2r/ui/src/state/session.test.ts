@@ -800,6 +800,28 @@ describe("host state after jobs and switches", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
+  it.each([true, false])("keeps only saved REW roles after cancelling R (L low SNR=%s)", async (low) => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      const other = { position: 2, notices: [{ code: "measurement_clipped", params: { role: "R" } }] };
+      session.host.set({ warnings: [other, { ...other, position: 4 }] });
+      const { job } = await session.call({ method: "measure_position", params: { position: 4 } });
+      const saved = { position: "4", role: "L", measurement_id: "fresh" };
+      const warning = { code: "measurement_low_snr", params: saved };
+      mock.events.emit({ event: "log", job, code: "measurement_recorded", params: saved });
+      if (low) mock.events.emit({ event: "log", job, ...warning });
+      for (const mismatch of [{ measurement_id: "old" }, { position: "2" }, { role: "R" }]) {
+        mock.events.emit({ event: "log", job, ...warning, params: { ...saved, ...mismatch } });
+      }
+      await session.jobs.cancel(job);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toEqual(low ? [other, { position: 4, notices: [warning] }] : [other]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
   it("retains the previous warning when a retry fails after logging a different notice", async () => {
     const mock = createMockService({ tickMs: 0 });
     const session = createSession(mock);

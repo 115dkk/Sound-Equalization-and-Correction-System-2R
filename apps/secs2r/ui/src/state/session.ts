@@ -265,7 +265,7 @@ export function createSession(ipc: Ipc) {
   const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
     // A start reply can identify an old job after the replacement's cancellation pass.
     if (job.epoch < jobs.epoch) { cancelReplacedJob(job); return; }
-    if (job.measurementWarnings?.length && isActiveJob(job.status)) positionWarnings(host, job, request);
+    if ((job.measurementWarnings?.length || job.recordedRoles) && isActiveJob(job.status)) positionWarnings(host, job, request);
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
     if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
