@@ -68,6 +68,9 @@ impl OpenProject {
     pub(crate) fn store_mut(&mut self) -> StoreEdit<'_> {
         let save_count = self.store.save_count();
         StoreEdit {
+            path: &self.path,
+            disk_generation: self.disk_generation,
+            tutorial: self.tutorial,
             store: &mut self.store,
             dirty: &mut self.dirty,
             undo: &mut self.undo,
@@ -132,6 +135,9 @@ impl OpenProject {
 /// count alone cannot tell that order apart (Sol review on PR #233). Callers
 /// make one of the calls above per step.
 pub(crate) struct StoreEdit<'a> {
+    path: &'a Path,
+    disk_generation: u64,
+    tutorial: bool,
     store: &'a mut MeasurementStore,
     dirty: &'a mut bool,
     undo: &'a mut std::collections::VecDeque<UndoEntry>,
@@ -141,6 +147,24 @@ pub(crate) struct StoreEdit<'a> {
 }
 
 impl StoreEdit<'_> {
+    fn lock_disk(&self) -> Result<Option<ProjectLock>, secs_project::ProjectError> {
+        if self.tutorial {
+            return Ok(None);
+        }
+        let guard = ProjectLock::acquire(self.path)?;
+        guard.check(self.path, self.disk_generation)?;
+        Ok(Some(guard))
+    }
+
+    fn lock_record(&self) -> Result<Option<ProjectLock>, secs_project::ProjectError> {
+        if self.tutorial {
+            return Ok(None);
+        }
+        let guard = ProjectLock::acquire(self.path)?;
+        guard.check_record(self.path, self.disk_generation)?;
+        Ok(Some(guard))
+    }
+
     fn finish_call(&mut self, changed: bool) {
         self.pending_change |= changed;
         let save_count = self.store.save_count();
@@ -156,6 +180,9 @@ impl StoreEdit<'_> {
         result: secs_project::MeasurementResult,
         plan_roles: Option<&[String]>,
     ) -> Result<secs_project::MeasurementRecord, secs_project::RecordError> {
+        let _guard = self
+            .lock_record()
+            .map_err(secs_project::RecordError::Invalid)?;
         let pos = result.pos;
         let result = self.store.record(result, plan_roles);
         let changed = matches!(
@@ -172,6 +199,9 @@ impl StoreEdit<'_> {
         results: Vec<secs_project::MeasurementResult>,
         roles: &[String],
     ) -> Result<(), secs_project::RecordError> {
+        let _guard = self
+            .lock_record()
+            .map_err(secs_project::RecordError::Invalid)?;
         let result = self.store.record_position(pos, results, roles);
         self.finish_record(
             &[pos],
@@ -185,6 +215,9 @@ impl StoreEdit<'_> {
         positions: Vec<(i64, Vec<secs_project::MeasurementResult>)>,
         roles: &[String],
     ) -> Result<(), secs_project::RecordError> {
+        let _guard = self
+            .lock_disk()
+            .map_err(secs_project::RecordError::Invalid)?;
         let recorded = positions
             .iter()
             .filter(|(_, results)| !results.is_empty())
@@ -231,6 +264,7 @@ impl StoreEdit<'_> {
         pos: i64,
         info: Option<&secs_mdat::SourceInfo>,
     ) -> Result<(), secs_project::ProjectError> {
+        let _guard = self.lock_disk()?;
         let result = self.store.replace_source(role, pos, info);
         self.finish_call(false);
         result
@@ -241,6 +275,7 @@ impl StoreEdit<'_> {
     }
 
     pub(crate) fn save(&mut self) -> Result<(), secs_project::ProjectError> {
+        let _guard = self.lock_disk()?;
         let result = self.store.save();
         self.finish_call(false);
         result
@@ -438,13 +473,18 @@ impl ProjectLock {
         project.with_file_name(name)
     }
 
-    fn acquire(project: &Path) -> io::Result<Self> {
-        let path = Self::path(project);
-        if let Ok(metadata) = fs::symlink_metadata(&path)
+    fn check_lock_file(path: &Path) -> io::Result<()> {
+        if let Ok(metadata) = fs::symlink_metadata(path)
             && (!metadata.is_file() || crate::fs::is_link_or_junction(&metadata))
         {
             return Err(io::Error::other("invalid project lock"));
         }
+        Ok(())
+    }
+
+    fn acquire(project: &Path) -> io::Result<Self> {
+        let path = Self::path(project);
+        Self::check_lock_file(&path)?;
         let file = fs::File::options()
             .create(true)
             .read(true)
@@ -453,6 +493,19 @@ impl ProjectLock {
             .open(path)?;
         file.lock()?;
         Ok(Self(file))
+    }
+
+    fn open_shared(project: &Path) -> io::Result<Option<Self>> {
+        let path = Self::path(project);
+        Self::check_lock_file(&path)?;
+        match fs::File::open(path) {
+            Ok(file) => {
+                file.lock_shared()?;
+                Ok(Some(Self(file)))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     const MAGIC: &[u8; 8] = b"SECS2R01";
@@ -509,6 +562,16 @@ impl ProjectLock {
 
     fn check(&self, project: &Path, expected: u64) -> io::Result<()> {
         if self.generation()? != expected || !project.is_file() {
+            return Err(io::Error::other("project replaced on disk"));
+        }
+        Ok(())
+    }
+
+    /// Refuses replaced or deleted projects before touching recordings, while
+    /// still letting an unwritable target path (such as a directory obstacle)
+    /// reach `MeasurementStore`'s save-failure and dirty/rollback handling.
+    fn check_record(&self, project: &Path, expected: u64) -> io::Result<()> {
+        if self.generation()? != expected || !project.try_exists()? {
             return Err(io::Error::other("project replaced on disk"));
         }
         Ok(())
@@ -706,14 +769,7 @@ impl Session {
         };
         // Old/read-only projects without a lock remain readable. A writer
         // creating one meanwhile advances past generation zero.
-        let guard = match fs::File::open(ProjectLock::path(&path)) {
-            Ok(file) => {
-                file.lock_shared().map_err(open_failed)?;
-                Some(ProjectLock(file))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(open_failed(error)),
-        };
+        let guard = ProjectLock::open_shared(&path).map_err(open_failed)?;
         let disk_generation = guard
             .as_ref()
             .map_or(Ok(0), ProjectLock::generation)
@@ -1715,10 +1771,12 @@ mod commit_tests {
             ));
             fs::create_dir_all(&root).unwrap();
             let path = root.join("room.secs");
+            let mut store = MeasurementStore::new(&path, Project::default());
+            store.save().unwrap();
             Self {
                 open: OpenProject {
                     disk_generation: 0,
-                    store: MeasurementStore::new(&path, Project::default()),
+                    store,
                     path,
                     dirty: false,
                     tutorial: false,
@@ -2065,6 +2123,7 @@ mod commit_tests {
     #[test]
     fn store_edit_record_save_failure_leaves_the_project_dirty() {
         let mut fixture = StoreEditFixture::new("record-save-failed");
+        fs::remove_file(&fixture.open.path).unwrap();
         fs::create_dir(&fixture.open.path).unwrap();
 
         let error = fixture
@@ -2136,6 +2195,89 @@ mod commit_tests {
             assert!(matches!(error, secs_project::RecordError::SaveFailed(_)));
         }
         assert!(fixture.open.is_dirty());
+    }
+
+    #[test]
+    fn store_edit_disk_writes_refuse_stale_disk_generation_without_changing_disk_or_memory() {
+        let mut fixture = StoreEditFixture::new("stale-generation");
+        fixture.record_direct("L", 1);
+        let path = fixture.open.path.clone();
+        let mut guard = ProjectLock::acquire(&path).unwrap();
+        guard.write_generation(1).unwrap();
+        drop(guard);
+
+        let secs_before = fs::read(&path).unwrap();
+        let wav = secs_project::ir_file(&path, "L", 1);
+        let wav_before = fs::read(&wav).unwrap();
+        let records_before = fixture.open.project().measurements.clone();
+
+        let mut replacement = measurement("L", 1);
+        replacement.ir[0] = 0.75;
+        let err = fixture
+            .open
+            .store_mut()
+            .record(replacement.clone(), None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            secs_project::RecordError::Invalid(secs_project::ProjectError::Io(_))
+        ));
+
+        let err = fixture
+            .open
+            .store_mut()
+            .record_position(1, vec![replacement.clone()], &["L".into()])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            secs_project::RecordError::Invalid(secs_project::ProjectError::Io(_))
+        ));
+
+        let err = fixture
+            .open
+            .store_mut()
+            .replace_positions(vec![(1, vec![replacement])], &["L".into()])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            secs_project::RecordError::Invalid(secs_project::ProjectError::Io(_))
+        ));
+
+        let err = fixture
+            .open
+            .store_mut()
+            .replace_source("L", 1, Some(&secs_mdat::SourceInfo::default()))
+            .unwrap_err();
+        assert!(matches!(err, secs_project::ProjectError::Io(_)));
+
+        let err = fixture.open.store_mut().save().unwrap_err();
+        assert!(matches!(err, secs_project::ProjectError::Io(_)));
+
+        assert!(!fixture.open.is_dirty());
+        assert_eq!(fixture.open.project().measurements, records_before);
+        assert_eq!(fs::read(&path).unwrap(), secs_before);
+        assert_eq!(fs::read(&wav).unwrap(), wav_before);
+        assert!(!secs_project::source_path(&wav).exists());
+    }
+
+    #[test]
+    fn open_rejects_invalid_lock_entries_like_acquire() {
+        let fixture = StoreEditFixture::new("open-invalid-lock");
+        let path = fixture.open.path.clone();
+        let lock_path = ProjectLock::path(&path);
+        fs::create_dir(&lock_path).unwrap();
+        let err = Session::default().open(path.clone()).unwrap_err();
+        assert!(matches!(err, ServiceError::ProjectOpen { .. }));
+        fs::remove_dir(&lock_path).unwrap();
+
+        #[cfg(unix)]
+        {
+            let target = fixture.root.join("missing.lock");
+            std::os::unix::fs::symlink(&target, &lock_path).unwrap();
+            let err = Session::default().open(path.clone()).unwrap_err();
+            assert!(matches!(err, ServiceError::ProjectOpen { .. }));
+            fs::remove_file(&lock_path).unwrap();
+        }
     }
 
     #[test]
@@ -2268,9 +2410,11 @@ mod commit_tests {
     #[test]
     fn a_recording_ends_the_undo_of_its_own_position_only() {
         let folder = std::env::temp_dir().join(format!("secs-undo-record-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
         let mut open = project();
         open.path = folder.join("room.secs");
         open.store = MeasurementStore::new(&open.path, Project::default());
+        open.store.save().unwrap();
         let result = |pos| secs_project::MeasurementResult {
             role: "L".into(),
             pos,

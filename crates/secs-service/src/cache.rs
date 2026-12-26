@@ -76,13 +76,15 @@ impl CacheFile {
         let spread = &mut self.results.calibration.verdict.position_spread_db;
         if self.version < 7 && *spread == Some(0.0) {
             *spread = None;
-            self.results
-                .calibration
-                .notices
-                .push(secs_types::ipc::Notice {
-                    code: secs_types::ipc::LEGACY_SPREAD_UNKNOWN.into(),
-                    params: Default::default(),
-                });
+            if self.results.calibration.sub_roles.len() >= 2 {
+                self.results
+                    .calibration
+                    .notices
+                    .push(secs_types::ipc::Notice {
+                        code: secs_types::ipc::LEGACY_SPREAD_UNKNOWN.into(),
+                        params: Default::default(),
+                    });
+            }
         }
         self.results
     }
@@ -762,10 +764,17 @@ pub(crate) mod tests {
         let mut old: serde_json::Value =
             serde_json::from_slice(&fs::read(path(&project)).unwrap()).unwrap();
         old["version"] = 6.into();
-        for (value, expected) in [(0.0, None), (1.25, Some(1.25))] {
-            old["results"]["calibration"]["verdict"]["position_spread_db"] = value.into();
-            fs::write(path(&project), serde_json::to_vec(&old).unwrap()).unwrap();
-            assert_eq!(spread(), (expected, value == 0.0));
+        for (sub_roles, expects_notice) in [
+            (vec!["SW1", "SW2"], true),
+            (vec!["SW1"], false),
+            (vec![], false),
+        ] {
+            old["results"]["calibration"]["sub_roles"] = sub_roles.into();
+            for (value, expected) in [(0.0, None), (1.25, Some(1.25))] {
+                old["results"]["calibration"]["verdict"]["position_spread_db"] = value.into();
+                fs::write(path(&project), serde_json::to_vec(&old).unwrap()).unwrap();
+                assert_eq!(spread(), (expected, value == 0.0 && expects_notice));
+            }
         }
         fs::remove_dir_all(root).unwrap();
     }

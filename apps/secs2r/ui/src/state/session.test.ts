@@ -273,6 +273,7 @@ it("rejects stale deletes, saves, edits and creation even before the open notifi
       { method: "project_save", params: { path: null } },
       { method: "calibration_settings_edit", params: { edit: { kind: "boost_max", db: 4 } } },
       { method: "mic_calibration_clear" },
+      { method: "level_monitor_start", params: { role: null } },
       { method: "project_new", params: { path: "/C.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } },
     ] satisfies Request[]) {
       await expect(session.call(request)).rejects.toMatchObject({ error: { code: "stale_inputs" } });

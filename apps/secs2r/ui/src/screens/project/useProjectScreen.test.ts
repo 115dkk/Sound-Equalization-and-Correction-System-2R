@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Request } from "../../ipc/bindings/Request";
 import { createMockService } from "../../ipc/mock";
 import { resultsSummary } from "../../ipc/fixtures";
 import { createSession } from "../../state/session";
@@ -443,6 +444,45 @@ it.each(["dialog", "file", "monitor", "reply"] as const)("retires the new-projec
     expect(mock.calls.filter((r) => r.method === "project_new")).toHaveLength(phase === "reply" ? 1 : 0);
     expect(mock.calls.some((r) => r.method === "app_settings_set")).toBe(false);
     expect(await mock.request({ method: "project_info" })).toMatchObject({ path: "/B.secs", dirty: true });
+  } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
+});
+
+it.each(["reply", "remember"] as const)("skips open follow-ups on replacement during %s", async (phase) => {
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  let entered!: () => void;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({
+    ...mock,
+    externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
+    request: async (request) => {
+      const sent: Request = request;
+      const result = await mock.request(request);
+      if (phase === "reply" && sent.method === "project_open" && sent.params.path === "/C.secs") {
+        entered(); await held;
+      }
+      if (phase === "remember" && sent.method === "app_settings_set") {
+        entered(); await held;
+      }
+      return result;
+    },
+  });
+  await session.start(); await session.settled();
+  await session.call({ method: "project_save", params: { path: "/A.secs" } });
+  const navigate = vi.spyOn(session, "navigate");
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  try {
+    act(() => hook.result.current.menu.onOpen());
+    await act(async () => { hook.result.current.actions.openRecent("/C.secs"); await blocked; });
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    act(() => emit("project_open"));
+    await act(async () => { release(); await session.settled(); });
+    await waitFor(() => expect(session.stores.project.getSnapshot()?.path).toBe("/B.secs"));
+    await act(async () => { await session.settled(); });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(mock.calls.filter((r) => r.method === "app_settings_set")).toHaveLength(phase === "remember" ? 1 : 0);
   } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 

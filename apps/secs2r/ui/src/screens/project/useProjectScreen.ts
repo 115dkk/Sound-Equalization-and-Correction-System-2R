@@ -81,7 +81,11 @@ export function useProjectScreen(close: () => Promise<void>) {
     await session.monitor(false);
     if (!owner.alive()) return;
     await ask({ method: "project_open", params: { path } });
-    await remember(path); session.navigate("system"); if (still()) show(null);
+    if (!owner.replacedOnce()) return;
+    await remember(path);
+    if (!owner.replacedOnce()) return;
+    session.navigate("system");
+    if (still()) show(null);
   }
   async function tutorial() {
     const still = onShow();

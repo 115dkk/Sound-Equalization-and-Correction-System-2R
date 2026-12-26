@@ -349,7 +349,7 @@ export function Verdict({
             <Stat id="calibrate.verdict.spread" label={t("calibrate.verdict.spread")}>
               {v.position_spread_db != null
                 ? t("calibrate.unit.db", { value: number(v.position_spread_db, 1) })
-                : t(legacySpread ? "calibrate.verdict.spread.legacy" : result.sub_roles.length < 2 ? "calibrate.verdict.spread.subs" : view.positions.length > 1 ? "calibrate.verdict.spread.one_complete" : "calibrate.verdict.spread.one")}
+                : t(result.sub_roles.length < 2 ? "calibrate.verdict.spread.subs" : legacySpread ? "calibrate.verdict.spread.legacy" : view.positions.length > 1 ? "calibrate.verdict.spread.one_complete" : "calibrate.verdict.spread.one")}
             </Stat>
             <Stat id="calibrate.verdict.delay" label={t("calibrate.verdict.delay")}>
               {ms(result.latency_ms)}

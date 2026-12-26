@@ -1809,6 +1809,30 @@ fn another_process_replacing_identical_project_blocks_prepared_cache() {
         &read_results(&service).calibration.unwrap().notices
     ));
 
+    let snapshot_tree = |dir: &Path| -> Vec<(PathBuf, Vec<u8>)> {
+        if !dir.exists() {
+            return Vec::new();
+        }
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(current) = stack.pop() {
+            for entry in fs::read_dir(&current).unwrap() {
+                let entry_path = entry.unwrap().path();
+                if entry_path.is_dir() {
+                    stack.push(entry_path);
+                } else {
+                    files.push((
+                        entry_path.strip_prefix(dir).unwrap().to_owned(),
+                        fs::read(&entry_path).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        files
+    };
+    let irs_before = snapshot_tree(&path.with_extension("irs"));
+
     let Envelope::Err(error) = service.call(
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
         Arc::new(NoEvents),
@@ -1817,6 +1841,41 @@ fn another_process_replacing_identical_project_blocks_prepared_cache() {
     };
     assert_eq!(error.code, ErrorCode::ProjectIo);
     assert_eq!(error.params["path"], path.to_string_lossy());
+
+    let Envelope::Err(error) = service.call(
+        Request::PositionClear(secs_types::ipc::PositionClearParams { position: 1 }),
+        Arc::new(NoEvents),
+    ) else {
+        panic!("clearing a position over a replaced generation must fail");
+    };
+    assert_eq!(error.code, ErrorCode::ProjectIo);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(snapshot_tree(&path.with_extension("irs")), irs_before);
+    let Response::ProjectInfo(info) = call_ok(&service, Request::ProjectInfo, Arc::new(NoEvents))
+    else {
+        panic!();
+    };
+    assert!(info.positions.contains(&1));
+
+    let sample_events = Arc::new(Events::default());
+    let Response::SampleLoad(sample_job) = call_ok(
+        &service,
+        Request::SampleLoad(secs_types::ipc::SampleLoadParams { positions: None }),
+        sample_events.clone(),
+    ) else {
+        panic!("sample load must start as a job");
+    };
+    let sample_finished = sample_events.wait(sample_job.job, Duration::from_secs(120));
+    assert!(matches!(
+        sample_finished,
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            error: Some(ref error),
+            ..
+        } if error.code == ErrorCode::ProjectIo
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(snapshot_tree(&path.with_extension("irs")), irs_before);
 
     open(&service, &path);
     call_ok(
@@ -1842,6 +1901,7 @@ fn another_process_replacing_identical_project_blocks_prepared_cache() {
     assert!(status.success());
     assert_eq!(fs::read(&created).unwrap(), created_before);
     assert_ne!(fs::read(&created_lock).unwrap(), created_lock_before);
+    let created_irs_before = snapshot_tree(&created.with_extension("irs"));
     let Envelope::Err(error) = service.call(
         Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
         Arc::new(NoEvents),
@@ -1850,6 +1910,28 @@ fn another_process_replacing_identical_project_blocks_prepared_cache() {
     };
     assert_eq!(error.code, ErrorCode::ProjectIo);
     assert_eq!(error.params["path"], created.to_string_lossy());
+    let sample_events = Arc::new(Events::default());
+    let Response::SampleLoad(sample_job) = call_ok(
+        &service,
+        Request::SampleLoad(secs_types::ipc::SampleLoadParams { positions: None }),
+        sample_events.clone(),
+    ) else {
+        panic!("sample load must start as a job");
+    };
+    let sample_finished = sample_events.wait(sample_job.job, Duration::from_secs(120));
+    assert!(matches!(
+        sample_finished,
+        JobEvent::Finished {
+            status: JobStatus::Failed,
+            error: Some(ref error),
+            ..
+        } if error.code == ErrorCode::ProjectIo
+    ));
+    assert_eq!(fs::read(&created).unwrap(), created_before);
+    assert_eq!(
+        snapshot_tree(&created.with_extension("irs")),
+        created_irs_before
+    );
     open(&service, &created);
     call_ok(
         &service,

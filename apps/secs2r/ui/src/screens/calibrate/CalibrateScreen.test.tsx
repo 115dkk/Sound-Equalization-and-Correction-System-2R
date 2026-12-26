@@ -269,6 +269,12 @@ describe("보정 screen", () => {
     legacy.results.calibration!.notices = [{ code: "legacy_spread_unknown", params: {} }];
     expect(spread(legacy)).toBe("좌석 편차확인하려면 다시 계산하십시오.");
     expect(spread(legacy, "en")).toBe("Seat spreadRecalculate to check seat spread.");
+    for (const roles of [[], ["SW1"]]) {
+      const legacyFewSubs = withSpread(roles, null);
+      legacyFewSubs.results.calibration!.notices = [{ code: "legacy_spread_unknown", params: {} }];
+      expect(spread(legacyFewSubs)).toBe("좌석 편차서브 2대부터");
+      expect(spread(legacyFewSubs, "en")).toBe("Seat spreadNeeds two subs");
+    }
     expect(spread(withSpread(["SW1", "SW2"], 2.1))).toBe("좌석 편차2.1 dB");
   });
 
