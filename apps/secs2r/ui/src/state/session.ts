@@ -298,7 +298,10 @@ export function createSession(ipc: Ipc) {
     const epoch = jobs.epoch;
     const version = projectVersion;
     const pending = pendingProjectReplacement;
-    return { alive: () => !pending && !pendingProjectReplacement && epoch === jobs.epoch && version === projectVersion };
+    return {
+      alive: () => !pending && !pendingProjectReplacement && epoch === jobs.epoch && version === projectVersion,
+      replacedOnce: () => !pending && !pendingProjectReplacement && epoch + 1 === jobs.epoch && version + 1 === projectVersion,
+    };
   }
   async function projectEditsSettled(): Promise<boolean> {
     const epoch = jobs.epoch;
@@ -359,7 +362,11 @@ export function createSession(ipc: Ipc) {
           if (epoch !== jobs.epoch || !guard.alive()) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
         }
         // A monitor that cannot be stopped must not keep the next project from opening.
-        if (opens) await monitor(false).catch(() => {});
+        if (opens) {
+          const guard = projectGuard();
+          await monitor(false).catch(() => {});
+          if (!guard.alive()) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while stopping the monitor" });
+        }
         const data = await ipc.request(request);
         answered = true;
         const source = requestSource(request, data);

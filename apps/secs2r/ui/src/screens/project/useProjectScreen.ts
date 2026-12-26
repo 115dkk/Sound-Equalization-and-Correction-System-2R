@@ -10,6 +10,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   const settings = useResource("appSettings");
   const [view, setView] = useState<ProjectDialogsView>({ dialog: null, busy: false, error: null });
   const waiting = useRef<{ work: () => Promise<void>; alive: () => boolean } | null>(null);
+  const creation = useRef<ReturnType<typeof session.projectGuard> | null>(null);
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
@@ -24,6 +25,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   };
   const show = (dialog: ProjectDialog | null) => {
     if (dialog?.kind !== "unsaved") waiting.current = null;
+    creation.current = dialog?.kind === "new" ? session.projectGuard() : null;
     shown.current++;
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
@@ -31,7 +33,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   };
   // Invalidate the question at notification time, even before the external refresh renders.
   useEffect(() => session.onProjectReplacement(() => {
-    if (waiting.current) show(null);
+    if (waiting.current || creation.current) show(null);
   }), [session]);
   const perform = (work: () => Promise<void>) => {
     const still = onShow();
@@ -91,12 +93,18 @@ export function useProjectScreen(close: () => Promise<void>) {
   }
   const actions: ProjectDialogsActions = {
     createProject: (input) => perform(async () => {
+      const owner = creation.current;
+      if (!owner?.alive()) return;
       const still = onShow();
       const path = await ask({ method: "dialog_save_project", params: { suggested: "" } });
-      if (!path) return;
+      if (!path || !still() || !owner.alive()) return;
       await session.monitor(false);
+      if (!still() || !owner.alive()) return;
       await ask({ method: "project_new", params: { path, preset: input.preset, sub_count: input.subCount, sample: input.sample, tutorial: false } });
-      await remember(path); session.navigate("system"); if (still()) show(null);
+      // Our own replacement closes the dialog. A second replacement cancels the follow-ups.
+      if (!owner.replacedOnce()) return;
+      await remember(path);
+      if (owner.replacedOnce()) session.navigate("system");
     }),
     saveAndContinue: () => perform(async () => {
       const question = waiting.current;

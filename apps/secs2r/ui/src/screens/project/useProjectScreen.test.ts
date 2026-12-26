@@ -249,6 +249,7 @@ it.each(["openRecent", "createProject", "onSave"] as const)("keeps the notice of
   const read = action === "onSave" ? "export_folder_get" : "target_get";
   try {
     mock.queueDialog("dialog_save_project", "C:/new.secs");
+    if (action === "createProject") act(() => hook.result.current.menu.onNew());
     mock.failNext(read, "project_io", "read failed");
     mock.calls.length = 0;
     await act(async () => {
@@ -401,6 +402,45 @@ it.each(["close", "open"] as const)("discards the unsaved %s prompt as soon as a
     expect(close).not.toHaveBeenCalled();
     expect(mock.calls.filter((r) => r.method === "project_open").map((r) => r.params.path)).toEqual(["/B.secs"]);
   } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
+it.each(["dialog", "file", "monitor"] as const)("retires the new-project confirmation on replacement during %s", async (phase) => {
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  let entered!: () => void;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
+    request: async (request) => {
+      if (phase === "file" && request.method === "dialog_save_project") { entered(); await held; }
+      return mock.request(request);
+    },
+  });
+  await session.start(); await session.settled();
+  await session.configure({ method: "mock" });
+  const hook = renderHook(() => useProjectScreen(async () => {}), { wrapper: ({ children }: { children: ReactNode }) => createElement(SessionProvider, { value: session, children }) });
+  try {
+    act(() => hook.result.current.menu.onNew());
+    expect(hook.result.current.view.dialog?.kind).toBe("unsaved");
+    act(() => hook.result.current.actions.discardAndContinue());
+    expect(hook.result.current.view.dialog?.kind).toBe("new");
+    mock.queueDialog("dialog_save_project", "/C.secs");
+    if (phase === "monitor") vi.spyOn(session, "monitor").mockImplementationOnce(async () => { entered(); await held; });
+    const create = hook.result.current.actions.createProject;
+    const input = { preset: "2.0", subCount: 0, sample: false };
+    if (phase !== "dialog") await act(async () => { create(input); await blocked; });
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    await mock.request({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } });
+    act(() => emit("project_open"));
+    expect(hook.result.current.view.dialog).toBeNull();
+    await act(async () => {
+      if (phase === "dialog") create(input);
+      release(); await session.settled();
+    });
+    expect(mock.calls.some((r) => r.method === "project_new" || r.method === "app_settings_set")).toBe(false);
+    expect(await mock.request({ method: "project_info" })).toMatchObject({ path: "/B.secs", dirty: true });
+  } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });
 
 it("does not continue closing or remember A when its save reply arrives after replacement", async () => {
@@ -591,7 +631,7 @@ it("asks nothing about a tutorial, which cannot be saved, and says so before a f
 });
 
 describe("a dialog that was cancelled while its request ran", () => {
-  it.each(["fails", "succeeds"] as const)("leaves the dialog opened since alone when the open %s", async (outcome) => {
+  it.each(["fails", "succeeds"] as const)("keeps the newer creation dialog only if the project survives when open %s", async (outcome) => {
     const { mock, session, hook, release, hold, end } = await lockedScreen();
     try {
       hold("project_open");
@@ -601,7 +641,7 @@ describe("a dialog that was cancelled while its request ran", () => {
       act(() => hook.result.current.actions.cancel());
       act(() => hook.result.current.menu.onNew());
       await act(async () => { release(); await session.settled(); });
-      expect(hook.result.current.view).toEqual({ dialog: { kind: "new" }, busy: false, error: null });
+      expect(hook.result.current.view).toEqual({ dialog: outcome === "fails" ? { kind: "new" } : null, busy: false, error: null });
       expect(session.errors.getSnapshot()?.error.detail).toBe(outcome === "fails" ? "missing file" : undefined);
       expect(session.stores.project.getSnapshot()?.path).toBe(outcome === "fails" ? "C:/rooms/A.secs" : "C:/rooms/B.secs");
     } finally { await end(); }
