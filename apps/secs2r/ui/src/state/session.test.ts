@@ -256,6 +256,27 @@ it.each([false, true])("releases an edit barrier on replacement without waiting 
   } finally { release(); await edit; session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("blocks direct and queued writes before the external replacement batch starts", async () => {
+  vi.useFakeTimers();
+  const mock = createMockService({ tickMs: 0 });
+  let emit!: (method: string) => void;
+  const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
+  try {
+    await session.start(); await session.settled();
+    await mock.request({ method: "project_open", params: { path: "/B.secs" } });
+    const queued = session.writers.dsp.edit({ fir_taps: 4096 });
+    emit("project_open");
+    const clear = { method: "position_clear", params: { position: 1 } } as const;
+    await expect(session.call(clear)).rejects.toMatchObject({ error: { code: "project_not_open" } });
+    await expect(session.call({ method: "project_save", params: { path: "/C.secs" } })).rejects.toThrow();
+    expect(await queued).toBe(false);
+    expect(mock.calls.filter((r) => ["position_clear", "project_save", "dsp_set"].includes(r.method))).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(25); await session.settled();
+    await session.call(clear);
+    expect(mock.calls.filter((r) => r.method === "position_clear")).toEqual([clear]);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
+});
+
 it("keeps guards dead until the latest external replacement refresh finishes", async () => {
   vi.useFakeTimers();
   const mock = createMockService({ tickMs: 0 });
@@ -900,11 +921,13 @@ describe("the previous project's jobs", () => {
   const calculate = { method: "calibrate", params: { settings: null, subs_only: false } } as const;
   const write = { method: "export", params: { kind: "camilla_dsp", folder: "C:/out" } } as const;
   it.each([
+    { name: "external project replacement cancels the measurement and the calculation", opens: true, external: true },
     { name: "cancels the measurement and the calculation", opens: true },
     { name: "leaves them running when the project does not open", opens: false },
-  ])("$name, and never an export", async ({ opens }) => {
+  ])("$name, and never an export", async ({ opens, external }) => {
     const mock = createMockService({ tickMs: 0, results: resultsSummary });
-    const session = createSession(mock);
+    let emit!: (method: string) => void;
+    const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } } });
     try {
       await session.start(); await session.settled(); await session.configure({ method: "mock" });
       const measuring = await session.call(measure);
@@ -912,7 +935,12 @@ describe("the previous project's jobs", () => {
       const writing = await session.call(write);
       if (!opens) mock.failNext("project_open", "project_io", "missing file");
       mock.calls.length = 0;
-      await session.call({ method: "project_open", params: { path: "C:/rooms/next.secs" } }).catch(() => {});
+      const open = { method: "project_open", params: { path: "C:/rooms/next.secs" } } as const;
+      if (external) {
+        await mock.request(open);
+        emit("project_open");
+        await vi.waitFor(() => expect(session.stores.project.getSnapshot()?.path).toBe(open.params.path));
+      } else await session.call(open).catch(() => {});
       await session.settled();
       expect(mock.calls.filter((call) => call.method === "job_cancel").map((call) => call.params.job)).toEqual(opens ? [measuring.job, calculating.job] : []);
       if (!opens) return;

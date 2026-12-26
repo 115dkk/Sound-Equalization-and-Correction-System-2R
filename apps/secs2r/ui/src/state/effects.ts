@@ -25,7 +25,7 @@ const recorded = ["measure", "sample_load", "mdat_import"] as const;
 const inputs = [...measurements, ...settings, ...target, "dsp_set", "measure_configure"] as const;
 
 /** Jobs whose result only the project they started in can take. An export or an apply works from its own copy and goes on (ADR 0009). */
-const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
+export const PROJECT_JOBS: readonly JobKind[] = [...recorded, "calibrate", "mimo", "recommend_xo"];
 /** Project replacement reloads all project resources, including empty results. */
 const PROJECT_REPLACED = ["project_new", "project_open"] as const;
 const reloads = {
@@ -57,7 +57,7 @@ export type ResourceKey = keyof typeof reloads;
 export const projectEdits: readonly Request["method"][] = reloads.project.mutations;
 export const refreshInputs: readonly Request["method"][] = [...inputs, "mic_calibration_attach"];
 /** What writes to the project the service holds: the edits, and the jobs whose result it stores. */
-export const projectWrites: readonly Request["method"][] = [...projectEdits.filter((method) => method !== "project_save"), "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
+export const projectWrites: readonly Request["method"][] = [...projectEdits, "mic_calibration_attach", "measure_position", "sample_load", "mdat_import", "calibrate", "mimo", "recommend_xo"];
 export const refreshMeasurements: readonly JobKind[] = recorded;
 /** A request with its response, keyed by `method` so a rule that checks the method reads the response's own type. */
 export type RequestSource = { [M in Request["method"]]: { method: M; request: Extract<Request, { method: M }>; data: ResponseOf<M> } }[Request["method"]];
@@ -101,13 +101,7 @@ export const RULES: readonly Rule[] = [
   {
     name: "project.replace", when: requested("project_new", "project_open"),
     // The epoch, curve generation, project resources and host fields reset before reloads (projectScope.ts, ADR 0056).
-    beforeReload: ({ replaceProject, jobs, run }) => {
-      replaceProject();
-      // The previous project's work would hold the device or the engine for a result nobody can store.
-      for (const { job, kind, epoch, status, cancellable } of jobs.getSnapshot().jobs) {
-        if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
-      }
-    },
+    beforeReload: ({ replaceProject }) => replaceProject(),
     // Project replacement reads the stored method; tutorial setup owns writes.
     apply: async ({ call }) => { await call({ method: "measure_config_get" }, { keepsErrors: true }); },
   },

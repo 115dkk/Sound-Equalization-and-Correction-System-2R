@@ -12,7 +12,7 @@ import { createBandTargets, settingEdit } from "./settingsEdits";
 import { createPatchStore, createResource as resource, createStore, type Failure } from "./store";
 import { isActiveJob, isMonitorJob } from "./jobRetention";
 import { createJobLedger, type FinishedJob, type JobRequestContext, type LedgerJob } from "./jobLedger";
-import { effectsOf, isJobStarted, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
+import { effectsOf, isJobStarted, PROJECT_JOBS, projectEdits, projectWrites, refreshInputs, refreshMeasurements, requestSource, type EffectContext } from "./effects";
 import { createAutoRefresh } from "./autoRefresh";
 import { calibrationGpuBlocked, calibrationMimo, startCalibration } from "./calibration";
 import { createWriter, createWriterQueue, type Patch, type Writer, type WriterDeps } from "./writers";
@@ -229,6 +229,8 @@ export function createSession(ipc: Ipc) {
   /** The session's own part of a project replacement (ADR 0056); `replaceProject` empties the table's stores and host fields after it. */
   function resetProjectRuntime() {
     jobs.replaceProject();
+    // Both local and external replacements retire work tied to the previous project.
+    for (const job of jobs.getSnapshot().jobs) cancelReplacedJob(job);
     projectFailures.clear();
     invalidateProjectFollowUps();
     lastAutoRefreshGpuBlockKey = null;
@@ -237,6 +239,9 @@ export function createSession(ipc: Ipc) {
     tutorialReady.set(false);
     // An external replacement sends no request that would clear it; the reads that follow raise their own.
     errors.set(null);
+  }
+  function cancelReplacedJob({ job, kind, epoch, status, cancellable }: LedgerJob) {
+    if (epoch < jobs.epoch && status === "running" && cancellable && PROJECT_JOBS.includes(kind)) run(() => jobs.cancel(job));
   }
   const scope = { host, stores, resetProjectRuntime };
   const curveSources = (): CurveSources => ({
@@ -255,6 +260,8 @@ export function createSession(ipc: Ipc) {
     if (keys.includes("modeSpec") && stores.settings.getSnapshot()) await stores.modeSpec.load();
   }
   const jobs = createJobLedger({ request: (request) => ipc.request(request), now: Date.now, finished: completeJob, started: (job, request) => {
+    // A start reply can identify an old job after the replacement's cancellation pass.
+    if (job.epoch < jobs.epoch) { cancelReplacedJob(job); return; }
     if (job.kind === "level_monitor" && monitorWanted) monitorJob = job.job;
     if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
@@ -275,6 +282,10 @@ export function createSession(ipc: Ipc) {
   let projectVersion = 0;
   let pendingProjectReplacement = false;
   let replacementsAnnounced = 0;
+  function onProjectReplacement(listener: () => void) {
+    projectReplacements.add(listener);
+    return () => { projectReplacements.delete(listener); };
+  }
   function invalidateProjectFollowUps() {
     projectVersion++;
     for (const replaced of projectReplacements) replaced();
@@ -339,8 +350,9 @@ export function createSession(ipc: Ipc) {
         } else if (projectWrites.includes(request.method)) {
           // The previous project's screens stay usable until the next one is there, and the service
           // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
-          while (openings.size) await Promise.all(openings);
-          if (epoch !== jobs.epoch) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
+          const guard = projectGuard();
+          while (guard.alive() && openings.size) await Promise.all(openings);
+          if (epoch !== jobs.epoch || !guard.alive()) throw new IpcFailure({ code: "project_not_open", params: {}, retryable: false, detail: "the project was replaced before this request was sent" });
         }
         // A monitor that cannot be stopped must not keep the next project from opening.
         if (opens) await monitor(false).catch(() => {});
@@ -448,11 +460,12 @@ export function createSession(ipc: Ipc) {
     return {
       edit(patch, context) {
         const epoch = jobs.epoch;
+        const guard = projectBundle ? projectGuard() : null;
         if (projectBundle) pendingProjectEdits++;
         const work = track(async () => {
           try {
             return await ordered.edit((latest) => {
-              if (projectBundle && epoch !== jobs.epoch) throw new Error("the project was replaced before this edit was sent");
+              if (guard && !guard.alive()) throw new Error("the project was replaced before this edit was sent");
               return typeof patch === "function" ? patch(latest) : patch;
             }, context);
           } finally { if (projectBundle) pendingProjectEdits--; }
@@ -606,7 +619,7 @@ export function createSession(ipc: Ipc) {
     if (project?.path || project?.tutorial) return true;
     const path = await call({ method: "dialog_save_project", params: { suggested: "" } });
     if (!path || !guard.alive()) return false;
-    await call({ method: "project_save", params: { path } }); return true;
+    await call({ method: "project_save", params: { path } }); return guard.alive();
   }); }
   function refreshCurves(params: ResultCurvesParams) { return track(async () => {
     const ticket = ++curveVersion;
@@ -891,7 +904,7 @@ export function createSession(ipc: Ipc) {
     });
   }
   return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, curveParams, curveSources, ensureSaved, monitor, start, dispose, resetProjectRuntime,
-    canContinueRefresh, projectEditsSettled, projectGuard, editSetting,
+    canContinueRefresh, projectEditsSettled, projectGuard, onProjectReplacement, editSetting,
     setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
     hasPendingProjectEdits: () => pendingProjectEdits > 0,
     navigate: (current: StepId) => host.set({ current }) };

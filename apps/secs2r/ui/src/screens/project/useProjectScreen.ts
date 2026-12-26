@@ -9,7 +9,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   const project = useResource("project");
   const settings = useResource("appSettings");
   const [view, setView] = useState<ProjectDialogsView>({ dialog: null, busy: false, error: null });
-  const waiting = useRef<(() => Promise<void>) | null>(null);
+  const waiting = useRef<{ work: () => Promise<void>; alive: () => boolean } | null>(null);
   const previous = useRef<string | null>(null);
   useEffect(() => () => session.setSavePromptOpen(false), [session]);
   const dialogOpen = useRef(false);
@@ -23,11 +23,16 @@ export function useProjectScreen(close: () => Promise<void>) {
     return session.call(request, { ownsFailure: () => asked && still() });
   };
   const show = (dialog: ProjectDialog | null) => {
+    if (dialog?.kind !== "unsaved") waiting.current = null;
     shown.current++;
     dialogOpen.current = dialog !== null;
     session.setSavePromptOpen(dialog?.kind === "unsaved");
     setView({ dialog, busy: false, error: null });
   };
+  // Invalidate the question at notification time, even before the external refresh renders.
+  useEffect(() => session.onProjectReplacement(() => {
+    if (waiting.current) show(null);
+  }), [session]);
   const perform = (work: () => Promise<void>) => {
     const still = onShow();
     setView((v) => ({ ...v, busy: true, error: null }));
@@ -37,10 +42,12 @@ export function useProjectScreen(close: () => Promise<void>) {
   };
   /** Asks about unsaved changes when there are any: the answer goes on with `work`. */
   const asksFirst = (reason: UnsavedReason, work: () => Promise<void>): boolean => {
+    const { alive } = session.projectGuard();
+    if (!alive()) return true;
     const current = session.stores.project.getSnapshot();
     // A tutorial cannot be saved, so there is nothing to ask (upstream's `ask_before_close = not trial`).
     if (current?.tutorial || (!session.hasPendingProjectEdits() && !current?.dirty)) return false;
-    waiting.current = work;
+    waiting.current = { work, alive };
     show({ kind: "unsaved", reason, fileName: project?.path ? splitProjectPath(project.path).name : null });
     return true;
   };
@@ -53,7 +60,7 @@ export function useProjectScreen(close: () => Promise<void>) {
   }
   async function save(as = false): Promise<boolean> {
     const guard = session.projectGuard();
-    if (!await session.projectEditsSettled()) return false;
+    if (!await session.projectEditsSettled() || !guard.alive()) return false;
     const current = session.stores.project.getSnapshot();
     // The service refuses this and says why; no file is chosen for it first.
     if (current?.tutorial) { await ask({ method: "project_save", params: { path: null } }); return false; }
@@ -61,15 +68,16 @@ export function useProjectScreen(close: () => Promise<void>) {
     let path = as ? "" : stored;
     if (!path) path = await ask({ method: "dialog_save_project", params: { suggested: project?.path ?? "" } }) ?? "";
     if (!path || !guard.alive()) return false;
-    // While another project opens the service may already hold that one, and this
-    // screen's path would put it over the previous project's file. Saved in place,
-    // the project the service holds goes to its own file.
     const saved = await ask({ method: "project_save", params: { path: path === stored ? null : path } });
-    await remember(saved.path); return true;
+    if (!guard.alive()) return false;
+    await remember(saved.path);
+    return guard.alive();
   }
   async function open(path: string) {
     const still = onShow();
+    const owner = session.projectGuard();
     await session.monitor(false);
+    if (!owner.alive()) return;
     await ask({ method: "project_open", params: { path } });
     await remember(path); session.navigate("system"); if (still()) show(null);
   }
@@ -91,14 +99,18 @@ export function useProjectScreen(close: () => Promise<void>) {
       await remember(path); session.navigate("system"); if (still()) show(null);
     }),
     saveAndContinue: () => perform(async () => {
-      const still = onShow();
-      // Cancelled while the save ran: a question opened since is the user's to answer.
-      if (!await save() || !still()) return;
-      const work = waiting.current; waiting.current = null;
-      show(null); await work?.();
+      const question = waiting.current;
+      if (!question?.alive() || !await save() || waiting.current !== question || !question.alive()) return;
+      show(null);
+      await question.work();
     }),
-    discardAndContinue: () => perform(async () => { const work = waiting.current; waiting.current = null; show(null); await work?.(); }),
-    cancel: () => { waiting.current = null; show(null); },
+    discardAndContinue: () => perform(async () => {
+      const question = waiting.current;
+      if (!question?.alive()) return;
+      show(null);
+      await question.work();
+    }),
+    cancel: () => show(null),
     startTutorial: () => guard("tutorial", tutorial),
     openRecent: (path) => guard("open", () => open(path)),
     browseProject: () => perform(async () => {
