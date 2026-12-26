@@ -500,10 +500,6 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
             .map_err(|error| error.to_string())
     })
     .await?;
-    if shell.platform.main_app_running() != Some(false) {
-        return Ok(());
-    }
-
     let pending = pending_update(
         env!("CARGO_PKG_VERSION"),
         &update.version,
@@ -511,16 +507,42 @@ async fn check_and_install_app_update(app: &AppHandle) -> Result<(), String> {
         &update.raw_json,
     );
     let encoded = serde_json::to_vec_pretty(&pending).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&app_config).map_err(|error| error.to_string())?;
-    secs_types::fs::write_atomic_bytes(&app_config.join(PENDING_UPDATE_FILE), &encoded)
+    install_while_idle(
+        &app_config,
+        || shell.platform.main_app_running(),
+        &encoded,
+        || {
+            update
+                .restart_after_install(false)
+                .install(&bytes)
+                .map_err(|error| {
+                    show_tray(app, true);
+                    error.to_string()
+                })
+        },
+    )
+}
+
+fn install_while_idle(
+    config: &Path,
+    running: impl Fn() -> Option<bool>,
+    pending: &[u8],
+    install: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let _install = match secs_sys::host::begin_update_install(config) {
+        Ok(guard) => guard,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+        Err(error) => return Err(format!("could not lock app startup: {error}")),
+    };
+    if running() != Some(false) {
+        return Ok(());
+    }
+    secs_types::fs::write_atomic_bytes(&config.join(PENDING_UPDATE_FILE), pending)
         .map_err(|error| error.to_string())?;
-    update
-        .restart_after_install(false)
-        .install(&bytes)
-        .map_err(|error| {
-            show_tray(app, true);
-            error.to_string()
-        })
+    if running() != Some(false) {
+        return Ok(());
+    }
+    install()
 }
 
 fn show_tray(app: &AppHandle, visible: bool) {
@@ -892,6 +914,44 @@ mod tests {
             Some(ShellUpdateSkip::Policy)
         );
         assert_eq!(shell_update_skip(false, false, UpdatePolicy::Auto), None);
+    }
+
+    #[test]
+    fn shell_rechecks_after_saving_and_holds_the_gate_through_install() {
+        let config = std::env::temp_dir().join(format!("secs-shell-gate-{}", std::process::id()));
+        let pending = config.join(PENDING_UPDATE_FILE);
+        let starting = secs_sys::host::begin_app_start(&config).unwrap();
+        install_while_idle(
+            &config,
+            || Some(false),
+            b"one",
+            || panic!("startup in progress"),
+        )
+        .unwrap();
+        assert!(!pending.exists());
+        drop(starting);
+        install_while_idle(
+            &config,
+            || Some(pending.exists()),
+            b"two",
+            || panic!("late copy"),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&pending).unwrap(), b"two");
+        let mut installed = false;
+        install_while_idle(
+            &config,
+            || Some(false),
+            b"three",
+            || {
+                assert!(secs_sys::host::begin_app_start(&config).is_err());
+                installed = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(installed);
+        std::fs::remove_dir_all(config).unwrap();
     }
 
     #[test]

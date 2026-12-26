@@ -582,6 +582,35 @@ pub fn launch_eqapo_repair(
     Err(unsupported("Equalizer APO repair launch"))
 }
 
+/// Admission to Windows app startup and updater hand-off. Opening the same
+/// file separately also serializes the main app and the tray shell. It lives
+/// in the main app's per-user configuration directory, across installations.
+fn update_gate(config: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(config)?;
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config.join("update.lock"))
+}
+
+/// Hold during startup, before accepting work. Multiple copies may start
+/// together. An installer already at the hand-off must prevent startup.
+pub fn begin_app_start(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = update_gate(config)?;
+    file.try_lock_shared()?;
+    Ok(file)
+}
+
+/// Hold until the installer is launched. Count running copies again while
+/// holding this lock: an earlier startup may already have released its lock.
+pub fn begin_update_install(config: &Path) -> std::io::Result<std::fs::File> {
+    let file = update_gate(config)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
 /// The executable names of the desktop app: the portable copy and the installed one.
 pub const MAIN_APP_NAMES: [&str; 2] = ["SECS 2R.exe", "secs2r.exe"];
 
@@ -1567,6 +1596,23 @@ mod tests {
             processes_in_current_session(&["no such program.exe"]).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn app_start_and_update_install_exclude_each_other_in_both_orders() {
+        let root = std::env::temp_dir().join(format!("secs-update-gate-{}", std::process::id()));
+        let one = begin_app_start(&root).unwrap();
+        let two = begin_app_start(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        drop(one);
+        assert!(begin_update_install(&root).is_err());
+        drop(two);
+        let install = begin_update_install(&root).unwrap();
+        assert!(begin_update_install(&root).is_err());
+        assert!(begin_app_start(&root).is_err());
+        drop(install);
+        drop(begin_app_start(&root).unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
