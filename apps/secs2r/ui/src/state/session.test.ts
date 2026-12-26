@@ -256,6 +256,32 @@ it.each([false, true])("releases an edit barrier on replacement without waiting 
   } finally { release(); await edit; session.dispose(); await session.settled(); mock.dispose(); }
 });
 
+it("rejects stale deletes, saves, edits and creation even before the open notification", async () => {
+  const mock = createMockService({ tickMs: 0 });
+  const session = createSession(mock);
+  try {
+    await session.start(); await session.settled();
+    const a = session.stores.project.getSnapshot()!;
+    const b = await mock.request({ method: "project_open", params: { path: a.path } });
+    expect(b.generation).not.toBe(a.generation);
+    await mock.request({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } });
+    const before = await mock.request({ method: "project_info" });
+    // A background refresh must not silently transfer A's write permission.
+    await session.stores.project.load();
+    for (const request of [
+      { method: "position_clear", params: { position: 1 } },
+      { method: "project_save", params: { path: null } },
+      { method: "calibration_settings_edit", params: { edit: { kind: "boost_max", db: 4 } } },
+      { method: "mic_calibration_clear" },
+      { method: "project_new", params: { path: "/C.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } },
+    ] satisfies Request[]) {
+      await expect(session.call(request)).rejects.toMatchObject({ error: { code: "stale_inputs" } });
+    }
+    expect(await mock.request({ method: "project_info" })).toEqual(before);
+    expect(before.dirty).toBe(true);
+  } finally { session.dispose(); await session.settled(); mock.dispose(); }
+});
+
 it("blocks direct and queued writes before the external replacement batch starts", async () => {
   vi.useFakeTimers();
   const mock = createMockService({ tickMs: 0 });
@@ -800,6 +826,28 @@ describe("host state after jobs and switches", () => {
     } finally { session.dispose(); await session.settled(); mock.dispose(); }
   });
 
+  it.each([true, false])("keeps only saved REW roles after cancelling R (L low SNR=%s)", async (low) => {
+    const mock = createMockService({ tickMs: 0 });
+    const session = createSession(mock);
+    try {
+      await session.start(); await session.settled();
+      await session.configure({ method: "mock" });
+      const other = { position: 2, notices: [{ code: "measurement_clipped", params: { role: "R" } }] };
+      session.host.set({ warnings: [other, { ...other, position: 4 }] });
+      const { job } = await session.call({ method: "measure_position", params: { position: 4 } });
+      const saved = { position: "4", role: "L", measurement_id: "fresh" };
+      const warning = { code: "measurement_low_snr", params: saved };
+      mock.events.emit({ event: "log", job, code: "measurement_recorded", params: saved });
+      if (low) mock.events.emit({ event: "log", job, ...warning });
+      for (const mismatch of [{ measurement_id: "old" }, { position: "2" }, { role: "R" }]) {
+        mock.events.emit({ event: "log", job, ...warning, params: { ...saved, ...mismatch } });
+      }
+      await session.jobs.cancel(job);
+      mock.drain(); await session.settled();
+      expect(session.host.getSnapshot().warnings).toEqual(low ? [other, { position: 4, notices: [warning] }] : [other]);
+    } finally { session.dispose(); await session.settled(); mock.dispose(); }
+  });
+
   it("retains the previous warning when a retry fails after logging a different notice", async () => {
     const mock = createMockService({ tickMs: 0 });
     const session = createSession(mock);
@@ -1028,7 +1076,7 @@ describe("the previous project's jobs", () => {
   });
 });
 
-it("can be saved again after a project opened here while an external one was still being read", async () => {
+it("blocks replacement during the external read and permits a fresh open and save afterwards", async () => {
   vi.useFakeTimers();
   const mock = createMockService({ tickMs: 0 });
   let emit!: (method: string) => void;
@@ -1048,8 +1096,11 @@ it("can be saved again after a project opened here while an external one was sti
     await mock.request({ method: "project_open", params: { path: "/B.secs" } });
     hold = true;
     emit("project_open"); await vi.advanceTimersByTimeAsync(25);
-    await session.call({ method: "project_open", params: { path: "/C.secs" } });
+    const open = { method: "project_open", params: { path: "/C.secs" } } as const;
+    await expect(session.call(open)).rejects.toMatchObject({ error: { code: "stale_inputs" } });
     release(); await session.settled();
+    await session.call(open);
+    await session.call({ method: "project_save", params: { path: null } });
     expect(session.stores.project.getSnapshot()?.path).toBe("/C.secs");
     expect(session.projectGuard().alive()).toBe(true);
   } finally { release(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }

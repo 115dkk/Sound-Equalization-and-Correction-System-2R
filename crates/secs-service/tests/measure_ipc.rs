@@ -1635,6 +1635,15 @@ fn rew_cancel_keeps_already_recorded_role() {
     let store = secs_project::MeasurementStore::open(&path).unwrap();
     assert_eq!(store.records()[0].ir.len(), 1);
     assert!(store.records()[0].ir.contains_key("L"));
+    let id = store.records()[0].uuid["L"].clone().unwrap();
+    let events = events.values.lock().unwrap();
+    for expected in ["measurement_recorded", "measurement_low_snr"] {
+        assert!(events.iter().any(
+            |event| matches!(event, JobEvent::Log { job: owner, code, params }
+            if *owner == job.job && code == expected && params["role"] == "L"
+                && params["position"] == "1" && params["measurement_id"] == id)
+        ));
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

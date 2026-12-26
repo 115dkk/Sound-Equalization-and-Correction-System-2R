@@ -350,10 +350,16 @@ describe("P33 mock wiring", () => {
         });
       }
       for (const address of ["192.0.2.1:9000", "localhost:9000", "[::1]:9000", "127.2.3.4:9000"]) {
-        await set("manage", address);
-        await expect(apply({ camilla_devices: devices })).rejects.toMatchObject({ error: { code: "invalid_request", params: { field: "apply.camilla.address" } } });
+        const before = structuredClone(await mock.request({ method: "app_settings_get" }));
+        const refusal = { error: { code: "invalid_request", params: { field: "apply.camilla.address" } } };
+        await expect(set("manage", address)).rejects.toMatchObject(refusal);
+        await expect(mock.request({ method: "app_settings_set", params: { settings: {
+          ...before, apply: { ...before.apply, camilla: { ...before.apply.camilla, level: "manage", address } },
+        } } })).rejects.toMatchObject(refusal);
+        expect(await mock.request({ method: "app_settings_get" })).toEqual(before);
       }
       expect(await mock.request({ method: "jobs" })).toEqual([]);
+      await set("manage", "127.0.0.1:9000");
       await set("apply", "192.0.2.1:9000");
       expect((await apply({ camilla_devices: devices })).kind).toBe("apply");
     } finally { mock.dispose(); }

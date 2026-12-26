@@ -768,9 +768,11 @@ impl Session {
     }
 
     pub fn require(&self) -> Result<&OpenProject, ServiceError> {
+        crate::ipc::check_generation(self.open.as_ref().map(|p| p.identity))?;
         self.open.as_ref().ok_or(ServiceError::ProjectNotOpen)
     }
     pub fn require_mut(&mut self) -> Result<&mut OpenProject, ServiceError> {
+        crate::ipc::check_generation(self.open.as_ref().map(|p| p.identity))?;
         self.open.as_mut().ok_or(ServiceError::ProjectNotOpen)
     }
 
@@ -1061,6 +1063,7 @@ pub(crate) fn info(open: &OpenProject) -> ProjectInfo {
         .as_ref()
         .map_or(&open.path, |folder| &folder.requested);
     ProjectInfo {
+        generation: Some(open.identity),
         path: path.to_string_lossy().into_owned(),
         name: project.name.clone(),
         preset: project.config.preset.clone(),

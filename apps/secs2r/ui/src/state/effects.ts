@@ -93,7 +93,14 @@ export function positionWarnings(host: Session["host"], job: LedgerJob, request:
   const notices = job.measurementWarnings ?? [];
   const previous = warnings.find((w) => w.position === position)?.notices ?? [];
   const old = previous.filter((notice) => !notices.includes(notice));
-  const current = job.status === "succeeded" ? notices
+  // The first streaming commit clears the old position, including unmeasured roles.
+  // A later cancellation keeps only warnings for this job’s committed recordings.
+  const committed = job.recordedRoles;
+  const replaced = committed && Object.keys(committed).some((key) => key.startsWith(position + ":"));
+  const current = replaced ? notices.filter(({ params }) =>
+    params.position === String(position) && !!params.measurement_id &&
+    committed[position + ":" + params.role] === params.measurement_id)
+    : job.status === "succeeded" ? notices
     : job.status === "failed" || job.status === "cancelled" ? old
     : [...old, ...notices];
   const other = warnings.filter((w) => w.position !== position);
@@ -160,7 +167,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     name: "warnings.position",
-    when: (trigger) => ("log" in trigger && isMeasurementWarning(trigger.log)) || ("finished" in trigger && trigger.finished === "measure"),
+    when: (trigger) => ("log" in trigger && (isMeasurementWarning(trigger.log) || trigger.log === "measurement_recorded")) || ("finished" in trigger && trigger.finished === "measure"),
     beforeReload: ({ source, host }) => {
       if ("job" in source) positionWarnings(host, source.job, source.request);
     },

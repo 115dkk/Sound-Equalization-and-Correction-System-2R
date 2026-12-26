@@ -5,17 +5,76 @@ use secs_types::ipc::{Envelope, ErrorCode, IpcError, Request, Response};
 
 use crate::{EventSink, Service, lock};
 
+// Dispatch is synchronous. Carry the precondition through every session
+// acquisition, including handlers which drop the lock for file I/O. Workers
+// already have a ProjectTicket taken under this check. Nested calls restore
+// the caller's condition on return or unwind.
+thread_local! {
+    static EXPECTED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+struct Condition(Option<u64>);
+
+impl Drop for Condition {
+    fn drop(&mut self) {
+        EXPECTED.set(self.0);
+    }
+}
+
+pub(crate) fn check_generation(current: Option<u64>) -> Result<(), crate::ServiceError> {
+    if EXPECTED
+        .get()
+        .is_some_and(|expected| current != Some(expected))
+    {
+        return Err(crate::ServiceError::ProjectNotOpen);
+    }
+    Ok(())
+}
+
+fn stale() -> IpcError {
+    IpcError::new(
+        ErrorCode::StaleInputs,
+        "the open project changed before this write",
+    )
+}
+
 pub(crate) fn dispatch(
     service: &Service,
     request: Request,
     events: Arc<dyn EventSink>,
 ) -> Envelope {
+    let (expected, request) = match request {
+        Request::ForProject(generation, inner) => (Some(generation), *inner),
+        plain => (None, plain),
+    };
+    let replacing = matches!(request, Request::ProjectOpen(_) | Request::ProjectNew(_));
+    let _condition = Condition(EXPECTED.replace(if replacing { None } else { expected }));
+    // Replacements may start with no project and return a new identity. Check
+    // the predecessor while holding the very lock used to install its successor.
+    let replace = || {
+        let session = lock(&service.session);
+        if let Some(expected) = expected {
+            let current = session
+                .info()
+                .ok()
+                .and_then(|info| info.generation)
+                .unwrap_or(0);
+            if current != expected {
+                return Err(stale());
+            }
+        }
+        lock(&service.scanned_file).take();
+        Ok(session)
+    };
     let response = match request {
+        Request::ForProject(..) => Err(IpcError::new(
+            ErrorCode::InvalidRequest,
+            "nested project condition",
+        )),
         Request::Bootstrap => Ok(Response::Bootstrap(service.bootstrap())),
         Request::ComputeStatus => Ok(Response::ComputeStatus(service.acceleration().status)),
-        Request::ProjectNew(params) => {
-            lock(&service.scanned_file).take();
-            lock(&service.session)
+        Request::ProjectNew(params) => replace().and_then(|mut session| {
+            session
                 .create(
                     params.path.into(),
                     &params.preset,
@@ -26,14 +85,13 @@ pub(crate) fn dispatch(
                 )
                 .map(Response::ProjectNew)
                 .map_err(IpcError::from)
-        }
-        Request::ProjectOpen(params) => {
-            lock(&service.scanned_file).take();
-            lock(&service.session)
+        }),
+        Request::ProjectOpen(params) => replace().and_then(|mut session| {
+            session
                 .open(params.path.into())
                 .map(Response::ProjectOpen)
                 .map_err(IpcError::from)
-        }
+        }),
         Request::ProjectSave(params) => service
             .project_save(params, events)
             .map(Response::ProjectSave),
@@ -249,6 +307,9 @@ pub(crate) fn dispatch(
     };
     match response {
         Ok(response) => Envelope::Ok(Box::new(response)),
+        Err(error) if expected.is_some() && error.code == ErrorCode::ProjectNotOpen => {
+            Envelope::Err(stale())
+        }
         Err(error) => Envelope::Err(error),
     }
 }

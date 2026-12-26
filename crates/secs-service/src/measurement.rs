@@ -667,18 +667,30 @@ impl Service {
             let mut count = 0;
             let mut first_role = true;
             let mut batch = Vec::new();
-            let mut report = |role: String, snr: Option<f64>| {
+            let mut report = |role: String, snr: Option<f64>, measurement_id: Option<String>| {
+                let mut params = std::collections::BTreeMap::from([
+                    ("role".to_owned(), role.clone()),
+                    ("position".to_owned(), params.position.to_string()),
+                ]);
+                if let Some(id) = measurement_id {
+                    params.insert("measurement_id".into(), id);
+                    // REW replaces the entire position on its first successful role.
+                    // Even a quiet commit (no warning) retires the previous take.
+                    if commit_boundary == measure::CommitBoundary::Role {
+                        ctx.log(Notice {
+                            code: "measurement_recorded".into(),
+                            params: params.clone(),
+                        });
+                    }
+                }
                 count += 1;
                 ctx.report_progress(&role, count, p.roles.len() as u64);
                 if let Some(snr) = snr.filter(|v| *v < secs_rew::LOW_SNR_DB) {
+                    params.insert("snr_db".into(), snr.to_string());
+                    params.insert("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string());
                     ctx.log(Notice {
                         code: "measurement_low_snr".into(),
-                        params: [
-                            ("role".into(), role),
-                            ("snr_db".into(), snr.to_string()),
-                            ("threshold_db".into(), secs_rew::LOW_SNR_DB.to_string()),
-                        ]
-                        .into(),
+                        params,
                     });
                 }
             };
@@ -711,6 +723,7 @@ impl Service {
                         }
                         let role = result.role.clone();
                         let snr = result.snr_db;
+                        let measurement_id = result.uuid.clone();
                         let first = std::mem::take(&mut first_role);
                         let record = |open: &mut session::OpenProject| -> Result<_, IpcError> {
                             let outcome = {
@@ -734,7 +747,7 @@ impl Service {
                             session::Finality::Streaming,
                             record,
                         )?;
-                        report(role, snr);
+                        report(role, snr, measurement_id);
                         Ok(())
                     })();
                     if let Err(error) = recorded {
@@ -751,7 +764,7 @@ impl Service {
             if !batch.is_empty() {
                 let reports = batch
                     .iter()
-                    .map(|r| (r.role.clone(), r.snr_db))
+                    .map(|r| (r.role.clone(), r.snr_db, r.uuid.clone()))
                     .collect::<Vec<_>>();
                 session::commit(&session, ticket, &ctx, session::Finality::Final, |open| {
                     open.store_mut()
@@ -759,8 +772,8 @@ impl Service {
                         .map_err(|e| measure_error(e.into(), "record", share))?;
                     Ok(((), false))
                 })?;
-                for (role, snr) in reports {
-                    report(role, snr);
+                for (role, snr, measurement_id) in reports {
+                    report(role, snr, measurement_id);
                 }
             }
             if rew {

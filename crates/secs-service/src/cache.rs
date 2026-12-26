@@ -76,6 +76,13 @@ impl CacheFile {
         let spread = &mut self.results.calibration.verdict.position_spread_db;
         if self.version < 7 && *spread == Some(0.0) {
             *spread = None;
+            self.results
+                .calibration
+                .notices
+                .push(secs_types::ipc::Notice {
+                    code: secs_types::ipc::LEGACY_SPREAD_UNKNOWN.into(),
+                    params: Default::default(),
+                });
         }
         self.results
     }
@@ -738,13 +745,19 @@ pub(crate) mod tests {
         results.calibration.verdict.position_spread_db = Some(0.0);
         save(&project, &results).unwrap();
         let spread = || {
-            load(&project)
-                .unwrap()
-                .calibration
-                .verdict
-                .position_spread_db
+            let summary = load(&project).unwrap().calibration;
+            (
+                summary.verdict.position_spread_db,
+                summary
+                    .notices
+                    .iter()
+                    .any(|n| n.code == secs_types::ipc::LEGACY_SPREAD_UNKNOWN),
+            )
         };
-        assert_eq!(spread(), Some(0.0));
+        assert_eq!(spread(), (Some(0.0), false));
+        results.calibration.verdict.position_spread_db = None;
+        save(&project, &results).unwrap();
+        assert_eq!(spread(), (None, false));
 
         let mut old: serde_json::Value =
             serde_json::from_slice(&fs::read(path(&project)).unwrap()).unwrap();
@@ -752,7 +765,7 @@ pub(crate) mod tests {
         for (value, expected) in [(0.0, None), (1.25, Some(1.25))] {
             old["results"]["calibration"]["verdict"]["position_spread_db"] = value.into();
             fs::write(path(&project), serde_json::to_vec(&old).unwrap()).unwrap();
-            assert_eq!(spread(), expected);
+            assert_eq!(spread(), (expected, value == 0.0));
         }
         fs::remove_dir_all(root).unwrap();
     }

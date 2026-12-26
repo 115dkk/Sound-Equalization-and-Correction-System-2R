@@ -10,6 +10,7 @@
 // Edits that move state (sub entries, bundles, infra, the XO map) stay here.
 import type { Invoke } from "./client";
 import { makeClient } from "./client";
+import type { ProjectCondition } from "./bindings/ProjectCondition";
 import { addressProblem, isManagedCamillaAddress } from "./camillaAddress";
 import { isMonitorJob } from "../state/jobRetention";
 import { createEventBus, type JobEventBus } from "./events";
@@ -296,6 +297,8 @@ export function createMockService(options: MockOptions = {}): MockService {
   const dialogs = new Map<DialogMethod, (string | null)[]>();
   const jobs = new Map<JobId, SimJob>();
   let project = clone(options.project === undefined ? fx.projectInfo : options.project);
+  let generation = project ? (project.generation ?? 1) : 0;
+  if (project) project.generation = generation;
   let results = clone(options.results ?? fx.noResults);
   let config = fx.configPreset(project?.preset ?? "2.0", project?.sub_count ?? 0);
   let dsp = clone(fx.dsp);
@@ -435,6 +438,16 @@ export function createMockService(options: MockOptions = {}): MockService {
       ...applyStatus,
       host_status: { ...host, managed, ...(target === "camilla" ? { camilla: clone(fx.hostIdle.camilla) } : { eqapo_include: "absent" as const }) },
     };
+  };
+  // Management::store checks a changed managed target before publishing any settings.
+  const validateManaged = (camilla: ApplySettings["camilla"]) => {
+    if (camilla.level !== "manage" || same(camilla, appSettings.apply.camilla)) return;
+    if (addressProblem(camilla.address) || camilla.address.trim() !== camilla.address) {
+      throw new MockError(ipcError("invalid_request", "CamillaDSP address must be host:port", { field: "camilla.address" }));
+    }
+    if (!isManagedCamillaAddress(camilla.address)) {
+      throw new MockError(ipcError("invalid_request", "managed CamillaDSP requires 127.0.0.1", { field: "apply.camilla.address" }));
+    }
   };
   /** A target whose level leaves 관리 is released before the setting is stored (secs-service `Management::store`). */
   const releaseLowered = (next: ApplySettings) => {
@@ -869,6 +882,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         if (!p.tutorial && !p.path) throw new MockError(ipcError("invalid_request", "a project needs a file path", { field: "path" }));
         const sample = p.sample || p.tutorial;
         reset({ ...fx.emptyProject, path: p.path, name: basename(p.path).replace(/\.secs$/i, ""), preset: sample ? "7.1.4" : p.preset, sub_count: sample ? 3 : p.sub_count, tutorial: p.tutorial, dirty: false }, true);
+        needProject().generation = ++generation;
         if (sample) layout = { ...layout, count: 1 };
         measureConfig = { ...measureConfig, method: "none" };
         return { method: req.method, data: needProject() };
@@ -881,6 +895,7 @@ export function createMockService(options: MockOptions = {}): MockService {
           liveRun = null; subsOnly = false;
           decideMimo();
         } else reset({ ...fx.projectInfo, path: req.params.path, name: basename(req.params.path).replace(/\.secs$/i, ""), dirty: false });
+        needProject().generation = ++generation;
         return { method: req.method, data: needProject() };
       }
       case "project_save": {
@@ -1284,6 +1299,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         return { method: req.method, data: null };
       case "app_settings_get": return { method: req.method, data: appSettings };
       case "app_settings_set": {
+        validateManaged(req.params.settings.apply.camilla);
         const computeChanged = req.params.settings.compute !== appSettings.compute;
         if (req.params.settings.updates !== appSettings.updates) {
           const policy = req.params.settings.updates;
@@ -1302,6 +1318,7 @@ export function createMockService(options: MockOptions = {}): MockService {
         const address = req.params.camilla.address;
         const refusal = recordedAddressRefusal(address);
         if (refusal) throw new MockError(refusal);
+        validateManaged(req.params.camilla);
         releaseLowered(req.params);
         appSettings = { ...appSettings, apply: clone(req.params) };
         return { method: req.method, data: clone(req.params) };
@@ -1406,8 +1423,11 @@ export function createMockService(options: MockOptions = {}): MockService {
   };
   const invoke: Invoke = async (command, args) => {
     if (command !== "secs_call") return { ok: false, error: ipcError("invalid_request", `unknown command ${command}`) };
-    const req = clone(args.request as Request);
+    const { project_generation, ...req } = clone(args.request as Request & ProjectCondition);
     calls.push(req);
+    if (project_generation !== undefined && project_generation !== generation) {
+      return { ok: false, error: ipcError("stale_inputs", "the open project changed before this write") };
+    }
     const failure = failures.get(req.method);
     if (failure) { if (failure.once) failures.delete(req.method); return { ok: false, error: clone(failure.error) }; }
     try { return { ok: true, data: clone(answer(req)) }; }

@@ -32,6 +32,8 @@ export const isMeasurementWarning = (code: string) =>
 export type LedgerJob = JobSnapshot & {
   /** Bound to the job ID even when the start reply has not identified its position yet. */
   measurementWarnings?: Notice[];
+  /** Streaming commits are independent of progress, warnings and the final job status. */
+  recordedRoles?: Record<string, string>;
   epoch: number; request: JobRequestContext | null;
   completionHandled: boolean; completionOrder: number | null;
   startedAt: number; stageStartedAt: number; stageStartDone: number; finishedAt: number | null;
@@ -139,6 +141,12 @@ export function ledgerReducer(state: LedgerState, action: LedgerAction): LedgerS
     } : job) };
   }
   if (event.event === "log") {
+    if (known.kind === "measure" && event.code === "measurement_recorded") {
+      const { position, role, measurement_id } = event.params;
+      if (!position || !role || !measurement_id) return state;
+      const recordedRoles = { ...known.recordedRoles, [position + ":" + role]: measurement_id };
+      return { ...state, observedOrder: order, jobs: state.jobs.map((job) => job === known ? { ...job, recordedRoles } : job) };
+    }
     if (isMonitorJob(known.kind) || !isVisibleLog(event.code)) return state;
     const jobs = known.kind === "measure" && isMeasurementWarning(event.code)
       ? state.jobs.map((job) => job === known ? { ...job, measurementWarnings: [...(job.measurementWarnings ?? []), { code: event.code, params: event.params }] } : job)

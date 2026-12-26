@@ -252,6 +252,71 @@ fn status_has_protocol_version_and_empty_session() {
 }
 
 #[test]
+fn stale_writes_are_refused_before_the_open_notification() {
+    use serde_json::json;
+    let dir = root("generation");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("room.secs");
+    let (service, hub) = service_with(Arc::new(secs_service::NullHost));
+    let send = |value| service.call_value(value, Arc::new(NoEvents));
+    assert!(matches!(
+        send(json!({"method":"project_new","project_generation":0,
+        "params":{"path":path,"preset":"2.0","sub_count":0,"sample":false}})),
+        Envelope::Ok(_)
+    ));
+    let first = service.status().project.unwrap().generation.unwrap();
+    let target = service.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let server = secs_local_api::start(ServerConfig {
+        port: 0, token: TOKEN.into(), service: service.clone(), hub,
+        on_change: Arc::new(move |method| {
+            // Re-enter at the exact point where the screen still knows only A.
+            assert_eq!(method, "project_open");
+            let run = |v| target.call_value(v, Arc::new(NoEvents));
+            let second = target.status().project.unwrap().generation.unwrap();
+            assert_ne!(first, second);
+            let edit = json!({"method":"calibration_settings_edit","project_generation":second,
+                "params":{"edit":{"kind":"boost_max","db":4}}});
+            assert!(matches!(run(edit), Envelope::Ok(_)));
+            for (method, params) in [
+                ("position_clear", json!({"position":1})),
+                ("project_save", json!({"path":null})),
+                ("calibration_settings_edit", json!({"edit":{"kind":"boost_max","db":5}})),
+                ("config_set_sub_count", json!({"count":1,"confirm":true})),
+                ("project_new", json!({"path":"", "preset":"2.0","sub_count":0,"sample":false,"tutorial":true})),
+                ("mic_calibration_clear", json!(null)),
+            ] {
+                let reply = run(json!({"method":method,"params":params,"project_generation":first}));
+                assert!(matches!(reply, Envelope::Err(ref error) if error.code == ErrorCode::StaleInputs), "{method}: {reply:?}");
+            }
+            tx.send(second).unwrap();
+        }),
+    }).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    // Even opening the very same path is a new project instance.
+    let (status, _) = call(
+        server.port(),
+        json!({"method":"project_open","params":{"path":path}}),
+    );
+    assert_eq!(status, 200);
+    let second = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let info = service.status().project.unwrap();
+    assert_eq!(info.generation, Some(second));
+    assert!(info.dirty);
+    assert_eq!(info.sub_count, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let Envelope::Ok(reply) = send(json!({"method":"calibration_settings_get"})) else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::to_value(reply).unwrap()["data"]["boost_max_db"],
+        4.0
+    );
+    server.stop();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn websocket_receives_changed_and_ordered_job_events() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         websocket_receives_changed_and_ordered_job_events_async().await;
