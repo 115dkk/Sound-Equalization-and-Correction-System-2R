@@ -13,6 +13,10 @@ export type ProjectSaved = {
  */
 side_mdat_job: JobId | null, 
 /**
+ * Changes on every open or creation, even when the path stays the same.
+ */
+generation?: number, 
+/**
  * Open `.secs` file path.
  */
 path: string, 

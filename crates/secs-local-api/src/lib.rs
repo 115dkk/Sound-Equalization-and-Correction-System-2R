@@ -470,6 +470,8 @@ async fn call(State(state): State<AppState>, body: Bytes) -> HttpResponse {
         )))
         .into_response();
     }
+    // Pass the entire request (including project_generation). The notification
+    // follows the write and cannot serve as a lock for other clients.
     let service = state.service.clone();
     let envelope =
         match tokio::task::spawn_blocking(move || service.call_value(value, Arc::new(NoEvents)))

@@ -404,7 +404,7 @@ it.each(["close", "open"] as const)("discards the unsaved %s prompt as soon as a
   } finally { hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); vi.useRealTimers(); }
 });
 
-it.each(["dialog", "file", "monitor"] as const)("retires the new-project confirmation on replacement during %s", async (phase) => {
+it.each(["dialog", "file", "monitor", "reply"] as const)("retires the new-project confirmation on replacement during %s", async (phase) => {
   const mock = createMockService({ tickMs: 0 });
   let emit!: (method: string) => void;
   let entered!: () => void;
@@ -414,7 +414,9 @@ it.each(["dialog", "file", "monitor"] as const)("retires the new-project confirm
   const session = createSession({ ...mock, externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
     request: async (request) => {
       if (phase === "file" && request.method === "dialog_save_project") { entered(); await held; }
-      return mock.request(request);
+      const result = await mock.request(request);
+      if (phase === "reply" && request.method === "project_new") { entered(); await held; }
+      return result;
     },
   });
   await session.start(); await session.settled();
@@ -428,7 +430,7 @@ it.each(["dialog", "file", "monitor"] as const)("retires the new-project confirm
     mock.queueDialog("dialog_save_project", "/C.secs");
     if (phase === "monitor") vi.spyOn(session, "monitor").mockImplementationOnce(async () => { entered(); await held; });
     const create = hook.result.current.actions.createProject;
-    const input = { preset: "2.0", subCount: 0, sample: false };
+    const input = { preset: "2.0", subCount: 0, sample: false } as const;
     if (phase !== "dialog") await act(async () => { create(input); await blocked; });
     await mock.request({ method: "project_open", params: { path: "/B.secs" } });
     await mock.request({ method: "target_set_points", params: { points: [[20, 3], [20000, -3]] } });
@@ -438,7 +440,8 @@ it.each(["dialog", "file", "monitor"] as const)("retires the new-project confirm
       if (phase === "dialog") create(input);
       release(); await session.settled();
     });
-    expect(mock.calls.some((r) => r.method === "project_new" || r.method === "app_settings_set")).toBe(false);
+    expect(mock.calls.filter((r) => r.method === "project_new")).toHaveLength(phase === "reply" ? 1 : 0);
+    expect(mock.calls.some((r) => r.method === "app_settings_set")).toBe(false);
     expect(await mock.request({ method: "project_info" })).toMatchObject({ path: "/B.secs", dirty: true });
   } finally { release(); hook.unmount(); session.dispose(); await session.settled(); mock.dispose(); }
 });

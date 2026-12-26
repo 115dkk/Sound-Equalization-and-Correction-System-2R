@@ -1,6 +1,7 @@
 import type { StepId } from "../app/model";
 import { IpcFailure, internalError, type ResponseOf } from "../ipc/client";
 import type { Ipc } from "../ipc/context";
+import type { ProjectCondition } from "../ipc/bindings/ProjectCondition";
 import type { Request } from "../ipc/bindings/Request";
 import type { CalibrationSettings } from "../ipc/bindings/CalibrationSettings";
 import type { JobEvent } from "../ipc/bindings/JobEvent";
@@ -283,6 +284,9 @@ export function createSession(ipc: Ipc) {
     });
     return work;
   }
+  // Only a replacement may change the owner. A routine project_info reload
+  // can already describe B before A has received the external notification.
+  let projectGeneration = 0;
   let projectVersion = 0;
   let pendingProjectReplacement = false;
   let replacementsAnnounced = 0;
@@ -328,6 +332,7 @@ export function createSession(ipc: Ipc) {
   const openings = new Set<Promise<void>>();
   const call: SessionCall = (request, context) => {
     const owner = jobs.epoch;
+    let generation = projectGeneration;
     const work = track(async () => {
       let epoch = jobs.epoch;
       const saveDialog = request.method === "dialog_save_project" || request.method === "dialog_save_file";
@@ -351,9 +356,18 @@ export function createSession(ipc: Ipc) {
       let answered = false;
       try {
         if (opens) {
+          const earlier = [...openings];
+          const announced = replacementsAnnounced;
           const opening = new Promise<void>((resolve) => { opened = resolve; });
           openings.add(opening);
           void opening.then(() => openings.delete(opening));
+          // Two explicit opens are ordered. Only the next open may follow the
+          // local predecessor, never a creation or a write owned by A.
+          if (request.method === "project_open" && earlier.length) {
+            await Promise.all(earlier);
+            if (announced !== replacementsAnnounced) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while waiting to open" });
+            generation = projectGeneration;
+          }
         } else if (projectWrites.includes(request.method)) {
           // The previous project's screens stay usable until the next one is there, and the service
           // would give it a write sent meanwhile. It waits: sent when the opening fails, dropped otherwise.
@@ -367,12 +381,20 @@ export function createSession(ipc: Ipc) {
           await monitor(false).catch(() => {});
           if (!guard.alive()) throw new IpcFailure({ code: "stale_inputs", params: {}, retryable: false, detail: "project replaced while stopping the monitor" });
         }
-        const data = await ipc.request(request);
+        const condition: ProjectCondition = opens || projectWrites.includes(request.method)
+          ? { project_generation: generation } : {};
+        const wire: typeof request = { ...request, ...condition };
+        const sentVersion = projectVersion;
+        const data = await ipc.request(wire);
         answered = true;
         const source = requestSource(request, data);
+        if (source.method === "project_new" || source.method === "project_open") {
+          // A response delayed past another replacement no longer owns the session.
+          if (sentVersion !== projectVersion) return data;
+          projectGeneration = source.data.generation ?? 0;
+        }
         const started: unknown = data;
         if (pendingStart && isJobStarted(started)) jobs.reply(pendingStart, started);
-        // Of two projects opened in a row the last answer is the one the service holds, whatever was replaced meanwhile.
         if (epoch !== jobs.epoch && !opens) return data;
         if (keepsErrors) automaticNotices.get(request.method)?.withdraw();
         else errors.set(null);
@@ -862,6 +884,7 @@ export function createSession(ipc: Ipc) {
       replaceProject(scope, "external");
     }
     const announced = replacementsAnnounced;
+    const version = projectVersion;
     const keys = [...new Set(plans.flatMap((plan) => plan.resources))];
     await Promise.all([
       reload(keys),
@@ -869,7 +892,10 @@ export function createSession(ipc: Ipc) {
       jobs.readSnapshots({ external: true }).catch(report),
     ]);
     // A project opened here meanwhile moves projectVersion too, and nothing else would clear the flag.
-    if (replacesProject && announced === replacementsAnnounced) pendingProjectReplacement = false;
+    if (replacesProject && announced === replacementsAnnounced) {
+      if (version === projectVersion) projectGeneration = stores.project.getSnapshot()?.generation ?? 0;
+      pendingProjectReplacement = false;
+    }
     // The shell sends external mutations, but external jobs have no UI
     // Channel. Poll only while such jobs run, to recover their final results.
     if (externalBatch && hasExternalJobs()) {
@@ -903,7 +929,14 @@ export function createSession(ipc: Ipc) {
       ]);
       const left = jobs.getSnapshot().jobs.filter((job) => isMonitorJob(job.kind) && isActiveJob(job.status) && job.job !== monitorJob);
       if (left.length) monitorQueue = monitorQueue.catch(() => {}).then(() => endLeftMonitors(left)).catch(report);
-      try { stores.project.set(await ipc.request({ method: "project_info" })); }
+      const initial = projectGuard();
+      try {
+        const project = await ipc.request({ method: "project_info" });
+        if (initial.alive()) {
+          projectGeneration = project.generation ?? 0;
+          stores.project.set(project);
+        }
+      }
       catch (error) { report(error); }
       if (stores.project.getSnapshot()) {
         // The project's resources: measurementSettings comes from measure_config_get below, apply_status only when a target is set to 적용.

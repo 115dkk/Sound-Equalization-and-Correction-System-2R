@@ -40,7 +40,12 @@ pub use crate::settings_edit::CalibrationSettingsEditParams;
 #[derive(
     Debug, Clone, PartialEq, Serialize, Deserialize, TS, strum::VariantNames, strum::IntoStaticStr,
 )]
-#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+#[serde(
+    remote = "Self",
+    tag = "method",
+    content = "params",
+    rename_all = "snake_case"
+)]
 #[strum(serialize_all = "snake_case")]
 #[ts(export)]
 pub enum Request {
@@ -310,22 +315,85 @@ pub enum Request {
     ExportFolderGet,
     /// Stores the export base folder in the open project.
     ExportFolderSet(ExportFolderSetParams),
+    /// Internal representation of the optional wire precondition. Not a method.
+    #[serde(skip)]
+    #[ts(skip)]
+    ForProject(u64, Box<Request>),
+}
+
+/// Optional top-level IPC metadata, including for methods without params.
+/// Generation zero means the screen expects no open project.
+#[derive(Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProjectCondition {
+    /// The open instance which owns this write. Omitted by legacy callers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub project_generation: Option<u64>,
+}
+
+// Keep the ordinary method enum and Rust constructors intact. Serde's
+// remote derive reads/writes the method and params alongside the condition.
+impl<'de> Deserialize<'de> for Request {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(default)]
+            project_generation: Option<u64>,
+            #[serde(flatten, with = "Request")]
+            request: Request,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(match wire.project_generation {
+            Some(generation) => Self::ForProject(generation, Box::new(wire.request)),
+            None => wire.request,
+        })
+    }
+}
+
+impl Serialize for Request {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            #[serde(flatten)]
+            condition: ProjectCondition,
+            #[serde(flatten, with = "Request")]
+            request: &'a Request,
+        }
+        match self {
+            Self::ForProject(generation, request) => Wire {
+                condition: ProjectCondition {
+                    project_generation: Some(*generation),
+                },
+                request,
+            }
+            .serialize(serializer),
+            _ => Self::serialize(self, serializer),
+        }
+    }
 }
 
 impl Request {
     /// Every method name, as it appears on the wire, derived from the
     /// variants. `secs-policy` checks that each one is registered in
     /// `features.toml` as `ipc.<method>`.
-    pub const METHODS: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS;
+    pub const METHODS: &'static [&'static str] = <Self as strum::VariantNames>::VARIANTS
+        .split_last()
+        .unwrap()
+        .1;
 
     /// The wire name of this request's method.
     pub fn method(&self) -> &'static str {
-        self.into()
+        match self {
+            Self::ForProject(_, request) => request.method(),
+            _ => self.into(),
+        }
     }
 
     /// Local-API policy carried by this request variant.
     pub const fn access(&self) -> MethodAccess {
         match self {
+            Self::ForProject(_, request) => request.access(),
             Self::Bootstrap => MethodAccess {
                 ui_only: false,
                 mutates: false,
@@ -1592,6 +1660,10 @@ pub struct ProjectSaveParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProjectInfo {
+    /// Changes on every open or creation, even when the path stays the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub generation: Option<u64>,
     /// Open `.secs` file path.
     pub path: String,
     /// Project display name.
@@ -4062,6 +4134,18 @@ mod tests {
         let invalid = IpcError::invalid("field", "bad value");
         assert_eq!(invalid.code, ErrorCode::InvalidRequest);
         assert_eq!(invalid.params["field"], "field");
+    }
+
+    #[test]
+    fn conditional_requests_keep_their_method_params_and_policy() {
+        for request in Request::examples() {
+            let mut wire = serde_json::to_value(&request).unwrap();
+            wire["project_generation"] = 42.into();
+            let parsed: Request = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(parsed.method(), request.method());
+            assert_eq!(parsed.access(), request.access());
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+        }
     }
 
     #[test]
