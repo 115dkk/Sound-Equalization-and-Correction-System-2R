@@ -126,6 +126,22 @@ pub(crate) struct ComputeIdentity {
 }
 
 impl ComputeIdentity {
+    pub(crate) fn matches_cached_run(
+        &self,
+        original: &Self,
+        summary: &secs_types::ipc::MimoSummary,
+        paths: Option<&secs_types::chain::MimoPaths>,
+    ) -> bool {
+        let report = &summary.compute;
+        // Previously an explicit CPU selection overwrote IirReference with
+        // UserCpu. A FIR run could also report UserCpu, so check the paths.
+        let legacy_iir = report.reason == Some(ComputeReason::UserCpu)
+            && report.backend == ComputeBackend::Cpu
+            && summary.kind == "iir"
+            && paths.is_some_and(|paths| paths.paths.iter().all(|path| !path.filter.is_fir()));
+        legacy_iir || self.matches_run(original, report)
+    }
+
     pub(crate) fn matches_run(&self, original: &Self, report: &ComputeReport) -> bool {
         // IIR uses the CPU reference regardless of the selected device.
         if report.reason == Some(ComputeReason::IirReference) {

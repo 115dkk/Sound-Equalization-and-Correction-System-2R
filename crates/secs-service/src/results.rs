@@ -1,9 +1,11 @@
 use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use secs_engine::Design;
 use secs_project::{
-    Project, calibration_from_project, measured_positions, measurement_signature, target_key,
+    Project, PyJson, calibration_from_project, measured_positions, measurement_signature,
+    target_key,
 };
 use secs_types::calibration::CalibrationSettings;
 use secs_types::chain::{MimoPaths, SignalChain};
@@ -27,6 +29,76 @@ pub(crate) struct ProjectKeys {
     pub target: String,
 }
 
+/// IR availability without opening WAVs, using the project reader's position conversions.
+pub(crate) fn measured_roles(project: &Project) -> BTreeMap<i64, BTreeSet<&str>> {
+    let mut positions = BTreeMap::new();
+    for entry in project.measurements.array().unwrap_or_default() {
+        let position = match entry.get("pos") {
+            Some(PyJson::Int(value) | PyJson::Str(value)) => value.parse().ok(),
+            Some(PyJson::Float(value)) if value.is_finite() => Some(*value as i64),
+            Some(PyJson::Bool(value)) => Some(i64::from(*value)),
+            _ => None,
+        };
+        let Some(position) = position else { continue };
+        if let Some(roles) = entry.get("ir").and_then(PyJson::object) {
+            for (role, path) in roles {
+                if matches!(path, PyJson::Str(path) if !path.is_empty()) {
+                    positions
+                        .entry(position)
+                        .or_insert_with(BTreeSet::new)
+                        .insert(role.as_str());
+                }
+            }
+        }
+    }
+    positions
+}
+
+fn reference_roles<'a>(
+    positions: &'a BTreeMap<i64, BTreeSet<&str>>,
+) -> Option<&'a BTreeSet<&'a str>> {
+    positions
+        .range(0..)
+        .map(|(_, roles)| roles)
+        .find(|roles| roles.iter().any(|role| !role.contains(':')))
+}
+
+/// The engine keeps only configured speakers measured at the first non-biamp position.
+/// Until measurements exist, check the configured subs.
+pub(crate) fn active_subs<'a>(
+    project: &'a Project,
+    positions: &BTreeMap<i64, BTreeSet<&str>>,
+) -> Vec<&'a str> {
+    let reference = reference_roles(positions);
+    project
+        .config
+        .roles()
+        .into_iter()
+        .filter(|role| {
+            secs_types::role::role_group(role) == "sub"
+                && reference.is_none_or(|roles| roles.contains(role))
+        })
+        .collect()
+}
+
+/// D69 changed the level, crossover and correction fits only when a measured
+/// main lacks one of its subs. Service calibrations resolve an unset XO to 80 Hz.
+fn has_incomplete_crossover(project: &Project, positions: &BTreeMap<i64, BTreeSet<&str>>) -> bool {
+    let Some(reference) = reference_roles(positions) else {
+        return false;
+    };
+    let subs = active_subs(project, positions);
+    positions.range(0..).any(|(_, roles)| {
+        subs.iter().any(|sub| !roles.contains(sub))
+            && project.config.speakers.iter().any(|speaker| {
+                let role = speaker.role.as_str();
+                secs_types::role::role_group(role) != "sub"
+                    && reference.contains(role)
+                    && roles.contains(role)
+            })
+    })
+}
+
 impl ProjectKeys {
     /// `config_key`와 이를 포함하는 `run_key`, `xo_rec_key`는 `SpeakerConfig`와
     /// `XoSettings`의 `Debug` 표현을 사용합니다. 필드를 추가하면 업그레이드 뒤
@@ -48,45 +120,27 @@ impl ProjectKeys {
             _ => vec![],
         };
         let base = format!("{:?}:{identities:?}", measurement_signature(project));
-        let has_ir = |position: i64, role: &str| {
-            match &project.measurements {
-                secs_project::PyJson::Array(entries) => entries.as_slice(),
-                _ => &[],
-            }
-            .iter()
-            .any(|entry| {
-                let matches_position = match entry.get("pos") {
-                    Some(secs_project::PyJson::Int(value) | secs_project::PyJson::Str(value)) => {
-                        value.parse() == Ok(position)
-                    }
-                    Some(secs_project::PyJson::Float(value)) => {
-                        value.is_finite() && value.trunc() == position as f64
-                    }
-                    Some(secs_project::PyJson::Bool(value)) => i64::from(*value) == position,
-                    _ => false,
-                };
-                matches_position
-                    && entry
-                        .get("ir")
-                        .and_then(secs_project::PyJson::object)
-                        .and_then(|values| values.iter().find(|(name, _)| name == role))
-                        .is_some_and(|(_, value)| {
-                            matches!(value, secs_project::PyJson::Str(path) if !path.is_empty())
-                        })
-            })
-        };
+        let positions = measured_roles(project);
         let calibration = project
             .measurement_calibration
             .iter()
             .filter_map(|((position, role), fingerprint)| {
-                has_ir(*position, role).then_some((*position, role.as_str(), *fingerprint))
+                positions
+                    .get(position)
+                    .is_some_and(|roles| roles.contains(role.as_str()))
+                    .then_some((*position, role.as_str(), *fingerprint))
             })
             .collect::<Vec<_>>();
-        let signature = if calibration.is_empty() {
+        let mut signature = if calibration.is_empty() {
             base
         } else {
             format!("{base}:cal{calibration:?}")
         };
+        // Preserve complete projects' cache keys. Older incomplete runs must be
+        // recalculated before REW can replay them with the current seat policy.
+        if has_incomplete_crossover(project, &positions) {
+            signature.push_str(":complete-crossover-v1");
+        }
         Self {
             config: format!("{:?}:{:?}", project.config, project.xo),
             signature,
@@ -529,7 +583,11 @@ impl ResultBook {
                     || cache.mimo_calibration_key.as_deref() != cache.run_key.as_deref()
                     || cache.engine_key != settings.engine_key()
                     || cache.mimo.as_ref().is_none_or(|mimo| {
-                        !compute.matches_run(&cache.mimo_compute_key, &mimo.compute)
+                        !compute.matches_cached_run(
+                            &cache.mimo_compute_key,
+                            mimo,
+                            cache.mimo_paths.as_ref(),
+                        )
                     })
             }
         });
