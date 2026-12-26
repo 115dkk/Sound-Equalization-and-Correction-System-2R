@@ -259,22 +259,27 @@ impl FilterPlan {
         out
     }
 
-    fn channels(&self) -> impl Iterator<Item = (Cow<'_, str>, &Vec<Op>)> {
+    fn channels(&self) -> impl Iterator<Item = (Cow<'_, str>, &Vec<Op>, bool)> {
         self.input_ops
             .iter()
             .chain(&self.main_ops)
             .chain(&self.send_ops)
-            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops))
-            .chain(std::iter::once((Cow::Borrowed("LFE"), &self.lfe_ops)))
+            .map(|(role, ops)| (Cow::Borrowed(role.as_str()), ops, false))
+            .chain(std::iter::once((
+                Cow::Borrowed("LFE"),
+                &self.lfe_ops,
+                false,
+            )))
             .chain(
                 self.subs
                     .iter()
-                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops)),
+                    .map(|(role, feed)| (Cow::Borrowed(role.as_str()), &feed.ops, false)),
             )
             .chain(self.mimo.iter().map(|feed| {
                 (
                     Cow::Owned(format!("{}->{}", feed.input, feed.support)),
                     &feed.ops,
+                    true,
                 )
             }))
     }
@@ -284,22 +289,46 @@ impl FilterPlan {
         self.check_emitted_rate(rate, |_, hz| hz)
     }
 
-    /// Include a text writer's frequency rounding in the Nyquist check.
+    /// Check frequencies at a writer's precision, keeping Q unrounded.
     pub fn check_emitted_rate(
         &self,
         rate: u32,
         emitted: impl Fn(&Op, f64) -> f64,
     ) -> Result<(), GraphError> {
-        for (channel, ops) in self.channels() {
+        self.check_emitted_filters(rate, |op, hz, _| emitted(op, hz), |q| q)
+    }
+
+    /// Check the actual filter parameters after a writer's rounding. The last
+    /// argument of `emit_hz` marks a MIMO path, whose protective high-pass may
+    /// use a different precision from the main crossover.
+    pub fn check_emitted_filters(
+        &self,
+        rate: u32,
+        emit_hz: impl Fn(&Op, f64, bool) -> f64,
+        emit_q: impl Fn(f64) -> f64,
+    ) -> Result<(), GraphError> {
+        for (channel, ops, mimo) in self.channels() {
             for (index, op) in ops.iter().enumerate() {
-                let (kind, frequency) = match op {
-                    Op::Peq { frequency, .. } => ("peq", frequency),
-                    Op::Ap { frequency, .. } => ("ap", frequency),
-                    Op::Hp { frequency, .. } => ("hp", frequency),
-                    Op::Lp { frequency, .. } => ("lp", frequency),
+                let (kind, frequency, q) = match op {
+                    Op::Peq { frequency, q, .. } => ("peq", frequency, Some(*q)),
+                    Op::Ap { frequency, q, .. } => ("ap", frequency, Some(*q)),
+                    Op::Hp { frequency, .. } => ("hp", frequency, None),
+                    Op::Lp { frequency, .. } => ("lp", frequency, None),
                     _ => continue,
                 };
-                let hz = emitted(op, *frequency);
+                let hz = emit_hz(op, *frequency, mimo);
+                if !hz.is_finite() || hz <= 0.0 {
+                    return Err(GraphError::Invalid(format!(
+                        "{channel}.{kind}[{index}].frequency must be positive after rounding"
+                    )));
+                }
+                if let Some(q) = q.map(&emit_q)
+                    && (!q.is_finite() || q <= 0.0)
+                {
+                    return Err(GraphError::Invalid(format!(
+                        "{channel}.{kind}[{index}].q must be positive after rounding"
+                    )));
+                }
                 if hz >= f64::from(rate) / 2.0 {
                     let prefix = if self.main_ops.iter().any(|(role, _)| role == &channel) {
                         "main."
@@ -372,7 +401,7 @@ impl FilterPlan {
         }
 
         let firs = self.firs();
-        for (channel, ops) in self.channels() {
+        for (channel, ops, _) in self.channels() {
             for op in ops {
                 if let Op::Delay { ms, .. } = op {
                     non_negative_delay(&format!("{channel}.delay_ms"), &channel, *ms)?;

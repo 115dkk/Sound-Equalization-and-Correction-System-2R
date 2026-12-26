@@ -336,7 +336,8 @@ fn resolve_run_settings(
     // notes and its export use the bands the engine uses (ADR 0024).
     settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
     if is_override {
-        settings = settings.checked()?;
+        let subs = crate::results::active_subs(project, &crate::results::measured_roles(project));
+        settings = settings.checked_for_subs(|role| subs.contains(&role))?;
         // The project stores these three within limits `checked` does not
         // cover. Its own reader cuts them, so that the run uses what is
         // read back and its result is not stale at once.
@@ -802,6 +803,55 @@ mod tests {
     }
 
     #[test]
+    fn run_override_checks_only_subs_present_in_the_design() {
+        let mut project = Project {
+            config: secs_project::SpeakerConfig::from_preset("2.2", "", false).unwrap(),
+            measurements: secs_project::loads(
+                r#"[{"pos":2,"ir":{"L":"l","SW1":"s1","SW2":"s2"}}]"#,
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let settings = CalibrationSettings {
+            subs_manual: vec![(
+                "SW2".into(),
+                secs_types::calibration::SubEntry {
+                    hp_hz: 90.0,
+                    lp_hz: 80.0,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let resolve = |project: &Project| {
+            resolve_run_settings(
+                project,
+                &CalibrationSettings::default(),
+                Some(settings.clone()),
+            )
+        };
+        // An IR can remain on disk after removing the speaker. Do not drop
+        // the saved entry or alter its key while ignoring it for this run.
+        project.config.set_sub_count(1);
+        let resolved = resolve(&project).unwrap();
+        assert_eq!(resolved.subs_manual, settings.subs_manual);
+        assert_eq!(resolved.engine_key(), settings.engine_key());
+        project.config.set_sub_count(2);
+        let error = resolve(&project).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], "subs_manual.SW2.hp_hz");
+        assert_eq!(error.params["reason"], "sub_filter_order");
+        // A configured sub measured only away from the reference is inactive too.
+        project.measurements = secs_project::loads(
+            r#"[{"pos":2,"ir":{"L":"l","SW1":"s1","SW2":"s2"}},
+                {"pos":1,"ir":{"L":"l","SW1":"s1"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(resolve(&project).unwrap().subs_manual, settings.subs_manual);
+        assert_eq!(settings.checked().unwrap_err().reason, "sub_filter_order");
+    }
+
+    #[test]
     fn calibration_snapshot_clamps_manual_subs_like_the_project_reader() {
         let (service, root) = snapshot_service();
         let settings = CalibrationSettings {
@@ -1111,5 +1161,26 @@ mod tests {
             error.detail,
             "invalid input: position 3 L: sample rate 44100 (expected 48000)"
         );
+    }
+
+    #[test]
+    fn calculation_cleans_extra_bands_that_a_settings_edit_refuses() {
+        use secs_types::calibration::RcBand;
+        let band = |lo_hz| RcBand {
+            lo_hz,
+            hi_hz: 2000.0,
+        };
+        let settings = CalibrationSettings {
+            rc_bands: [800.0, 9.0, 700.0, 300.0, 600.0, 400.0].map(band).to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(settings.clone().checked().unwrap_err().field, "rc_bands");
+        let run = resolve_run_settings(
+            &Project::default(),
+            &CalibrationSettings::default(),
+            Some(settings),
+        )
+        .unwrap();
+        assert_eq!(run.rc_bands, [300.0, 400.0, 600.0, 700.0].map(band));
     }
 }

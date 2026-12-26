@@ -900,13 +900,20 @@ mod tests {
             pieces(RcHiBasis::Agreement, 2, 210., None, None),
             ["RC 상한 210 Hz (위치 3곳 일치도)"]
         );
-        // The band decides, and the factor takes it over the cap.
+        // The cap scales with the factor (ADR 0021): 315 Hz x 2 is below 1 kHz.
         assert_eq!(
-            pieces(RcHiBasis::Lenient, 2, 500., Some(200.), Some(315.)),
+            pieces(RcHiBasis::Lenient, 2, 630., Some(200.), Some(315.)),
             [
-                "RC 상한 500 Hz (너그러운 슈뢰더, 대역 315 Hz × 2)",
+                "RC 상한 630 Hz (너그러운 슈뢰더, 대역 315 Hz × 2)",
                 "자동: 룸 볼륨 60 m³",
-                "자동 상한 최대 500 Hz",
+            ]
+        );
+        assert_eq!(
+            pieces(RcHiBasis::Strict, 2, 1000., Some(550.), None),
+            [
+                "RC 상한 1000 Hz (슈뢰더 550 Hz × 2)",
+                "자동: 룸 볼륨 60 m³",
+                "자동 상한 최대 1000 Hz",
             ]
         );
         assert_eq!(

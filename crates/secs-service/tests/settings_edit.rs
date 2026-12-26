@@ -201,6 +201,54 @@ fn an_old_project_crossover_is_shown_without_being_stored() {
 }
 
 #[test]
+fn a_fractional_project_crossover_round_trips_before_new_values_are_rounded() {
+    let root = std::env::temp_dir().join(format!("secs-fractional-xo-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("old.secs");
+    let mut project = secs_project::Project::from_preset("2.1").unwrap();
+    let group = project.config.groups()[0].0.to_owned();
+    project.xo = vec![(group.clone(), 87.5)];
+    secs_project::MeasurementStore::new(&path, project)
+        .save()
+        .unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let Response::CalibrationSettingsGet(shown) = call(&service, Request::CalibrationSettingsGet)
+    else {
+        panic!()
+    };
+    let set = |settings| {
+        let Response::CalibrationSettingsSet(stored) = call(
+            &service,
+            Request::CalibrationSettingsSet(CalibrationSettingsParams { settings }),
+        ) else {
+            panic!()
+        };
+        stored
+    };
+    let mut sent = set(shown);
+    assert_eq!(sent.xo, [(group.clone(), 87.5)]);
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams { path: None }),
+    );
+    let saved = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(
+        secs_project::calibration_from_project(saved.project())
+            .xo
+            .is_empty()
+    );
+    sent.xo[0].1 = 91.6;
+    assert_eq!(set(sent).xo, [(group, 92.0)]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn settings_edit_and_warnings_require_an_open_project() {
     let service = Service::new(Deps::default());
     for request in [

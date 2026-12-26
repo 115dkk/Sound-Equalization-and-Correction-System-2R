@@ -457,9 +457,14 @@ macro_rules! calibration_settings {
             }
             /// Applies edit policies to a complete request. Refusals are reported
             /// in declaration order, before the hand-written cross-field checks.
-            pub fn checked(mut self) -> Result<Self, SettingsRefusal> {
+            pub fn checked(self) -> Result<Self, SettingsRefusal> {
+                self.checked_for_subs(|_| true)
+            }
+            /// Validates a run override without discarding saved settings for
+            /// subs the engine skips. A full settings edit uses `checked`.
+            pub fn checked_for_subs(mut self, active: impl Fn(&str) -> bool) -> Result<Self, SettingsRefusal> {
                 $( let _ = scalar_rules::$field; self.$field = Self::$field(self.$field)?; )*
-                self.check_structured()?;
+                self.check_structured(active)?;
                 Ok(self)
             }
             /// Loads one declared scalar with the legacy project-file read policy.
@@ -1125,7 +1130,7 @@ fn clamp_value(value: f64, bounds: (f64, f64), field: &str) -> Result<f64, Setti
     }
 }
 impl CalibrationSettings {
-    fn check_structured(&mut self) -> Result<(), SettingsRefusal> {
+    fn check_structured(&mut self, active: impl Fn(&str) -> bool) -> Result<(), SettingsRefusal> {
         if self
             .rc_hi
             .is_some_and(|hi| self.low_limit.rc_start_hz() >= hi)
@@ -1154,6 +1159,9 @@ impl CalibrationSettings {
         }
         self.rc_bands = valid_rc_bands(&self.rc_bands);
         for (role, sub) in &self.subs_manual {
+            if !active(role) {
+                continue;
+            }
             for (name, bounds, finite) in [
                 (
                     "gain_db",

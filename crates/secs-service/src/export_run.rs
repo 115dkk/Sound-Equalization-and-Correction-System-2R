@@ -49,9 +49,14 @@ pub(crate) fn describe(
     now: LocalTime,
 ) -> Result<ExportDescription, IpcError> {
     let settings = secs_project::calibration_from_project(project);
-    let mut description = match book.calibration(project).ok_or_else(|| {
+    let calibration = book.calibration(project).ok_or_else(|| {
         IpcError::new(ErrorCode::EngineInput, "calibration must run before export")
-    })? {
+    })?;
+    let notes = match calibration {
+        RunView::Live { run, .. } => &run.design().notes,
+        RunView::Cached { cache, .. } => &cache.calibration.notes,
+    };
+    let mut description = match calibration {
         RunView::Live { run, .. } => {
             let design = run.design();
             ExportDescription {
@@ -73,7 +78,7 @@ pub(crate) fn describe(
             }
         }
         RunView::Cached { cache, .. } => {
-            let rc_values = cache.calibration.notes.iter().find_map(|note| match note {
+            let rc_values = notes.iter().find_map(|note| match note {
                 secs_types::notes::Note::RcLimit {
                     hz,
                     auto,
@@ -106,7 +111,7 @@ pub(crate) fn describe(
                         settings.room_volume_m3,
                         legacy_fallback,
                         &cache.labels.rc_bands,
-                        &cache.calibration.notes,
+                        notes,
                     );
                     pieces.extend(secs_export::lf_correction_pieces(&CalibrationSettings {
                         mode: cache.calibration.mode,
@@ -157,12 +162,13 @@ pub(crate) fn describe(
     });
     description.mode_name = note::mode_name(description.mode, description.ultra_ms);
     let mimo_note = description.mimo.as_ref().map(|mimo| &mimo.note);
-    description.camilla_note = note::camilla_note(
+    description.camilla_note = note::camilla_note_with_evidence(
         description.mode,
         description.latency_ms,
         description.rc_hi_hz,
         &description.rc_bands,
         mimo_note,
+        notes,
     );
     description.filter_note = note::eqapo_note(
         &description.mode_name,

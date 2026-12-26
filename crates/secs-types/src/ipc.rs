@@ -80,9 +80,11 @@ pub enum Request {
     /// (`engine_input` at once). When it designs FIR supports and
     /// [`AppSettings::compute`] demands a GPU, it also needs one that works
     /// (`compute_unavailable` at once, with a `params.reason`). `rc_hi`,
-    /// `low_limit`, `rc_hi_transition`, `rc_bands`, `mimo_early_ms` and the filter
-    /// frequencies of `subs_manual` fail with `invalid_request` and the setting's
-    /// name in `params.field` when they are out of range. Other numeric settings are
+    /// `low_limit`, `rc_hi_transition`, `mimo_early_ms` and active subwoofer filter
+    /// frequencies fail with `invalid_request` and the setting's name in
+    /// `params.field` when out of range. For `rc_bands`, calculation overrides
+    /// discard invalid intervals, sort by lower then upper frequency and keep
+    /// the first four (ADR 0024). Other numeric settings are
     /// moved to the nearest end of their range, and a `room_volume_m3` at or below
     /// the lower end counts as not set. [`Request::CalibrationSettingsSet`] answers
     /// with the values it stored.
@@ -216,9 +218,13 @@ pub enum Request {
     TargetLoad(PathParams),
     /// Returns calibration settings stored in the project.
     CalibrationSettingsGet,
-    /// Stores calibration settings in the project.
+    /// Stores calibration settings in the project. Rejects more than four
+    /// `rc_bands` or any band outside `20 <= lo < hi <= 20000` Hz with
+    /// `invalid_request` and `params.field = "rc_bands"`.
     CalibrationSettingsSet(CalibrationSettingsParams),
     /// Applies one upstream calibration-screen edit and stores the settings.
+    /// An `rc_bands` edit has the same limits as [`Request::CalibrationSettingsSet`]
+    /// and returns `invalid_request` with reason `rc_band_count` or `rc_band_range`.
     CalibrationSettingsEdit(CalibrationSettingsEditParams),
     /// Filter warnings from current settings (gain warnings require a run).
     SubWarnings,

@@ -760,6 +760,49 @@ fn compact_fir_exports_the_compatible_full_rate_waveform() {
 }
 
 #[test]
+fn camilla_requires_positive_emitted_frequency_and_q() {
+    let render = |chain: &SignalChain, mimo: &MimoPaths| {
+        make_config(
+            chain,
+            Path::new("out"),
+            Path::new("out/configs"),
+            "secs_",
+            &Options::default(),
+            Some(mimo),
+        )
+    };
+    let (mut chain, mut mimo) = sample();
+    chain.mains[0].input_peq = vec![(0.000_049, 1., -1.)];
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.mains[0].input_peq[0] = (0.000_051, 0.000_001, -1.);
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.mains[0].input_peq[0].1 = 0.000_005_1;
+    chain.subs[0].allpass[0].1 = 0.000_004_9;
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    chain.subs[0].allpass[0].1 = 1.;
+    // Only an explicit zero may disable a support's protective high-pass.
+    mimo.paths[0].low_hz = 0.000_49;
+    assert!(matches!(
+        render(&chain, &mimo),
+        Err(CamillaError::Invalid(_))
+    ));
+    mimo.paths[0].low_hz = 0.000_51;
+    mimo.paths[1].low_hz = 0.;
+    let yaml = render(&chain, &mimo).unwrap().yaml;
+    assert!(yaml.contains(r#""freq": 0.0001, "q": 1e-05"#));
+    assert!(yaml.contains(r#""freq": 0.001,"#));
+}
+
+#[test]
 fn camilla_refuses_a_filter_above_the_output_nyquist() {
     let (mut chain, _) = sample();
     chain.mains[0].input_peq = vec![(22300., 3.16, -17.)];

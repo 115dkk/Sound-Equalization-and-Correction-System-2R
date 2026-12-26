@@ -1,8 +1,8 @@
 //! Filter-value text.
 
 use crate::{
-    FilterPlan, FilterRun, FiltersError, Op, Options, ensure_safe_component, fir_files,
-    format_rate_khz, utf8_bom, validate_options, validate_run,
+    FilterPlan, FilterRun, FiltersError, HZ_PLACES, Op, Options, check_text_precision,
+    ensure_safe_component, fir_files, format_rate_khz, utf8_bom, validate_options, validate_run,
 };
 use secs_graph::emit::grouped;
 use secs_graph::emit::guard::find_ops;
@@ -16,6 +16,8 @@ fn db(value: f64) -> String {
     let rounded = round_ndigits(value, 2) + 0.0;
     format_fixed(rounded, 2, true)
 }
+
+const Q_PLACES: usize = 3;
 
 fn text_ops(
     ops: &[Op],
@@ -36,8 +38,8 @@ fn text_ops(
                 peq += 1;
                 lines.push(format!(
                     "  PEQ {peq:<3}  {:>9} Hz   Q {:>7}   {:>7} dB{tag}",
-                    format_fixed(*frequency, 2, false),
-                    format_fixed(*q, 3, false),
+                    format_fixed(*frequency, HZ_PLACES, false),
+                    format_fixed(*q, Q_PLACES, false),
                     db(*gain_db)
                 ));
             }
@@ -82,12 +84,12 @@ fn text_ops(
                 },
                 &kind.name()[..2],
                 &kind.name()[2..],
-                format_fixed(*frequency, 2, false)
+                format_fixed(*frequency, HZ_PLACES, false)
             )),
             Op::Ap { frequency, q, .. } => lines.push(format!(
                 "  올패스   {:>9} Hz   Q {:>7}   (2차)",
-                format_fixed(*frequency, 2, false),
-                format_fixed(*q, 3, false)
+                format_fixed(*frequency, HZ_PLACES, false),
+                format_fixed(*q, Q_PLACES, false)
             )),
             Op::Delay { ms, .. } => lines.push(format!(
                 "  딜레이   {} ms ({} 샘플 @ {} kHz)",
@@ -111,6 +113,7 @@ pub fn filter_text(
     title: &str,
     info: &[String],
 ) -> Result<String, FiltersError> {
+    check_text_precision(plan, SAMPLE_RATE, Q_PLACES)?;
     filter_text_at(plan, firs, title, info, SAMPLE_RATE)
 }
 
@@ -278,11 +281,7 @@ pub fn prepare_filter_text(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
-    graph
-        .plan()
-        .check_emitted_rate(options.output_rate, |_, hz| {
-            secs_graph::emit::pyfmt::round_ndigits(hz, 2)
-        })?;
+    check_text_precision(graph.plan(), options.output_rate, Q_PLACES)?;
     if let Some(block) = filter_export_block(
         ExportKind::FilterText,
         !graph.chain().subs.is_empty(),

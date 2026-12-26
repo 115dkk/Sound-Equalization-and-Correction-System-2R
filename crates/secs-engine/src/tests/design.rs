@@ -1496,6 +1496,117 @@ fn active_manual_sub_values_must_be_finite() {
 }
 
 #[test]
+fn calibrate_rejects_bad_manual_filters_before_design() {
+    use secs_compute::{CancelToken, MemoryBudget, NoProgress};
+    use secs_types::calibration::{CalibrationSettings, SubEntry};
+
+    let case = cases::load(&crate::tests::Oracle, "room_manual");
+    let role = &case.config.subs[0];
+    let view = crate::ProjectView {
+        groups: &case.config.groups,
+        project_xo: &case.config.xo,
+        target: &case.config.target,
+        inverted: &[],
+    };
+    let ctx = Context::new(
+        1,
+        MemoryBudget::new(1024),
+        Arc::new(NoProgress),
+        CancelToken::new(),
+    );
+    for (field, hz, q, db) in [
+        ("peq", 60.0, 0.0, 3.0),
+        ("peq", 9.9, 1.0, 3.0),
+        ("peq", 501.0, 1.0, 3.0),
+        ("peq", 60.0, 20.01, 3.0),
+        ("peq", 60.0, 1.0, -30.1),
+        ("peq", 60.0, 1.0, 12.1),
+        ("peq", 60.0, 1.0, f64::INFINITY),
+        ("allpass", 0.0, 1.0, 0.0),
+        ("allpass", 80.0, 0.09, 0.0),
+        ("allpass", 80.0, f64::NAN, 0.0),
+    ] {
+        let mut sub = SubEntry {
+            mode: "fixed".into(),
+            ..Default::default()
+        };
+        if field == "peq" {
+            sub.peq.push((hz, q, db));
+        } else {
+            sub.allpass.push((hz, q));
+        }
+        let settings = CalibrationSettings {
+            subs_manual: vec![(role.clone(), sub)],
+            ..Default::default()
+        };
+        let error = crate::calibrate(
+            &crate::CalibrationRequest {
+                view: &view,
+                irs: &case.measurements,
+                settings: &settings,
+                subs_only: true,
+            },
+            &ctx,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, crate::EngineError::Input(message)
+                if message.starts_with(&format!("sub_manual.{role}.{field}"))),
+            "{field}: {hz} {q} {db}: {error}"
+        );
+    }
+    let mut config = case.config;
+    let sub = &mut config.sub_manual[0].1;
+    sub.allpass = vec![(10.0, 0.1), (500.0, 20.0)];
+    sub.peq = vec![(10.0, 20.0, -30.0), (500.0, 0.1, 12.0)];
+    design::check_config(&config).unwrap();
+}
+
+#[test]
+fn calibrate_refuses_nonfinite_filtered_response_from_finite_input() {
+    let mut case = cases::load(&crate::tests::Oracle, "room_manual");
+    let role = &case.config.subs[0];
+    let sub = case.measurements.positions[0]
+        .1
+        .iter_mut()
+        .find(|(r, _)| r == role)
+        .unwrap();
+    // The samples and the filter are valid in isolation. Together the 12 dB
+    // peak near 60 Hz overflows the filtered spectrum.
+    sub.1.samples = crate::Samples::F64(vec![f64::MAX / 2.0].into());
+    let settings = secs_types::calibration::CalibrationSettings {
+        subs_manual: vec![(
+            role.clone(),
+            secs_types::calibration::SubEntry {
+                peq: vec![(60.0, 1.0, 12.0)],
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let error = crate::calibrate(
+        &crate::CalibrationRequest {
+            view: &crate::ProjectView {
+                groups: &case.config.groups,
+                project_xo: &case.config.xo,
+                target: &case.config.target,
+                inverted: &[],
+            },
+            irs: &case.measurements,
+            settings: &settings,
+            subs_only: true,
+        },
+        &Context::serial(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, crate::EngineError::Input(message)
+            if message.contains(role) && message.contains("non-finite response")),
+        "{error}"
+    );
+}
+
+#[test]
 fn bundle_layout_rear_trim_must_be_finite() {
     let mut config = cases::load(&crate::tests::Oracle, "room_dba").config;
     for trim in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {

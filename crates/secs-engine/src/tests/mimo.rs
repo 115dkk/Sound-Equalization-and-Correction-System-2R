@@ -2046,9 +2046,14 @@ fn a_support_too_weak_for_every_ridge_step_keeps_the_drive_limit() {
         &Context::serial(),
     )
     .unwrap();
+    let [(role, taps)] = &result.supports[..] else {
+        panic!("the weak support must be retained and scaled");
+    };
+    assert_eq!(role, "R");
+    let drive_db = 10.0 * taps.iter().map(|tap| tap * tap).sum::<f64>().log10();
     assert!(
-        result.supports.is_empty() || result.level_db <= -12.0 + 1e-9,
-        "drive {} dB",
-        result.level_db
+        (drive_db - req.level_db).abs() <= 1e-9,
+        "drive {drive_db} dB"
     );
+    assert!((result.level_db - drive_db).abs() <= 1e-9);
 }

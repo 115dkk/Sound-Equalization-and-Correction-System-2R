@@ -1,8 +1,9 @@
 //! Equalizer APO configuration: channel tables, filter body, `config.txt` and guide.
 
 use crate::{
-    FilterPlan, FilterRun, FiltersError, MimoFeed, Op, Options, SECTION_Q, ensure_safe_component,
-    fir_files, format_rate_khz, utf8_bom, validate_options, validate_run,
+    FilterPlan, FilterRun, FiltersError, HZ_PLACES, MimoFeed, Op, Options, SECTION_Q,
+    check_text_precision, ensure_safe_component, fir_files, format_rate_khz, utf8_bom,
+    validate_options, validate_run,
 };
 use secs_graph::emit::pyfmt::format_fixed;
 use secs_graph::files::PreparedBundle;
@@ -318,6 +319,8 @@ fn map_number(items: &[(String, usize)], role: &str) -> Result<usize, FiltersErr
         .ok_or_else(|| FiltersError::Invalid(format!("unnumbered role {role}")))
 }
 
+const Q_PLACES: usize = 4;
+
 fn eqapo_ops<'a>(
     ops: impl IntoIterator<Item = &'a Op>,
     channel: &str,
@@ -333,9 +336,9 @@ fn eqapo_ops<'a>(
                 ..
             } => lines.push(format!(
                 "Filter: ON PK Fc {} Hz Gain {} dB Q {}",
-                format_fixed(*frequency, 2, false),
+                format_fixed(*frequency, HZ_PLACES, false),
                 format_fixed(*gain_db, 2, false),
-                format_fixed(*q, 4, false)
+                format_fixed(*q, Q_PLACES, false)
             )),
             Op::Fir { name, .. } | Op::FirLowRate { name, .. } => lines.push(format!(
                 "Convolution: {}",
@@ -363,15 +366,15 @@ fn eqapo_ops<'a>(
                 for q in q_values(*kind)? {
                     lines.push(format!(
                         "Filter: ON {prefix} Fc {} Hz Q {}",
-                        format_fixed(*frequency, 2, false),
-                        format_fixed(*q, 4, false)
+                        format_fixed(*frequency, HZ_PLACES, false),
+                        format_fixed(*q, Q_PLACES, false)
                     ));
                 }
             }
             Op::Ap { frequency, q, .. } => lines.push(format!(
                 "Filter: ON AP Fc {} Hz Q {}",
-                format_fixed(*frequency, 2, false),
-                format_fixed(*q, 4, false)
+                format_fixed(*frequency, HZ_PLACES, false),
+                format_fixed(*q, Q_PLACES, false)
             )),
             Op::Delay { ms, .. } if *ms > 0.0 => {
                 lines.push(format!("Delay: {} ms", format_fixed(*ms, 3, false)))
@@ -716,6 +719,15 @@ fn support_groups_apo(
 
 /// Build the ASCII Equalizer APO filter body.
 pub fn eqapo_filters(
+    plan: &FilterPlan,
+    firs: &[(String, String)],
+    note: &str,
+) -> Result<String, FiltersError> {
+    check_text_precision(plan, SAMPLE_RATE, Q_PLACES)?;
+    eqapo_body(plan, firs, note)
+}
+
+fn eqapo_body(
     plan: &FilterPlan,
     firs: &[(String, String)],
     note: &str,
@@ -1073,7 +1085,7 @@ fn prepare_eqapo_at(
     let safe = ensure_safe_component(name)?;
     ctx.cancel().check()?;
     let (firs, wavs) = fir_files(plan, &format!("{safe}_"), output_rate, ctx)?;
-    let body = eqapo_filters(plan, &firs, note)?.into_bytes();
+    let body = eqapo_body(plan, &firs, note)?.into_bytes();
     let fallback = device
         .is_none()
         .then(|| windows_channels(plan))
@@ -1140,11 +1152,7 @@ pub fn prepare_eqapo(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
-    graph
-        .plan()
-        .check_emitted_rate(options.output_rate, |_, hz| {
-            secs_graph::emit::pyfmt::round_ndigits(hz, 2)
-        })?;
+    check_text_precision(graph.plan(), options.output_rate, Q_PLACES)?;
     if let Some(block) = filter_export_block(
         ExportKind::EqualizerApo,
         !graph.chain().subs.is_empty(),
