@@ -305,12 +305,12 @@ fn measurement_source_writes_exact_bytes_reads_and_deletes_stale_file() {
 }
 
 #[test]
-fn failed_source_write_puts_the_previous_wav_back_td352() {
+fn unreadable_source_sidecar_leaves_the_previous_wav_in_place_td352() {
     let (_directory, path, mut store, roles) = setup();
     store.record(result("L", 1, "one"), Some(&roles)).unwrap();
     let wav = path.with_extension("irs").join("L_P1.wav");
     let before = fs::read(&wav).unwrap();
-    // A folder with the sidecar's name makes its write fail after the WAV's.
+    // A folder with the sidecar's name cannot be backed up.
     fs::create_dir(source_path(&wav)).unwrap();
 
     let mut again = result("L", 1, "two");
@@ -337,36 +337,71 @@ fn failed_source_write_puts_the_previous_wav_back_td352() {
     assert!(!new_wav.exists());
 }
 
-/// The old WAV cannot be read back here (it is over the size limit), so the new
-/// samples cannot be undone.
 #[test]
-fn a_measurement_that_cannot_be_put_back_leaves_the_project_td352() {
-    let (_directory, path, mut store, _roles) = setup();
-    let roles = ["L".to_owned(), "R".to_owned()];
+fn an_oversized_wav_is_not_replaced_when_it_cannot_be_backed_up_td352() {
+    let (_directory, path, mut store, roles) = setup();
     store.record(result("R", 1, "one"), Some(&roles)).unwrap();
-    let without_l = store.entry_for(1).unwrap();
-    assert!(
-        store
-            .record(result("L", 1, "two"), Some(&roles))
-            .unwrap()
-            .done
-    );
+    store.record(result("L", 1, "two"), Some(&roles)).unwrap();
+    let previous_entry = store.entry_for(1).unwrap();
+    let previous_project = fs::read(&path).unwrap();
     let wav = path.with_extension("irs").join("L_P1.wav");
-    let file = fs::File::create(&wav).unwrap();
-    file.set_len(MAX_IR_BYTES + 1).unwrap();
-    drop(file);
-    fs::create_dir(source_path(&wav)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .unwrap()
+        .set_len(MAX_IR_BYTES + 1)
+        .unwrap();
 
     let mut again = result("L", 1, "three");
     again.source_info = Some(SourceInfo::default());
     let error = store.record(again, Some(&roles)).unwrap_err();
 
-    // The project changed: neither samples nor a t0 are left for the role, so
-    // a later save cannot join the old t0 to the new samples.
-    assert!(matches!(error, RecordError::SaveFailed(_)), "{error:?}");
-    assert!(!wav.exists());
-    assert_eq!(store.entry_for(1).unwrap(), without_l);
-    assert!(store.ir_of("L", 1).is_err());
+    assert!(
+        matches!(&error, RecordError::Invalid(ProjectError::Invalid(message))
+        if message.contains("WAV") && message.contains("exceeds"))
+    );
+    assert_eq!(fs::metadata(&wav).unwrap().len(), MAX_IR_BYTES + 1);
+    assert!(!source_path(&wav).exists());
+    assert_eq!(fs::read(&path).unwrap(), previous_project);
+    assert_eq!(store.entry_for(1).unwrap(), previous_entry);
+}
+
+#[test]
+fn an_oversized_sidecar_is_not_replaced_when_it_cannot_be_backed_up() {
+    const OVERSIZED: u64 = 16 * 1024 * 1024 + 1;
+
+    let (_directory, path, mut store, roles) = setup();
+    let mut previous = result("L", 1, "original");
+    previous.source_info = Some(SourceInfo::default());
+    store.record(previous, Some(&roles)).unwrap();
+    let wav = path.with_extension("irs").join("L_P1.wav");
+    let sidecar = source_path(&wav);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sidecar)
+        .unwrap()
+        .set_len(OVERSIZED)
+        .unwrap();
+    let previous_wav = fs::read(&wav).unwrap();
+    let previous_project = fs::read(&path).unwrap();
+    let previous_entry = store.entry_for(1).unwrap();
+
+    let mut next = result("L", 1, "replacement");
+    next.ir = vec![0.25; 8];
+    next.source_info = Some(SourceInfo {
+        notes: Some("new source".into()),
+        ..SourceInfo::default()
+    });
+    let error = store.record(next, Some(&roles)).unwrap_err();
+
+    assert!(
+        matches!(&error, RecordError::Invalid(ProjectError::Invalid(message))
+        if message.contains("measurement source") && message.contains("exceeds"))
+    );
+    assert_eq!(fs::metadata(&sidecar).unwrap().len(), OVERSIZED);
+    assert_eq!(fs::read(&wav).unwrap(), previous_wav);
+    assert_eq!(fs::read(&path).unwrap(), previous_project);
+    assert_eq!(store.entry_for(1).unwrap(), previous_entry);
 }
 
 #[test]
