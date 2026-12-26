@@ -972,7 +972,7 @@ pub fn uninstall_service_elevated(_executable: &Path) -> Result<(), IpcError> {
 /// The steps of the elevated `secs2r-host install` and `uninstall`, by the exit
 /// code that each leaves when it fails (`SetupStep` in `apps/secs2r-host`).
 #[cfg(any(target_os = "windows", test))]
-const SETUP_STEPS: [(i32, &str); 7] = [
+const SETUP_STEPS: [(i32, &str); 8] = [
     (10, "prepare the state folder"),
     (11, "prepare the service folder"),
     (12, "stop the service"),
@@ -980,6 +980,7 @@ const SETUP_STEPS: [(i32, &str); 7] = [
     (14, "register the service"),
     (15, "start the service"),
     (16, "remove the service"),
+    (17, "clear the managed state (host.json)"),
 ];
 
 /// What the exit code of the elevated program says. `runas` reports a program
@@ -1584,6 +1585,11 @@ mod tests {
             assert_eq!(error.params["reason"], "failed");
             assert_eq!(error.params["exit_code"], code.to_string());
             assert!(error.detail.contains(step));
+        }
+        for action in ["install", "uninstall"] {
+            let error = setup_failure(action, 17);
+            assert_eq!(error.params["exit_code"], "17");
+            assert!(error.detail.contains("host.json"));
         }
         assert_eq!(reason(1).as_deref(), Some("failed"));
     }
