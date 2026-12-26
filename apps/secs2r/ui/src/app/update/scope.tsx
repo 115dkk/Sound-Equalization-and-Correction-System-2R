@@ -20,7 +20,7 @@ export type UpdateView = {
   userAction: boolean;
   /** The project has changes that are not saved. */
   dirty: boolean;
-  /** Jobs the tray shows are running: the monitors the session keeps running are not work a restart stops. */
+  /** Work starting or running; background monitors are excluded. */
   busy: boolean;
 };
 
@@ -82,7 +82,7 @@ function LiveScope({ children, userAction }: { children: ReactNode; userAction: 
   const update = useUpdate();
   const ledger = useJobLedger();
   const project = useResource("project");
-  const busy = activeJobs(trayJobs(ledger)).length > 0;
+  const busy = ledger.starting.length > 0 || activeJobs(trayJobs(ledger)).length > 0;
   const status = update.status;
   const [mark, setMark] = useState<Mark>(userAction ? "answered" : "none");
   const [seen, setSeen] = useState(status);

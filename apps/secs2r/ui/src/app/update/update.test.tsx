@@ -209,6 +209,44 @@ describe("update badge", () => {
     expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
   });
 
+  it("counts a calculation before the start reply and permits restarting after its refusal", async () => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => {
+      await session.start();
+      await session.call({ method: "project_open", params: { path: "/saved.secs" } });
+    });
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(false);
+
+    const request = mock.request;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (sent) => {
+      if (sent.method === "calibrate") { await held; throw new Error("calculation refused"); }
+      return request(sent);
+    });
+    try {
+      let start!: Promise<unknown>;
+      act(() => { start = session.call({ method: "calibrate", params: { settings: null, subs_only: false } }); });
+      const outcome = start.catch((error: unknown) => error);
+      expect(session.jobs.getSnapshot().starting.map((job) => job.method)).toEqual(["calibrate"]);
+      expect(session.jobs.getSnapshot().jobs.map((job) => job.kind)).toEqual(["status_watch"]);
+
+      fireEvent.click(need("update.restart"));
+      expect(need("update.restart.confirm").textContent).toContain("진행 중인 작업은 멈춥니다.");
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(false);
+      fireEvent.click(need("update.restart.confirm.cancel"));
+
+      await act(async () => { release(); expect(await outcome).toEqual(new Error("calculation refused")); });
+      expect(session.jobs.getSnapshot().starting).toEqual([]);
+      fireEvent.click(need("update.restart"));
+      expect(ui("update.restart.confirm")).toBeNull();
+      await settle();
+      expect(mock.calls.some((call) => call.method === "update_restart")).toBe(true);
+    } finally { release(); spy.mockRestore(); }
+  });
+
   it.each(["accepted", "refused"] as const)("asks before restarting while an edit is still being answered (%s)", async (end) => {
     const { mock, session } = live(updateStates.readyOnExit);
     renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
