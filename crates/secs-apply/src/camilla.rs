@@ -512,8 +512,42 @@ impl<T: Transport> Camilla<T> {
         }
     }
 
+    /// A rollback needs positive evidence that the devices reopened. The
+    /// reason from the failed configuration may linger until the restart.
+    fn confirm_devices_resumed(&mut self) -> Result<(), String> {
+        let started = Instant::now();
+        let deadline = started + DEVICE_WATCH;
+        let mut restarting = false;
+        loop {
+            let now = self
+                .processing_until(deadline)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "CamillaDSP did not report its device state".to_owned())?;
+            match now.state.as_str() {
+                "Starting" | "Inactive" => restarting = true,
+                "Running" | "Paused" | "Stalled"
+                    if restarting || started.elapsed() >= DEVICE_SETTLE =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+            if Instant::now() + DEVICE_WATCH_INTERVAL >= deadline {
+                let state = now.state;
+                return Err(
+                    match now.stop_reason.filter(|reason| is_device_failure(reason)) {
+                        Some(reason) => format!("the devices did not resume ({state}, {reason})"),
+                        None => format!("the devices did not resume ({state})"),
+                    },
+                );
+            }
+            std::thread::sleep(DEVICE_WATCH_INTERVAL);
+        }
+    }
+
     /// Validates, selects, and reloads a configuration, restoring the previous
-    /// path if the reload is rejected or its devices do not open.
+    /// path if the reload is rejected or its devices do not open. Reports a
+    /// rollback only after confirming that the previous devices resumed.
     pub fn apply(
         &mut self,
         config_path: &str,
@@ -561,27 +595,35 @@ impl<T: Transport> Camilla<T> {
                             message,
                             previous_path,
                         },
-                        None => ApplyError::Transport(message),
+                        None => ApplyError::Transport(format!(
+                            "{message}; no previous configuration path to restore"
+                        )),
                     });
                 }
             },
             Err(reload_error) => reload_error.to_string(),
         };
-        if let Some(path) = &previous_path {
-            let rollback = self
-                .command(&Command::SetConfigFilePath(path.clone()))
-                .and_then(|_| self.command(&Command::Reload));
-            if let Err(rollback_error) = rollback {
-                return Err(ApplyError::RollbackFailed {
-                    command: "Reload".into(),
-                    message: format!("{error}; rollback failed: {rollback_error}"),
-                    previous_path: path.clone(),
-                });
-            }
+        let Some(path) = previous_path else {
+            return Err(ApplyError::Rejected {
+                command: "Reload".into(),
+                message: format!("no previous configuration path to restore ({error})"),
+            });
+        };
+        let rollback = self
+            .command(&Command::SetConfigFilePath(path.clone()))
+            .and_then(|_| self.command(&Command::Reload))
+            .map_err(|error| error.to_string())
+            .and_then(|_| self.confirm_devices_resumed());
+        if let Err(rollback_error) = rollback {
+            return Err(ApplyError::RollbackFailed {
+                command: "Reload".into(),
+                message: format!("{error}; rollback failed: {rollback_error}"),
+                previous_path: path,
+            });
         }
         Ok(ApplyOutcome::RolledBack {
             error,
-            previous_path,
+            previous_path: Some(path),
         })
     }
 }
@@ -1052,6 +1094,7 @@ mod tests {
     #[derive(Debug)]
     struct LiveCamilla {
         looks: VecDeque<(&'static str, Value)>,
+        rollback_looks: VecDeque<(&'static str, Value)>,
         ends: bool,
         sent: Vec<String>,
     }
@@ -1071,6 +1114,10 @@ mod tests {
                     ok("GetStopReason", reason)
                 }
                 r#""GetConfigFilePath""# => ok("GetConfigFilePath", "old.yml".into()),
+                r#"{"SetConfigFilePath":"old.yml"}"# => {
+                    self.looks = std::mem::take(&mut self.rollback_looks);
+                    ok_without_value("SetConfigFilePath")
+                }
                 r#""Reload""# => ok_without_value("Reload"),
                 _ if message.starts_with(r#"{"ValidateConfig""#) => {
                     ok_without_value("ValidateConfig")
@@ -1083,9 +1130,11 @@ mod tests {
     fn apply_live(
         ends: bool,
         looks: &[(&'static str, Value)],
+        rollback_looks: &[(&'static str, Value)],
     ) -> (Result<ApplyOutcome, ApplyError>, Vec<String>) {
         let mut camilla = Camilla::new(LiveCamilla {
             looks: looks.iter().cloned().collect(),
+            rollback_looks: rollback_looks.iter().cloned().collect(),
             ends,
             sent: Vec::new(),
         });
@@ -1093,7 +1142,14 @@ mod tests {
         (result, camilla.transport.sent)
     }
 
-    const RESTORED: [&str; 2] = [r#"{"SetConfigFilePath":"old.yml"}"#, r#""Reload""#];
+    const RESTORE_REQUESTS: [&str; 6] = [
+        r#"{"SetConfigFilePath":"old.yml"}"#,
+        r#""Reload""#,
+        r#""GetState""#,
+        r#""GetStopReason""#,
+        r#""GetState""#,
+        r#""GetStopReason""#,
+    ];
 
     fn busy() -> Value {
         serde_json::json!({"PlaybackError": "device busy"})
@@ -1120,7 +1176,8 @@ mod tests {
             // The same device fails for the same reason once more.
             (vec![("Inactive", busy())], "PlaybackError: device busy"),
         ] {
-            let (result, sent) = apply_live(false, &looks);
+            let (result, sent) =
+                apply_live(false, &looks, &[("Starting", busy()), ("Running", busy())]);
             assert!(
                 matches!(
                     &result,
@@ -1129,7 +1186,10 @@ mod tests {
                 ),
                 "{looks:?}: {result:?}"
             );
-            assert!(sent.ends_with(&RESTORED.map(str::to_owned)), "{sent:?}");
+            assert!(
+                sent.ends_with(&RESTORE_REQUESTS.map(str::to_owned)),
+                "{sent:?}"
+            );
         }
     }
 
@@ -1154,12 +1214,12 @@ mod tests {
             // A driver that opens slowly.
             vec![("Running", "None".into()), ("Starting", "None".into())],
         ] {
-            let (result, sent) = apply_live(false, &looks);
+            let (result, sent) = apply_live(false, &looks, &[]);
             assert!(
                 matches!(result, Ok(ApplyOutcome::Applied { .. })),
                 "{looks:?}: {result:?}"
             );
-            assert!(!sent.contains(&RESTORED[0].to_owned()), "{sent:?}");
+            assert!(!sent.contains(&RESTORE_REQUESTS[0].to_owned()), "{sent:?}");
         }
     }
 
@@ -1168,12 +1228,39 @@ mod tests {
         let (result, _) = apply_live(
             true,
             &[("Running", "None".into()), ("Starting", "None".into())],
+            &[],
         );
         assert!(
             matches!(
                 &result,
                 Err(ApplyError::RollbackFailed { message, previous_path, .. })
                     if message.contains("ended") && previous_path == "old.yml"
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn rollback_reload_ok_does_not_hide_a_device_that_fails_to_resume() {
+        let (result, _) = apply_live(
+            false,
+            &[
+                ("Running", "None".into()),
+                (
+                    "Inactive",
+                    serde_json::json!({"CaptureError": "new input lost"}),
+                ),
+            ],
+            // A running reply can still describe the state before the reload.
+            &[("Running", "None".into()), ("Inactive", busy())],
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(ApplyError::RollbackFailed { message, previous_path, .. })
+                    if previous_path == "old.yml"
+                        && message.contains("CaptureError: new input lost")
+                        && message.contains("the devices did not resume (Inactive, PlaybackError: device busy)")
             ),
             "{result:?}"
         );
@@ -1191,28 +1278,66 @@ mod tests {
     }
 
     #[test]
-    fn failed_reload_restores_and_reloads_the_previous_path() {
-        let replies = [
-            ok("ValidateConfig", serde_json::json!("validated")),
-            ok("GetConfigFilePath", serde_json::json!("old.yml")),
-            NO_STATE.to_owned(),
-            ok_without_value("SetConfigFilePath"),
-            r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
-            ok_without_value("SetConfigFilePath"),
-            ok_without_value("Reload"),
-        ];
-        let mut camilla = Camilla::new(FakeTransport::from_replies(replies));
-        assert_eq!(
-            camilla.apply("new.yml", "title: new").unwrap(),
-            ApplyOutcome::RolledBack {
-                error: "Reload: cannot start".into(),
-                previous_path: Some("old.yml".into()),
-            }
-        );
-        assert_eq!(
-            &camilla.transport.sent[5..],
-            [r#"{"SetConfigFilePath":"old.yml"}"#, r#""Reload""#]
-        );
+    fn failed_reload_restores_and_verifies_the_previous_configuration() {
+        // Paused means silent input. Stalled means the open capture device has
+        // no data. Both are valid without generating an audio signal.
+        for resumed in ["Running", "Paused", "Stalled"] {
+            let replies = [
+                ok("ValidateConfig", serde_json::json!("validated")),
+                ok("GetConfigFilePath", serde_json::json!("old.yml")),
+                NO_STATE.to_owned(),
+                ok_without_value("SetConfigFilePath"),
+                r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
+                ok_without_value("SetConfigFilePath"),
+                ok_without_value("Reload"),
+                ok("GetState", serde_json::json!("Starting")),
+                ok("GetStopReason", serde_json::json!("None")),
+                ok("GetState", serde_json::json!(resumed)),
+                ok("GetStopReason", serde_json::json!("None")),
+            ];
+            let mut camilla = Camilla::new(FakeTransport::from_replies(replies));
+            assert_eq!(
+                camilla.apply("new.yml", "title: new").unwrap(),
+                ApplyOutcome::RolledBack {
+                    error: "Reload: cannot start".into(),
+                    previous_path: Some("old.yml".into()),
+                }
+            );
+            assert_eq!(&camilla.transport.sent[5..], RESTORE_REQUESTS);
+        }
+    }
+
+    #[test]
+    fn rollback_with_unavailable_device_state_is_unconfirmed() {
+        for (reply, cause) in [
+            (Ok(NO_STATE.to_owned()), "did not report its device state"),
+            (
+                Err(ApplyError::Transport("connection closed".into())),
+                "connection closed",
+            ),
+        ] {
+            let mut transport = FakeTransport::from_replies([
+                ok("ValidateConfig", serde_json::json!("validated")),
+                ok("GetConfigFilePath", serde_json::json!("old.yml")),
+                NO_STATE.to_owned(),
+                ok_without_value("SetConfigFilePath"),
+                r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
+                ok_without_value("SetConfigFilePath"),
+                ok_without_value("Reload"),
+            ]);
+            transport.replies.push_back(reply);
+            let result = Camilla::new(transport).apply("new.yml", "title: new");
+            assert!(
+                matches!(
+                    &result,
+                    Err(ApplyError::RollbackFailed { message, previous_path, .. })
+                        if previous_path == "old.yml"
+                            && message.contains("cannot start")
+                            && message.contains(cause)
+                ),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]
@@ -1277,13 +1402,13 @@ mod tests {
             r#"{"Reload":{"result":"Error","value":"cannot start"}}"#.to_owned(),
         ];
         let mut camilla = Camilla::new(FakeTransport::from_replies(replies));
-        assert_eq!(
-            camilla.apply("new.yml", "title: new").unwrap(),
-            ApplyOutcome::RolledBack {
-                error: "Reload: cannot start".into(),
-                previous_path: None,
-            }
-        );
+        assert!(matches!(
+            camilla.apply("new.yml", "title: new"),
+            Err(ApplyError::Rejected { command, message })
+                if command == "Reload"
+                    && message.contains("cannot start")
+                    && message.contains("no previous configuration path to restore")
+        ));
         assert_eq!(camilla.transport.sent.len(), 5);
     }
 

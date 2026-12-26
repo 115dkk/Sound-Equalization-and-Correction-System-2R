@@ -21,6 +21,9 @@ pub(crate) struct Management {
     /// job hands its design over long after it started, so a level lowered
     /// meanwhile would otherwise be undone behind the user's back.
     turn: Arc<Mutex<()>>,
+    /// Serializes read/edit/save, including edits that do not lower a level.
+    /// A host call may itself cause an unrelated settings edit.
+    publish: Arc<Mutex<()>>,
 }
 
 impl Management {
@@ -29,6 +32,7 @@ impl Management {
             host,
             settings,
             turn: Arc::default(),
+            publish: Arc::default(),
         }
     }
 
@@ -115,22 +119,34 @@ impl Management {
             edit(&mut settings);
             settings
         };
+        let publish = lock(&self.publish);
         let next = edited();
-        if lowered(&self.settings.apply(), &next.apply).is_empty() {
-            return self.settings.set(next);
+        let stored = self.settings.apply();
+        if next.apply.camilla != stored.camilla && next.apply.camilla.level == ApplyLevel::Manage {
+            crate::apply::port_from_address(&next.apply.camilla.address, ApplyLevel::Manage)?;
         }
-        let revised = {
+        let revised = if lowered(&stored, &next.apply).is_empty() {
+            let revised = self.settings.save(next)?;
+            drop(publish);
+            revised
+        } else {
+            // Never wait for a host call while holding the publication lock.
+            drop(publish);
             let _turn = lock(&self.turn);
-            // Another target may have been handed over while we waited.
+            let publish = lock(&self.publish);
             let next = edited();
             let targets = lowered(&self.settings.apply(), &next.apply);
-            if !targets.is_empty() {
-                // Settings that would be refused end no management.
+            if targets.is_empty() {
+                self.settings.save(next)?
+            } else {
                 self.settings.check(&next)?;
+                drop(publish);
                 self.release(&targets)?;
+                // Preserve edits made during release. No other hand-over or
+                // lowering can pass until this revision is published.
+                let _publish = lock(&self.publish);
+                self.settings.save(edited())?
             }
-            // Keep changes made during release and publish before hand_over can run.
-            self.settings.save(edited())?
         };
         // An effect can itself lower another target.
         self.settings.deliver(&revised);
@@ -312,8 +328,6 @@ mod tests {
                 .unwrap();
         });
         started.recv_timeout(Duration::from_secs(5)).unwrap();
-        // Give the first read time to finish before the new hand-over.
-        thread::sleep(Duration::from_millis(100));
         set_levels(&management, ApplyLevel::Manage);
         *lock(&host.managed) = HostManaged {
             camilla: camilla().camilla,
@@ -323,6 +337,38 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(management.settings.apply().eqapo.level, ApplyLevel::Files);
         assert_eq!(*lock(&host.managed), HostManaged::default());
+    }
+
+    #[test]
+    fn an_ordinary_edit_cannot_overwrite_an_interleaved_handover() {
+        let (management, host) = managing();
+        set_levels(&management, ApplyLevel::Files);
+        let (entered, editing) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        let editor = management.clone();
+        let edit = thread::spawn(move || {
+            editor
+                .store(|s| {
+                    entered.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                    s.last_window_size = Some((800, 600));
+                })
+                .unwrap();
+        });
+        editing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(management.publish.try_lock().is_err());
+        let raising = management.clone();
+        let handover = thread::spawn(move || {
+            set_levels(&raising, ApplyLevel::Manage);
+            assert!(raising.hand_over(camilla()).unwrap());
+        });
+        resume.send(()).unwrap();
+        edit.join().unwrap();
+        handover.join().unwrap();
+        let settings = management.settings.get();
+        assert_eq!(settings.last_window_size, Some((800, 600)));
+        assert_eq!(settings.apply.camilla.level, ApplyLevel::Manage);
+        assert_eq!(*lock(&host.managed), camilla());
     }
 
     #[test]

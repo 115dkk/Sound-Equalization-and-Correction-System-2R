@@ -113,7 +113,7 @@ impl AppSettingsStore {
         }
     }
 
-    /// Whether [`Self::set`] would store `settings`, as far as that shows
+    /// Whether [`Self::save`] would store `settings`, as far as that shows
     /// without writing the file.
     pub fn check(&self, settings: &AppSettings) -> Result<(), IpcError> {
         encoded(settings.clone())?;
@@ -153,13 +153,15 @@ impl AppSettingsStore {
         Ok(())
     }
 
+    /// Tests without a management lock can deliver immediately after saving.
+    #[cfg(test)]
     pub fn set(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
         let revised = self.save(settings)?;
         self.deliver(&revised);
         Ok(revised)
     }
 
-    /// The part of [`Self::set`] that stores and publishes. The caller passes the
+    /// Stores and publishes a revision. The caller passes the
     /// result to [`Self::deliver`] once it holds no lock an effect could need.
     pub(crate) fn save(&self, settings: AppSettings) -> Result<RevisedAppSettings, IpcError> {
         let (settings, bytes) = encoded(settings)?;
