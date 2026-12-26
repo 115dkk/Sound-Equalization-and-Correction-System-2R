@@ -19,8 +19,8 @@ use crate::measure::{
     MeasureError, MeasurementSettings, plan_for, position_count, validate_samples,
 };
 
-/// The largest REW mdat a request reads, before the parser's own budgets.
-pub(crate) const MDAT_FILE_LIMIT: u64 = 256 * 1024 * 1024;
+/// The same serialized size limit used by the MDAT writer.
+pub(crate) const MDAT_FILE_LIMIT: u64 = secs_mdat::MAX_FILE_BYTES as u64;
 
 /// The largest Dirac Live project a request reads: the parser's own file
 /// budget. A project keeps every recording, so 14 channels at 9 positions
@@ -46,8 +46,8 @@ pub struct FileRow {
     pub position: i64,
     /// Suggested.
     pub role: Option<String>,
-    /// The low-band classifier's verdict; `None` when the row has no IR,
-    /// which the import then skips (upstream shows it as unreadable).
+    /// The low-band classifier's verdict; `None` means the row has no IR and
+    /// cannot be selected for import.
     pub looks_like_sub: Option<bool>,
     /// Whether the title itself names the position.
     pub position_tagged: bool,
@@ -167,12 +167,15 @@ pub(crate) fn prepare(
     let mut used = BTreeSet::new();
     let mut prepared = Vec::new();
     for (index, (row, assignment)) in rows.iter().zip(assignments).enumerate() {
-        if row.looks_like_sub.is_none() {
-            continue;
-        }
         let Some(role) = assignment.role.as_ref().filter(|role| roles.contains(role)) else {
             continue;
         };
+        if row.looks_like_sub.is_none() {
+            return Err(MeasureError::InputField {
+                field: "assignments",
+                detail: format!("measurement row {} has no IR", row.title),
+            });
+        }
         let position = assignment.position.unwrap_or(row.position);
         if !(1..=position_count).contains(&position) || !used.insert((position, role.clone())) {
             continue;
@@ -382,8 +385,8 @@ mod tests {
             // Not a role of the plan.
             assign(Some("Z"), Some(1)),
             assign(None, Some(1)),
-            // No IR: skipped without claiming (1, R).
-            assign(Some("R"), Some(1)),
+            // Unreadable rows have no suggested assignment.
+            assign(None, Some(1)),
             assign(Some("R"), Some(1)),
             // No position: the row's suggestion.
             assign(Some("SW1"), None),

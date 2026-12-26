@@ -354,7 +354,7 @@ pub(crate) struct MdatReader {
 }
 
 impl MdatReader {
-    /// Reads `path` (256 MiB limit) and classifies its rows (see [`scan_for`]).
+    /// Reads `path` within the writer's file limit and classifies its rows (see [`scan_for`]).
     pub(crate) fn read(
         path: &Path,
         roles: &[String],

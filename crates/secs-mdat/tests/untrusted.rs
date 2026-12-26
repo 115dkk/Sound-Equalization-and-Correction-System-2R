@@ -58,6 +58,51 @@ fn rows_without_curves_or_an_ir_still_load() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "parses the template for each timing boundary")]
+fn non_finite_start_time_cannot_be_loaded_or_written() {
+    let (mut graph, measurement) = template_graph();
+    let ir = match graph.get(measurement, "irData") {
+        Some(Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    let sampled = match graph.get(ir, "ir") {
+        Some(Value::Node(id)) => *id,
+        _ => unreachable!(),
+    };
+    for start_time_s in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(graph.set(sampled, "startTime", Value::Double(start_time_s)));
+        assert!(matches!(
+            load_mdat_project(&secs_jos::write(&graph), &Limits::default()),
+            Err(MdatError::Schema(ref message)) if message == "startTime must be finite"
+        ));
+        let input = secs_mdat::MeasurementInput {
+            title: "bad timing".into(),
+            notes: String::new(),
+            sample_rate_hz: 48_000,
+            samples: vec![1.0],
+            start_time_s,
+            spl_offset_db: None,
+            source_info: None,
+            computed: false,
+        };
+        assert!(matches!(
+            secs_mdat::build(
+                &[input],
+                TEMPLATE,
+                None,
+                0,
+                &mut || unreachable!(),
+                &secs_compute::Context::serial(),
+            ),
+            Err(MdatError::Input(ref message)) if message.contains("startTime")
+        ));
+    }
+    assert!(graph.set(sampled, "startTime", Value::Double(-0.25)));
+    let parsed = load_mdat_project(&secs_jos::write(&graph), &Limits::default()).unwrap();
+    assert_eq!(parsed.measurements[0].start_time_s, -0.25);
+}
+
+#[test]
 #[cfg_attr(
     miri,
     ignore = "parses the 218 kB template; too slow under Miri, runs natively"

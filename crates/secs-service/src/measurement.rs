@@ -1137,6 +1137,9 @@ impl Service {
                 measure::position_count(&project),
             )
             .map_err(path_error)?;
+            if prepared.is_empty() {
+                return Err(input("assignments", "mdat_nothing_selected"));
+            }
             let (count, info) = session::commit(
                 &session,
                 ticket,

@@ -248,10 +248,14 @@ impl<'a> Adapter<'a, '_> {
             .ok_or_else(|| {
                 MdatError::Schema("IRData.ir does not contain roomeqwizard.SampledData".into())
             })?;
+        let start_time_s = number(s.get(sampled, "startTime"), "startTime")?;
+        if !start_time_s.is_finite() {
+            return Err(MdatError::Schema("startTime must be finite".into()));
+        }
         Ok(Some(ImpulseResponse {
             samples: self.array(s.get(sampled, "data"), "IRData.ir.data")?,
             sample_interval_s: number(s.get(sampled, "T"), "T")?,
-            start_time_s: number(s.get(sampled, "startTime"), "startTime")?,
+            start_time_s,
             measurement_delay_s: number(s.get(ir, "measurementDelay"), "measurementDelay")?,
             spl_offset_db: number(s.get(ir, "splOffset"), "splOffset")?,
             peak_index: integer(s.get(sampled, "absMaxIndex"), "absMaxIndex")?,
