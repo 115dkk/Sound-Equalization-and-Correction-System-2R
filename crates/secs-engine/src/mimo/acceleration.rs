@@ -133,11 +133,15 @@ impl<'a> RunAcceleration<'a> {
             report: Mutex::new(RunReport {
                 report: ComputeReport {
                     requested: selection.status.preference,
-                    reason: Some(if selection.status.preference == ComputePreference::Cpu {
-                        ComputeReason::UserCpu
-                    } else {
-                        selection.status.reason
-                    }),
+                    reason: Some(
+                        if selection.status.preference == ComputePreference::Cpu
+                            && selection.status.reason != ComputeReason::IirReference
+                        {
+                            ComputeReason::UserCpu
+                        } else {
+                            selection.status.reason
+                        },
+                    ),
                     ..ComputeReport::default()
                 },
                 detail_reason: None,

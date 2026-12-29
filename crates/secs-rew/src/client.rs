@@ -98,6 +98,10 @@ pub fn level_payload(payload: &Value, index: usize) -> Level {
     }
 }
 
+/// How long, and how often, [`RewClient::abort`] repeats a Cancel REW did not take.
+const ABORT_RETRY: Duration = Duration::from_secs(2);
+const ABORT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug)]
 pub struct RewClient<T: Transport> {
     transport: T,
@@ -151,6 +155,13 @@ impl<T: Transport> RewClient<T> {
         if guarded {
             self.down_until = None;
         }
+        Self::response_body(request, response)
+    }
+    fn send(&self, request: Request) -> Result<Value, RewError> {
+        let response = self.transport.request(&request)?;
+        Self::response_body(request, response)
+    }
+    fn response_body(request: Request, response: Response) -> Result<Value, RewError> {
         // R1: authorization/payment statuses indicate the Pro gate regardless
         // of path. Never infer licensing from human-readable text.
         if matches!(response.status, 401..=403) {
@@ -598,13 +609,22 @@ impl<T: Transport> RewClient<T> {
         Ok(())
     }
     pub fn open_plan_devices(&mut self, plan: &MeasurementPlan) -> Result<(), RewError> {
+        let mut output_listed = false;
         for (kind, name) in [
             ("output", plan.output_device.as_str()),
             ("input", plan.input_device.as_str()),
         ] {
-            if name.is_empty() || !self.devices(kind).iter().any(|device| device.name == name) {
+            // REW opens one ASIO device for both directions, so a different
+            // input name would move the sweep off the chosen output.
+            if name.is_empty()
+                || (kind == "input" && output_listed && name != plan.output_device && self.asio())
+            {
                 continue;
             }
+            if !self.devices(kind).iter().any(|device| device.name == name) {
+                continue;
+            }
+            output_listed = kind == "output";
             if self.current_device(kind).as_deref() != Some(name) {
                 self.set_device(kind, name)?;
             }
@@ -637,12 +657,13 @@ impl<T: Transport> RewClient<T> {
         self.measuring = previous;
         result
     }
-    pub(crate) fn measurements_map(&mut self) -> Result<BTreeMap<String, Value>, RewError> {
-        let data = self.get_timeout(
+    pub(crate) fn measurements_map(&self) -> Result<BTreeMap<String, Value>, RewError> {
+        let data = self.send(Request::new(
+            "GET",
             "/measurements",
+            None,
             self.timeout.max(Duration::from_secs(10)),
-            false,
-        )?;
+        ))?;
         Ok(match data {
             Value::Object(m) => m.into_iter().filter(|(_, v)| v.is_object()).collect(),
             Value::Array(a) => a
@@ -666,15 +687,35 @@ impl<T: Transport> RewClient<T> {
             .filter_map(measurement_id)
             .collect())
     }
-    pub fn start_sweep(&mut self) -> Result<Value, RewError> {
-        self.post_timeout(
+    fn measurement_command(command: &str, timeout: Duration) -> Request {
+        Request::new(
+            "POST",
             "/measure/command",
-            json!({"command":"SPL"}),
-            self.measure_timeout,
+            Some(json!({"command":command})),
+            timeout,
         )
     }
-    pub fn abort(&mut self) {
-        let _ = self.post("/measure/command", json!({"command":"Cancel"}));
+    pub fn start_sweep(&mut self) -> Result<Value, RewError> {
+        self.send(Self::measurement_command("SPL", self.measure_timeout))
+    }
+    /// Cancels the sweep. A Cancel that REW did not take is sent again for two
+    /// seconds, because the sweep keeps playing without it.
+    pub fn abort(&mut self) -> Result<(), RewError> {
+        self.abort_sweep()
+    }
+    fn abort_sweep(&self) -> Result<(), RewError> {
+        let started = Instant::now();
+        loop {
+            match self.send_cancel() {
+                Ok(()) => return Ok(()),
+                Err(error) if started.elapsed() >= ABORT_RETRY => return Err(error),
+                Err(_) => std::thread::sleep(ABORT_RETRY_INTERVAL),
+            }
+        }
+    }
+    fn send_cancel(&self) -> Result<(), RewError> {
+        self.send(Self::measurement_command("Cancel", self.timeout))?;
+        Ok(())
     }
     pub fn impulse_response(&mut self, uuid: &str) -> Result<ImpulseResponse, RewError> {
         let path = format!("/measurements/{}/impulse-response", segment(uuid));
@@ -767,6 +808,14 @@ impl<T: Transport> RewClient<T> {
         timeout: Duration,
         cancel: &CancelToken,
     ) -> Result<Option<String>, RewError> {
+        self.poll_new_measurement(before, timeout, cancel)
+    }
+    fn poll_new_measurement(
+        &self,
+        before: &BTreeSet<String>,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, RewError> {
         let start = Instant::now();
         while start.elapsed() < timeout.max(Duration::from_secs(1)) {
             if cancel.is_cancelled() {
@@ -822,6 +871,10 @@ impl<T: Transport> RewClient<T> {
         }
     }
     pub fn play_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
+        self.prepare_pink(role, output, level_db)?;
+        self.start_generator()
+    }
+    pub fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) -> Result<(), RewError> {
         self.set_output_channel(output)?;
         let sub = split_role(role).0.to_uppercase().starts_with("SW");
         self.post(
@@ -835,11 +888,15 @@ impl<T: Transport> RewClient<T> {
             )?;
         }
         self.post("/generator/level", json!({"value":level_db,"unit":"dBFS"}))?;
+        Ok(())
+    }
+    pub fn start_generator(&mut self) -> Result<(), RewError> {
         self.post("/generator/command", json!({"command":"Play"}))?;
         Ok(())
     }
-    pub fn stop_generator(&mut self) {
-        let _ = self.post("/generator/command", json!({"command":"Stop"}));
+    pub fn stop_generator(&mut self) -> Result<(), RewError> {
+        self.post("/generator/command", json!({"command":"Stop"}))?;
+        Ok(())
     }
     pub fn subscribe_progress(
         &mut self,
@@ -860,7 +917,7 @@ impl<T: Transport> RewClient<T> {
     }
     /// Explicit close only: never send generator Stop from Drop during a sweep.
     pub fn close(&mut self) {
-        self.stop_generator();
+        let _ = self.stop_generator();
         self.unsubscribe_progress();
         self.stop();
         self.callback.take();
@@ -886,6 +943,7 @@ impl<T: Transport> RewClient<T> {
             return RoleOutcome {
                 result: Ok(None),
                 subscribe_error: None,
+                cancel_error: None,
             };
         }
         *current_role
@@ -930,11 +988,11 @@ impl<T: Transport> RewClient<T> {
         } else {
             (false, None)
         };
+        let mut cancel_error = None;
+        let previous = self.measuring;
+        self.measuring = true;
         let result = (|| {
             if cancel.is_cancelled() {
-                if let Some(callback) = &on_progress {
-                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
-                }
                 return Ok(None);
             }
             let name = plan.name_for(role, pos);
@@ -956,34 +1014,58 @@ impl<T: Transport> RewClient<T> {
                 plan.timing_reference
             ))?;
             let before = self.measurement_ids()?;
-            if let Err(error) = self.start_sweep() {
-                if matches!(error, RewError::ProRequired { .. }) || !cancel.is_cancelled() {
-                    return Err(error);
-                }
+            let start = Self::measurement_command("SPL", self.measure_timeout);
+            // REW can block the SPL reply until the sweep ends. Send Cancel
+            // concurrently, also covering a blocked measurement-list poll.
+            let Some(((id, needs_abort), interrupt)) = cancel
+                .watch_start(
+                    || self.send(start),
+                    |reply| {
+                        if let Err(error) = reply {
+                            // A lost reply leaves REW's sweep state unknown.
+                            let needs_abort = matches!(error, RewError::Connection { .. });
+                            return (Err(error), needs_abort);
+                        }
+                        let id = self.poll_new_measurement(
+                            &before,
+                            Duration::from_secs_f64(Self::sweep_wait_s(plan)),
+                            cancel,
+                        );
+                        let needs_abort = !matches!(id, Ok(Some(_)));
+                        (id, needs_abort)
+                    },
+                    ABORT_RETRY_INTERVAL,
+                    |confirm| {
+                        // Pending attempts already repeat on the watcher timer.
+                        // Spend the retry window once, on the definitive stop.
+                        if confirm {
+                            self.abort_sweep()
+                        } else {
+                            self.send_cancel()
+                        }
+                    },
+                )
+                .map_err(|error| RewError::connection("/measure/command", error))?
+            else {
                 return Ok(None);
-            }
-            let id = if cancel.is_cancelled() {
-                None
-            } else {
-                Some(self.wait_for_new_measurement(
-                    &before,
-                    Duration::from_secs_f64(Self::sweep_wait_s(plan)),
-                    cancel,
-                ))
             };
             // The sweep is over: no REW notification may follow `process`,
             // `done` or `cancelled` (Sol review on PR #233).
             *forwarding
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-            let id = id.transpose()?.flatten();
-            if cancel.is_cancelled() {
-                self.abort();
-                if let Some(callback) = &on_progress {
-                    callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
-                }
+            cancel_error = match interrupt {
+                // The watcher already uses the full retry window. When the
+                // response won the race, the calling thread still owes Cancel.
+                Some(result) => result.err(),
+                None if needs_abort => self.abort_sweep().err(),
+                None if cancel.is_cancelled() && id.is_ok() => self.send_cancel().err(),
+                None => None,
+            };
+            if cancel.is_cancelled() && !matches!(id, Err(RewError::ProRequired { .. })) {
                 return Ok(None);
             }
+            let id = id?;
             let id = id.ok_or_else(|| RewError::Schema {
                 path: "/measurements".into(),
                 message: format!("no new measurement: {name}"),
@@ -1017,6 +1099,15 @@ impl<T: Transport> RewClient<T> {
             }
             Ok(Some(result))
         })();
+        self.measuring = previous;
+        if matches!(result, Ok(None)) {
+            *forwarding
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+            if let Some(callback) = &on_progress {
+                callback(progress(role, pos, "cancelled", 0.0, "측정을 취소했습니다"));
+            }
+        }
         if own_progress {
             self.unsubscribe_progress();
         }
@@ -1026,13 +1117,15 @@ impl<T: Transport> RewClient<T> {
         RoleOutcome {
             result,
             subscribe_error,
+            cancel_error: cancel_error.map(|error| error.to_string()),
         }
     }
     /// Configures a position and records its roles in plan order.
     ///
     /// Cancellation returns the results so far; the first sweep error is returned.
-    /// Progress subscription failures are ignored here. Use [`Self::record_role`]
-    /// to receive them alongside each role's result.
+    /// Progress subscription failures and a Cancel that REW did not take are
+    /// ignored here. Use [`Self::record_role`] to receive them alongside each
+    /// role's result.
     pub fn run_position(
         &mut self,
         plan: &MeasurementPlan,

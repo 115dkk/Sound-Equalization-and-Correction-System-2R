@@ -2141,6 +2141,10 @@ fn writers_refuse_a_hand_built_plan_with_a_negative_delay_td358() {
     }
     // Half a sample of float noise is no delay, as in the export graph.
     eqapo_filters(&plan(-0.4 / 48.0), &[], "").unwrap();
+    for rate in secs_dsp::rate::OUTPUT_RATES {
+        let paths = secs_filters::render_paths_at(&plan(-0.010), 1 << 16, rate).unwrap();
+        assert_eq!(paths.paths[0].response[0], 1.);
+    }
 }
 
 #[test]
@@ -3110,4 +3114,89 @@ fn output_rate_rc_mixed_crop_diagnostic() {
             20.0 * ((before[worst] + after[worst]).norm() / peak).log10()
         );
     }
+}
+
+#[test]
+fn text_writers_require_positive_emitted_frequency_and_q_at_their_own_precision() {
+    let mut chain = f11_synthetic_chain(true, false, false);
+    let run = FilterRun {
+        mode: "zero",
+        note: "",
+        label: "test",
+        latency_ms: 0.,
+        rc_pieces: &[],
+        stamp: "2026-11-07 00:00",
+    };
+    let ctx = Context::serial();
+    let options = Options::default();
+    for (hz, q, apo_ok, text_ok) in [
+        (0.001, 1., false, false),
+        (60., 0.000_049, false, false),
+        (0.005_1, 0.000_051, true, false),
+        (0.005_1, 0.000_51, true, true),
+    ] {
+        chain.mains[0].input_peq = vec![(hz, q, -3.)];
+        let graph = design_graph((&chain, None)).unwrap();
+        graph.plan().check_output_rate(48000).unwrap();
+        let apo = eqapo_filters(graph.plan(), &[], "");
+        let text = filter_text(graph.plan(), &[], "test", &[]);
+        assert_eq!(apo.is_ok(), apo_ok, "{hz} Hz Q {q}");
+        assert_eq!(text.is_ok(), text_ok, "{hz} Hz Q {q}");
+        assert_eq!(
+            prepare_eqapo(&graph, &run, &options, None, &ctx).is_ok(),
+            apo_ok
+        );
+        assert_eq!(
+            prepare_filter_text(&graph, &run, &options, &ctx).is_ok(),
+            text_ok
+        );
+        if apo_ok && !text_ok {
+            assert!(apo.unwrap().contains("Fc 0.01 Hz Gain -3.00 dB Q 0.0001"));
+        }
+        if text_ok {
+            assert!(text.unwrap().contains("0.01 Hz   Q   0.001"));
+        }
+    }
+}
+
+#[test]
+fn writers_refuse_a_filter_above_the_output_nyquist() {
+    let mut chain = f11_synthetic_chain(true, false, false);
+    chain.mains[0].input_peq = vec![(22300., 3.16, -17.)];
+    let graph = design_graph((&chain, None)).unwrap();
+    let run = FilterRun {
+        mode: "zero",
+        note: "",
+        label: "test",
+        latency_ms: 0.,
+        rc_pieces: &[],
+        stamp: "2026-11-07 00:00",
+    };
+    let ctx = Context::serial();
+    let opt = Options {
+        output_rate: 44100,
+        extra_rates: vec![],
+    };
+    let extra = Options {
+        output_rate: 48000,
+        extra_rates: vec![44100],
+    };
+    for result in [
+        prepare_eqapo(&graph, &run, &opt, None, &ctx),
+        prepare_filter_text(&graph, &run, &opt, &ctx),
+        prepare_convolution(&graph, &run, &opt, None, &ctx),
+        prepare_convolution(&graph, &run, &extra, None, &ctx),
+    ] {
+        let error = result.expect_err("writer accepted a 22300 Hz filter at 44100 Hz");
+        assert!(
+            error.to_string().contains("44100") && error.to_string().contains("22300"),
+            "{error}"
+        );
+    }
+    assert!(
+        secs_filters::render_paths_at(graph.plan(), 1 << 16, 44100)
+            .unwrap_err()
+            .to_string()
+            .contains("44100")
+    );
 }

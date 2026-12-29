@@ -1181,6 +1181,7 @@ fn guard_notes(input: &str, post: &PostResult, positions: &[u32]) -> Vec<crate::
 pub(crate) fn build_problem(
     design: &Design,
     spectra: &crate::Spectra,
+    positions: &[u32],
     align_delay_ms: &[(String, f64)],
     ideal: &MimoDesign,
     input: &str,
@@ -1220,7 +1221,7 @@ pub(crate) fn build_problem(
                 .ok_or_else(|| EngineError::Input(format!("missing MIMO range {role}")))?,
         );
     }
-    for &p in &design.spectra.positions {
+    for &p in positions {
         ctx.cancel().check()?;
         let h = crate::input_response(design, input, spectra, p)
             .ok_or_else(|| EngineError::Input(format!("missing MIMO input {p}/{input}")))?;
@@ -1417,7 +1418,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
         inputs.len() as u64,
     );
     let spectra = &prepared.spectra;
-    let positions = &design.spectra.positions;
+    let positions = &prepared.positions;
     let results = crate::memory::try_map(
         ctx,
         inputs,
@@ -1447,6 +1448,7 @@ pub(crate) fn design_mimo_iir_prepared_with_options(
             let pb = build_problem(
                 design,
                 spectra,
+                positions,
                 &prepared.align_delay_ms,
                 ideal,
                 input,

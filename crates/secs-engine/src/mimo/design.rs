@@ -965,6 +965,25 @@ pub(crate) struct InputResult {
     pub trace: InputTrace,
 }
 
+impl InputResult {
+    /// An input no speaker can support keeps its corrected response.
+    fn unsupported() -> Self {
+        Self {
+            supports: Vec::new(),
+            level_db: -300.0,
+            trace: InputTrace {
+                candidates: Vec::new(),
+                ranking: Vec::new(),
+                trajectory: Vec::new(),
+                log_lambda: 0.0,
+                ratio: 0.0,
+                guards: Vec::new(),
+                guard_scale: 0.0,
+            },
+        }
+    }
+}
+
 pub(crate) fn rank_supports(
     candidates: &[String],
     xs: &[Vec<f64>],
@@ -1307,7 +1326,13 @@ fn design_selected(
     let supports: Vec<_> = (0..candidates.len())
         .map(|k| convolve(&lp, &u[k * taps..(k + 1) * taps]))
         .collect();
-    let mut scale = 1.0;
+    // The sweep hands back its first trial when no step meets the drive limit;
+    // the level is then cut to it, as the IIR supports' is (`postprocess`).
+    let mut scale = if ratio > target {
+        (target / ratio).sqrt()
+    } else {
+        1.0
+    };
     let mut guards = Vec::new();
     let band_guard = BandGuard::new(xs, req.fsiso, req.seat_guard);
     let mut tail_guard = T60Guard::new(xs, 6, req.seat_guard);
@@ -1514,7 +1539,7 @@ pub(crate) fn design_mimo_prepared_accelerated(
 ) -> Result<(MimoDesign, Vec<(String, InputTrace)>), EngineError> {
     ctx.cancel().check()?;
     let mut out = MimoDesign::default();
-    let positions = &design.spectra.positions;
+    let positions = &prepared.positions;
     if positions.len() < 3 {
         out.notes
             .push(mimo_note(crate::MimoNote::InsufficientPositions {
@@ -1608,6 +1633,13 @@ pub(crate) fn design_mimo_prepared_accelerated(
         |(_, work)| input_bytes(positions.len(), work.candidates.len(), req.taps_low) as u64,
         |(main, work)| {
             let candidates = &work.candidates;
+            // Nothing can help this input; the others still get their supports.
+            if candidates.is_empty() {
+                if let Some(progress) = &progress {
+                    progress.advance(work.steps(positions) as u64);
+                }
+                return Ok((main.role.clone(), InputResult::unsupported()));
+            }
             let started = std::time::Instant::now();
             let mut xs = Vec::new();
             let mut paths = Vec::new();

@@ -37,13 +37,22 @@ impl std::fmt::Display for RewLaunchError {
 
 impl std::error::Error for RewLaunchError {}
 
+fn startable(path: &Path, platform: Platform) -> bool {
+    path.is_file()
+        || (platform == Platform::Mac
+            && path.is_dir()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app")))
+}
+
 /// Starts REW in API mode without invoking a shell: the executable the
 /// project names when there is one, otherwise the installed one discovery
 /// finds. A named executable that is missing is reported with its path and
 /// discovery is not tried, so the user learns the setting is wrong (TD-221).
 pub fn launch_with(executable: Option<&Path>) -> Result<(), RewLaunchError> {
     let exe = match executable {
-        Some(path) if path.is_file() => path.to_path_buf(),
+        Some(path) if startable(path, Platform::current()) => path.to_path_buf(),
         Some(path) => return Err(RewLaunchError::ConfiguredExeMissing(path.to_path_buf())),
         None => find_rew_exe().ok_or(RewLaunchError::ExeNotFound)?,
     };
@@ -75,7 +84,22 @@ fn launch_path(exe: &Path, platform: Platform) -> Result<(), RewLaunchError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RewLaunchError, launch_with};
+    use super::{Platform, RewLaunchError, launch_with, startable};
+
+    #[test]
+    fn a_macos_app_bundle_is_a_startable_executable() {
+        let dir = std::env::temp_dir().join(format!("secs-bundle-{}", std::process::id()));
+        let bundle = dir.join("REW.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let file = std::env::current_exe().unwrap();
+        assert!(startable(&bundle, Platform::Mac));
+        assert!(!startable(&bundle, Platform::Windows));
+        assert!(!startable(&dir, Platform::Mac));
+        assert!(startable(&file, Platform::Mac));
+        assert!(startable(&file, Platform::Windows));
+        std::fs::remove_dir(&bundle).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn a_configured_executable_that_is_missing_is_reported_with_its_path_td221() {

@@ -462,7 +462,11 @@ fn dirac_import_skips_unplanned_and_outside_rows_and_rejects_bad_files() {
     let service = Service::new(Deps::default());
     new_project(&service, &project_path, "2.0", 0);
     let before = fs::read(&project_path).unwrap();
-    for bad in [&truncated, &empty, &missing] {
+    for (bad, reason) in [
+        (&truncated, "file_format"),
+        (&empty, "no_measurements"),
+        (&missing, "file_unreadable"),
+    ] {
         let Envelope::Err(error) = service.call(
             Request::MdatScan(MdatScanParams {
                 path: bad.to_string_lossy().into_owned(),
@@ -473,7 +477,25 @@ fn dirac_import_skips_unplanned_and_outside_rows_and_rejects_bad_files() {
         };
         assert_eq!(error.code, ErrorCode::MeasurementInput, "{bad:?}");
         assert_eq!(error.params.get("field").map(String::as_str), Some("path"));
+        assert_eq!(error.params.get("path").map(String::as_str), bad.to_str());
+        assert_eq!(error.params["reason"], reason);
         assert_eq!(fs::read(&project_path).unwrap(), before);
         assert!(!project_path.with_extension("irs").exists());
     }
+}
+
+#[test]
+fn dirac_suggestions_stop_at_the_last_position_in_the_layout() {
+    let directory = TempDir::new("layout");
+    let source = directory.0.join("many.liveproject");
+    let mut project = four_channel_project(None);
+    project.positions = 10;
+    project.responses = project.responses.iter().cycle().take(40).cloned().collect();
+    fs::write(&source, write(&project)).unwrap();
+    let service = Service::new(Deps::default());
+    new_project(&service, &directory.0.join("room.secs"), "2.0", 0);
+    let result = scan(&service, &source);
+    assert_eq!(result.measurements.len(), 40);
+    assert!(result.suggestions.iter().any(|a| a.position == Some(9)));
+    assert!(!result.suggestions.iter().any(|a| a.position == Some(10)));
 }

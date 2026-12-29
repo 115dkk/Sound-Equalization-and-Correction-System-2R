@@ -233,12 +233,14 @@ export function LogPlot({
   const descriptionId = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
+  const readout = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
+  const cursorPos = useRef<{ hz: number; value: number } | null>(null);
+  const appliedData = useRef<{ freqs: ArrayLike<number>; curves: readonly Curve[] } | null>(null);
   const [over, setOver] = useState<HTMLDivElement | null>(null);
   const [version, setVersion] = useState(0);
   // Bumped when the theme, accent or skin around the graph changes: the chart is rebuilt with the tokens read again.
   const [themeTick, setThemeTick] = useState(0);
-  const [cursor, setCursor] = useState<{ hz: number; value: number } | null>(null);
 
   // Everything the draw callbacks read lives in one ref, so a prop change
   // restyles without rebuilding the chart.
@@ -250,11 +252,23 @@ export function LogPlot({
     band,
     yRange,
     xRange,
+    yUnit,
+    t,
+    number,
     stale: !!stale,
     palette: null as Palette | null,
     onDoubleClick,
   });
-  live.current = { ...live.current, curves, highlight, hiddenRoles, hiddenPositions, band, yRange, xRange, stale: !!stale, onDoubleClick };
+  live.current = { ...live.current, curves, highlight, hiddenRoles, hiddenPositions, band, yRange, xRange, yUnit, t, number, stale: !!stale, onDoubleClick };
+
+  const writeReadout = (pos: { hz: number; value: number } | null) => {
+    cursorPos.current = pos;
+    const node = readout.current;
+    if (!node) return;
+    node.textContent = pos && Number.isFinite(pos.hz) && pos.hz > 0 && Number.isFinite(pos.value)
+      ? live.current.t("plot.readout", { hz: formatHz(pos.hz), value: live.current.number(pos.value, 1), unit: live.current.yUnit })
+      : "";
+  };
 
   // The level range: fixed when given, otherwise fitted to the visible curves.
   const currentY = (): readonly [number, number] =>
@@ -397,8 +411,8 @@ export function LogPlot({
         setCursor: [
           (u) => {
             const { left, top } = u.cursor;
-            if (left === undefined || top === undefined || left < 0 || top < 0) setCursor(null);
-            else setCursor({ hz: u.posToVal(left, "x"), value: u.posToVal(top, "y") });
+            if (left === undefined || top === undefined || left < 0 || top < 0) writeReadout(null);
+            else writeReadout({ hz: u.posToVal(left, "x"), value: u.posToVal(top, "y") });
           },
         ],
       },
@@ -408,6 +422,7 @@ export function LogPlot({
     const u = new uPlot(options, data, element);
     building = false;
     plot.current = u;
+    appliedData.current = { freqs, curves };
     const overEl = u.over as HTMLDivElement;
     const onDbl = (event: MouseEvent) => {
       const handler = live.current.onDoubleClick;
@@ -440,34 +455,42 @@ export function LogPlot({
       overEl.removeEventListener("dblclick", onDbl);
       u.destroy();
       plot.current = null;
+      appliedData.current = null;
+      writeReadout(null);
       setOver(null);
     };
     // Rebuild when the set of curves, the grid, the role order or the theme changes.
   }, [structure, roleKey, height, themeTick]);
 
-  // New values on the same curves: swap the data, keep the instance.
-  const firstData = useRef(true);
+  // Keep an active readout formatted if the locale or unit changes.
   useEffect(() => {
-    if (firstData.current) {
-      firstData.current = false;
-      return;
-    }
-    plot.current?.setData([freqs as number[], ...curves.map((curve) => curve.values as (number | null)[])], true);
+    writeReadout(cursorPos.current);
+  }, [t, number, yUnit]);
+
+  // New values on the same curves: swap the data, keep the instance.
+  useEffect(() => {
+    const u = plot.current;
+    if (!u) return;
+    if (appliedData.current?.freqs === freqs && appliedData.current?.curves === curves) return;
+    appliedData.current = { freqs, curves };
+    u.setData([freqs as number[], ...curves.map((curve) => curve.values as (number | null)[])], true);
   }, [curves, freqs]);
 
   // Visibility toggles.
   useEffect(() => {
     const u = plot.current;
     if (!u) return;
+    const seriesChanges: [number, boolean][] = [];
+    curves.forEach((curve, index) => {
+      const show = isVisible(curve, hiddenRoles, hiddenPositions);
+      if (u.series[index + 1]?.show !== show) seriesChanges.push([index + 1, show]);
+    });
+    const nextY = !yRange ? currentY() : null;
+    const yChanged = nextY !== null && (u.scales.y?.min !== nextY[0] || u.scales.y?.max !== nextY[1]);
+    if (seriesChanges.length === 0 && !yChanged) return;
     u.batch(() => {
-      curves.forEach((curve, index) => {
-        const show = isVisible(curve, hiddenRoles, hiddenPositions);
-        if (u.series[index + 1]?.show !== show) u.setSeries(index + 1, { show });
-      });
-      if (!yRange) {
-        const [min, max] = currentY();
-        u.setScale("y", { min, max });
-      }
+      for (const [seriesIndex, show] of seriesChanges) u.setSeries(seriesIndex, { show });
+      if (nextY && yChanged) u.setScale("y", { min: nextY[0], max: nextY[1] });
     });
   }, [curves, hiddenRoles, hiddenPositions, yRange, structure]);
 
@@ -477,9 +500,12 @@ export function LogPlot({
     const u = plot.current;
     if (!u) return;
     const [min, max] = currentY();
+    const xChanged = u.scales.x?.min !== xRange[0] || u.scales.x?.max !== xRange[1];
+    const yChanged = u.scales.y?.min !== min || u.scales.y?.max !== max;
+    if (!xChanged && !yChanged) return;
     u.batch(() => {
-      u.setScale("x", { min: xRange[0], max: xRange[1] });
-      u.setScale("y", { min, max });
+      if (xChanged) u.setScale("x", { min: xRange[0], max: xRange[1] });
+      if (yChanged) u.setScale("y", { min, max });
     });
   }, [xRange[0], xRange[1], yRange?.[0], yRange?.[1]]);
 
@@ -533,11 +559,7 @@ export function LogPlot({
         </span>
         {toolbar && <div className="plot__toolbar">{toolbar}</div>}
         <div className="plot__canvas" ref={host} />
-        <div className="plot__readout tabular" aria-hidden="true">
-          {cursor && Number.isFinite(cursor.hz)
-            ? t("plot.readout", { hz: formatHz(cursor.hz), value: number(cursor.value, 1), unit: yUnit })
-            : ""}
-        </div>
+        <div className="plot__readout tabular" aria-hidden="true" ref={readout} />
       </div>
       {over && scale && overlay && createPortal(<div className="plot__overlay">{overlay(scale)}</div>, over)}
     </figure>

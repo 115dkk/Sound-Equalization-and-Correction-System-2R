@@ -24,7 +24,8 @@ pub fn lowrate_len_48k(taps_low: usize, fs_low: f64) -> Option<usize> {
 
 pub fn firwin(taps: usize, cutoff: f64, fs: f64) -> Result<Vec<f64>, DspError> {
     let fc = cutoff / (0.5 * fs);
-    if fc <= 0. || fc >= 1. {
+    // A NaN cutoff at a valid rate still gives NaN taps, as SciPy does (golden fir_7).
+    if !(fs.is_finite() && fs > 0.) || fc <= 0. || fc >= 1. {
         return Err(invalid("cutoff must lie between zero and Nyquist"));
     }
     if taps == 0 {
@@ -156,6 +157,21 @@ pub fn lowrate_to_48k(taps_low: &[f64], fs_low: f64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firwin_refuses_a_rate_that_is_not_a_finite_positive_number() {
+        for (cutoff, rate) in [
+            (150., f64::NAN),
+            (150., f64::INFINITY),
+            (f64::INFINITY, 600.),
+            (-150., -600.),
+            (150., 0.),
+            (300., 600.),
+        ] {
+            assert!(firwin(31, cutoff, rate).is_err(), "{cutoff} Hz at {rate}");
+        }
+        assert!(firwin(31, 150., 600.).is_ok());
+    }
 
     fn taps(n: usize) -> Vec<f64> {
         (0..n)

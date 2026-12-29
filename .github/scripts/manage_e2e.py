@@ -1160,7 +1160,21 @@ class Scenario:
             except CheckError as error:
                 raise CheckError(f"{error}; screen: {self.page_problems()}") from None
             self.shown(ui("host.install"))
-            record["detail"] = f"SCM 1060; P3={p3} exited; Program Files copy and HKCU Run value absent"
+            require(not (self.host_root / "host.json").exists(), "uninstall left managed state")
+            self.click("host.install")
+            self.shown(ui("host.service") + '[data-state="running"]')
+            status = self.status()
+            require(not status["managed"].get("camilla") and not status["managed"].get("eqapo"),
+                    "reinstall resumed previous management")
+            self.click("host.uninstall")
+            self.click("host.uninstall.confirm.confirm")
+            self.shown(ui("host.install"))
+            wait_for("reinstalled service deleted", lambda: command(["sc.exe", "query", "SECS2RHost"], check=False).returncode,
+                     lambda code: code == 1060)
+            wait_for("reinstalled copy removed", copy.exists, lambda value: not value)
+            wait_for("Run value removed again", lambda: registry_value(winreg.HKEY_CURRENT_USER, RUN_KEY, "SECS2RHostShell"),
+                     lambda value: value is None)
+            record["detail"] = f"SCM 1060; P3={p3} exited; reinstall idle; Program Files copy and HKCU Run value absent"
 
     def cleanup(self):
         # No service CLI uninstall here: success must come from the GUI. Failed

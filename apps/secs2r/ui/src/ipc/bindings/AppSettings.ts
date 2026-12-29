@@ -54,4 +54,9 @@ recent_projects: Array<string>,
 /**
  * Last window size in logical pixels.
  */
-last_window_size: [number, number] | null, };
+last_window_size: [number, number] | null, 
+/**
+ * REW executable to start instead of the installed one. Only
+ * `measure_configure` changes it; `app_settings_set` keeps the stored one.
+ */
+rew_executable?: string, };

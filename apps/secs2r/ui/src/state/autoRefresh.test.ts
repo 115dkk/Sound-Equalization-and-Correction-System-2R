@@ -259,6 +259,20 @@ describe("full correction routing", () => {
     expect(session.errors.getSnapshot()?.error.detail).toBe("read failed");
   });
 
+  it("keeps the reason of the failed recommendation up through the calculation that follows it, until the next one", async () => {
+    mock.failJobs("recommend_xo", "engine_input", "position 2 L: missing SW1 for crossover scoring");
+    await startCalibration(session);
+    mock.drain(); await session.settled();
+    expect(starts().map((request) => request.method)).toEqual(["recommend_xo", "calibrate"]);
+    const reason = { job: "recommend_xo", error: { code: "engine_input", detail: "position 2 L: missing SW1 for crossover scoring" } };
+    expect(session.host.getSnapshot().failure).toMatchObject(reason);
+    mock.drain(); await session.settled();
+    expect(session.stores.results.getSnapshot()?.calibration?.stale).toBe(false);
+    expect(session.host.getSnapshot().failure).toMatchObject(reason);
+    await startCalibration(session);
+    expect(session.host.getSnapshot().failure).toBeNull();
+  });
+
   it("does not continue a failed recommendation from the dedicated XO button", async () => {
     mock.failJobs("recommend_xo", "engine_input", "position 2 L: missing SW1 for crossover scoring");
     await session.call({ method: "recommend_xo" });

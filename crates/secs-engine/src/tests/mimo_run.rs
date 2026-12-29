@@ -1169,3 +1169,224 @@ fn mimo_preparation_budget_refuses_before_spectra() {
     );
     assert_eq!(ctx.budget().available(), ctx.budget().total());
 }
+
+#[test]
+fn mimo_leaves_out_a_position_missing_one_channel() {
+    let case = cases::load(&crate::tests::Oracle, "room_dba");
+    let mut design = design::replay("room_dba");
+    let ctx = Context::serial();
+    let run = |d: &crate::Design, set: &crate::MeasurementSet, fir| {
+        mimo::compute(d, set, &case.config, &settings(fir), &case.tuning, &ctx).unwrap()
+    };
+    for fir in [true, false] {
+        let reference = run(&design, &case.measurements, fir);
+        design.spectra.positions.push(99);
+        for missing in ["L", "SW1"] {
+            let mut set = case.measurements.clone();
+            let mut roles = set.positions[0].1.clone();
+            roles.retain(|(r, _)| r != missing);
+            set.positions.push((99, roles));
+            let result = run(&design, &set, fir);
+            assert!(result.late_energy.iter().all(|row| row.position != 99));
+            assert!(reference.paths == result.paths);
+        }
+        design.spectra.positions.pop();
+    }
+}
+
+#[test]
+fn mimo_names_the_gap_when_too_few_positions_remain() {
+    let mut case = cases::load(&crate::tests::Oracle, "room_dba");
+    let mut design = design::replay("room_dba");
+    design.spectra.positions.truncate(3);
+    case.measurements.positions[1].1.retain(|(r, _)| r != "L");
+    let error = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(true),
+        &case.tuning,
+        &Context::serial(),
+    )
+    .unwrap_err();
+    let position = case.measurements.positions[1].0;
+    assert!(
+        matches!(&error, crate::EngineError::IncompletePositions { usable: 2, required: 3, position: p, role } if *p == position && role == "L"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn iir_runs_without_the_requested_gpu() {
+    use secs_types::compute::{ComputePreference, ComputeReason, ComputeStatus};
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let design = design::replay("room");
+    let gpu = mimo::AccelerationSelection {
+        status: ComputeStatus {
+            preference: ComputePreference::Gpu,
+            reason: ComputeReason::NoDevice,
+            ..Default::default()
+        },
+        backend: None,
+    };
+    let ctx = Context::serial();
+    let run = |fir| {
+        mimo::compute_with_acceleration(
+            &design,
+            &case.measurements,
+            &case.config,
+            &settings(fir),
+            &case.tuning,
+            &ctx,
+            &gpu,
+        )
+    };
+    assert!(run(true).is_err());
+    let actual = run(false).unwrap();
+    assert_eq!(actual.compute.reason, Some(ComputeReason::IirReference));
+    let expected = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(false),
+        &case.tuning,
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(run_bits(&actual), run_bits(&expected));
+}
+
+#[test]
+fn an_input_without_candidates_keeps_its_base() {
+    let mut case = cases::load(&crate::tests::Oracle, "room");
+    case.config.subs.clear();
+    case.config.mains.truncate(2);
+    case.config.xo.clear();
+    let ctx = Context::serial();
+    let d = crate::design(
+        &crate::DesignRequest {
+            measurements: &case.measurements,
+            config: &case.config,
+            tuning: &case.tuning,
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &ctx,
+        &*crate::design::production_fitters(&ctx),
+    )
+    .unwrap();
+    for fir in [true, false] {
+        let events = Arc::new(Events::default());
+        let ctx = Context::new(
+            1,
+            MemoryBudget::new(512 * 1024 * 1024),
+            events.clone(),
+            CancelToken::new(),
+        );
+        let mut params = settings(fir);
+        params.fsiso = 50.0;
+        let run = mimo::compute(
+            &d,
+            &case.measurements,
+            &case.config,
+            &params,
+            &case.tuning,
+            &ctx,
+        )
+        .unwrap();
+        assert!(run.paths.paths.is_empty());
+        assert!(!run.applied.is_empty() && run.applied == run.final_resp);
+        super::progress::assert_contract(&events.0.lock().unwrap());
+    }
+}
+
+/// R has no usable bass, so it cannot help L; L still helps R.
+#[test]
+fn a_main_without_a_helper_does_not_stop_the_other_one() {
+    let mut case = cases::load(&crate::tests::Oracle, "room");
+    case.config.subs.clear();
+    case.config.mains.truncate(2);
+    case.config.xo.clear();
+    for (_, roles) in &mut case.measurements.positions {
+        let (_, r) = roles.iter_mut().find(|(role, _)| role == "R").unwrap();
+        // One difference is 6 dB per octave. A second one would leave the cut
+        // end of the recorded response as a click, and that has bass again.
+        let x: Vec<_> = (0..r.samples.len()).map(|n| r.samples.at(n)).collect();
+        r.samples = crate::Samples::F64(
+            (0..x.len())
+                .map(|n| x[n] - n.checked_sub(1).map_or(0.0, |n| x[n]))
+                .collect(),
+        );
+    }
+    let ctx = Context::serial();
+    let request = crate::DesignRequest {
+        measurements: &case.measurements,
+        config: &case.config,
+        tuning: &case.tuning,
+        subs_only: false,
+        adapter_notes: &[],
+    };
+    let d = crate::design(&request, &ctx, &*crate::design::production_fitters(&ctx)).unwrap();
+    for fir in [true, false] {
+        let run = mimo::compute(
+            &d,
+            &case.measurements,
+            &case.config,
+            &settings(fir),
+            &case.tuning,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(run.ideal.supports[0], ("L".to_owned(), vec![]));
+        assert_eq!(run.ideal.supports[1].1[0].0, "L");
+        assert!(
+            run.paths
+                .paths
+                .iter()
+                .all(|path| path.input == "R" && path.support == "L")
+        );
+        assert_eq!(run.applied[0], run.final_resp[0]);
+    }
+}
+
+#[test]
+fn iir_notes_state_only_the_reductions_in_the_result() {
+    let case = cases::load(&crate::tests::Oracle, "room_filters");
+    let design = design::replay("room_filters");
+    let ctx = Context::serial();
+    let run = mimo::compute(
+        &design,
+        &case.measurements,
+        &case.config,
+        &settings(false),
+        &case.tuning,
+        &ctx,
+    )
+    .unwrap();
+    let reductions = |notes: &[Note]| {
+        notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::Mimo {
+                    note: crate::MimoNote::GuardReduced { role, gain_db, .. },
+                } => Some((role.clone(), *gain_db)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ideal = reductions(&run.ideal.notes);
+    assert!(!ideal.is_empty(), "fixture needs an ideal reduction");
+    let prepared =
+        mimo::prepared::Prepared::new(&design, &case.measurements, &case.config, &ctx).unwrap();
+    let realized = mimo::iir::design_mimo_iir_prepared_with_options(
+        &design,
+        &prepared,
+        &run.ideal,
+        &mimo::MimoKey::from_settings(&settings(false)).request(),
+        &case.tuning,
+        &Default::default(),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(reductions(&run.notes), reductions(&realized.notes));
+}

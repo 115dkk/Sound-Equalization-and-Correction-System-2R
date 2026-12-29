@@ -19,6 +19,8 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   xoRecTurnedOffByEdit: boolean; xoRecommendation: XoRecommendation | null;
   /** 내보내기의 적용 (ADR 0018): how each target's last apply ended. */
   applyRuns: Partial<Record<ApplyTarget, ApplyRun>>;
+  /** How the last target or crossover edit on the graph went. */
+  targetEdit: CalibrateView["targetEdit"]; xoEdit: CalibrateView["xoEdit"];
   failure: CalibrateView["failure"]; rangeRejection: CalibrateView["rangeRejection"];
   micCalBusy: MicCalibrationView["busy"]; micCalError: MicCalibrationView["error"];
   /** 연결·점검: the refusal of the REW executable path sent last (the project stores the path). */
@@ -31,12 +33,17 @@ export type ProjectHostState = Pick<MeasureView, "selected" | "mdat" | "warnings
   opened: number;
 };
 
+export type RewStopFailure = {
+  id: number;
+  reason: "stop" | "cancel";
+  error: IpcError;
+};
+
 /** Host fields the window owns: a replacement keeps them. */
 export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
   computeLoading: boolean; computeSaving: boolean; computeError: IpcError | null;
   current: StepId;
   tab: CalibrateView["tab"];
-  targetEdit: CalibrateView["targetEdit"]; xoEdit: CalibrateView["xoEdit"];
   /** 내보내기: the CamillaDSP devices (file placeholders by default) and the convolution IR's extra rates in Hz, kept for the session across projects. */
   camillaDevices: CamillaDevices; extraRates: number[];
   /** 내보내기: the destination tab the user picked, kept for the session across projects; null until one is picked. */
@@ -48,6 +55,8 @@ export type AppHostState = Pick<MeasureView, "graphHidden" | "plotRange"> & {
   rewLaunch: "idle" | "checking" | "launching";
   rewProblem: RewProblem | null; rewProblemDetail: string | null; readingRew: boolean;
   switchingRewDriver: boolean;
+  /** REW failed to confirm that a level burst or sweep stopped; kept across projects and subsequent requests. */
+  rewStopFailure: RewStopFailure | null;
 };
 
 export type HostState = ProjectHostState & AppHostState;
@@ -64,6 +73,7 @@ export function projectHostDefaults() {
     channel: null, xoGroup: null, previewHz: null,
     xoRecTurnedOffByEdit: false, xoRecommendation: null,
     ...initialExportRun(), applyRuns: {},
+    targetEdit: "idle", xoEdit: "idle",
     failure: null, rangeRejection: null,
     micCalBusy: null, micCalError: null, rewExecutableError: null,
     gpuFallbackEventId: null, sideMdatKept: null,

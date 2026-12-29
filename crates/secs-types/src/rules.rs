@@ -10,6 +10,18 @@ use ts_rs::TS;
 
 use crate::role::{HEIGHT_GROUP, PRESETS, TOP_GROUP};
 
+/// Whether `path` starts at a drive letter: never a UNC share or a device
+/// path, which the managed service (SYSTEM) would otherwise open on a caller's
+/// behalf.
+#[must_use]
+pub fn local_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
 /// Inclusive `(low, high)` range of each value `calibration_settings_edit`
 /// clamps (upstream calibration.py and step_calibration.py constants).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]

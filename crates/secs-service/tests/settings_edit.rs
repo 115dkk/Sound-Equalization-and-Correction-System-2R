@@ -133,6 +133,122 @@ fn settings_edits_and_sub_warnings_replay_upstream_oracle() {
 }
 
 #[test]
+fn an_old_project_crossover_is_shown_without_being_stored() {
+    use secs_types::settings_edit::SettingEdit;
+    let root = std::env::temp_dir().join(format!("secs-old-xo-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("old.secs");
+    // Older SECS 2 projects keep the crossover at the top level, not in `calibration.xo`.
+    let mut project = secs_project::Project::from_preset("5.1").unwrap();
+    let mains: Vec<String> = project
+        .config
+        .groups()
+        .into_iter()
+        .filter(|(group, _)| *group != "sub")
+        .map(|(group, _)| group.to_owned())
+        .collect();
+    let first = mains[0].clone();
+    project.xo = vec![
+        (first.clone(), 100.0),
+        (mains[1].clone(), 0.0),
+        ("sub".into(), 70.0),
+    ];
+    secs_project::MeasurementStore::new(&path, project)
+        .save()
+        .unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let Response::CalibrationSettingsGet(shown) = call(&service, Request::CalibrationSettingsGet)
+    else {
+        panic!()
+    };
+    assert_eq!(shown.xo, [(first.clone(), 100.0)]);
+
+    let edit = |edit| {
+        let Response::CalibrationSettingsEdit(settings) = call(
+            &service,
+            Request::CalibrationSettingsEdit(CalibrationSettingsEditParams { edit }),
+        ) else {
+            panic!()
+        };
+        settings
+    };
+    // An unrelated edit answers with it too, and the file still has none of its own.
+    assert_eq!(edit(SettingEdit::MimoOn { on: true }).xo, shown.xo);
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams { path: None }),
+    );
+    let saved = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(
+        secs_project::calibration_from_project(saved.project())
+            .xo
+            .is_empty()
+    );
+
+    // The project's own setting wins once there is one.
+    let edited = edit(SettingEdit::Xo {
+        group: first.clone(),
+        hz: 80.0,
+    });
+    assert_eq!(edited.xo, [(first, 80.0)]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_fractional_project_crossover_round_trips_before_new_values_are_rounded() {
+    let root = std::env::temp_dir().join(format!("secs-fractional-xo-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("old.secs");
+    let mut project = secs_project::Project::from_preset("2.1").unwrap();
+    let group = project.config.groups()[0].0.to_owned();
+    project.xo = vec![(group.clone(), 87.5)];
+    secs_project::MeasurementStore::new(&path, project)
+        .save()
+        .unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectOpen(ProjectPathParams {
+            path: path.to_string_lossy().into_owned(),
+        }),
+    );
+    let Response::CalibrationSettingsGet(shown) = call(&service, Request::CalibrationSettingsGet)
+    else {
+        panic!()
+    };
+    let set = |settings| {
+        let Response::CalibrationSettingsSet(stored) = call(
+            &service,
+            Request::CalibrationSettingsSet(CalibrationSettingsParams { settings }),
+        ) else {
+            panic!()
+        };
+        stored
+    };
+    let mut sent = set(shown);
+    assert_eq!(sent.xo, [(group.clone(), 87.5)]);
+    call(
+        &service,
+        Request::ProjectSave(ProjectSaveParams { path: None }),
+    );
+    let saved = secs_project::MeasurementStore::open(&path).unwrap();
+    assert!(
+        secs_project::calibration_from_project(saved.project())
+            .xo
+            .is_empty()
+    );
+    sent.xo[0].1 = 91.6;
+    assert_eq!(set(sent).xo, [(group, 92.0)]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn settings_edit_and_warnings_require_an_open_project() {
     let service = Service::new(Deps::default());
     for request in [
@@ -400,5 +516,60 @@ fn rc_upper_edits_persist_and_reject_invalid_factors() {
     };
     assert_eq!(settings.rc_hi_transition, 4);
     assert_eq!(settings.rc_hi_basis, RcHiBasis::Strict);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_recommendation_switch_turns_on_again_after_a_crossover_edit() {
+    let root = std::env::temp_dir().join(format!("secs-edit-include-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let service = Service::new(Deps::default());
+    call(
+        &service,
+        Request::ProjectNew(ProjectNewParams {
+            path: root.join("edit.secs").to_string_lossy().into_owned(),
+            preset: "2.1".into(),
+            sub_count: 1,
+            sample: false,
+            tutorial: false,
+        }),
+    );
+    let edit = |edit: Value| {
+        let request = serde_json::from_value(
+            serde_json::json!({"method": "calibration_settings_edit", "params": {"edit": edit}}),
+        )
+        .unwrap();
+        let Response::CalibrationSettingsEdit(settings) = call(&service, request) else {
+            panic!()
+        };
+        settings
+    };
+    let stored = || {
+        let Response::CalibrationSettingsGet(settings) =
+            call(&service, Request::CalibrationSettingsGet)
+        else {
+            panic!()
+        };
+        settings
+    };
+    let by_hand = edit(serde_json::json!({"kind": "xo", "group": "프론트", "hz": 95}));
+    assert!(!by_hand.xo_rec_include);
+    assert!(edit(serde_json::json!({"kind": "xo_rec_include", "on": true})).xo_rec_include);
+    assert!(stored().xo_rec_include);
+    assert!(!edit(serde_json::json!({"kind": "xo_rec_include", "on": false})).xo_rec_include);
+
+    // A caller that sends crossovers of its own and leaves the switch out keeps
+    // them: the next recommendation must not replace them.
+    let mut sent = serde_json::to_value(stored()).unwrap();
+    sent["xo"] = serde_json::json!({"프론트": 105.0});
+    sent["xo_rec"] = serde_json::json!({"프론트": 80.0});
+    sent.as_object_mut().unwrap().remove("xo_rec_include");
+    let sent: CalibrationSettings = serde_json::from_value(sent).unwrap();
+    assert!(sent.xo_rec_include, "an absent switch reads as on");
+    call(
+        &service,
+        Request::CalibrationSettingsSet(CalibrationSettingsParams { settings: sent }),
+    );
+    assert!(!stored().xo_rec_include);
     fs::remove_dir_all(root).unwrap();
 }

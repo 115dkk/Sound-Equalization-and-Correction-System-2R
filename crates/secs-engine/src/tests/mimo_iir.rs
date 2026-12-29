@@ -634,6 +634,7 @@ fn mimo_iir_problem_from_replayed_design_matches_oracle() {
             let got = build_problem(
                 &design,
                 &view.spectra,
+                &design.spectra.positions,
                 &prepared.align_delay_ms,
                 &ideal,
                 input,

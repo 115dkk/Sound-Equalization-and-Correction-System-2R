@@ -112,6 +112,13 @@ describe("motion and theme tokens", () => {
   });
 });
 
+it("lets the settings panel grow to its widest row instead of scrolling sideways", () => {
+  const css = readFileSync(join(src, "app/app.css"), "utf8");
+  const panel = stripComments(block(css, css.indexOf('.ui-popover[data-ui="frame.settings.panel"]:not(.ui-popover--inline)')));
+  expect(panel).toMatch(/overflow-y: auto/);
+  expect(panel).toMatch(/min-width: min-content/);
+});
+
 /**
  * A skin stylesheet (styles/skins/<id>.css, ADR 0010) without its token
  * blocks: the light, dark and accent blocks on the skin root, and the media

@@ -42,6 +42,8 @@ function placeLabels(scale: PlotScale, labels: readonly BandLabel[]): PlacedLabe
   const taken: { row: "top" | "bottom"; from: number; to: number }[] = [];
   const placed: PlacedLabel[] = [];
   for (const label of labels) {
+    // An edge outside the shown range has no place in the plot.
+    if (label.hz < scale.x[0] || label.hz > scale.x[1]) continue;
     const x = scale.xToPx(label.hz);
     const width = labelWidth(label.text);
     const right = !(scale.width > 0 && scale.width - x < width + 4);
@@ -481,8 +483,12 @@ export function ResultGraph({ view, actions, menuOpen = false }: { view: Calibra
     </>
   );
 
+  const cached = !!view.results.calibration?.cached;
   const hint = (): string | null => {
-    if (computed || !curves) return null;
+    // A reopened result keeps the filters and the figures, not the spectra its graphs need.
+    if (cached && curves && !curves.curves.some((c) => c.kind === "after" || c.kind === "sum" || c.kind === "sum_after")) return t("calibrate.plot.cached");
+    // 서브만 계산 draws the BA curves without a full result.
+    if (computed || !curves || curves.subs_only) return null;
     // The target comes with the curves; only a measured curve makes a preview.
     if (tab === "spl") return curves.curves.some((c) => c.kind !== "target") ? t("calibrate.plot.preview") : t("calibrate.plot.preview.none");
     return t(tab === "gd" ? "calibrate.plot.pending.gd" : tab === "xo" ? "calibrate.plot.pending.xo" : "calibrate.plot.pending.ba");

@@ -5,7 +5,11 @@ import type { RewSweepInfo } from "./RewSweepInfo";
 /**
  * Facts from REW, distinct from project-stored measurement preferences.
  */
-export type RewInfoResult = { executable_path: string | null, running: boolean, reachable: boolean, version: string | null, 
+export type RewInfoResult = { 
+/**
+ * The file `rew_launch` starts: the one chosen on this computer, else the installed REW.
+ */
+executable_path: string | null, running: boolean, reachable: boolean, version: string | null, 
 /**
  * REW's current audio driver, or null when it could not be read.
  */

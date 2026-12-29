@@ -2,6 +2,7 @@
 // Host shell's Tauri commands (P126). The page never imports the app's IPC
 // client; the gallery and the tests hand it the mock in `mockApi.ts`.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { ErrorCode } from "../ipc/bindings/ErrorCode";
 import type { HostLogLine } from "../ipc/bindings/HostLogLine";
 import type { HostStatus } from "../ipc/bindings/HostStatus";
@@ -22,6 +23,7 @@ export type HostShellApi = {
   stopManaging(): Promise<void>;
   /** Opens SECS 2R (or brings its window forward). */
   openApp(): Promise<void>;
+  onTrayOpenError?(report: (error: IpcError) => void): Promise<() => void>;
   /** Sets the native tray menu's labels after the page's catalog is ready. */
   trayLabels(labels: { open: string; open_app: string; quit: string }): Promise<void>;
 };
@@ -35,6 +37,7 @@ export function createTauriHostApi(): HostShellApi {
     uninstall: () => invoke<void>("host_uninstall"),
     stopManaging: () => invoke<void>("host_stop_managing"),
     openApp: () => invoke<void>("open_app"),
+    onTrayOpenError: (report) => listen<IpcError>("tray-open-error", ({ payload }) => report(payload)),
     trayLabels: (labels) => invoke<void>("tray_labels", labels),
   };
 }

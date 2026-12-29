@@ -1036,7 +1036,7 @@ fn camilla_exports_play_as_designed() {
             )),
             playback: Some(raw_device("File", &output, main_plan.outputs.len(), false)),
             design: Some(DesignLabels {
-                project_name: Some("CamillaDSP playback check".into()),
+                project_name: Some("CamillaDSP playback check 🎬".into()),
                 design_name: case.name.into(),
                 design_id: "0".repeat(64),
                 bypass: false,

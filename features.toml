@@ -17,7 +17,24 @@ kind = "app"
 milestone = "M6"
 status = "implemented"
 upstream = "new; ADR 0020"
-tests = ["secs-service::update_policy_and_portable_decisions", "secs2r::update_endpoint_override_preserves_nonempty_address", "secs-service::update_notice_matches_running_version_and_tracks_skipped_releases", "secs-service::update_actions_reject_wrong_phases", "secs2r::updater_config_requires_signed_version", "secs2r::check_failure_logs_its_cause_td164", "secs2r::update_transitions_match_the_recorded_table", "secs2r-host::update_source_refuses_an_existing_system_junction", "secs2r-host::update_source_refuses_an_existing_directory_symlink"]
+tests = [
+  "secs-service::update_policy_and_portable_decisions",
+  "secs2r::update_endpoint_override_preserves_nonempty_address",
+  "secs-service::update_notice_matches_running_version_and_tracks_skipped_releases",
+  "secs-service::update_actions_reject_wrong_phases",
+  "secs2r::updater_config_requires_signed_version",
+  "secs2r::check_failure_logs_its_cause_td164",
+  "secs2r::update_transitions_match_the_recorded_table",
+  "secs2r-host::update_source_refuses_an_existing_system_junction",
+  "secs2r-host::update_source_refuses_an_existing_directory_symlink",
+  "secs2r::quit_from_the_menu_asks_the_window_first",
+  "secs2r::exit_leaves_the_install_to_the_last_copy",
+  "secs2r::install_mode_waits_for_the_user_when_a_password_is_needed",
+  "secs2r::a_release_that_needs_a_password_is_not_installed_on_exit",
+  "secs2r::a_copy_that_cannot_be_replaced_offers_the_release_page",
+  "secs2r::replace_access_tells_a_password_from_a_read_only_place",
+  "secs2r::a_check_that_starts_late_does_not_stop_the_newer_one",
+]
 note = "The managed service refuses an update source that is a link or junction (audit #155 TD-135); apps/secs2r-host/src/files.rs pins it with Windows-only tests, update_source_refuses_an_existing_system_junction and update_source_refuses_an_existing_directory_symlink, which the Windows leg of the registry check lists (the three OS listings are merged, audit #186 TD-239)."
 
 [[feature]]
@@ -40,6 +57,7 @@ tests = [
   "secs-service::download_past_the_cap_cancels_and_fails_before_buffering_td204",
   "secs-service::a_failed_install_is_shown_logged_and_can_be_tried_again_td297",
   "secs-service::a_failed_install_on_exit_is_still_logged_td312",
+  "secs-service::a_check_keeps_a_downloaded_release",
 ]
 
 [[feature]]
@@ -72,7 +90,7 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new; ADR 0020"
-tests = ["secs-service::update_actions_reject_wrong_phases", "secs2r::a_failed_install_leaves_the_updater_usable_td312"]
+tests = ["secs-service::update_actions_reject_wrong_phases", "secs2r::a_failed_install_leaves_the_updater_usable_td312", "secs2r::restart_is_refused_while_another_copy_runs"]
 
 [[feature]]
 id = "ipc.update_notice_dismiss"
@@ -598,7 +616,22 @@ id = "format.secs_project"
 kind = "format"
 milestone = "M1"
 status = "implemented"
-tests = ["secs-project::project_load_migrations_and_save_match_oracle", "secs-project::direct_project_preset_matches_oracle", "secs-project::project_edge_contracts_match_oracle", "secs-project::project_presets_save_exactly", "secs-project::pyjson_edge_cases_match_oracle", "secs-project::pyjson_scanner_edges_match_oracle", "secs-project::pyjson_regressions", "secs-project::dsp_tap_allocation_matches_oracle", "secs-project::target_curves_match_oracle", "secs-project::unknown_nested_keys_survive_open_change_and_save_f16", "secs-project::allocation_budget_rejects_a_wide_array_td19", "secs-project::allocation_budget_rejects_a_large_string_before_allocating_td19"]
+tests = [
+  "secs-project::project_load_migrations_and_save_match_oracle",
+  "secs-project::direct_project_preset_matches_oracle",
+  "secs-project::project_edge_contracts_match_oracle",
+  "secs-project::project_presets_save_exactly",
+  "secs-project::pyjson_edge_cases_match_oracle",
+  "secs-project::pyjson_scanner_edges_match_oracle",
+  "secs-project::pyjson_regressions",
+  "secs-project::dsp_tap_allocation_matches_oracle",
+  "secs-project::target_curves_match_oracle",
+  "secs-project::unknown_nested_keys_survive_open_change_and_save_f16",
+  "secs-project::allocation_budget_rejects_a_wide_array_td19",
+  "secs-project::allocation_budget_rejects_a_large_string_before_allocating_td19",
+  "secs-project::an_output_rate_the_writer_leaves_out_does_not_come_back_from_the_file_f16",
+  "secs-project::a_bi_amped_project_becomes_single_amp_like_upstream",
+]
 upstream = "model.py"
 note = ".secs versions 1-3 read and migrated while forward versions are preserved; written in SECS 2's key order and number format"
 
@@ -625,7 +658,12 @@ id = "format.mdat_read"
 kind = "format"
 milestone = "M1"
 status = "implemented"
-tests = ["secs-mdat::template_schema_matches_every_field", "secs-mdat::built_schema_matches_every_field", "secs-mdat::built_ir_converts_back_in_float32_precision"]
+tests = [
+  "secs-mdat::template_schema_matches_every_field",
+  "secs-mdat::built_schema_matches_every_field",
+  "secs-mdat::built_ir_converts_back_in_float32_precision",
+  "secs-mdat::rows_without_curves_or_an_ir_still_load",
+]
 upstream = "rew_mdat, mdat_loader.py"
 note = "REW 스키마의 저장 값·배열·필드 의미·미지 필드 이름과 역할 추측을 제외한 IR 추출을 검증합니다."
 
@@ -634,7 +672,7 @@ id = "format.mdat_build"
 kind = "format"
 milestone = "M1"
 status = "implemented"
-tests = ["secs-mdat::builds_match_bytes_except_nine_one_ulp_caches"]
+tests = ["secs-mdat::builds_match_bytes_except_nine_one_ulp_caches", "secs-mdat::largest_layout_fits_the_budget"]
 upstream = "rew_mdat/builder.py"
 note = "UUID와 시각을 주입한 1·3개 측정 빌드(돌비룸 실측 IR 셋 포함)와 원 측정 환경의 비우기·복원을 검증합니다. 아홉 float32 캐시 배열은 1 ULP 이내, 나머지 바이트는 정확히 일치합니다."
 
@@ -698,7 +736,21 @@ id = "project.measurement_store"
 kind = "project"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-project::test_run_plan_writes_secs_and_ir_files", "secs-project::test_reload_project_restores_irs_by_role", "secs-project::interrupted_save_leaves_old_secs_intact_f1", "secs-project::test_cancel_then_resume_skips_done_positions_and_partial_position_is_not_done_f2", "secs-project::f5_absolute_parent_and_symlink_escapes_are_rejected_but_in_tree_reads", "secs-project::ir_cache_rereads_changed_file_and_evicts_to_cap", "secs-project::ir_cache_keeps_its_byte_cap_and_evicts_least_recently_used_td44"]
+tests = [
+  "secs-project::test_run_plan_writes_secs_and_ir_files",
+  "secs-project::test_reload_project_restores_irs_by_role",
+  "secs-project::interrupted_save_leaves_old_secs_intact_f1",
+  "secs-project::test_cancel_then_resume_skips_done_positions_and_partial_position_is_not_done_f2",
+  "secs-project::f5_absolute_parent_and_symlink_escapes_are_rejected_but_in_tree_reads",
+  "secs-project::ir_cache_rereads_changed_file_and_evicts_to_cap",
+  "secs-project::ir_cache_keeps_its_byte_cap_and_evicts_least_recently_used_td44",
+  "secs-project::a_path_on_another_computer_is_refused_by_its_text",
+  "secs-service::measurement_budget_rejects_an_existing_file_outside_the_project",
+  "secs-project::a_failed_project_save_puts_the_previous_measurement_back",
+  "secs-project::a_position_that_cannot_be_recorded_whole_stays_as_it_was",
+  "secs-project::a_path_outside_the_folder_is_reported_when_the_project_opens_f5",
+  "secs-project::a_recording_without_an_spl_offset_drops_the_old_one",
+]
 upstream = "rewapi/session.py MeasurementSession, IrSaver, load_project_irs"
 
 [[feature]]
@@ -750,7 +802,16 @@ id = "engine.levels_delays"
 kind = "engine"
 milestone = "M2"
 status = "implemented"
-tests = ["secs-engine::setup_matches_oracle", "secs-engine::preparation_and_levels_match_oracle", "secs-engine::rejects_invalid_measurements_at_every_position_d2", "secs-engine::setup_caps_lift_and_preserves_dictionary_order", "secs-engine::onset_windows_delay_and_spectra_edges", "secs-engine::onset_ignores_a_response_separated_from_the_peak_by_a_quiet_gap", "secs-engine::delay_matches_numpy_bit_for_bit"]
+tests = [
+  "secs-engine::setup_matches_oracle",
+  "secs-engine::preparation_and_levels_match_oracle",
+  "secs-engine::rejects_invalid_measurements_at_every_position_d2",
+  "secs-engine::setup_caps_lift_and_preserves_dictionary_order",
+  "secs-engine::onset_windows_delay_and_spectra_edges",
+  "secs-engine::onset_ignores_a_response_separated_from_the_peak_by_a_quiet_gap",
+  "secs-engine::delay_matches_numpy_bit_for_bit",
+  "secs-engine::silent_reference_sub_cannot_set_the_bus_gain",
+]
 upstream = "correction_engine.py _prepare, _band_level"
 
 [[feature]]
@@ -766,7 +827,7 @@ id = "engine.ba_manual_bundles"
 kind = "engine"
 milestone = "M2"
 status = "implemented"
-tests = ["secs-engine::ba_oracle_auto_manual_bus", "secs-engine::ba_cancelled_before_work"]
+tests = ["secs-engine::ba_oracle_auto_manual_bus", "secs-engine::ba_cancelled_before_work", "secs-engine::inactive_sub_filters_do_not_block_design"]
 upstream = "correction_engine.py _align_subs_manual, _layout_stage"
 
 [[feature]]
@@ -807,7 +868,7 @@ id = "engine.rc"
 kind = "engine"
 milestone = "M2"
 status = "implemented"
-tests = ["secs-engine::rc_recorded_candidates_and_channel"]
+tests = ["secs-engine::rc_recorded_candidates_and_channel", "secs-engine::rc_skips_positions_without_every_sub"]
 upstream = "correction_engine.py _correction, MODES"
 
 [[feature]]
@@ -840,7 +901,22 @@ id = "engine.mimo_design"
 kind = "engine"
 milestone = "M3"
 status = "implemented"
-tests = ["secs-engine::mimo_validation_names_the_invalid_field", "secs-engine::mimo_stage_boundary_goldens", "secs-engine::mimo_whole_path_goldens", "secs-engine::mimo_whole_path_inputs_match_recorded", "secs-engine::mimo_toeplitz_normal_equations_match_dense", "secs-engine::mimo_cholesky_matches_lu_on_golden_system", "secs-engine::mimo_ranges_and_upstream_behaviors", "secs-engine::mimo_cap_four_is_subset_of_six_candidates", "secs-engine::mimo_deterministic_threads", "secs-engine::mimo_guard_cause_names_the_last_rejected_level_and_its_guards"]
+tests = [
+  "secs-engine::mimo_validation_names_the_invalid_field",
+  "secs-engine::mimo_stage_boundary_goldens",
+  "secs-engine::mimo_whole_path_goldens",
+  "secs-engine::mimo_whole_path_inputs_match_recorded",
+  "secs-engine::mimo_toeplitz_normal_equations_match_dense",
+  "secs-engine::mimo_cholesky_matches_lu_on_golden_system",
+  "secs-engine::mimo_ranges_and_upstream_behaviors",
+  "secs-engine::mimo_cap_four_is_subset_of_six_candidates",
+  "secs-engine::mimo_deterministic_threads",
+  "secs-engine::mimo_guard_cause_names_the_last_rejected_level_and_its_guards",
+  "secs-engine::mimo_leaves_out_a_position_missing_one_channel",
+  "secs-engine::mimo_names_the_gap_when_too_few_positions_remain",
+  "secs-engine::a_main_without_a_helper_does_not_stop_the_other_one",
+  "secs-engine::an_input_without_candidates_keeps_its_base",
+]
 upstream = "mimo.py"
 note = "Ideal FIR supports, ranges, ranking and guard (docs/MIMO.md, P14). New: the guard notes carry the last rejected level and the band or mode that broke the limit there. Stage-boundary goldens on all nine cases; whole path asserted where BA matches (room_dba, room_filters, room_multi), reported on the room design (BA diverges, docs/ENGINE.md §3). The settings variants run on room only; their room_dba twins are a follow-up."
 
@@ -849,7 +925,21 @@ id = "engine.mimo_iir"
 kind = "engine"
 milestone = "M3"
 status = "implemented"
-tests = ["secs-engine::mimo_iir_joint_seed_fallback_is_reported", "secs-engine::mimo_run_preserves_iir_seed_fallback_note", "secs-engine::mimo_validation_names_the_invalid_field", "secs-engine::mimo_iir_functions_match_dense_oracle", "secs-engine::mimo_iir_seed_costs_within_spread", "secs-engine::mimo_iir_joint_costs_within_spread", "secs-engine::mimo_iir_postprocessing_matches_oracle", "secs-engine::mimo_iir_problem_from_replayed_design_matches_oracle", "secs-engine::mimo_iir_whole_path_within_spread_and_deterministic", "secs-engine::mimo_iir_joint_cancels_within_one_second", "secs-engine::mimo_iir_band_limits_match_upstream_1012"]
+tests = [
+  "secs-engine::mimo_iir_joint_seed_fallback_is_reported",
+  "secs-engine::mimo_run_preserves_iir_seed_fallback_note",
+  "secs-engine::mimo_validation_names_the_invalid_field",
+  "secs-engine::mimo_iir_functions_match_dense_oracle",
+  "secs-engine::mimo_iir_seed_costs_within_spread",
+  "secs-engine::mimo_iir_joint_costs_within_spread",
+  "secs-engine::mimo_iir_postprocessing_matches_oracle",
+  "secs-engine::mimo_iir_problem_from_replayed_design_matches_oracle",
+  "secs-engine::mimo_iir_whole_path_within_spread_and_deterministic",
+  "secs-engine::mimo_iir_joint_cancels_within_one_second",
+  "secs-engine::mimo_iir_band_limits_match_upstream_1012",
+  "secs-engine::iir_runs_without_the_requested_gpu",
+  "secs-engine::iir_notes_state_only_the_reductions_in_the_result",
+]
 upstream = "mimo_iir.py"
 note = "IIR realization (docs/MIMO.md, P16): seeds by fit_peq + dense TRF, joint fit by the normal-equation TRF with block-accumulated JᵀJ. Joint fits pass P07c against twelve runs; seeds stopped at max_nfev are reported (a seed is the joint fit's start point), converged seeds and the rank guard are asserted. Whole path reported on the room design (BA diverges)."
 
@@ -858,7 +948,7 @@ id = "engine.mimo_fir"
 kind = "engine"
 milestone = "M3"
 status = "implemented"
-tests = ["secs-engine::mimo_run_fir_to_48k_and_response_match_oracle", "secs-engine::mimo_run_compute_fir_and_iir_end_to_end"]
+tests = ["secs-engine::mimo_run_fir_to_48k_and_response_match_oracle", "secs-engine::mimo_run_compute_fir_and_iir_end_to_end", "secs-engine::a_support_too_weak_for_every_ridge_step_keeps_the_drive_limit"]
 upstream = "mimo.py FirSupport"
 
 [[feature]]
@@ -939,7 +1029,28 @@ id = "measure.native"
 kind = "measure"
 milestone = "M4"
 status = "partial"
-tests = ["secs-audio::sim_round_trip_rates_lengths_latencies_and_relative_arrivals", "secs-audio::dolby_golden_ir_round_trip", "secs-audio::loopback_recovers_absolute_latency", "secs-audio::snr_matches_known_white_noise_within_one_db", "secs-audio::cancellation_during_position_returns_no_roles", "secs-audio::session_starts_input_before_output", "secs-audio::measurement_rejects_recording_issues_in_priority_order", "secs-audio::input_meter_reports_selected_channel_and_tolerates_skipped_windows", "secs-service::test_measure_two_positions_then_redo_last"]
+tests = [
+  "secs-audio::sim_round_trip_rates_lengths_latencies_and_relative_arrivals",
+  "secs-audio::dolby_golden_ir_round_trip",
+  "secs-audio::loopback_recovers_absolute_latency",
+  "secs-audio::snr_matches_known_white_noise_within_one_db",
+  "secs-audio::cancellation_during_position_returns_no_roles",
+  "secs-audio::session_starts_input_before_output",
+  "secs-audio::measurement_rejects_recording_issues_in_priority_order",
+  "secs-audio::input_meter_reports_selected_channel_and_tolerates_skipped_windows",
+  "secs-service::test_measure_two_positions_then_redo_last",
+  "secs-audio::arrivals_do_not_drift_when_the_microphone_clock_differs",
+  "secs-audio::clock_drift_is_removed_in_reverberant_and_noisy_rooms",
+  "secs-audio::an_unreliable_repeat_leaves_the_arrival_times_alone",
+  "secs-audio::a_shared_clock_keeps_the_arrival_times_bit_for_bit",
+  "secs-audio::a_late_playback_chain_keeps_its_snr_or_is_refused",
+  "secs-audio::a_silent_microphone_is_reported_as_silent",
+  "secs-service::native_measurement_logs_clipping_for_the_overloaded_role",
+  "secs-sys::a_failed_name_read_leaves_the_other_devices_selectable",
+  "secs-audio::the_first_sweep_waits_until_the_device_has_locked",
+  "secs-service::choosing_the_default_output_again_clears_the_stored_device",
+  "secs-service::native_sweep_lengths_fit_the_session_budget",
+]
 note = "new: sweep/session/IR core, simulated room and native OS adapters; maintainer hardware run remains (docs/adr/0005, docs/HARDWARE.md)"
 
 [[feature]]
@@ -999,6 +1110,7 @@ tests = [
   "secs-service::mic_calibration_set_get_clear_and_errors",
   "secs-service::mic_calibration_attach_gives_the_file_to_sweeps_only",
   "secs-service::mic_calibration_file_read_cannot_modify_a_replacement_project_td128",
+  "secs-audio::decimal_commas_are_refused",
 ]
 note = "REW/miniDSP response and sensitivity parser (UMIK 0° and 90° files, AGain, SERNO, REW headings skipped); the project's file is attached to native sweeps as meterCal, and to earlier sweeps on request (ADR 0015). Stored IRs stay unmodified; USB SPL requires known device gain"
 
@@ -1030,7 +1142,38 @@ id = "measure.rew_api"
 kind = "measure"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-rew::test_impulse_response_rejects_fractional_sample_rates", "secs-rew::test_plan_rejects_invalid_sweep_frequencies_and_levels", "secs-service::rew_plan_rejects_invalid_sweep_settings_from_project", "secs-rew::test_run_position_sequence_and_ir", "secs-rew::test_rew_progress_strings_reach_the_progress_callback", "secs-rew::test_r1_pro_required_uses_only_status", "secs-rew::test_r2_full_position_ignores_offline_hold_including_device_lookups", "secs-rew::test_r3_random_token_wrong_path_404_and_oversized_body_drained", "secs-rew::test_r4_fake_two_position_plan_uses_only_supplied_ir_source", "secs-rew::test_current_audio_reads_java_string_and_object_values", "secs-rew::test_current_audio_reads_asio_device_once_for_both_directions", "secs-rew::test_current_audio_tolerates_errors_empty_and_unknown_values", "secs-rew::test_driver_uses_list_cache", "secs-rew::test_set_driver_posts_and_drops_list_cache", "secs-rew::test_java_multichannel_count_uses_output_channels", "secs-rew::test_set_device_uses_java_body_timeout_and_drops_cache", "secs-rew::test_open_plan_devices_skips_missing_and_current_java_devices", "secs-rew::test_open_plan_devices_sets_asio_device_once", "secs-rew::test_fake_driver_and_devices_record_changes", "secs-service::test_measurements_follow_contract_shape", "secs-service::rew_measurements_capture_calibration_and_keep_bad_sensitivity_measurements", "secs-service::rew_source_devices_fall_back_only_to_names_in_rew_lists", "secs-service::subscribe_failure_is_noticed_td215", "secs-service::sidecar_build_failure_is_noticed_td215", "secs-service::late_progress_from_the_previous_role_is_ignored_td172", "secs-service::subscribe_failure_is_kept_when_the_role_then_fails_td215"]
+tests = [
+  "secs-rew::test_impulse_response_rejects_fractional_sample_rates",
+  "secs-rew::test_plan_rejects_invalid_sweep_frequencies_and_levels",
+  "secs-service::rew_plan_rejects_invalid_sweep_settings_from_project",
+  "secs-rew::test_run_position_sequence_and_ir",
+  "secs-rew::test_rew_progress_strings_reach_the_progress_callback",
+  "secs-rew::test_r1_pro_required_uses_only_status",
+  "secs-rew::test_r2_full_position_ignores_offline_hold_including_device_lookups",
+  "secs-rew::test_r3_random_token_wrong_path_404_and_oversized_body_drained",
+  "secs-rew::test_r4_fake_two_position_plan_uses_only_supplied_ir_source",
+  "secs-rew::test_current_audio_reads_java_string_and_object_values",
+  "secs-rew::test_current_audio_reads_asio_device_once_for_both_directions",
+  "secs-rew::test_current_audio_tolerates_errors_empty_and_unknown_values",
+  "secs-rew::test_driver_uses_list_cache",
+  "secs-rew::test_set_driver_posts_and_drops_list_cache",
+  "secs-rew::test_java_multichannel_count_uses_output_channels",
+  "secs-rew::test_set_device_uses_java_body_timeout_and_drops_cache",
+  "secs-rew::test_open_plan_devices_skips_missing_and_current_java_devices",
+  "secs-rew::test_open_plan_devices_sets_asio_device_once",
+  "secs-rew::test_fake_driver_and_devices_record_changes",
+  "secs-service::test_measurements_follow_contract_shape",
+  "secs-service::rew_measurements_capture_calibration_and_keep_bad_sensitivity_measurements",
+  "secs-service::rew_source_devices_fall_back_only_to_names_in_rew_lists",
+  "secs-service::subscribe_failure_is_noticed_td215",
+  "secs-service::sidecar_build_failure_is_noticed_td215",
+  "secs-service::late_progress_from_the_previous_role_is_ignored_td172",
+  "secs-service::subscribe_failure_is_kept_when_the_role_then_fails_td215",
+  "secs-rew::test_record_role_stops_the_sweep_when_polling_fails",
+  "secs-rew::test_open_plan_devices_keeps_the_output_on_asio",
+  "secs-service::rew_source_names_the_device_the_sweep_used",
+  "secs-rew::test_r2_record_role_ignores_and_restores_offline_hold",
+]
 upstream = "rewapi/rew.py, rewapi/callback.py"
 
 [[feature]]
@@ -1038,7 +1181,23 @@ id = "measure.mdat_import"
 kind = "measure"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::service_mdat_every_oracle_value_and_imported_secs_bytes", "secs-service::test_mdat_titles_match_biamp_roles", "secs-service::test_mdat_cancel_and_missing_file_leave_measurements_unchanged", "secs-service::test_mdat_dialog_repeated_duplicate_skip_and_cancel", "secs-service::mdat_scan_and_import_match_direct_oracle_bytes", "secs-service::import_rejects_a_row_with_non_finite_samples_naming_it_td263", "secs-service::import_rejects_an_empty_row_td263", "secs-service::sub_rows_titled_with_a_side_take_the_free_sub_roles"]
+tests = [
+  "secs-service::service_mdat_every_oracle_value_and_imported_secs_bytes",
+  "secs-service::test_mdat_titles_match_biamp_roles",
+  "secs-service::test_mdat_cancel_and_missing_file_leave_measurements_unchanged",
+  "secs-service::test_mdat_dialog_repeated_duplicate_skip_and_cancel",
+  "secs-service::mdat_scan_and_import_match_direct_oracle_bytes",
+  "secs-service::import_rejects_a_row_with_non_finite_samples_naming_it_td263",
+  "secs-service::import_rejects_an_empty_row_td263",
+  "secs-service::sub_rows_titled_with_a_side_take_the_free_sub_roles",
+  "secs-service::a_row_without_an_ir_does_not_stop_the_other_rows",
+  "secs-service::a_reimported_mdat_row_is_drawn_from_its_new_samples",
+  "secs-service::rows_titled_with_channel_words_keep_their_channel",
+  "secs-service::channels_picked_without_a_name_are_reported_as_guessed",
+  "secs-service::a_refused_mdat_says_what_is_wrong_with_the_file",
+  "secs-service::an_imported_measurement_keeps_its_spl_offset",
+  "secs-service::mdat_suggestions_follow_the_open_project_without_reclassifying_rows",
+]
 upstream = "wizard/step5_measure.py MdatAssignDialog, MdatFilesDialog"
 
 [[feature]]
@@ -1054,6 +1213,7 @@ tests = [
   "secs-service::dirac_import_skips_unplanned_and_outside_rows_and_rejects_bad_files",
   "secs-service::import_rejects_a_row_with_non_finite_samples_naming_it_td263",
   "secs-service::import_rejects_an_empty_row_td263",
+  "secs-service::dirac_suggestions_stop_at_the_last_position_in_the_layout",
 ]
 upstream = "new"
 note = "new: mdat 가져오기 흐름(mdat_scan, mdat_import)이 .liveproject도 받습니다. Dirac 위치 p는 위치 p+1, 채널 이름에서 역할 제안, t0 −0.25 s, 출처는 파일 이름입니다(ADR 0013)."
@@ -1080,7 +1240,23 @@ id = "cli.commands"
 kind = "cli"
 milestone = "M4"
 status = "implemented"
-tests = ["secs2r-cli::bootstrap_and_check_are_json_lines", "secs2r-cli::deterministic_run_and_sample_flow", "secs2r-cli::errors_exit_one_and_quiet_omits_events", "secs2r-cli::calibrate_parses_mimo_flag", "secs2r-cli::cli_export_records_utc_under_a_nonzero_clock_offset_td152"]
+tests = [
+  "secs2r-cli::bootstrap_and_check_are_json_lines",
+  "secs2r-cli::deterministic_run_and_sample_flow",
+  "secs2r-cli::errors_exit_one_and_quiet_omits_events",
+  "secs2r-cli::calibrate_parses_mimo_flag",
+  "secs2r-cli::cli_export_records_utc_under_a_nonzero_clock_offset_td152",
+  "secs2r-cli::project_new_keeps_an_existing_project_unless_forced",
+  "secs2r-cli::a_closed_output_pipe_ends_the_command",
+  "secs2r-cli::project_new_keeps_the_presets_subwoofers_unless_told",
+  "secs2r-cli::import_mdat_takes_the_rows_the_project_has_and_names_the_rest",
+  "secs2r-cli::rows_outside_the_project_are_split_off_whoever_filters_them",
+  "secs2r-cli::run_with_mimo_needs_a_project",
+  "secs2r-cli::mimo_names_the_missing_condition_before_calibrating",
+  "secs2r-cli::options_that_cannot_apply_are_refused",
+  "secs2r-cli::export_refuses_camilla_options_that_would_have_no_effect",
+  "secs2r-cli::a_quiet_save_says_that_a_foreign_mdat_was_kept",
+]
 
 [[feature]]
 id = "service.jobs"
@@ -1117,7 +1293,28 @@ id = "service.exports"
 kind = "service"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::project_session_create_open_save_and_save_as", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::filter_text_export_matches_direct_and_reopened_bytes_without_redesign", "secs-service::exports_after_reopening_match_pre_close_bytes", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::convolution_export_with_subs_and_mimo_reopens_byte_identically", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen", "secs-service::project_keys_strings_are_pinned", "secs-service::inputs_unchanged_since_is_false_after_a_config_settings_or_target_change", "secs-service::camilla_apply_reads_the_main_config_from_the_export_result", "secs-service::plan_export_rejects_the_four_invalid_requests_with_reasons", "secs-service::plan_export_marks_apply_plans_without_index_or_record", "secs-service::camilla_writer_stores_the_same_files_main_config_and_design_id", "secs-service::staged_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::before_after_mdat_writer_stores_the_same_files_main_config_and_design_id", "secs-service::filter_text_writer_stores_the_same_files_main_config_and_design_id", "secs-service::eqapo_writer_stores_the_same_files_main_config_and_design_id", "secs-service::convolution_writer_stores_the_same_files_main_config_and_design_id", "secs-service::the_last_export_records_the_mode_of_the_exported_result_td403"]
+tests = [
+  "secs-service::project_session_create_open_save_and_save_as",
+  "secs-service::oracle_project_calibrates_recommends_xo_and_exports",
+  "secs-service::filter_text_export_matches_direct_and_reopened_bytes_without_redesign",
+  "secs-service::exports_after_reopening_match_pre_close_bytes",
+  "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration",
+  "secs-service::convolution_export_with_subs_and_mimo_reopens_byte_identically",
+  "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen",
+  "secs-service::project_keys_strings_are_pinned",
+  "secs-service::inputs_unchanged_since_is_false_after_a_config_settings_or_target_change",
+  "secs-service::camilla_apply_reads_the_main_config_from_the_export_result",
+  "secs-service::plan_export_rejects_the_four_invalid_requests_with_reasons",
+  "secs-service::plan_export_marks_apply_plans_without_index_or_record",
+  "secs-service::camilla_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::staged_mdat_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::before_after_mdat_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::filter_text_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::eqapo_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::convolution_writer_stores_the_same_files_main_config_and_design_id",
+  "secs-service::the_last_export_records_the_mode_of_the_exported_result_td403",
+  "secs-service::export_content_errors_distinguish_file_errors",
+]
 note = "Exports include CamillaDSP, staged and before/after mdat, filter text, Equalizer APO, and complete convolution bundles; filter formats enforce subs/MIMO scope synchronously and reuse cached designs after reopening."
 
 [[feature]]
@@ -1132,7 +1329,16 @@ id = "service.level_monitor"
 kind = "service"
 milestone = "M5"
 status = "partial"
-tests = ["secs-service::mock_monitor_emits_stores_excludes_and_stops", "secs-service::native_monitor_meters_while_idle_and_closes_it_before_a_play", "secs-service::job_cancel_alone_stops_a_playing_level_monitor", "secs-service::rew_level_monitor_survives_a_failed_play_td265"]
+tests = [
+  "secs-service::mock_monitor_emits_stores_excludes_and_stops",
+  "secs-service::native_monitor_meters_while_idle_and_closes_it_before_a_play",
+  "secs-service::job_cancel_alone_stops_a_playing_level_monitor",
+  "secs-service::rew_level_monitor_survives_a_failed_play_td265",
+  "secs-service::rew_level_play_ends_only_after_rew_took_the_stop",
+  "secs-service::a_stop_rew_never_takes_fails_the_play_and_is_sent_again",
+  "secs-service::rew_level_monitor_opens_the_project_devices",
+  "secs-service::a_play_asked_of_an_ended_monitor_is_not_played_by_the_next",
+]
 note = "mock readings arrive during a play, REW readings arrive at its callback rate, and the native path meters the idle input in 0.1 s windows while closing that input before each play."
 
 [[feature]]
@@ -1140,7 +1346,7 @@ id = "service.status_watch"
 kind = "service"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::watch_reports_transitions_deduplicates_and_pauses_for_device_jobs"]
+tests = ["secs-service::watch_reports_transitions_deduplicates_and_pauses_for_device_jobs", "secs-service::the_watch_survives_the_stop_before_an_update"]
 
 [[feature]]
 id = "service.export_folders"
@@ -1187,6 +1393,7 @@ tests = [
   "secs-service::a_side_mdat_imported_in_part_is_kept_until_the_project_holds_all_of_it_td274",
   "secs-service::a_side_mdat_this_project_wrote_follows_a_cleared_position_td274",
   "secs-service::an_mdat_saved_there_while_the_side_mdat_is_built_is_kept_td274",
+  "secs-service::an_export_of_measurements_ends_stale_when_one_is_recorded_again",
 ]
 upstream = "calibration.py export_before_after_mdat (deviation F19)"
 note = "new: the REW mdat carries all (default), the original measurements of every position without a result, or the computed responses; file names say which. Original items use the stored WAV and its curves, computed items carry no curves (fixes the 0.29.0 double removal)."
@@ -1204,7 +1411,28 @@ id = "export.camilladsp"
 kind = "export"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-camilla::export_camilladsp_matches_oracle", "secs-camilla::invalid_values_write_nothing", "secs-camilla::fir_taps_that_overflow_f32_write_nothing_td45", "secs-camilla::duplicate_or_reserved_roles_write_nothing_td46", "secs-camilla::negative_delays_write_nothing_td94", "secs-camilla::controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema", "secs-camilla::camilla_exports_play_as_designed", "secs-graph::failed_second_install_restores_every_old_file", "secs-graph::fir_filename_collisions_are_rejected_td266", "secs-graph::symlinked_bundle_parent_is_refused_td270", "secs-graph::wav_data_len_refuses_riff_overflow_td225", "secs-graph::refused_oracle_edge_keeps_its_fixed_format_bytes_td182", "secs-camilla::option_note_newline_writes_nothing_td224", "secs-camilla::sub_mode_newline_writes_nothing_td224", "secs-graph::nonfinite_formats_match_python_td267", "secs-service::camilla_export_cancelled_before_commit_writes_nothing_td196", "secs-camilla::prepared_config_installs_the_bytes_write_config_writes"]
+tests = [
+  "secs-camilla::export_camilladsp_matches_oracle",
+  "secs-camilla::invalid_values_write_nothing",
+  "secs-camilla::fir_taps_that_overflow_f32_write_nothing_td45",
+  "secs-camilla::duplicate_or_reserved_roles_write_nothing_td46",
+  "secs-camilla::negative_delays_write_nothing_td94",
+  "secs-camilla::controller_metadata_headroom_bypass_labels_and_devices_follow_v4_schema",
+  "secs-camilla::camilla_exports_play_as_designed",
+  "secs-graph::failed_second_install_restores_every_old_file",
+  "secs-graph::fir_filename_collisions_are_rejected_td266",
+  "secs-graph::symlinked_bundle_parent_is_refused_td270",
+  "secs-graph::wav_data_len_refuses_riff_overflow_td225",
+  "secs-graph::refused_oracle_edge_keeps_its_fixed_format_bytes_td182",
+  "secs-camilla::option_note_newline_writes_nothing_td224",
+  "secs-camilla::sub_mode_newline_writes_nothing_td224",
+  "secs-graph::nonfinite_formats_match_python_td267",
+  "secs-service::camilla_export_cancelled_before_commit_writes_nothing_td196",
+  "secs-camilla::prepared_config_installs_the_bytes_write_config_writes",
+  "secs-camilla::supplementary_characters_use_yaml_escapes",
+  "secs-service::cached_rc_pieces_use_the_basis_recorded_at_calibration",
+  "secs-export::rc_pieces_use_agreement_and_lenient_evidence",
+]
 upstream = "calibration.py export_camilladsp"
 note = "The default writer remains byte-compatible with upstream. Service exports add design identity, capture labels, rounded headroom and controller-addressable correction/MIMO descriptions; these are new deviations from upstream."
 
@@ -1269,6 +1497,7 @@ tests = [
   "secs-filters::malformed_plans_return_errors_instead_of_panicking_td180",
   "secs-filters::convolution_guide_uses_python_fixed_numbers_td226",
   "secs-filters::convolution_guide_formats_exact_ties_like_python_td226",
+  "secs-filters::convolution_guide_names_summed_inputs_and_lfe",
 ]
 note = "New: complete f32 convolution IRs fold FIR, PEQ, crossovers, all-pass, gain, polarity and delay into one WAV and exact-DTFT CSV per reachable input/output pair, with routing metadata and shared headroom. Additional output rates are written into rate-named subfolders. Progress uses the stable stage id filters.convolution."
 
@@ -1287,6 +1516,14 @@ tests = [
   "secs-camilla::output_rates_resize_full_and_low_rate_mimo_firs",
   "secs-filters::output_rates_change_eqapo_text_and_convolution_bundles",
   "secs-service::changing_only_output_rate_keeps_calibration_fresh_for_export",
+  "secs-filters::writers_refuse_a_filter_above_the_output_nyquist",
+  "secs-camilla::camilla_refuses_a_filter_above_the_output_nyquist",
+  "secs-graph::output_rate_refuses_filters_at_or_above_half_the_rate",
+  "secs-graph::output_rate_checks_sub_mimo_and_lfe_operations",
+  "secs-service::export_names_the_filter_a_44100_hz_output_cannot_hold",
+  "secs-service::every_filter_export_refuses_a_band_above_the_output_nyquist",
+  "secs-service::zero_mode_warns_for_a_changed_treble_response_only",
+  "secs-service::independent_rate_cases_match_the_rbj_magnitude",
 ]
 note = "Projects keep a fixed or automatic output sample rate outside calibration identity. Export resolves automatic mode from the default output device, falls back to 48 kHz with a notice, converts every filter bundle explicitly, and keeps REW mdat at 48 kHz. The miniDSP preset uses 96 kHz; convolution exports may include distinct additional supported rates."
 
@@ -1321,7 +1558,13 @@ id = "export.camilla_mimo"
 kind = "export"
 milestone = "M3"
 status = "implemented"
-tests = ["secs-camilla::mimo_camilladsp_matches_four_oracles", "secs-camilla::empty_mimo_is_byte_identical_to_none", "secs-camilla::mimo_yaml_preserves_delay_filter_order_and_fir_shape", "secs-camilla::mimo_delay_is_filter_plus_support_alignment_plus_main_extra"]
+tests = [
+  "secs-camilla::mimo_camilladsp_matches_four_oracles",
+  "secs-camilla::empty_mimo_is_byte_identical_to_none",
+  "secs-camilla::mimo_yaml_preserves_delay_filter_order_and_fir_shape",
+  "secs-camilla::mimo_delay_is_filter_plus_support_alignment_plus_main_extra",
+  "secs-service::the_export_note_names_the_mimo_runs_own_support_cap",
+]
 upstream = "calibration.py export_camilladsp; export_camilladsp.py mimo_paths"
 
 [[feature]]
@@ -1346,7 +1589,7 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs-service::apply_camilla_covers_success_rejection_rollback_folder_and_design_matches", "secs-service::apply_camilla_gives_each_design_its_own_folder_so_reload_reads_its_firs", "secs-apply::failed_rollback_carries_both_reload_errors", "secs-service::rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path", "secs-service::failed_camilla_rollback_keeps_both_possible_active_generations", "secs-service::camilla_pruning_uses_the_reported_previous_path_after_a_marker_write_fails", "secs-service::unknown_camilla_previous_path_keeps_every_generation_and_retained_record", "secs-service::failed_camilla_apply_retains_the_reported_previous_path_without_a_marker", "secs-sys::rollback_failure_error_keeps_the_previous_config_path", "secs-camilla::one_running_pipeline_switches_generation_firs_by_unique_paths", "secs-apply::unanswered_selection_restores_and_reports_the_previous_path", "secs-service::camilla_apply_leaves_no_design_index_in_applied_td153"]
+tests = ["secs-service::apply_camilla_covers_success_rejection_rollback_folder_and_design_matches", "secs-service::apply_reports_the_same_output_rate_peq_notes_as_export", "secs-service::apply_camilla_gives_each_design_its_own_folder_so_reload_reads_its_firs", "secs-apply::failed_rollback_carries_both_reload_errors", "secs-service::rejected_camilla_generation_keeps_previous_bytes_and_restores_its_path", "secs-service::failed_camilla_rollback_keeps_both_possible_active_generations", "secs-service::camilla_pruning_uses_the_reported_previous_path_after_a_marker_write_fails", "secs-service::unknown_camilla_previous_path_keeps_every_generation_and_retained_record", "secs-service::failed_camilla_apply_retains_the_reported_previous_path_without_a_marker", "secs-sys::rollback_failure_error_keeps_the_previous_config_path", "secs-camilla::one_running_pipeline_switches_generation_firs_by_unique_paths", "secs-apply::unanswered_selection_restores_and_reports_the_previous_path", "secs-service::camilla_apply_leaves_no_design_index_in_applied_td153"]
 
 [[feature]]
 id = "ipc.apply_eqapo"
@@ -1354,7 +1597,7 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs-service::apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files", "secs-service::failed_eqapo_generation_install_preserves_every_previous_byte", "secs-service::failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced", "secs-service::apply_eqapo_prunes_a_link_without_touching_its_target", "secs-service::a_junction_target_is_refused_like_a_symlink_td197", "secs-service::applied_eqapo_manifest_names_every_installed_file_with_size_and_hash", "secs2r-cli::apply_eqapo_opens_the_project_and_uses_the_injected_install", "secs-service::eqapo_apply_leaves_no_design_index_in_the_config_root_td153", "secs-service::permission_denied_is_classified_by_kind_not_by_english_text_td154", "secs-service::an_apply_that_cannot_install_leaves_no_staging_folder_td311"]
+tests = ["secs-service::apply_eqapo_installs_reapplies_repairs_once_and_removes_stale_files", "secs-service::apply_reports_the_same_output_rate_peq_notes_as_export", "secs-service::failed_eqapo_generation_install_preserves_every_previous_byte", "secs-service::failed_eqapo_include_repair_keeps_every_generation_the_entry_has_referenced", "secs-service::apply_eqapo_prunes_a_link_without_touching_its_target", "secs-service::a_junction_target_is_refused_like_a_symlink_td197", "secs-service::applied_eqapo_manifest_names_every_installed_file_with_size_and_hash", "secs2r-cli::apply_eqapo_opens_the_project_and_uses_the_injected_install", "secs-service::eqapo_apply_leaves_no_design_index_in_the_config_root_td153", "secs-service::permission_denied_is_classified_by_kind_not_by_english_text_td154", "secs-service::an_apply_that_cannot_install_leaves_no_staging_folder_td311"]
 
 [[feature]]
 id = "ipc.revert_eqapo"
@@ -1370,7 +1613,15 @@ kind = "ipc"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs-service::apply_settings_round_trip_and_legacy_defaults", "secs-service::apply_settings_rejects_addresses_without_a_port", "secs2r-cli::apply_commands_parse", "secs-sys::equalizer_apo_variant_follows_the_install_folder_name"]
+tests = [
+  "secs-service::apply_settings_round_trip_and_legacy_defaults",
+  "secs-service::apply_settings_rejects_addresses_without_a_port",
+  "secs2r-cli::apply_commands_parse",
+  "secs-sys::equalizer_apo_variant_follows_the_install_folder_name",
+  "secs2r-cli::a_rolled_back_apply_is_a_failure",
+  "secs2r-cli::applied_generations_do_not_depend_on_the_working_folder",
+  "secs-sys::the_config_folder_is_absolute_or_none",
+]
 
 [[feature]]
 id = "ipc.host_install"
@@ -1420,7 +1671,45 @@ kind = "service"
 milestone = "M6"
 status = "implemented"
 upstream = "new"
-tests = ["secs2r-host::state_file_round_trip_missing_and_corrupt_handling", "secs-service::a_design_is_not_handed_over_once_its_level_left_manage_td291", "secs2r-host::installation_and_update_both_set_the_recovery_td295", "secs2r-host::a_failed_reinstall_leaves_no_step_with_the_service_stopped_td384", "secs2r-host::core_rejects_mutating_requests_without_transition_context", "secs2r-host::file_change_repairs_only_absent_or_damaged_pairs", "secs2r-host::log_rotates_once_at_the_size_cap", "secs2r-host::changing_owner_discards_the_previous_users_targets", "secs2r-host::same_owner_keeps_targets_omitted_from_an_update", "secs2r-host::failed_eqapo_repair_does_not_stop_camilla_or_the_driver", "secs2r-host::logoff_only_stops_a_child_running_in_that_session", "secs2r-host::core_keeps_one_thousand_logs_and_bounds_the_serialized_response", "secs2r-host::watcher_failure_damages_eqapo_and_still_accepts_stop_managing", "secs2r-host::watcher_failure_keeps_the_loop_and_later_effects", "secs-sys::worker_error_reports_nonzero_service_exit", "secs-sys::real_pipe_slot_never_releases_name_between_accept_polls", "secs-sys::checked_pipe_call_rejects_a_test_process_server", "secs-sys::slow_handler_gets_a_response_with_a_fresh_write_deadline", "secs2r-host::set_managed_accepts_takeover_and_logoff_while_work_is_pending", "secs2r-host::owner_console_disconnect_stops_the_child_and_marks_no_session", "secs2r-host::owner_console_connect_launches_and_repairs", "secs2r-host::other_users_console_connect_marks_other_user", "secs2r-host::one_child_exit_schedules_the_first_backoff_and_counts_it", "secs2r-host::five_exits_within_five_minutes_give_up", "secs2r-host::exit_without_a_session_schedules_nothing", "secs2r-host::restart_tick_after_restart_due_launches", "secs2r-host::owner_logoff_and_stop_managing_clear_restart_due_and_stop", "secs2r-host::fake_platform_records_no_session_after_owner_logoff", "secs2r-host::port_busy_backs_off_and_gives_up_on_the_fifth", "secs-sys::service_session_change_maps_console_switch_events", "secs2r-host::releasing_equalizer_apo_leaves_camilla_running_td290", "secs-service::leaving_the_manage_level_releases_that_target_first_td291", "secs-service::the_level_stays_when_the_service_does_not_let_go_td291", "secs2r-host::releasing_camilla_ends_it_for_good_and_keeps_the_equalizer_apo_lines_td291", "secs-sys::a_request_the_service_does_not_know_gets_an_answer_td290"]
+tests = [
+  "secs2r-host::state_file_round_trip_missing_and_corrupt_handling",
+  "secs-service::a_design_is_not_handed_over_once_its_level_left_manage_td291",
+  "secs2r-host::installation_and_update_both_set_the_recovery_td295",
+  "secs2r-host::a_failed_reinstall_leaves_no_step_with_the_service_stopped_td384",
+  "secs2r-host::core_rejects_mutating_requests_without_transition_context",
+  "secs2r-host::file_change_repairs_only_absent_or_damaged_pairs",
+  "secs2r-host::log_rotates_once_at_the_size_cap",
+  "secs2r-host::changing_owner_discards_the_previous_users_targets",
+  "secs2r-host::same_owner_keeps_targets_omitted_from_an_update",
+  "secs2r-host::failed_eqapo_repair_does_not_stop_camilla_or_the_driver",
+  "secs2r-host::logoff_only_stops_a_child_running_in_that_session",
+  "secs2r-host::core_keeps_one_thousand_logs_and_bounds_the_serialized_response",
+  "secs2r-host::watcher_failure_damages_eqapo_and_still_accepts_stop_managing",
+  "secs2r-host::watcher_failure_keeps_the_loop_and_later_effects",
+  "secs-sys::worker_error_reports_nonzero_service_exit",
+  "secs-sys::real_pipe_slot_never_releases_name_between_accept_polls",
+  "secs-sys::checked_pipe_call_rejects_a_test_process_server",
+  "secs-sys::slow_handler_gets_a_response_with_a_fresh_write_deadline",
+  "secs2r-host::set_managed_accepts_takeover_and_logoff_while_work_is_pending",
+  "secs2r-host::owner_console_disconnect_stops_the_child_and_marks_no_session",
+  "secs2r-host::owner_console_connect_launches_and_repairs",
+  "secs2r-host::other_users_console_connect_marks_other_user",
+  "secs2r-host::one_child_exit_schedules_the_first_backoff_and_counts_it",
+  "secs2r-host::five_exits_within_five_minutes_give_up",
+  "secs2r-host::exit_without_a_session_schedules_nothing",
+  "secs2r-host::restart_tick_after_restart_due_launches",
+  "secs2r-host::owner_logoff_and_stop_managing_clear_restart_due_and_stop",
+  "secs2r-host::fake_platform_records_no_session_after_owner_logoff",
+  "secs2r-host::port_busy_backs_off_and_gives_up_on_the_fifth",
+  "secs-sys::service_session_change_maps_console_switch_events",
+  "secs2r-host::releasing_equalizer_apo_leaves_camilla_running_td290",
+  "secs-service::leaving_the_manage_level_releases_that_target_first_td291",
+  "secs-service::the_level_stays_when_the_service_does_not_let_go_td291",
+  "secs2r-host::releasing_camilla_ends_it_for_good_and_keeps_the_equalizer_apo_lines_td291",
+  "secs-sys::a_request_the_service_does_not_know_gets_an_answer_td290",
+  "secs-service::a_level_raised_while_a_lowering_waits_is_let_go_too",
+  "secs-service::an_effect_that_lowers_the_other_target_does_not_deadlock",
+]
 
 [[feature]]
 id = "host.shell"
@@ -1520,28 +1809,72 @@ id = "ipc.project_new"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::new_projects_match_upstream_bytes", "secs-service::tutorial_projects_block_save_without_writing", "secs-service::tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the_session", "secs-service::tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210", "secs-service::a_project_without_a_path_is_refused_and_the_open_one_stays_td313", "secs-service::a_new_tutorial_removes_folders_no_running_instance_holds_td402", "secs-service::a_project_that_cannot_be_written_names_its_path_td208"]
+tests = [
+  "secs-types::every_method_name_is_listed_and_parses",
+  "secs-service::new_projects_match_upstream_bytes",
+  "secs-service::tutorial_projects_block_save_without_writing",
+  "secs-service::tutorial_measurements_and_results_stay_in_a_temporary_folder_removed_with_the_session",
+  "secs-service::tutorial_folder_lives_under_app_data_and_refuses_an_existing_path_td210",
+  "secs-service::a_project_without_a_path_is_refused_and_the_open_one_stays_td313",
+  "secs-service::a_new_tutorial_removes_folders_no_running_instance_holds_td402",
+  "secs-service::a_project_that_cannot_be_written_names_its_path_td208",
+  "secs-service::a_new_project_over_a_calibrated_one_starts_without_its_results",
+]
 
 [[feature]]
 id = "ipc.sample_load"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::sample_load_embedded_keeps_only_position_one", "secs-service::sample_load_synthetic_structure_and_determinism", "secs-service::a_sample_load_cancelled_while_it_prepares_keeps_the_measurements_td405"]
+tests = [
+  "secs-types::every_method_name_is_listed_and_parses",
+  "secs-service::sample_load_embedded_keeps_only_position_one",
+  "secs-service::sample_load_synthetic_structure_and_determinism",
+  "secs-service::a_sample_load_cancelled_while_it_prepares_keeps_the_measurements_td405",
+  "secs-service::a_sink_can_read_the_project_while_a_sample_loads",
+]
 
 [[feature]]
 id = "ipc.project_open"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::exports_after_reopening_match_pre_close_bytes", "secs-service::old_cache_without_run_key_keeps_calibration_but_marks_mimo_stale", "secs-service::project_open_surfaces_sidecar_warnings_td183", "secs-service::opening_a_missing_project_names_the_path_td208", "secs-service::project_open_permission_denied_maps_to_permission_denied_td208"]
+tests = [
+  "secs-types::every_method_name_is_listed_and_parses",
+  "secs-service::exports_after_reopening_match_pre_close_bytes",
+  "secs-service::old_cache_without_run_key_keeps_calibration_but_marks_mimo_stale",
+  "secs-service::project_open_surfaces_sidecar_warnings_td183",
+  "secs-service::opening_a_missing_project_names_the_path_td208",
+  "secs-service::project_open_permission_denied_maps_to_permission_denied_td208",
+  "secs-service::split_main_opens_as_single_amp_without_renumbering",
+  "secs-service::split_main_band_measurements_do_not_count_as_full_range",
+  "secs-service::an_old_project_crossover_is_shown_without_being_stored",
+]
 
 [[feature]]
 id = "ipc.project_save"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::malformed_requests_become_invalid_request_envelopes", "secs-service::project_session_create_open_save_and_save_as", "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched", "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04", "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409", "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409", "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410", "secs-service::a_denied_read_is_told_from_a_denied_write_td208", "secs-service::a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324"]
+tests = [
+  "secs-types::every_method_name_is_listed_and_parses",
+  "secs-service::malformed_requests_become_invalid_request_envelopes",
+  "secs-service::project_session_create_open_save_and_save_as",
+  "secs-service::save_as_failure_and_nested_destination_leave_projects_untouched",
+  "secs-service::extension_only_save_as_without_a_source_measurement_folder_succeeds_td04",
+  "secs-service::other_requests_are_answered_while_save_as_copies_the_measurements_td409",
+  "secs-service::what_changed_during_the_copy_is_in_the_saved_project_td409",
+  "secs-service::a_failed_save_puts_the_previous_project_back_or_says_where_it_is_td410",
+  "secs-service::a_denied_read_is_told_from_a_denied_write_td208",
+  "secs-service::a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324",
+  "secs-service::save_as_keeps_a_measurement_folder_without_a_project",
+  "secs-service::save_as_follows_an_entry_that_names_the_folder_another_way",
+  "secs-service::a_missing_measurement_keeps_the_project_it_would_replace",
+  "secs-service::save_as_takes_the_new_name_unless_the_user_chose_one",
+  "secs-service::a_save_after_a_cancel_gets_a_side_mdat_job_of_its_own",
+  "secs-service::a_measurement_recorded_while_the_side_mdat_is_read_is_not_mixed_with_the_old_one",
+  "secs-service::a_save_while_a_replaced_project_is_removed_is_the_side_mdat_that_stays",
+]
 
 [[feature]]
 id = "ipc.project_info"
@@ -1555,7 +1888,29 @@ id = "ipc.calibrate"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::calibration_snapshot_clamps_override_boost_like_settings_edit", "secs-service::calibrate_params_settings_are_checked_like_edits", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code", "secs-service::engine_measurement_errors_preserve_context_and_diagnostic_details", "secs-types::every_method_name_is_listed_and_parses", "secs-types::calibrate_mimo_defaults_false_on_the_wire", "secs-service::oracle_project_calibrates_recommends_xo_and_exports", "secs-service::cancelled_calibration_preserves_previous_results", "secs-service::calibrate_with_mimo_matches_separate_runs_and_orders_progress", "secs-service::calibrate_with_mimo_refuses_disabled_and_too_few_positions_before_starting", "secs-service::cancelling_calibrate_during_mimo_keeps_only_the_new_calibration", "secs-service::mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage", "sound-equalization-and-correction-system-rust-api::engine_calibrate_passes_the_mimo_flag", "secs2r-cli::calibrate_parses_mimo_flag", "secs-local-api::calibration_summary_notes_are_typed_on_the_wire", "secs-types::note_json_rejects_non_finite_numbers", "secs-service::calibration_names_configured_speakers_without_a_measurement"]
+tests = [
+  "secs-service::calibration_snapshot_clamps_override_boost_like_settings_edit",
+  "secs-service::calibrate_params_settings_are_checked_like_edits",
+  "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code",
+  "secs-service::engine_measurement_errors_preserve_context_and_diagnostic_details",
+  "secs-types::every_method_name_is_listed_and_parses",
+  "secs-types::calibrate_mimo_defaults_false_on_the_wire",
+  "secs-service::oracle_project_calibrates_recommends_xo_and_exports",
+  "secs-service::cancelled_calibration_preserves_previous_results",
+  "secs-service::calibrate_with_mimo_matches_separate_runs_and_orders_progress",
+  "secs-service::calibrate_with_mimo_refuses_disabled_and_too_few_positions_before_starting",
+  "secs-service::cancelling_calibrate_during_mimo_keeps_only_the_new_calibration",
+  "secs-service::mimo_failure_after_combined_calibration_keeps_calibration_and_marks_stage",
+  "sound-equalization-and-correction-system-rust-api::engine_calibrate_passes_the_mimo_flag",
+  "secs2r-cli::calibrate_parses_mimo_flag",
+  "secs-local-api::calibration_summary_notes_are_typed_on_the_wire",
+  "secs-types::note_json_rejects_non_finite_numbers",
+  "secs-service::calibration_names_configured_speakers_without_a_measurement",
+  "secs-service::calibration_names_positions_measured_at_another_level",
+  "secs-service::calibration_names_imported_roles_mixed_with_native_measurements",
+  "secs-service::an_unreadable_measurement_is_named_with_its_role_and_position",
+  "secs-service::an_answered_old_crossover_sent_back_still_matches_the_result",
+]
 
 [[feature]]
 id = "ipc.recommend_xo"
@@ -1569,14 +1924,14 @@ id = "ipc.mimo"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::an_iir_result_does_not_depend_on_the_device_choice"]
 
 [[feature]]
 id = "ipc.results"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen"]
+tests = ["secs-types::every_method_name_is_listed_and_parses", "secs-service::room_dba_mimo_runs_and_becomes_stale_after_recalibration", "secs-service::stale_calibration_exports_with_flag_and_cache_survives_reopen", "secs-service::verdict_distinguishes_identical_positions_from_one_complete_position", "secs-service::cache_distinguishes_computed_zero_spread_from_legacy_zero"]
 
 [[feature]]
 id = "results.mimo_scorecard"
@@ -1620,7 +1975,13 @@ id = "ipc.measure_configure"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::configure_validates_fields_and_host_stub_reports_its_error", "secs-service::measure_configure_opens_selected_rew_device_after_project_update", "secs-service::rew_driver_and_devices_stay_while_a_measurement_runs", "secs-service::rew_launch_tries_the_configured_executable_first_td221"]
+tests = [
+  "secs-service::configure_validates_fields_and_host_stub_reports_its_error",
+  "secs-service::measure_configure_opens_selected_rew_device_after_project_update",
+  "secs-service::rew_driver_and_devices_stay_while_a_measurement_runs",
+  "secs-service::rew_launch_tries_the_configured_executable_first_td221",
+  "secs-service::rew_launch_keeps_the_local_choice_across_projects_and_settings_updates",
+]
 
 [[feature]]
 id = "ipc.measure_config_get"
@@ -1655,7 +2016,13 @@ id = "ipc.level_stop"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::level_stop_stops_only_the_play_and_keeps_the_monitor", "secs-service::rew_level_stop_stops_generator_but_keeps_subscription_alive"]
+tests = [
+  "secs-service::level_stop_stops_only_the_play_and_keeps_the_monitor",
+  "secs-service::rew_level_stop_stops_generator_but_keeps_subscription_alive",
+  "secs-service::rew_level_play_ends_only_after_rew_took_the_stop",
+  "secs-service::a_stop_rew_never_takes_fails_the_play_and_is_sent_again",
+  "secs-service::rew_level_stop_during_setup_never_plays",
+]
 
 [[feature]]
 id = "ipc.measure_position"
@@ -1668,6 +2035,8 @@ tests = [
   "secs-service::mock_measure_reports_in_role_stages_td171",
   "secs-service::subscribe_failure_is_noticed_td215",
   "secs-service::sidecar_build_failure_is_noticed_td215",
+  "secs-service::rew_failed_cancel_is_reported_even_if_the_job_is_cancelled",
+  "secs-service::a_failed_role_keeps_the_previous_position",
 ]
 
 [[feature]]
@@ -1682,14 +2051,29 @@ id = "ipc.undo"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::position_clear_undo_is_byte_exact_and_single_use"]
+tests = [
+  "secs-service::position_clear_undo_is_byte_exact_and_single_use",
+  "secs-service::undo_takes_back_the_layout_change_with_the_measurements",
+  "secs-service::an_undo_that_could_not_be_saved_can_be_tried_again",
+  "secs-service::an_undo_token_ends_when_its_position_is_measured_again",
+  "secs-service::a_recording_ends_the_undo_of_its_own_position_only",
+  "secs-service::an_undo_after_save_as_reads_from_the_new_folder",
+]
 
 [[feature]]
 id = "ipc.rew_launch"
 kind = "ipc"
 milestone = "M4"
 status = "implemented"
-tests = ["secs-service::rew_launch_classifies_reasons_and_returns_after_spawn", "secs-service::configure_validates_fields_and_host_stub_reports_its_error", "secs-service::rew_launch_tries_the_configured_executable_first_td221", "secs-sys::a_configured_executable_that_is_missing_is_reported_with_its_path_td221"]
+tests = [
+  "secs-service::rew_launch_classifies_reasons_and_returns_after_spawn",
+  "secs-service::configure_validates_fields_and_host_stub_reports_its_error",
+  "secs-service::rew_launch_tries_the_configured_executable_first_td221",
+  "secs-sys::a_configured_executable_that_is_missing_is_reported_with_its_path_td221",
+  "secs-service::rew_launch_ignores_the_executable_a_project_names",
+  "secs-service::rew_launch_keeps_the_local_choice_across_projects_and_settings_updates",
+  "secs-sys::a_macos_app_bundle_is_a_startable_executable",
+]
 
 [[feature]]
 id = "ipc.mdat_scan"
@@ -1731,7 +2115,7 @@ id = "ipc.config_set_speaker"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::config_edit_methods_mark_dirty_and_emit_upstream_patch_sheet"]
+tests = ["secs-service::config_edit_methods_mark_dirty_and_emit_upstream_patch_sheet", "secs-service::config_set_speaker_without_a_band_index_edits_the_first_band", "secs-service::a_refused_speaker_edit_leaves_the_configuration_unchanged"]
 
 [[feature]]
 id = "ipc.config_add_speaker"
@@ -1759,7 +2143,7 @@ id = "ipc.config_validate"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-project::project_edge_contracts_match_oracle", "secs-service::service_config_oracle_replays_values_and_saved_project_bytes"]
+tests = ["secs-project::project_edge_contracts_match_oracle", "secs-service::service_config_oracle_replays_values_and_saved_project_bytes", "secs-project::an_output_above_the_stored_range_is_reported_before_saving"]
 
 [[feature]]
 id = "ipc.patch_sheet_csv"
@@ -1803,7 +2187,7 @@ id = "ipc.position_estimate"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes"]
+tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes", "secs-service::native_position_estimate_is_the_length_of_the_sequence"]
 
 [[feature]]
 id = "ipc.target_get"
@@ -1838,7 +2222,7 @@ id = "ipc.target_load"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::custom_preset_is_empty_and_target_load_is_bounded"]
+tests = ["secs-service::custom_preset_is_empty_and_target_load_is_bounded", "secs-service::target_load_names_a_file_that_is_no_target"]
 
 [[feature]]
 id = "ipc.calibration_settings_get"
@@ -1868,7 +2252,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "calibration.py sub_filter_warnings"
-tests = ["secs-service::settings_edits_and_sub_warnings_replay_upstream_oracle"]
+tests = ["secs-service::settings_edits_and_sub_warnings_replay_upstream_oracle", "secs-service::a_single_weak_sub_warns_in_calibration_results"]
 
 [[feature]]
 id = "ipc.rew_info"
@@ -1876,7 +2260,12 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "rewapi/rew.py; wizard/step1_devices.py"
-tests = ["secs-service::rew_info_uses_injected_transport_and_preserves_unknown_facts", "secs-rew::rew_info_reads_recorded_api_shapes_without_writes", "secs-rew::fake_rew_info_covers_running_no_api_and_no_pro"]
+tests = [
+  "secs-service::rew_info_uses_injected_transport_and_preserves_unknown_facts",
+  "secs-rew::rew_info_reads_recorded_api_shapes_without_writes",
+  "secs-rew::fake_rew_info_covers_running_no_api_and_no_pro",
+  "secs-service::rew_info_names_the_configured_executable",
+]
 
 [[feature]]
 id = "ipc.rew_driver_set"
@@ -1905,7 +2294,7 @@ id = "ipc.app_settings_set"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::app_settings_are_versioned_bounded_and_capped"]
+tests = ["secs-service::app_settings_are_versioned_bounded_and_capped", "secs-service::rew_launch_keeps_the_local_choice_across_projects_and_settings_updates"]
 
 [[feature]]
 id = "ipc.local_api_status"
@@ -1949,6 +2338,7 @@ tests = [
   "sound-equalization-and-correction-system-rust-api::call_and_wait_has_the_result_of_a_job_that_ends_before_the_answer_td277",
   "sound-equalization-and-correction-system-rust-api::call_and_wait_takes_only_the_saves_own_job_for_its_end_td324",
   "sound-equalization-and-correction-system-rust-api::a_retired_calibration_setting_is_refused_with_its_replacement_td276",
+  "sound-equalization-and-correction-system-rust-api::the_embedded_example_names_an_absolute_export_folder",
 ]
 note = "ADR 0016: one supported crates.io facade for embedding the file-based engine or driving a running app through the authenticated local API."
 
@@ -1965,7 +2355,18 @@ id = "api.dotnet"
 kind = "api"
 milestone = "M6"
 status = "implemented"
-tests = ["secs-dotnet-sys::bootstrap_reports_the_native_crate_version", "secs-dotnet-sys::fresh_engine_results_preserve_structured_api_error", "secs-dotnet-sys::unknown_engine_handle_is_an_error_and_free_is_a_no_op", "secs-dotnet-sys::pointer_validation_accepts_only_representable_buffers", "secs-dotnet-sys::short_result_buffer_keeps_the_result", "secs-dotnet-sys::results_table_is_capped_and_evicts_the_oldest_td205", "secs-dotnet-sys::guard_turns_a_panic_into_an_internal_error", "secs-dotnet-sys::client_answers_of_another_app_version_pass_unchanged_td271", "secs-dotnet-sys::freeing_a_handle_leaves_the_table_open_while_its_value_ends_td322"]
+tests = [
+  "secs-dotnet-sys::bootstrap_reports_the_native_crate_version",
+  "secs-dotnet-sys::fresh_engine_results_preserve_structured_api_error",
+  "secs-dotnet-sys::unknown_engine_handle_is_an_error_and_free_is_a_no_op",
+  "secs-dotnet-sys::pointer_validation_accepts_only_representable_buffers",
+  "secs-dotnet-sys::short_result_buffer_keeps_the_result",
+  "secs-dotnet-sys::results_table_is_capped_and_evicts_the_oldest_td205",
+  "secs-dotnet-sys::guard_turns_a_panic_into_an_internal_error",
+  "secs-dotnet-sys::client_answers_of_another_app_version_pass_unchanged_td271",
+  "secs-dotnet-sys::freeing_a_handle_leaves_the_table_open_while_its_value_ends_td322",
+  "secs-dotnet-sys::freeing_an_engine_cancels_a_job_another_thread_waits_for",
+]
 note = "ADR 0032: NuGet package Secs2R exposes the embedded engine and authenticated local API client to C#, .NET and Unity through the C ABI isolation crate secs-dotnet-sys. bindings/dotnet/tests/Secs2R.Tests/PackageTests.cs::SecsExceptionCarriesParams verifies structured parameters. bindings/dotnet/tests/Secs2R.Tests installs the packed package and verifies versions, structured errors, closed-port failure, event cancellation and a mock-measurement calibration with an Equalizer APO export."
 
 [[feature]]
@@ -1994,6 +2395,7 @@ tests = [
   "secs-local-api::progressing_near_limit_upload_is_not_timed_out_td126",
   "secs-local-api::idle_request_body_returns_request_timeout_td126",
   "secs-local-api::stop_finishes_while_authenticated_chunked_body_keeps_trickling_td126",
+  "secs-local-api::other_request_shapes_are_refused",
 ]
 note = "ADR 0016: opt-in 127.0.0.1 HTTP/WebSocket API with bearer authentication, shared service dispatch, status aggregation, events, and app-owned lifecycle."
 
@@ -2002,7 +2404,7 @@ id = "service.config_edit"
 kind = "service"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes", "secs-service::destructive_config_and_layout_edits_require_confirmation_and_undo_once"]
+tests = ["secs-service::service_config_oracle_replays_values_and_saved_project_bytes", "secs-service::destructive_config_and_layout_edits_require_confirmation_and_undo_once", "secs-service::configuration_changes_that_clear_measurements_wait_for_a_running_measurement"]
 note = "project editors stay dirty until project_save; destructive configuration and arrangement changes require confirmation and issue project-local single-use undo tokens"
 
 [[feature]]
@@ -2018,7 +2420,12 @@ id = "calibration.xo_rec_stale"
 kind = "service"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-project::xo_recommendation_metadata_round_trips_and_defaults_are_compatible", "secs-service::xo_recommendation_staleness_ignores_xo_and_clears_after_recommendation"]
+tests = [
+  "secs-project::xo_recommendation_metadata_round_trips_and_defaults_are_compatible",
+  "secs-service::xo_recommendation_staleness_ignores_xo_and_clears_after_recommendation",
+  "secs-service::the_recommendation_switch_turns_on_again_after_a_crossover_edit",
+  "secs-project::xo_rec_include_survives_a_crossover_that_differs_from_the_recommendation",
+]
 note = "D50: a recommendation fingerprint marks stored XO recommendations stale after measurement, target, configuration, or relevant settings changes"
 
 [[feature]]
@@ -2036,7 +2443,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "step_calibration.py _refresh_result, _draw_xo, _draw_subs"
-tests = ["secs-service::result_display_matches_replayed_oracle", "secs-service::result_curves_lines_take_values_and_staleness"]
+tests = ["secs-service::result_display_matches_replayed_oracle", "secs-service::result_curves_lines_take_values_and_staleness", "secs-service::a_sub_preview_is_levelled_in_its_own_band"]
 
 [[feature]]
 id = "ipc.result_lines"
@@ -2044,7 +2451,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "step_calibration.py metrics, filters and BA table"
-tests = ["secs-service::result_display_matches_replayed_oracle", "secs-service::result_curves_lines_take_values_and_staleness"]
+tests = ["secs-service::result_display_matches_replayed_oracle", "secs-service::result_curves_lines_take_values_and_staleness", "secs-service::reopened_results_keep_the_scorecard_and_sub_values"]
 
 [[feature]]
 id = "ipc.sub_take_values"
@@ -2052,7 +2459,7 @@ kind = "ipc"
 milestone = "M5"
 status = "implemented"
 upstream = "calibration.py CalibrationSettings.take_sub_values"
-tests = ["secs-service::result_curves_lines_take_values_and_staleness"]
+tests = ["secs-service::result_curves_lines_take_values_and_staleness", "secs-service::reopened_results_keep_the_scorecard_and_sub_values"]
 
 [[feature]]
 id = "service.curves"
@@ -2060,7 +2467,17 @@ kind = "service"
 milestone = "M5"
 status = "implemented"
 upstream = "step5_measure.py and step_calibration.py display curves and result lines"
-tests = ["secs-service::measurement_curves_match_oracle_and_selection", "secs-service::measurement_curves_share_the_configured_reference", "secs-service::result_display_matches_replayed_oracle", "secs-service::result_curves_lines_take_values_and_staleness", "secs-service::curve_requests_validate_and_require_project", "secs-service::subs_only_run_feeds_the_ba_tab_until_the_next_full_run"]
+tests = [
+  "secs-service::measurement_curves_match_oracle_and_selection",
+  "secs-service::measurement_curves_share_the_configured_reference",
+  "secs-service::result_display_matches_replayed_oracle",
+  "secs-service::result_curves_lines_take_values_and_staleness",
+  "secs-service::curve_requests_validate_and_require_project",
+  "secs-service::subs_only_run_feeds_the_ba_tab_until_the_next_full_run",
+  "secs-service::reopened_results_keep_the_scorecard_and_sub_values",
+  "secs-service::a_sub_preview_is_levelled_in_its_own_band",
+  "secs-service::the_measurement_axis_widens_to_loud_and_quiet_channels",
+]
 # ---- Host and live service IPC (M5) ----
 
 [[feature]]
@@ -2075,7 +2492,12 @@ id = "ipc.dialog_save_project"
 kind = "ipc"
 milestone = "M5"
 status = "implemented"
-tests = ["secs-service::host_requests_forward_parameters_and_cancellation"]
+tests = [
+  "secs-service::host_requests_forward_parameters_and_cancellation",
+  "secs2r::a_project_name_always_ends_in_secs",
+  "secs2r::completing_a_name_asks_again_before_replacing_a_project",
+  "secs2r::a_suggested_project_path_is_split_into_folder_and_name",
+]
 
 [[feature]]
 id = "ipc.dialog_pick_mdat"
@@ -2239,7 +2661,19 @@ kind = "engine"
 milestone = "M5"
 status = "implemented"
 upstream = "correction_engine.py schroeder_hz; ADR 0021 (D46)"
-tests = ["secs-engine::rc_lenient_synthetic_decay_bands_follow_room_treatment", "secs-engine::rc_lenient_uses_every_main_and_position_without_reference_weighting", "secs-engine::rc_agreement_stops_at_first_non_improving_band_and_weights_positions", "secs-engine::rc_agreement_design_runs_two_passes_and_preserves_manual_override", "secs-project::rc_upper_round_trip_and_legacy_unknown_defaults", "secs-service::rc_agreement_calibration_fails_with_typed_position_reason", "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code", "secs-engine::schroeder_reserves_the_actual_ir_length_before_analysis", "secs-engine::schroeder_cancels_during_sample_processing", "secs-engine::schroeder_chunked_filter_preserves_sosfilt_bits"]
+tests = [
+  "secs-engine::rc_lenient_synthetic_decay_bands_follow_room_treatment",
+  "secs-engine::rc_lenient_uses_every_main_and_position_without_reference_weighting",
+  "secs-engine::rc_agreement_stops_at_first_non_improving_band_and_weights_positions",
+  "secs-engine::rc_agreement_design_runs_two_passes_and_preserves_manual_override",
+  "secs-project::rc_upper_round_trip_and_legacy_unknown_defaults",
+  "secs-service::rc_agreement_calibration_fails_with_typed_position_reason",
+  "secs-types::every_note_variant_round_trips_json_with_its_snake_case_code",
+  "secs-engine::schroeder_reserves_the_actual_ir_length_before_analysis",
+  "secs-engine::schroeder_cancels_during_sample_processing",
+  "secs-engine::schroeder_chunked_filter_preserves_sosfilt_bits",
+  "secs-engine::agreement_counts_only_positions_with_a_usable_main",
+]
 
 [[feature]]
 id = "engine.rc_hi_transition"

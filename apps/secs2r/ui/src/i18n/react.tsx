@@ -46,7 +46,9 @@ export type FormatNumber = (value: number, digits?: number) => string;
 /** "+1.5" / "−3.0": a sign on every value but one that rounds to zero. */
 export function signedNumber(number: FormatNumber, value: number, digits: number): string {
   const text = number(value, digits);
-  return value > 0 && text !== number(0, digits) ? `+${text}` : text;
+  const zero = number(0, digits);
+  if (text === zero || text === `−${zero}`) return zero;
+  return value > 0 ? `+${text}` : text;
 }
 
 /** A value without group separators ("20000", not "20,000"), for numbers the user types back into a field. */

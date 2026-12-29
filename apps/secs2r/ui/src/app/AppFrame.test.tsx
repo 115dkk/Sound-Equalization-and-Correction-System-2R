@@ -221,6 +221,31 @@ describe("app frame", () => {
     expect(handlers.onHelp).toHaveBeenCalledOnce();
   });
 
+  it("leaves Option+arrow to a text field on macOS, where it moves the caret by a word", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const fields = ["<input type='text'>", "<textarea></textarea>", "<div contenteditable='true'></div>", "<input type='checkbox'>", "<button></button>"].map((html) => {
+      const box = document.createElement("div");
+      box.innerHTML = html;
+      document.body.append(box);
+      return box.firstElementChild as HTMLElement;
+    });
+    try {
+      const handlers = setup("measure");
+      const press = (target: HTMLElement) => fireEvent.keyDown(target, { key: "ArrowRight", altKey: true });
+      // fireEvent answers false once the event's default is prevented.
+      for (const field of fields.slice(0, 3)) expect(press(field)).toBe(true);
+      expect(handlers.onNavigate).not.toHaveBeenCalled();
+      for (const field of fields.slice(3)) expect(press(field)).toBe(false);
+      expect(handlers.onNavigate).toHaveBeenCalledTimes(2);
+      platform.mockReturnValue("Win32");
+      expect(press(fields[0]!)).toBe(false);
+      expect(handlers.onNavigate).toHaveBeenCalledTimes(3);
+    } finally {
+      platform.mockRestore();
+      for (const field of fields) field.parentElement!.remove();
+    }
+  });
+
   /** A row's value as its lines' words, in reading order. */
   const lines = (row: string) => [...document.querySelectorAll(`[data-ui="frame.status.${row}"] .status-line`)].map((line) => line.textContent);
   const facts = (row: string) => [...document.querySelectorAll(`[data-ui="frame.status.${row}"] .status-fact`)].map((fact) => fact.textContent);
@@ -363,7 +388,7 @@ describe("project warnings", () => {
   const outputs = [replaced("role Lb, band FULL, output 300"), replaced("role SW1, band SUB, output 0")];
 
   it.each([
-    ["ko", "Lrs FULL 대역: 원래 출력 300", "SW1 SUB 대역: 원래 출력 0", "출력 배선 열기"],
+    ["ko", "Lrs FULL 대역: 원래 출력 300", "SW1 SUB 대역: 원래 출력 0", "출력 패치 열기"],
     ["en", "Lrs FULL band: was output 300", "SW1 SUB band: was output 0", "Open output patch"],
   ] as const)("lists each replaced output as role, band and the output it had, and opens the output patch (%s)", (locale, first, second, action) => {
     const onOpenPatch = vi.fn();

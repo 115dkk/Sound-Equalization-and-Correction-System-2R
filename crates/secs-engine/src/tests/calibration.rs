@@ -375,3 +375,22 @@ fn calibration_replay_matches_assembled_design_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn nonfinite_boost_is_not_a_default() {
+    let case = cases::load(&crate::tests::Oracle, "room");
+    let view = ProjectView {
+        groups: &case.config.groups,
+        project_xo: &case.config.xo,
+        target: &case.config.target,
+        inverted: &[],
+    };
+    let settings = CalibrationSettings {
+        boost_max_db: f64::NAN,
+        ..Default::default()
+    };
+    assert!(matches!(
+        engine_inputs(&view, &case.measurements, &settings),
+        Err(crate::EngineError::Input(_))
+    ));
+}

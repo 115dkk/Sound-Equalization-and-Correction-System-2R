@@ -162,11 +162,20 @@ describe("관리", () => {
     const failure = ui("export.manage.camilla.failure")!;
     expect(failure.textContent).toContain("서비스를 설치하지 못했습니다.");
     expect(failure.textContent).toContain(t("host.install.failed.next"));
-    expect(failure.querySelector("details pre")?.textContent).toBe("[apply_failed] elevated install: The operation was canceled by the user. (os error 1223)");
+    expect(failure.querySelector("details pre")?.textContent).toBe("[apply_failed] elevated install exited with exit code: 0xffffffff");
     // Only in the panel it came from; opening the other destination shows no failure.
     fireEvent.click(ui("export.tab.equalizer_apo")!);
     expect(ui("export.manage.eqapo.failure")).toBeNull();
     unmountFailed();
+    // Windows started the installer and a step of it failed: approving again would not help.
+    const failed = (params: Record<string, string>): ExportView => ({ ...manageCamillaInstallFailed, apply: { ...manageCamillaInstallFailed.apply, host: { ...manageCamillaInstallFailed.apply.host, failure: { action: "install", target: "camilla", error: { code: "apply_failed", params, retryable: false, detail: "elevated install exited with 12" } } } } });
+    const { unmount: unmountStep } = renderWith(<Mounted view={failed({ reason: "failed", exit_code: "12" })} act={actions()} />);
+    expect(ui("export.manage.camilla.failure")?.textContent).not.toContain(t("host.install.failed.next"));
+    expect(ui("export.manage.camilla.failure")?.textContent).toContain("'자세히'에서 실패한 단계를 확인");
+    unmountStep();
+    const { unmount: unmountDeclined } = renderWith(<Mounted view={failed({ reason: "not_started" })} act={actions()} />);
+    expect(ui("export.manage.camilla.failure")?.textContent).toContain(t("host.install.failed.next"));
+    unmountDeclined();
     const stopped = actions();
     renderWith(<Mounted view={manageCamillaStopped} act={stopped} />);
     expect(ui("export.manage.camilla.service")?.textContent).toBe("정지됨");
@@ -175,6 +184,24 @@ describe("관리", () => {
     expect(ui("export.manage.camilla.install")).toBeNull();
     fireEvent.click(ui("export.manage.camilla.refresh")!);
     expect(stopped.refreshApplyStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a failed host action's notice once the status shows that what it asked for is so", () => {
+    const failed = (view: ExportView, action: "install" | "stop"): ExportView => ({ ...view, apply: { ...view.apply, host: { ...view.apply.host, failure: { action, target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "raw" } } } } });
+    const cases: [string, ExportView, boolean][] = [
+      ["install, still not installed", failed(manageCamillaNotInstalled, "install"), true],
+      ["install, installed but stopped", failed(manageCamillaStopped, "install"), true],
+      ["install, running (installed from the Host window)", failed(manageCamillaRunning, "install"), false],
+      ["stop, still managed", failed(manageCamillaRunning, "stop"), true],
+      ["stop, the service does not answer", failed(manageCamillaStopped, "stop"), true],
+      ["stop, let go elsewhere", failed(manageCamillaNoExe, "stop"), false],
+      ["stop, the service is gone", failed(manageCamillaNotInstalled, "stop"), false],
+    ];
+    for (const [name, view, shown] of cases) {
+      const { unmount } = renderWith(<Mounted view={view} act={actions()} />);
+      expect(!!ui("export.manage.camilla.failure"), name).toBe(shown);
+      unmount();
+    }
   });
 
   it("reads what the service does with CamillaDSP: nothing, running with its PID, restarting, given up, another user", () => {
@@ -387,6 +414,28 @@ describe("관리", () => {
       expect(act.applyEqapo).not.toHaveBeenCalled();
       unmount();
     }
+  });
+
+  it.each([
+    // A service from before the reason existed names only the caller's session.
+    ["camilla", { client_pid: "4120", client_session: "3" }],
+    ["eqapo", { client_pid: "4120", client_session: "3" }],
+    ["camilla", { reason: "console_session" }],
+    ["eqapo", { reason: "console_session" }],
+  ] as const)("says that %s cannot be managed over Remote Desktop, not that a folder refuses writes (%o)", (target, params) => {
+    const error = { code: "permission_denied" as const, params, retryable: false, detail: "managed-host mutation requires the active console session" };
+    const base = target === "camilla" ? manageCamillaRunning : manageEqapoRepaired;
+    for (const locale of ["ko", "en"] as const) {
+      const { unmount } = renderWith(<Mounted view={{ ...base, apply: { ...base.apply, runs: { [target]: { status: "failed", error } } } }} act={actions()} />, { locale });
+      const text = ui(`export.apply.${target}.outcome`)!.textContent!;
+      expect(text).toContain(locale === "ko" ? "원격 데스크톱" : "Remote Desktop");
+      expect(text).not.toContain(translate(locale, `export.apply.${target}.permission`));
+      // No folder beside it either: none refused anything.
+      expect(ui(`export.apply.${target}.outcome.path`)).toBeNull();
+      unmount();
+    }
+    // A folder that refuses writes keeps its own sentence.
+    expect(failureText(t, target, { ...error, params: { path: "C:/config" } }).cause).toBe(t(`export.apply.${target}.permission`));
   });
 
   it("says what the service now does once 관리 started, and what to do when camilladsp.exe was missing", () => {

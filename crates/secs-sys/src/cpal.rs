@@ -64,8 +64,14 @@ fn backend_error(e: impl std::fmt::Display) -> AudioError {
     AudioError::Backend(format!("CPAL: {e}"))
 }
 
-fn device_name(device: &cpal::Device) -> String {
-    device.to_string()
+// The name cpal's Display writes. Display itself fails when the device is gone,
+// and to_string would panic then.
+fn device_name(
+    description: Result<cpal::DeviceDescription, cpal::Error>,
+) -> Result<String, AudioError> {
+    description
+        .map(|d| d.name().to_owned())
+        .map_err(backend_error)
 }
 
 fn find_device(endpoint: &Endpoint) -> Result<cpal::Device, AudioError> {
@@ -75,7 +81,7 @@ fn find_device(endpoint: &Endpoint) -> Result<cpal::Device, AudioError> {
         }
         let host = cpal::host_from_id(id).map_err(backend_error)?;
         for device in host.devices().map_err(backend_error)? {
-            if device_name(&device) == endpoint.id {
+            if device_name(device.description()).is_ok_and(|name| name == endpoint.id) {
                 return Ok(device);
             }
         }
@@ -212,8 +218,12 @@ impl AudioBackend for CpalBackend {
             let Ok(host) = cpal::host_from_id(id) else {
                 continue;
             };
-            let default_input = host.default_input_device().map(|d| device_name(&d));
-            let default_output = host.default_output_device().map(|d| device_name(&d));
+            let default_input = host
+                .default_input_device()
+                .and_then(|d| device_name(d.description()).ok());
+            let default_output = host
+                .default_output_device()
+                .and_then(|d| device_name(d.description()).ok());
             let Ok(devices) = host.devices() else {
                 continue;
             };
@@ -236,7 +246,13 @@ impl AudioBackend for CpalBackend {
                     .default_output_config()
                     .or_else(|_| device.default_input_config())
                     .map_err(backend_error);
-                let name = device_name(&device);
+                let name = match device_name(device.description()) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        read.push(Err(error));
+                        continue;
+                    }
+                };
                 read.push(default.map(|default| Endpoint {
                     id: name.clone(),
                     name: name.clone(),
@@ -877,6 +893,28 @@ impl InputSession for CpalInputSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_name_read_leaves_the_other_devices_selectable() {
+        let gone = Err(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        let good = Ok(cpal::DeviceDescriptionBuilder::new("DAC").build());
+        let read = [gone, good].map(|description| {
+            device_name(description).map(|name| Endpoint {
+                id: name.clone(),
+                name,
+                host_api: "test".into(),
+                max_input_channels: 0,
+                max_output_channels: 2,
+                default_samplerate: 48_000.0,
+                is_default_input: false,
+                is_default_output: true,
+            })
+        });
+        assert!(matches!(&read[0], Err(AudioError::Backend(_))));
+        let endpoints = collect_endpoints(read).unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].name, "DAC");
+    }
 
     fn config_range(
         channels: u16,

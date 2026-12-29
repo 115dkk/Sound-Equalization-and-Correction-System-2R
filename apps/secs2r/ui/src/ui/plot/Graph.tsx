@@ -11,6 +11,7 @@ import type { Curve, Highlight } from "./series";
 import { FREQ_RANGE } from "./ticks";
 
 const UNSET: AxisRangeValue = { x: null, y: null };
+const NONE_HIDDEN: ReadonlySet<number> = new Set();
 
 type GraphProps = {
   id: string;
@@ -67,6 +68,8 @@ export function Graph({
 }: GraphProps) {
   const [hiddenRoles, setHiddenRoles] = useState<ReadonlySet<string>>(() => new Set(initialHiddenRoles));
   const [hiddenPositions, setHiddenPositions] = useState<ReadonlySet<number>>(() => new Set());
+  // The legend has position chips only for two positions or more, so a lone one could not be shown again. The choice is kept for the others' return.
+  const hiddenNow = positions.length > 1 ? hiddenPositions : NONE_HIDDEN;
   const [highlight, setHighlight] = useState<Highlight>(initialHighlight);
   const [ownRange, setOwnRange] = useState<AxisRangeValue>(UNSET);
   const range = heldRange ?? ownRange;
@@ -87,7 +90,7 @@ export function Graph({
         roleOrder={roleOrder}
         isSub={isSub}
         hiddenRoles={hiddenRoles}
-        hiddenPositions={hiddenPositions}
+        hiddenPositions={hiddenNow}
         highlight={highlight}
         xRange={range.x ?? xRange}
         yRange={range.y ?? yRange}

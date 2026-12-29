@@ -696,6 +696,38 @@ fn save_to(service: &Service, path: Option<&Path>, events: Arc<dyn EventSink>) {
 }
 
 #[test]
+fn reopening_during_a_side_save_does_not_retry_it_when_saving_another_project() {
+    let root = temp_root("side-mdat-reopened");
+    fs::create_dir_all(&root).unwrap();
+    let (a, _) = write_case(&root.join("a.secs"), "room");
+    let (b, _) = write_case(&root.join("b.secs"), "room");
+    let (service, gate) = UuidGate::before(Ok(1));
+    open(&service, &a);
+    let events = Arc::new(Events::default());
+    save_to(&service, None, events.clone());
+    gate.wait();
+    open(&service, &a);
+    gate.release();
+    let job = events.wait_started(JobKind::Export, Duration::from_secs(2));
+    let JobEvent::Finished {
+        status: JobStatus::Failed,
+        error: Some(error),
+        ..
+    } = events.wait(job, Duration::from_secs(30))
+    else {
+        panic!("the reopened project must invalidate the in-flight save")
+    };
+    assert_eq!(error.code, ErrorCode::StaleInputs);
+    assert!(!a.with_extension("mdat").exists());
+
+    open(&service, &b);
+    save_side_mdat(&service);
+    assert!(b.with_extension("mdat").is_file());
+    assert!(!a.with_extension("mdat").exists(), "retried a stale save");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_side_mdat_that_fails_does_not_hold_back_the_save_behind_it_td408() {
     let root = temp_root("side-mdat-failed-first");
     fs::create_dir_all(&root).unwrap();
@@ -847,6 +879,12 @@ fn a_side_mdat_behind_a_written_one_can_be_cancelled_td408() {
     );
     assert!(sink.written.is_file());
     assert!(!second_mdat.exists());
+    let third = root.join("third.secs");
+    let next = Arc::new(Events::default());
+    save_to(&service, Some(&third), next.clone());
+    side_mdat_written(&next);
+    assert!(third.with_extension("mdat").exists());
+    assert!(!second_mdat.exists(), "a cancelled save was retried");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1021,6 +1059,62 @@ fn camilla_export_cancelled_before_commit_writes_nothing_td196() {
     ));
     assert!(sink.requested.load(Ordering::SeqCst));
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn camilla_yaml_carries_the_run_rc_basis_and_factor_live_and_reopened() {
+    let root = temp_root("camilla-rc-evidence");
+    fs::create_dir_all(&root).unwrap();
+    let (path, mut settings) = write_case(&root, "room");
+    settings.rc_hi = None;
+    settings.room_volume_m3 = Some(60.);
+    settings.rc_hi_basis = secs_types::calibration::RcHiBasis::Strict;
+    settings.rc_hi_transition = 2;
+    let live = deterministic_service();
+    open(&live, &path);
+    let events = Arc::new(Events::default());
+    let job = start_calibration(&live, events.clone(), settings);
+    finished_result(events.wait(job, Duration::from_secs(120)));
+    let run = read_results(&live).calibration.unwrap();
+    let expected = run
+        .notes
+        .iter()
+        .find_map(|note| match note {
+            secs_types::notes::Note::RcLimit {
+                hz,
+                auto: true,
+                schroeder_hz: Some(strict),
+                factor: 2,
+                ..
+            } => Some(format!(
+                "RC upper {hz:.0} Hz (strict Schroeder {strict:.0} Hz x 2)"
+            )),
+            _ => None,
+        })
+        .expect("measured Schroeder frequency");
+    let reopened = deterministic_service();
+    open(&reopened, &path);
+    assert!(read_results(&reopened).calibration.unwrap().cached);
+    for (name, service) in [("live", &live), ("cached", &reopened)] {
+        let export = export_and_wait(
+            service,
+            ExportKind::CamillaDsp,
+            &root.join(name),
+            Arc::new(Events::default()),
+        );
+        let main = export
+            .files
+            .iter()
+            .find(|path| path.ends_with(".yml") && !path.ends_with("_bypass.yml"))
+            .unwrap();
+        let yaml = fs::read_to_string(main).unwrap();
+        let header = yaml
+            .lines()
+            .find(|line| line.starts_with("# mode "))
+            .unwrap();
+        assert!(header.contains(&expected), "{name}: {header}");
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1958,12 +2052,13 @@ fn oracle_project_calibrates_recommends_xo_and_exports() {
                 let snapshot = snapshot_relative_files(&folder, &export.files);
                 let labels = secs_camilla::RunLabels {
                     mode: export_mode(&settings),
-                    note: secs_camilla::note::camilla_note(
+                    note: secs_camilla::note::camilla_note_with_evidence(
                         settings.mode,
                         direct.design.latency_ms(),
                         direct.design.rc_hi,
                         &[],
                         None,
+                        &direct.design.notes,
                     ),
                     latency_ms: direct.design.latency_ms(),
                 };
@@ -2453,4 +2548,329 @@ fn a_save_during_the_start_of_a_side_mdat_job_names_that_job_td324() {
     assert_eq!(*lock(&events.joined), Some((job, true)));
     assert!(service.shutdown(Duration::from_secs(30)));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_save_after_a_cancel_gets_a_side_mdat_job_of_its_own() {
+    let root = temp_root("save-after-cancel");
+    fs::create_dir_all(&root).unwrap();
+    let (path, _) = write_case(&root, "room");
+    let service = service();
+    open(&service, &path);
+    let events = Arc::new(Events::holding_progress());
+    let save = |sink| {
+        call_ok(
+            &service,
+            Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None }),
+            sink,
+        )
+        .finite_job()
+        .unwrap()
+    };
+    let job = save(events.clone());
+    events.wait_until(Duration::from_secs(10), |list| {
+        list.iter().any(|e| matches!(e, JobEvent::Progress { .. }))
+    });
+    call_ok(
+        &service,
+        Request::JobCancel(JobCancelParams { job }),
+        Arc::new(NoEvents),
+    );
+    let next = Arc::new(Events::default());
+    let number = save(next.clone());
+    events.release_progress();
+    assert_eq!(
+        events.wait_finished(job, Duration::from_secs(30)),
+        JobStatus::Cancelled
+    );
+    assert_ne!(job, number);
+    side_mdat_written(&next);
+    assert!(path.with_extension("mdat").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Records R_P1 again after the job has begun to read the measurements.
+fn replace_while_reading(side: bool) {
+    let root = temp_root("replace-during-read");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("room.secs");
+    let service = service();
+    new_project(&service, &path);
+    let source = root.join("input.mdat");
+    fs::write(&source, mdat_of(&[("L_P1", ""), ("R_P1", "")])).unwrap();
+    import_mdat(&service, &source, 2);
+    let events = Arc::new(Events::holding_progress());
+    let request = if side {
+        Request::ProjectSave(secs_types::ipc::ProjectSaveParams { path: None })
+    } else {
+        Request::Export(ExportParams {
+            kind: ExportKind::BeforeAfterMdat,
+            folder: root.join("export").to_string_lossy().into_owned(),
+            mdat_scope: Some(MdatScope::Measurements),
+            design_name: None,
+            camilla_devices: None,
+            extra_rates: vec![],
+        })
+    };
+    let job = call_ok(&service, request, events.clone())
+        .finite_job()
+        .unwrap();
+    events.wait_until(Duration::from_secs(10), |list| {
+        list.iter().any(|e| matches!(e, JobEvent::Progress { .. }))
+    });
+    let replacement = root.join("other.mdat");
+    let item = secs_mdat::MeasurementInput {
+        title: "R_P1".into(),
+        notes: String::new(),
+        sample_rate_hz: 48000,
+        samples: vec![0.125, 0.5, 0.25],
+        start_time_s: -0.125,
+        spl_offset_db: None,
+        source_info: None,
+        computed: false,
+    };
+    fs::write(
+        &replacement,
+        secs_mdat::build(
+            &[item],
+            secs_mdat::TEMPLATE,
+            None,
+            FIXED_MS,
+            &mut || 2,
+            &secs_compute::Context::serial(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    import_mdat(&service, &replacement, 1);
+    events.release_progress();
+    let done = events.wait(job, Duration::from_secs(30));
+    if side {
+        finished_result(done);
+        let right = |file: &Path| {
+            let file = secs_mdat::load(&fs::read(file).unwrap(), &Default::default()).unwrap();
+            let right = file.measurements.into_iter().find(|m| m.name == "R_P1");
+            right.unwrap().impulse_response.unwrap()
+        };
+        let (written, expected) = (right(&path.with_extension("mdat")), right(&replacement));
+        assert_eq!(written.start_time_s, expected.start_time_s);
+        assert_eq!(written.samples, expected.samples);
+    } else {
+        assert!(
+            matches!(&done, JobEvent::Finished { error: Some(error), .. } if error.code == ErrorCode::StaleInputs),
+            "{done:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_measurement_recorded_while_the_side_mdat_is_read_is_not_mixed_with_the_old_one() {
+    replace_while_reading(true);
+}
+#[test]
+fn an_export_of_measurements_ends_stale_when_one_is_recorded_again() {
+    replace_while_reading(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_while_a_replaced_project_is_removed_is_the_side_mdat_that_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("save-during-cleanup");
+    let target = root.join("taken.secs");
+    let locked = target.with_extension("irs").join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::write(&target, b"old").unwrap();
+    fs::write(locked.join("old"), b"prior").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let service = Service::new(Deps {
+        log: Arc::new(move |_, scope, _| {
+            if scope == "save" {
+                send.send(()).unwrap();
+                lock(&wait).recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+        }),
+        ..Deps::default()
+    });
+    let source = root.join("source.mdat");
+    fs::write(
+        &source,
+        mdat_of(&[("L_P1", ""), ("R_P1", ""), ("L_P2", ""), ("R_P2", "")]),
+    )
+    .unwrap();
+    new_project(&service, &root.join("room.secs"));
+    import_mdat(&service, &source, 4);
+    std::thread::scope(|scope| {
+        scope.spawn(|| save_to(&service, Some(&target), Arc::new(NoEvents)));
+        if recv.recv_timeout(Duration::from_secs(10)).is_err() {
+            return;
+        }
+        call_ok(
+            &service,
+            Request::PositionClear(secs_types::ipc::PositionClearParams { position: 2 }),
+            Arc::new(NoEvents),
+        );
+        save_to(&service, None, Arc::new(NoEvents));
+        assert!(service.shutdown(Duration::from_secs(20)));
+        resume.send(()).unwrap();
+    });
+    assert!(service.shutdown(Duration::from_secs(20)));
+    let mut blocked = false;
+    for entry in fs::read_dir(&root).unwrap() {
+        let folder = entry.unwrap().path().join("locked");
+        if folder.is_dir() {
+            blocked = true;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    let titles = mdat_titles(&target.with_extension("mdat"));
+    fs::remove_dir_all(root).unwrap();
+    // A privileged test process can remove the folder despite its mode.
+    if blocked {
+        assert_eq!(titles, ["L_P1", "R_P1"]);
+    }
+}
+
+/// A calibrated Zero-mode project whose cached chain the test sets by hand.
+struct ZeroRoom {
+    root: PathBuf,
+    path: PathBuf,
+    saved: serde_json::Value,
+    chain: secs_types::chain::SignalChain,
+}
+
+impl ZeroRoom {
+    fn new(name: &str) -> Self {
+        let root = temp_root(name);
+        fs::create_dir_all(&root).unwrap();
+        let (path, mut settings) = write_case(&root, "room");
+        // The filter-value text takes no subs.
+        remove_subs(&path);
+        settings.mode = secs_types::calibration::Mode::Zero;
+        let service = deterministic_service();
+        open(&service, &path);
+        let events = Arc::new(Events::default());
+        let job = start_calibration(&service, events.clone(), settings);
+        finished_result(events.wait(job, Duration::from_secs(120)));
+        let saved = serde_json::from_slice(&fs::read(Self::cache(&path)).unwrap()).unwrap();
+        let mut chain = cached_chain(&path);
+        for main in &mut chain.mains {
+            main.input_peq.clear();
+            main.top_peq.clear();
+        }
+        Self {
+            root,
+            path,
+            saved,
+            chain,
+        }
+    }
+
+    fn cache(path: &Path) -> PathBuf {
+        path.with_extension("irs").join("secs_run_cache.json")
+    }
+
+    /// Exports with `peq` as the first main's only band.
+    fn export(&mut self, kind: ExportKind, peq: (f64, f64, f64), rate: u32) -> JobEvent {
+        self.chain.mains[0].input_peq = vec![peq];
+        self.saved["results"]["calibration_chain"] = serde_json::to_value(&self.chain).unwrap();
+        fs::write(
+            Self::cache(&self.path),
+            serde_json::to_vec(&self.saved).unwrap(),
+        )
+        .unwrap();
+        let service = deterministic_service();
+        open(&service, &self.path);
+        let set = |preset, fields| {
+            let Response::DspSet(dsp) = call_ok(
+                &service,
+                Request::DspSet(DspSetParams { preset, fields }),
+                Arc::new(NoEvents),
+            ) else {
+                panic!("dsp.set must answer");
+            };
+            dsp.fields
+        };
+        let mut fields = set(Some("camilla".into()), None);
+        fields.output_rate = OutputRateChoice::Fixed(rate);
+        set(None, Some(fields));
+        let events = Arc::new(Events::default());
+        let Response::Export(started) = call_ok(
+            &service,
+            Request::Export(ExportParams {
+                kind,
+                folder: self
+                    .root
+                    .join(format!("{kind:?}-{rate}-{}", peq.0))
+                    .to_string_lossy()
+                    .into_owned(),
+                mdat_scope: None,
+                design_name: None,
+                camilla_devices: None,
+                extra_rates: Vec::new(),
+            }),
+            events.clone(),
+        ) else {
+            panic!("export must start");
+        };
+        events.wait(started.job, Duration::from_secs(180))
+    }
+}
+
+#[test]
+fn zero_mode_warns_for_a_changed_treble_response_only() {
+    let mut room = ZeroRoom::new("zero-rate-notice");
+    for (rate, hz, warn) in [
+        (96000, 12000., true),
+        (48000, 12000., false),
+        (96000, 450., false),
+    ] {
+        let JobResult::Export(result) =
+            finished_result(room.export(ExportKind::CamillaDsp, (hz, 0.7, -6.), rate))
+        else {
+            panic!("an export result");
+        };
+        let notice = result.notes.iter().find(|n| n.code == "output_rate_peq");
+        assert_eq!(notice.is_some(), warn, "{hz} Hz at {rate} Hz");
+        if let Some(note) = notice {
+            assert_eq!(note.params["role"], room.chain.mains[0].role);
+            assert_eq!(note.params["rate"], "96000");
+            assert!((note.params["db"].parse::<f64>().unwrap() - 2.33).abs() < 0.05);
+            assert!(note.params["hz"].parse::<f64>().unwrap() > 12000.);
+        }
+    }
+    fs::remove_dir_all(room.root).unwrap();
+}
+
+#[test]
+fn every_filter_export_refuses_a_band_above_the_output_nyquist() {
+    let mut room = ZeroRoom::new("zero-above-nyquist");
+    for kind in [
+        ExportKind::CamillaDsp,
+        ExportKind::FilterText,
+        ExportKind::EqualizerApo,
+        ExportKind::Convolution,
+    ] {
+        let peq = (22300.8479, 3.1611, -16.98);
+        let JobEvent::Finished {
+            error: Some(error), ..
+        } = room.export(kind, peq, 44100)
+        else {
+            panic!("{kind:?} wrote a filter above 22,050 Hz");
+        };
+        assert_eq!(error.code, ErrorCode::ExportFailed, "{kind:?}");
+        assert_eq!(error.params["reason"], "above_nyquist", "{kind:?}");
+        assert_eq!(error.params["hz"], "22300.85", "{kind:?}");
+        assert_eq!(error.params["rate"], "44100", "{kind:?}");
+        assert!(
+            !room.root.join(format!("{kind:?}-44100-{}", peq.0)).exists(),
+            "{kind:?} left files"
+        );
+        finished_result(room.export(kind, peq, 48000));
+    }
+    fs::remove_dir_all(room.root).unwrap();
 }

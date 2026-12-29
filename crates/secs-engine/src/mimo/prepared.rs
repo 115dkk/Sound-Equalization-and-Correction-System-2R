@@ -8,11 +8,30 @@ use crate::{
 
 pub(crate) struct Prepared<'ctx> {
     pub spectra: Spectra,
+    /// The design's positions at which every main has a response; MIMO designs,
+    /// guards and reports on these alone, so all its inputs share one list.
+    pub positions: Vec<u32>,
+    /// The first position left out of `positions`, and a channel it lacks.
+    pub gap: Option<(u32, String)>,
     pub align_delay_ms: Vec<(String, f64)>,
     /// Bytes of the job budget this preparation holds while it lives; later
     /// stages reserve out of what remains.
     pub reserved: u64,
     _permit: Option<MemoryPermit<'ctx>>,
+}
+
+fn usable_positions(design: &Design, spectra: &Spectra) -> (Vec<u32>, Option<(u32, String)>) {
+    let mut usable = Vec::new();
+    let mut gap = None;
+    for &position in &design.spectra.positions {
+        match crate::chain::design_gap(design, |role| spectra.get(position, role).is_some()) {
+            None => usable.push(position),
+            Some(role) => {
+                gap.get_or_insert_with(|| (position, role.to_owned()));
+            }
+        }
+    }
+    (usable, gap)
 }
 
 impl<'ctx> Prepared<'ctx> {
@@ -73,8 +92,11 @@ impl<'ctx> Prepared<'ctx> {
             (spectra, prepared.align_delay_ms)
         };
         permit.shrink_to(held);
+        let (positions, gap) = usable_positions(design, &spectra);
         Ok(Self {
             spectra,
+            positions,
+            gap,
             align_delay_ms,
             reserved: held,
             _permit: Some(permit),
@@ -95,8 +117,11 @@ impl<'ctx> Prepared<'ctx> {
             &Context::serial(),
         )?
         .spectra;
+        let (positions, gap) = usable_positions(design, &spectra);
         Ok(Self {
             spectra,
+            positions,
+            gap,
             align_delay_ms: prepared.align_delay_ms,
             reserved: 0,
             _permit: None,

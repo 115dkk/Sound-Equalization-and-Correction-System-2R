@@ -15,6 +15,9 @@ pub fn freqs(n: usize, sr: f64) -> Result<Vec<f64>, DspError> {
 
 /// Base-10 geometric spacing with exact caller-supplied endpoints.
 pub fn geomspace(lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    if n < 2 {
+        return vec![lo; n];
+    }
     let start = lo.log10();
     let step = (hi.log10() - start) / (n - 1) as f64;
     let mut values: Vec<_> = (0..n)
@@ -34,4 +37,17 @@ pub fn frac_for(f: &[f64]) -> Vec<f64> {
             24.0 * std::hint::black_box(0.25_f64).powf(t)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geomspace_handles_zero_and_one_point() {
+        assert!(geomspace(20., 200., 0).is_empty());
+        assert_eq!(geomspace(20., 200., 1), [20.]);
+        assert_eq!(geomspace(20., 200., 2), [20., 200.]);
+        assert_eq!(geomspace(200., 20., 2), [200., 20.]);
+    }
 }

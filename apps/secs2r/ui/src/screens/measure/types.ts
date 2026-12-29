@@ -59,7 +59,7 @@ export type DeviceJob = {
   progress: JobProgress | null;
 };
 
-/** The low S/N notices (`measurement_low_snr`) of the last measurement of one position. */
+/** What the last measurement of one position warned about: low S/N (`measurement_low_snr`), clipping (`measurement_clipped`), clocks it could not compare (`measurement_clock_unreliable`). */
 type PositionWarnings = { position: number; notices: Notice[] };
 
 /** An mdat file picked and scanned, waiting in the assignment dialog. */

@@ -10,9 +10,13 @@ import { Field, describedBy } from "./Field";
 
 type NumberCheck = { ok: true; value: number } | { ok: false; reason: "empty" | "nan" | "below" | "above" };
 
-/** Reads a typed number (accepts "−", "-", "," as a decimal mark) and checks the range. */
-export function checkNumber(text: string, min: number, max: number): NumberCheck {
-  const cleaned = text.trim().replace(/−/g, "-").replace(",", ".");
+/**
+ * Reads a typed number (accepts "−", "-", "," as a decimal mark) and checks the range.
+ * A field without decimals (`digits` 0) reads "65,536" as the app writes it: commas between groups of three.
+ */
+export function checkNumber(text: string, min: number, max: number, digits?: number): NumberCheck {
+  const typed = text.trim().replace(/−/g, "-");
+  const cleaned = digits === 0 && /^[-+]?\d{1,3}(,\d{3})+$/.test(typed) ? typed.replaceAll(",", "") : typed.replace(",", ".");
   if (cleaned === "") return { ok: false, reason: "empty" };
   if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(cleaned)) return { ok: false, reason: "nan" };
   const value = Number(cleaned);
@@ -65,6 +69,12 @@ type NumberFieldProps = {
    * refusal message text is unchanged.
    */
   rejectionToken?: unknown;
+  /**
+   * What the value belongs to, where one mounted field is reused for another
+   * (the chosen crossover group): when it changes, the draft and the steps not
+   * stored yet are dropped, also when both values are equal.
+   */
+  subject?: string | number | null | undefined;
   /** Highlights the input box with the warning accent when not invalid (e.g. missing room volume). */
   warning?: boolean | undefined;
 };
@@ -87,6 +97,7 @@ export function NumberField({
   onDraftValidity,
   rejected,
   rejectionToken,
+  subject,
   warning,
 }: NumberFieldProps) {
   const t = useT();
@@ -94,13 +105,27 @@ export function NumberField({
   const shown = (v: number) => plainNumber(number, v, digits);
   const [draft, setDraft] = useState(() => shown(value));
   const [touched, setTouched] = useState(false);
+  // Arrow steps sent and not stored yet, oldest first: the next step starts from the last of them, and the reply to an earlier one does not move the draft back.
+  const sent = useRef<number[]>([]);
+  const seen = useRef({ value, rejected, rejectionToken, subject });
 
   // Follow outside changes while the user is not mid-edit, and snap back on service refusals.
   useEffect(() => {
-    if (!touched) setDraft(shown(value));
-  }, [value, digits, touched, rejected, rejectionToken]);
+    const before = seen.current;
+    seen.current = { value, rejected, rejectionToken, subject };
+    if (subject !== before.subject) {
+      sent.current = [];
+      setTouched(false);
+      setDraft(shown(value));
+      return;
+    }
+    if ((rejected && rejected !== before.rejected) || (rejectionToken && rejectionToken !== before.rejectionToken)) sent.current = [];
+    // A value that was not sent (clamped, or changed elsewhere) ends the wait.
+    else if (value !== before.value) sent.current = sent.current.includes(value) ? sent.current.slice(sent.current.indexOf(value) + 1) : [];
+    if (!touched && sent.current.length === 0) setDraft(shown(value));
+  }, [value, digits, touched, rejected, rejectionToken, subject]);
 
-  const check = checkNumber(draft, min, max);
+  const check = checkNumber(draft, min, max, digits);
   // Before the next key reaches the form, so Enter sees the draft just typed.
   const validity = useRef(onDraftValidity);
   validity.current = onDraftValidity;
@@ -112,37 +137,41 @@ export function NumberField({
   const inlineHint = hint ?? (showRange ? range : undefined);
 
   const commit = () => {
-    if (!touched) {
-      setDraft(shown(value));
-      return;
-    }
+    // Arrow steps were already sent. Untouched Enter or blur must leave them pending.
+    if (!touched) return;
+    const waiting = sent.current.length > 0;
+    sent.current = [];
     if (check.ok) {
       const factor = 10 ** digits;
       const rounded = Math.round(check.value * factor) / factor;
       setTouched(false);
       setDraft(shown(rounded));
-      if (rounded !== value) onChange(rounded);
+      // A step still on its way would replace the stored value this one equals.
+      if (rounded !== value || waiting) onChange(rounded);
     }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       event.preventDefault();
-      const base = check.ok ? check.value : value;
+      const last = sent.current.at(-1) ?? value;
+      const base = check.ok ? check.value : last;
       const delta = (event.key === "ArrowUp" ? step : -step) * (event.shiftKey ? 10 : 1);
       const next = stepNumber(base, delta, min, max, digits);
-      if (next !== value) {
+      if (next !== last) {
+        sent.current.push(next);
         setTouched(false);
         setDraft(shown(next));
         onChange(next);
       } else if (touched) {
         setTouched(false);
-        setDraft(shown(value));
+        setDraft(shown(last));
       }
     } else if (event.key === "Enter") {
       commit();
     } else if (event.key === "Escape" && touched) {
       event.stopPropagation();
+      sent.current = [];
       setTouched(false);
       setDraft(shown(value));
     }

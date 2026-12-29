@@ -5,11 +5,11 @@
 // that follows 지금 다시 시작, only then) and what restarting now costs
 // (unsaved changes and running jobs: `update_restart` installs and
 // relaunches without the close flow's save prompt).
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { UpdatePolicy } from "../../ipc/bindings/UpdatePolicy";
 import type { UpdateStatus } from "../../ipc/bindings/UpdateStatus";
 import { activeJobs, trayJobs } from "../../state/jobLedger";
-import { useOptionalSession, useResource } from "../../state/react";
+import { useOptionalSession, useResource, useSession } from "../../state/react";
 import { useJobLedger } from "../../state/useJobLedger";
 import { useUpdate } from "../../state/update";
 
@@ -18,9 +18,9 @@ export type UpdateView = {
   status: UpdateStatus | null;
   /** The phase answers 지금 확인, 받아서 설치 or 지금 다시 시작 (지금 설치) from this window. */
   userAction: boolean;
-  /** The project has changes that are not saved. */
+  /** The project has changes that are not saved, or an edit waiting for its answer. */
   dirty: boolean;
-  /** Jobs the tray shows are running: the monitors the session keeps running are not work a restart stops. */
+  /** Work starting or running; background monitors are excluded. */
   busy: boolean;
 };
 
@@ -76,10 +76,12 @@ type Mark = "none" | "sent" | "answered";
 const ANSWERS = new Set(["checking", "downloading", "installing", "failed"]);
 
 function LiveScope({ children, userAction }: { children: ReactNode; userAction: boolean }) {
+  const session = useSession();
+  const editsPending = useSyncExternalStore(session.editsPending.subscribe, session.editsPending.getSnapshot);
   const update = useUpdate();
   const ledger = useJobLedger();
   const project = useResource("project");
-  const busy = activeJobs(trayJobs(ledger)).length > 0;
+  const busy = ledger.starting.length > 0 || activeJobs(trayJobs(ledger)).length > 0;
   const status = update.status;
   const [mark, setMark] = useState<Mark>(userAction ? "answered" : "none");
   const [seen, setSeen] = useState(status);
@@ -103,7 +105,7 @@ function LiveScope({ children, userAction }: { children: ReactNode; userAction: 
     await sendRestart();
   }, [sendRestart]);
   const kind = status?.phase.kind ?? "";
-  const dirty = project?.dirty ?? false;
+  const dirty = editsPending || (project?.dirty ?? false);
   const api = useMemo<UpdateApi>(
     () => ({
       view: { status, userAction: mark !== "none" && ANSWERS.has(kind), dirty, busy },

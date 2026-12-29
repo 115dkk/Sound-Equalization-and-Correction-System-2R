@@ -45,7 +45,7 @@ type AppFrameProps = {
   shortcuts?: boolean;
   /** A project warning's 다시 측정: opens 측정·가져오기 at that position. Without it the warnings only say what happened. */
   onRemeasure?: ((position: number) => void) | undefined;
-  /** The output-number warnings' 출력 배선 열기: opens 시스템's output patch. */
+  /** The output-number warnings' 출력 패치 열기: opens 시스템's output patch. */
   onOpenPatch?: (() => void) | undefined;
 };
 

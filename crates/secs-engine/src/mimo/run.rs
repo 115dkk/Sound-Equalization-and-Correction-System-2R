@@ -160,9 +160,11 @@ pub fn fir_to_48k(taps_low: &[f64], fs_low: f64) -> Vec<f64> {
     secs_dsp::fir::lowrate_to_48k(taps_low, fs_low)
 }
 
+const MIN_POSITIONS: usize = 3;
+
 // UI text by design: the service shows these sentences unchanged (audit #186 TD-254, maintainer decision 2026-11-06).
 pub fn availability(positions: usize) -> (bool, String) {
-    if positions < 3 {
+    if positions < MIN_POSITIONS {
         (
             false,
             format!("측정 위치 {positions}곳 — MIMO 는 3곳 이상 필요"),
@@ -264,7 +266,9 @@ pub fn compute_with_acceleration(
     ctx: &Context,
     acceleration: &super::AccelerationSelection,
 ) -> Result<MimoRun, EngineError> {
-    if acceleration.status.preference == secs_types::compute::ComputePreference::Gpu
+    // IIR supports never use the device (`compute_observed_accelerated`).
+    if settings.mimo_fir
+        && acceleration.status.preference == secs_types::compute::ComputePreference::Gpu
         && (acceleration.backend.is_none()
             || acceleration.status.selected != secs_types::compute::ComputeBackend::Cuda)
     {
@@ -327,6 +331,16 @@ fn compute_observed_accelerated(
     let req = key.request();
     let started = std::time::Instant::now();
     let prepared = super::prepared::Prepared::new(design, measurements, config, ctx)?;
+    if prepared.positions.len() < MIN_POSITIONS
+        && let Some((position, role)) = &prepared.gap
+    {
+        return Err(EngineError::IncompletePositions {
+            usable: prepared.positions.len(),
+            required: MIN_POSITIONS,
+            position: *position,
+            role: role.clone(),
+        });
+    }
     observe("preparation", started.elapsed());
     let started = std::time::Instant::now();
     let acceleration = acceleration.map(super::acceleration::RunAcceleration::new);
@@ -367,6 +381,18 @@ fn compute_observed_accelerated(
     observe("realization", started.elapsed());
     let started = std::time::Instant::now();
     let mut run = assemble_prepared(design, &prepared, &ideal, supports, key, ctx)?;
+    if !settings.mimo_fir {
+        // The ideal FIR only seeds the IIR fit, which starts from the full
+        // level again and notes its own reductions.
+        run.notes.retain(|note| {
+            !matches!(
+                note,
+                Note::Mimo {
+                    note: crate::MimoNote::GuardReduced { .. }
+                }
+            )
+        });
+    }
     run.notes.extend(realization_notes);
     if let Some(acceleration) = acceleration {
         run.compute = acceleration.report();
@@ -514,8 +540,7 @@ pub(crate) fn assemble_prepared(
             }
         }
     }
-    let cache_spectra = design
-        .spectra
+    let cache_spectra = prepared
         .positions
         .len()
         .saturating_mul(support_roles.len())
@@ -524,7 +549,7 @@ pub(crate) fn assemble_prepared(
     // These caches live beside the preparation's held spectra. The second
     // amount makes the admission check include both before acquiring the cache.
     let _cache_permit = crate::memory::reserve(ctx, cache_bytes, prepared.reserved)?;
-    let total = design.spectra.positions.len() * (support_roles.len() + design.chain.mains.len())
+    let total = prepared.positions.len() * (support_roles.len() + design.chain.mains.len())
         + supports.iter().map(|(_, paths)| paths.len()).sum::<usize>();
     let progress = (total > 0).then(|| {
         ctx.stage(
@@ -532,8 +557,8 @@ pub(crate) fn assemble_prepared(
             total as u64,
         )
     });
-    let mut path_spectra = Vec::with_capacity(design.spectra.positions.len());
-    for &position in &design.spectra.positions {
+    let mut path_spectra = Vec::with_capacity(prepared.positions.len());
+    for &position in &prepared.positions {
         let mut paths = Vec::with_capacity(support_roles.len());
         for support in &support_roles {
             ctx.cancel().check()?;
@@ -579,7 +604,7 @@ pub(crate) fn assemble_prepared(
     let mut scorecard = Vec::new();
     let mut late_energy = Vec::new();
     let mut spl_mimo = Vec::new();
-    for (&position, (_, paths_at_position)) in design.spectra.positions.iter().zip(&path_spectra) {
+    for (&position, (_, paths_at_position)) in prepared.positions.iter().zip(&path_spectra) {
         for main in &design.chain.mains {
             let role = &main.role;
             let (base, sum) = applied_response(
