@@ -2606,6 +2606,46 @@ fn undo_takes_back_the_layout_change_with_the_measurements() {
 }
 
 #[test]
+fn undoing_a_layout_change_keeps_the_speaker_edits_made_since() {
+    let (path, service) = recorded_room("undo-speaker-edit");
+    let layout = call(&service, Request::LayoutGet);
+    let Response::LayoutSet(changed) = call(
+        &service,
+        Request::LayoutSet(LayoutSetParams {
+            count: Some(17),
+            confirm: true,
+            ..Default::default()
+        }),
+    ) else {
+        panic!()
+    };
+    call(
+        &service,
+        Request::ConfigSetSpeaker(ConfigSetSpeakerParams {
+            index: 0,
+            role: None,
+            size: None,
+            band_index: Some(0),
+            out: Some(7),
+            pol: None,
+        }),
+    );
+    let edited = call(&service, Request::ConfigGet);
+    let Response::Undo(info) = call(
+        &service,
+        Request::Undo(UndoParams {
+            token: changed.undo_token.unwrap(),
+        }),
+    ) else {
+        panic!()
+    };
+    assert_eq!(info.positions, [1]);
+    assert_eq!(call(&service, Request::LayoutGet), layout);
+    assert_eq!(call(&service, Request::ConfigGet), edited);
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn an_undo_that_could_not_be_saved_can_be_tried_again() {
     let (path, service) = recorded_room("undo-retry");
     let before = fs::read(&path).unwrap();

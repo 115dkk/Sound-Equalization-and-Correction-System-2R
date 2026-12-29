@@ -447,6 +447,9 @@ pub(crate) enum UndoPayload {
         config: secs_project::SpeakerConfig,
         /// The project's `array` entry, `None` when it had none.
         array: Option<PyJson>,
+        /// The change left the speakers alone, so edits to them since are not
+        /// part of what the undo takes back.
+        arrangement_only: bool,
     },
 }
 
@@ -506,9 +509,11 @@ impl ProjectLock {
         project.with_file_name(name)
     }
 
+    /// `is_file` is false for links and junctions, yet true for the ordinary
+    /// files that OneDrive marks as reparse points.
     fn check_lock_file(path: &Path) -> io::Result<()> {
         if let Ok(metadata) = fs::symlink_metadata(path)
-            && (!metadata.is_file() || crate::fs::is_link_or_junction(&metadata))
+            && !metadata.is_file()
         {
             return Err(io::Error::other("invalid project lock"));
         }
@@ -524,8 +529,17 @@ impl ProjectLock {
             .write(true)
             .truncate(false)
             .open(path)?;
-        file.lock()?;
+        Self::locked(file.lock())?;
         Ok(Self(file))
+    }
+
+    /// Some network shares take no file locks. Projects on them were saved
+    /// before there was a lock, and the generation is still compared.
+    fn locked(result: io::Result<()>) -> io::Result<()> {
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
+            result => result,
+        }
     }
 
     fn open_shared(project: &Path) -> io::Result<Option<Self>> {
@@ -533,7 +547,7 @@ impl ProjectLock {
         Self::check_lock_file(&path)?;
         match fs::File::open(path) {
             Ok(file) => {
-                file.lock_shared()?;
+                Self::locked(file.lock_shared())?;
                 Ok(Some(Self(file)))
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -600,6 +614,19 @@ impl ProjectLock {
         Ok(())
     }
 
+    /// Holds off a replacement of `project`, and refuses when one happened
+    /// after the project was opened at `generation`. A lock file that is gone
+    /// tells nothing, so it does not refuse.
+    fn hold_unreplaced(project: &Path, generation: u64) -> io::Result<Option<Self>> {
+        let guard = Self::open_shared(project)?;
+        if let Some(guard) = &guard
+            && guard.generation()? > generation
+        {
+            return Err(io::Error::other("project replaced on disk"));
+        }
+        Ok(guard)
+    }
+
     /// Refuses replaced or deleted projects before touching recordings, while
     /// still letting an unwritable target path (such as a directory obstacle)
     /// reach `MeasurementStore`'s save-failure and dirty/rollback handling.
@@ -641,9 +668,17 @@ fn install_project(
             file.write_all(store.project().save_text().as_bytes())
         })
         .map_err(failed)?;
-        // Link the complete file in one no-replace operation, even across processes.
+        // Creating the file claims the name even across processes; the complete
+        // file then replaces it. A hard link would do both at once, but exFAT
+        // and FAT drives have none.
         return guard
-            .replace(path, || fs::hard_link(&stage.0, path).map_err(failed))
+            .replace(path, || {
+                fs::File::create_new(path).map_err(failed)?;
+                stage.publish(path).map_err(|error| {
+                    let _ = fs::remove_file(path);
+                    failed(error)
+                })
+            })
             .map(|(generation, ())| generation);
     }
     guard
@@ -1150,7 +1185,11 @@ pub(crate) fn push_position_undo(open: &mut OpenProject, removed: RemovedPositio
     open.record_undo(UndoPayload::Position(removed))
 }
 
-pub(crate) fn push_measurements_undo(open: &mut OpenProject, measurements: PyJson) -> String {
+pub(crate) fn push_measurements_undo(
+    open: &mut OpenProject,
+    measurements: PyJson,
+    arrangement_only: bool,
+) -> String {
     let project = open.project();
     open.record_undo(UndoPayload::Measurements {
         measurements,
@@ -1160,6 +1199,7 @@ pub(crate) fn push_measurements_undo(open: &mut OpenProject, measurements: PyJso
             .iter()
             .find(|(name, _)| name == "array")
             .map(|(_, value)| value.clone()),
+        arrangement_only,
     })
 }
 
@@ -1209,6 +1249,7 @@ pub(crate) struct ProjectSnapshot {
     pub project: Project,
     pub sources: BTreeMap<u32, BTreeMap<String, Arc<secs_mdat::SourceInfo>>>,
     recording_generation: secs_project::RecordingGeneration,
+    disk_generation: u64,
     source_warnings: Vec<Notice>,
 }
 
@@ -1220,6 +1261,7 @@ impl ProjectSnapshot {
             project: open.project().clone(),
             sources: open.store().sources_by_position(),
             recording_generation: open.store().recording_generation(),
+            disk_generation: open.disk_generation,
             source_warnings: open
                 .store()
                 .warnings()
@@ -1537,6 +1579,13 @@ fn write_side_mdat_entry(
             drop(session);
             continue;
         }
+        // The queue and the session know only this program's saves.
+        let _guard = ProjectLock::hold_unreplaced(&project.path, project.disk_generation).map_err(
+            |error| match error.kind() {
+                io::ErrorKind::Other => IpcError::new(ErrorCode::StaleInputs, error.to_string()),
+                _ => failed(error),
+            },
+        )?;
         job.begin_commit()?;
         stage.publish(&work.destination).map_err(failed)?;
         return Ok(Some(side_mdat_result(
@@ -2069,6 +2118,45 @@ mod commit_tests {
     }
 
     #[test]
+    fn a_side_mdat_never_lands_beside_a_project_another_program_put_there() {
+        let fixture = StoreEditFixture::new("side-mdat-replaced");
+        let path = fixture.open.path.clone();
+        let session = Arc::new(Mutex::new(Session::default()));
+        lock(&session)
+            .create(path.clone(), "2.0", 0, false, false, &fixture.root)
+            .unwrap();
+        lock(&session)
+            .require_mut()
+            .unwrap()
+            .store_mut()
+            .record(measurement("L", 1), None)
+            .unwrap();
+        let destination = path.with_extension("mdat");
+        let work = SideMdatWork {
+            originals: lock(&session).snapshot().unwrap(),
+            session: session.clone(),
+            destination: destination.clone(),
+            now_ms: 0,
+            uuid: crate::Deps::default().uuid,
+        };
+        let (status, error) = run(
+            &JobRegistry::default(),
+            |_| {
+                Session::default()
+                    .create(path.clone(), "2.1", 1, false, false, &fixture.root)
+                    .unwrap();
+            },
+            move |job| {
+                let queue = Mutex::new(SideMdatQueue::default());
+                write_side_mdat_entry(&queue, 1, &work, &job).map(|_| JobResult::Stopped)
+            },
+        );
+        assert_eq!(status, JobStatus::Failed);
+        assert_eq!(error.unwrap().code, ErrorCode::StaleInputs);
+        assert!(!destination.exists());
+    }
+
+    #[test]
     fn failed_replacement_keeps_the_previous_disk_generation() {
         let fixture = StoreEditFixture::new("replacement-rollback");
         let path = fixture.open.path.clone();
@@ -2509,7 +2597,7 @@ mod commit_tests {
         let second = token(&mut open, 2);
         assert!(open.undo_payload(&second).is_some());
         let first = token(&mut open, 1);
-        let layout = push_measurements_undo(&mut open, PyJson::Array(Vec::new()));
+        let layout = push_measurements_undo(&mut open, PyJson::Array(Vec::new()), true);
         open.store_mut().record(result(1), None).unwrap();
         assert!(open.undo_payload(&second).is_some());
         assert!(open.undo_payload(&first).is_none());
@@ -2520,14 +2608,14 @@ mod commit_tests {
     #[test]
     fn record_undo_hands_the_payload_back_once_and_caps_at_sixteen() {
         let mut open = project();
-        let first = push_measurements_undo(&mut open, PyJson::Int("0".into()));
+        let first = push_measurements_undo(&mut open, PyJson::Int("0".into()), true);
         assert!(first.starts_with(&format!("{}-", open.identity)));
         for value in 1..=16 {
-            push_measurements_undo(&mut open, PyJson::Int(value.to_string()));
+            push_measurements_undo(&mut open, PyJson::Int(value.to_string()), true);
         }
         assert!(open.take_undo(&first).is_none());
 
-        let token = push_measurements_undo(&mut open, PyJson::Int("once".into()));
+        let token = push_measurements_undo(&mut open, PyJson::Int("once".into()), true);
         assert!(matches!(
             open.take_undo(&token),
             Some(UndoPayload::Measurements { measurements: PyJson::Int(value), .. }) if value == "once"

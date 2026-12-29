@@ -95,6 +95,13 @@ impl SaveAs {
         let source_irs = self.source.with_extension("irs");
         sync_tree(&source_irs, &self.staged_irs, &mut self.copied)
             .map_err(|error| error.of_save(&self.destination))?;
+        // Another program's project at the source path has other WAVs under the
+        // names this project's entries use. Checked after the copy: a
+        // replacement raises the generation before it moves any file.
+        drop(
+            super::ProjectLock::hold_unreplaced(&self.source, open.disk_generation)
+                .map_err(|error| write_failed(&self.source, error))?,
+        );
         let mut project = open.project().clone();
         check_destination(&self.destination, &destination_irs)?;
         let paths = IrPaths::new(&self.source, &self.destination);
@@ -771,6 +778,35 @@ mod tests {
             assert_eq!(fs::read(&target).unwrap(), old);
             assert_eq!(files(&target.with_extension("irs")), before);
             assert_eq!(files(&root.0), original);
+        }
+    }
+
+    #[test]
+    fn save_as_refuses_the_wavs_of_a_project_that_replaced_the_open_one() {
+        for gone in [false, true] {
+            let root = Root::new("replaced");
+            let mut session = root.project("room");
+            let open = session.require_mut().unwrap();
+            let source = open.path.clone();
+            // Another running instance; its WAV has the same file name.
+            drop(root.project("room"));
+            if gone {
+                fs::remove_file(super::super::ProjectLock::path(&source)).unwrap();
+            }
+            let target = root.0.join("copy.secs");
+            let result = SaveAs::copy(&source, &target).unwrap().install(open);
+            if gone {
+                // Nothing tells of a replacement: the edits must stay savable.
+                result.unwrap();
+                assert_eq!(open.path, target);
+                continue;
+            }
+            let error = secs_types::ipc::IpcError::from(result.unwrap_err());
+            assert_eq!(error.code, secs_types::ipc::ErrorCode::ProjectIo);
+            assert_eq!(error.params["path"], source.to_string_lossy());
+            assert_eq!(open.path, source);
+            assert!(!target.exists());
+            assert!(!target.with_extension("irs").exists());
         }
     }
 

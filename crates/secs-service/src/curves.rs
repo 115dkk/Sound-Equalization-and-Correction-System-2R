@@ -544,10 +544,15 @@ impl Service {
                     (key, curve)
                 })
                 .map_err(|_| IpcError::new(ErrorCode::Cancelled, "cancelled"))?;
+            // A recording that was rolled back leaves the old UUID, but its WAV
+            // may be what was read here.
+            let settled = snapshot.recorded_again(&self.session).is_none();
             let mut cache = lock(&self.curves_cache);
             for (key, curve) in smoothed {
                 values.insert(key.clone(), Arc::clone(&curve));
-                cache.insert(key, curve);
+                if settled {
+                    cache.insert(key, curve);
+                }
             }
         }
 

@@ -32,14 +32,18 @@ fn confirm_required(project: &Project) -> IpcError {
     .with_param("measurements", measurement_count(project).to_string())
 }
 
-fn clear_measurements(open: &mut session::OpenProject) -> Option<String> {
+fn clear_measurements(open: &mut session::OpenProject, arrangement_only: bool) -> Option<String> {
     let count = measurement_count(open.project());
     if count == 0 {
         return None;
     }
     let previous = open
         .edit(|project| std::mem::replace(&mut project.measurements, PyJson::Array(Vec::new())));
-    Some(session::push_measurements_undo(open, previous))
+    Some(session::push_measurements_undo(
+        open,
+        previous,
+        arrangement_only,
+    ))
 }
 
 fn config_result(project: &Project) -> ConfigResult {
@@ -401,7 +405,7 @@ impl Service {
             SpeakerConfig::from_preset(&params.preset, &current.device, false)
                 .map_err(|error| IpcError::invalid("preset", error.to_string()))?
         };
-        let undo_token = clear_measurements(open);
+        let undo_token = clear_measurements(open, false);
         open.edit(|project| project.config = config);
         Ok(ConfigMutationResult {
             config: config_result(open.project()),
@@ -424,7 +428,7 @@ impl Service {
             return Err(confirm_required(open.project()));
         }
         let undo_token = if changed {
-            clear_measurements(open)
+            clear_measurements(open, false)
         } else {
             None
         };
@@ -645,7 +649,7 @@ impl Service {
             return Err(confirm_required(open.project()));
         }
         let undo_token = if arrangement_changed {
-            clear_measurements(open)
+            clear_measurements(open, true)
         } else {
             None
         };

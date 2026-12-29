@@ -855,6 +855,7 @@ impl Service {
                 measurements,
                 mut config,
                 array,
+                arrangement_only,
             } => {
                 // The job measures for the layout this would replace.
                 self.refuse_while_measuring()?;
@@ -866,9 +867,12 @@ impl Service {
                 }
                 open.edit(|project| {
                     project.measurements = measurements;
-                    // Choosing a device was no part of the change.
-                    config.device.clone_from(&project.config.device);
-                    project.config = config;
+                    // The measurements need the speakers they were made with.
+                    if !arrangement_only || project.config.roles() != config.roles() {
+                        // Choosing a device was no part of the change.
+                        config.device.clone_from(&project.config.device);
+                        project.config = config;
+                    }
                     if let Some(array) = array {
                         crate::project_edit::set_extra(project, "array", array);
                     } else {
