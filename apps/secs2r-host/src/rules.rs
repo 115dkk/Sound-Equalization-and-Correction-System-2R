@@ -8,6 +8,7 @@ use secs_types::ipc::{
 };
 
 use secs_types::rules::HostLogEvent;
+pub use secs_types::rules::local_drive_path;
 
 use crate::transitions::State as TransitionState;
 use serde::Deserialize;
@@ -231,16 +232,6 @@ pub fn install_action(service_exists: bool) -> InstallAction {
     }
 }
 
-/// Whether `path` starts at a drive letter: never a UNC share or a device
-/// path, which the service (SYSTEM) would otherwise open on a caller's behalf.
-pub fn local_drive_path(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
-}
-
 /// Refuses the paths of a request before the service opens any of them.
 /// `registered` is the Equalizer APO folder in the machine's registry, which
 /// only an administrator chooses.
@@ -276,13 +267,30 @@ pub fn validate_managed_paths(
 }
 
 /// A saved state names programs and folders as a request does, and an older
-/// version saved it without this check.
+/// version saved it without this check. A target that is refused is dropped and
+/// its reason returned; the other one stays managed.
 pub fn accept_saved_state(
-    saved: HostManaged,
+    mut saved: HostManaged,
     registered: Option<&str>,
-) -> Result<HostManaged, IpcError> {
-    validate_managed_paths(&saved, registered)?;
-    Ok(saved)
+) -> (HostManaged, Vec<IpcError>) {
+    let mut refused = Vec::new();
+    let camilla = HostManaged {
+        camilla: saved.camilla.clone(),
+        ..HostManaged::default()
+    };
+    if let Err(error) = validate_managed_paths(&camilla, registered) {
+        saved.camilla = None;
+        refused.push(error);
+    }
+    let eqapo = HostManaged {
+        eqapo: saved.eqapo.clone(),
+        ..HostManaged::default()
+    };
+    if let Err(error) = validate_managed_paths(&eqapo, registered) {
+        saved.eqapo = None;
+        refused.push(error);
+    }
+    (saved, refused)
 }
 
 pub fn eqapo_path_allowed(requested: &Path, detected: &Path) -> bool {
@@ -776,11 +784,40 @@ mod tests {
         saved.camilla.as_mut().unwrap().exe_path = r"C:\audio\camilladsp.exe".into();
         saved.camilla.as_mut().unwrap().config_path = r"C:\ProgramData\SECS2R\room.yml".into();
         saved.eqapo.as_mut().unwrap().config_path = r"C:\apo".into();
-        assert_eq!(accept_saved_state(saved.clone(), None).unwrap(), saved);
-        saved.camilla.as_mut().unwrap().exe_path = r"\\server\share\x.exe".into();
-        let error = accept_saved_state(saved, None).unwrap_err();
-        assert_eq!(error.params["field"], "apply.camilla.exe_path");
-        assert!(accept_saved_state(HostManaged::default(), None).is_ok());
+        assert_eq!(
+            accept_saved_state(saved.clone(), None),
+            (saved.clone(), Vec::new())
+        );
+        assert_eq!(
+            accept_saved_state(HostManaged::default(), None),
+            (HostManaged::default(), Vec::new())
+        );
+
+        // Only the target with the refused path is dropped.
+        let mut bad_camilla = saved.clone();
+        bad_camilla.camilla.as_mut().unwrap().exe_path = r"\\server\share\x.exe".into();
+        let (kept, refused) = accept_saved_state(bad_camilla, None);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].params["field"], "apply.camilla.exe_path");
+        assert_eq!(
+            kept,
+            HostManaged {
+                camilla: None,
+                ..saved.clone()
+            }
+        );
+        let mut bad_eqapo = saved.clone();
+        bad_eqapo.eqapo.as_mut().unwrap().config_path = r"\\server\share".into();
+        let (kept, refused) = accept_saved_state(bad_eqapo, None);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].params["field"], "eqapo.config_path");
+        assert_eq!(
+            kept,
+            HostManaged {
+                eqapo: None,
+                ..saved
+            }
+        );
     }
 
     #[test]
@@ -790,7 +827,7 @@ mod tests {
         base.camilla.as_mut().unwrap().config_path = r"C:\ProgramData\SECS2R\room.yml".into();
         base.eqapo.as_mut().unwrap().config_path = r"C:\apo".into();
         validate_managed_paths(&base, None).unwrap();
-        accept_saved_state(base.clone(), None).unwrap();
+        assert!(accept_saved_state(base.clone(), None).1.is_empty());
 
         for bad_config in [
             r"\\attacker\share\cfg.yml",
@@ -807,7 +844,11 @@ mod tests {
             assert_eq!(req_err.params["reason"], "not_local_drive");
             assert_eq!(req_err.params["field"], "apply.camilla.config_path");
 
-            let saved_err = accept_saved_state(invalid, None).expect_err(bad_config);
+            let (kept, refused) = accept_saved_state(invalid, None);
+            assert_eq!(kept.camilla, None, "{bad_config}");
+            let [saved_err] = refused.as_slice() else {
+                panic!("{bad_config}: {refused:?}")
+            };
             assert_eq!(saved_err.code, ErrorCode::InvalidRequest);
             assert_eq!(saved_err.params["reason"], "not_local_drive");
             assert_eq!(saved_err.params["field"], "apply.camilla.config_path");

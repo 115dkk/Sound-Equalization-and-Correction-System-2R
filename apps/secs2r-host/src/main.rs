@@ -974,19 +974,17 @@ fn service_loop(
 ) -> Result<(), IpcError> {
     remove_old_host_copy(paths);
     let registered = secs_sys::eqapo_install().map(|install| install.config_path);
-    let managed = match files::load_state(&paths.state)
-        .and_then(|saved| rules::accept_saved_state(saved, registered.as_deref()))
-    {
-        Ok(managed) => managed,
-        Err(error) => {
-            let line = rules::log_line(
-                HostLogEvent::StateCorrupt,
-                [("detail".to_owned(), error.detail)],
-            );
-            append_log_nonfatal(&paths.log, &line);
-            HostManaged::default()
-        }
+    let (managed, refused) = match files::load_state(&paths.state) {
+        Ok(saved) => rules::accept_saved_state(saved, registered.as_deref()),
+        Err(error) => (HostManaged::default(), vec![error]),
     };
+    for error in refused {
+        let line = rules::log_line(
+            HostLogEvent::StateCorrupt,
+            [("detail".to_owned(), error.detail)],
+        );
+        append_log_nonfatal(&paths.log, &line);
+    }
     let mut core = Core::new(env!("CARGO_PKG_VERSION"));
     for line in files::load_logs(&paths.log, 1000) {
         core.record(line);

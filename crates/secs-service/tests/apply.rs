@@ -1444,6 +1444,43 @@ fn manage_camilla_sends_the_applied_target_to_the_host() {
 
 #[cfg(target_os = "windows")]
 #[test]
+fn a_path_the_service_would_refuse_leaves_camilla_as_it_is() {
+    let root = root("managed-camilla-share");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let service = calibrated_service(
+        &root,
+        Deps {
+            managed_host: Arc::new(RecordingManagedHost {
+                state: ServiceState::Running,
+                status: host_status(),
+                requests: requests.clone(),
+            }),
+            ..Deps::default()
+        },
+    );
+    set_apply(
+        &service,
+        CamillaApply {
+            level: ApplyLevel::Manage,
+            address: "127.0.0.1:12345".into(),
+            exe_path: Some(r"\\nas\audio\camilladsp.exe".into()),
+        },
+        EqApoApply::default(),
+    );
+    let error = refused(
+        &service,
+        Request::ApplyCamilla(ApplyCamillaParams {
+            camilla_devices: Some(apply_devices()),
+        }),
+    );
+    assert_eq!(error.params["reason"], "not_local_drive");
+    assert_eq!(error.params["field"], "apply.camilla.exe_path");
+    assert!(lock(&requests).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn failed_set_managed_keeps_the_generation_camilla_already_accepted() {
     let root = root("managed-camilla-host-failure");
     let service = calibrated_service(
@@ -3654,7 +3691,7 @@ fn managed_levels() -> ApplySettings {
         camilla: CamillaApply {
             level: ApplyLevel::Manage,
             address: "127.0.0.1:1234".into(),
-            exe_path: Some("camilladsp.exe".into()),
+            exe_path: Some(r"C:\CamillaDSP\camilladsp.exe".into()),
         },
         eqapo: EqApoApply {
             level: ApplyLevel::Manage,

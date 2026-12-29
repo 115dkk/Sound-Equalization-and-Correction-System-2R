@@ -91,6 +91,9 @@ impl Service {
         refuse_placeholder_devices(params.camilla_devices.as_ref())?;
         let app_data = self.app_data_path();
         let final_folder = app_data.join("applied/camilladsp");
+        if let Some(exe_path) = &managed_exe {
+            refuse_unmanageable_paths(exe_path, &final_folder)?;
+        }
         let stage = crate::design_export::staging_folder(&final_folder);
         let address = settings.address;
         let final_for_job = final_folder.clone();
@@ -525,6 +528,25 @@ fn refuse_placeholder_devices(devices: Option<&CamillaDevices>) -> Result<(), Ip
         format!("applying to CamillaDSP needs a real {side} device"),
     )
     .with_param("field", format!("apply.camilla.{side}")))
+}
+
+/// The service refuses these paths too, but only after CamillaDSP has already
+/// been switched to the new design.
+fn refuse_unmanageable_paths(exe_path: &str, designs: &Path) -> Result<(), IpcError> {
+    for (path, field) in [
+        (exe_path, "apply.camilla.exe_path"),
+        (&*designs.to_string_lossy(), "apply.camilla.config_path"),
+    ] {
+        if !secs_types::rules::local_drive_path(path) {
+            return Err(IpcError::new(
+                ErrorCode::InvalidRequest,
+                format!("the service opens local drives only: {path}"),
+            )
+            .with_param("reason", "not_local_drive")
+            .with_param("field", field));
+        }
+    }
+    Ok(())
 }
 
 /// The port that a managed CamillaDSP listens on. The service starts it on this

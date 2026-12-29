@@ -39,6 +39,18 @@ fn is_include(line: &Line<'_>) -> bool {
     line.content.trim_end() == INCLUDE
 }
 
+/// Whether Equalizer APO runs the lines below this one only sometimes, or not
+/// for every device, channel or stage.
+fn selects_what_runs(line: &Line<'_>) -> bool {
+    line.content.split_once(':').is_some_and(|(command, _)| {
+        [
+            "If", "ElseIf", "Else", "EndIf", "Device", "Channel", "Stage",
+        ]
+        .iter()
+        .any(|name| command.trim().eq_ignore_ascii_case(name))
+    })
+}
+
 fn without_managed_lines(text: &str) -> Option<String> {
     let (bom, body) = split_bom(text);
     let lines = lines(body);
@@ -102,6 +114,13 @@ pub fn include_state(config_txt: &str) -> IncludeState {
     ) {
         ([], []) => IncludeState::Absent,
         ([marker], [include]) if marker + 1 == *include => IncludeState::Present,
+        // Which of the includes run cannot be told here, and taking out the one
+        // that does would end the correction.
+        ([marker], includes)
+            if includes.contains(&(marker + 1)) && lines.iter().any(selects_what_runs) =>
+        {
+            IncludeState::Present
+        }
         _ => IncludeState::Damaged,
     }
 }
@@ -269,6 +288,22 @@ mod tests {
             assert_eq!(own(&repaired), own(&damaged));
             assert_eq!(without_include(&repaired).unwrap(), own(&damaged));
         }
+    }
+
+    #[test]
+    fn an_include_that_may_not_run_leaves_the_intact_pair_alone() {
+        let pair = pair("\n");
+        for config in [
+            format!("{pair}If: 0\n{INCLUDE}\nEndIf:\n"),
+            format!("If: 0\n{pair}EndIf:\n{INCLUDE}\n"),
+            format!("Device: Headphones\n{INCLUDE}\nDevice: all\n{pair}"),
+        ] {
+            assert_eq!(include_state(&config), IncludeState::Present, "{config}");
+            assert_eq!(with_include(&config), None);
+        }
+        // Every line of this one runs, so the design would run twice.
+        let doubled = format!("Preamp: -1 dB\n{INCLUDE}\n{pair}");
+        assert_eq!(include_state(&doubled), IncludeState::Damaged);
     }
 
     #[test]
