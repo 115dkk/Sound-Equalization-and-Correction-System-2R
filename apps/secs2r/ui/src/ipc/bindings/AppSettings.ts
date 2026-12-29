@@ -16,7 +16,7 @@ export type AppSettings = {
  */
 compute: ComputePreference, 
 /**
- * Screen language: `ko` or `en`.
+ * Screen language: `ko`, `en` or `ru`.
  */
 language: string, 
 /**

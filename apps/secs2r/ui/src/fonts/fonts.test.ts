@@ -42,9 +42,9 @@ function strings(value: unknown, out: string[] = []): string[] {
   return out;
 }
 
-/** Every code point the ko and en catalogs can put on screen (no controls). */
+/** Every code point the ko, en and ru catalogs can put on screen (no controls). */
 const catalog = new Set<number>();
-for (const locale of ["ko", "en"]) {
+for (const locale of ["ko", "en", "ru"]) {
   for (const text of strings(JSON.parse(readFileSync(join(src, "i18n", `${locale}.json`), "utf8")))) {
     for (const ch of text) {
       const p = ch.codePointAt(0)!;

@@ -108,7 +108,9 @@ describe("catalogs", () => {
   it("fills placeholders and picks a supported locale", () => {
     expect(translate("ko", "help.title", { step: "시스템" })).toBe("도움말 · 시스템");
     expect(translate("en", "measure.where.title", { n: 4, count: 9 })).toBe("Position 4 / 9");
+    expect(translate("ru", "measure.where.title", { n: 4, count: 9 })).toBe("Позиция 4 / 9");
     expect(pickLocale(["en-US", "ko-KR"])).toBe("en");
-    expect(pickLocale(["fr-FR"])).toBe("ko");
+    expect(pickLocale(["ru-RU"])).toBe("ru");
+    expect(pickLocale(["fr-FR"])).toBe("en");
   });
 });

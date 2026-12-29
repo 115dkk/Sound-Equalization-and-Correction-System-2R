@@ -1495,6 +1495,14 @@ tests = []
 upstream = "i18n.py, translations.py, wizard/en_g*.py"
 note = "Both catalogues ship, and the language is a setting (U7). Stays partial like ui.screens because the tests are Vitest: apps/secs2r/ui/src/i18n/i18n.test.ts compares the catalogues' keys and placeholders, finds unused keys and checks the wording of each language."
 
+[[feature]]
+id = "ui.i18n_ru"
+kind = "ui"
+milestone = "M6"
+status = "partial"
+tests = []
+note = "Russian joins Korean and English as a shipped catalogue (apps/secs2r/ui/src/i18n/ru.json); the language setting (U7) and its selector accept ru, and pickLocale maps ru-* system languages to it. Stays partial like ui.screens because the tests are Vitest: apps/secs2r/ui/src/i18n/i18n.test.ts compares every catalogue's keys and placeholders and checks the wording of each language."
+
 # ---- Release (M0, M6) ----
 
 [[feature]]

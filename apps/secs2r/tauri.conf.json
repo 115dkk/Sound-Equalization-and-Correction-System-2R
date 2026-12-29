@@ -81,7 +81,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["Korean", "English"],
+        "languages": ["English", "Korean"],
         "displayLanguageSelector": false,
         "installerHooks": "windows/hooks.nsh"
       }

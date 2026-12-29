@@ -88,7 +88,8 @@
   "frame.settings.language": "언어",
   "frame.settings.language.ko": "한국어",
   "frame.settings.language.en": "English",
-  "frame.settings.theme": "테마",
+
+  "frame.settings.language.ru": "Русский",  "frame.settings.theme": "테마",
   "frame.settings.theme.system": "시스템",
   "frame.settings.theme.light": "밝게",
   "frame.settings.theme.dark": "어둡게",

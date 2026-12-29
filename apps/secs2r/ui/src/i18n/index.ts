@@ -3,9 +3,10 @@
 // which i18n.test.ts checks. Keys are the ids docs/M5-reach.md cites.
 import en from "./en.json";
 import ko from "./ko.json";
+import ru from "./ru.json";
 
 export type MessageKey = keyof typeof ko;
-export const catalogs = { ko, en } as const;
+export const catalogs = { ko, en, ru } as const;
 export type Locale = keyof typeof catalogs;
 
 export type MessageParams = Record<string, string | number>;
@@ -13,9 +14,9 @@ export type MessageParams = Record<string, string | number>;
 export function pickLocale(languages: readonly string[]): Locale {
   for (const language of languages) {
     const base = language.toLowerCase().split("-")[0];
-    if (base === "ko" || base === "en") return base;
+    if (base === "ko" || base === "en" || base === "ru") return base;
   }
-  return "ko";
+  return "en";
 }
 
 /** True when `key` names a catalog entry (for codes that arrive from the service). */

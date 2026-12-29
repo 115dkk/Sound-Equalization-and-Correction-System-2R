@@ -32,10 +32,11 @@ const SECTIONS: SectionDef[] = [
 
 function readParams(): { prefs: Prefs; only: string[] } {
   const params = new URLSearchParams(window.location.search);
+  const lang = params.get("lang") ?? "";
   return {
     prefs: {
       theme: params.get("theme") === "dark" ? "dark" : "light",
-      locale: params.get("lang") === "en" ? "en" : "ko",
+      locale: lang === "en" || lang === "ru" ? lang : "ko",
       accent: params.get("accent") === "tutorial" ? "tutorial" : "default",
       skin: (SKINS as readonly string[]).includes(params.get("skin") ?? "") ? (params.get("skin") as SkinChoice) : "default",
     },
