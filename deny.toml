@@ -67,7 +67,15 @@ ignore = true
 # bindings that RustSec lists as unmaintained).
 unmaintained = "workspace"
 yanked = "deny"
-ignore = []
+ignore = [
+    # field-offset 0.3.2 to 0.3.7 were yanked: safe code can write through
+    # `apply_mut` a reference that ends too early (rust-field-offset issue 31).
+    # It comes in through gtk on Linux; no code here uses it. The fixed 0.3.8
+    # came out on 2026-12-27 and is younger than .cargo/config.toml's seven-day
+    # global-min-publish-age. This entry goes from 2027-01-04, together with
+    # `cargo update -p field-offset`.
+    { crate = "field-offset@0.3.6", reason = "yanked; the fixed 0.3.8 is younger than the seven-day publish age" },
+]
 
 [bans]
 multiple-versions = "warn"
