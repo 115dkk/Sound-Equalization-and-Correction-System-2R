@@ -649,6 +649,30 @@ function UpperPanel({ shown, id, children }: { shown: boolean; id: string; child
   );
 }
 
+/**
+ * For each index of a list whose rows have no ids, how often a removal put another row (or none) there. The removed
+ * index is read from the rows: those before it are equal from the start, those after it from the end. Where equal
+ * neighbours leave it open, the first of them counts, so an edit never stays with the wrong row.
+ */
+function useRowMoves(rows: readonly (readonly number[])[]): readonly number[] {
+  const [seen, setSeen] = useState({ rows, moves: rows.map(() => 0) });
+  const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
+  if (rows.length !== seen.rows.length || !rows.every((row, i) => same(row, seen.rows[i]!))) {
+    const removed = seen.rows.length - rows.length;
+    let first = Infinity;
+    if (removed > 0) {
+      let head = 0;
+      while (head < rows.length && same(rows[head]!, seen.rows[head]!)) head++;
+      let tail = rows.length;
+      while (tail > 0 && same(rows[tail - 1]!, seen.rows[tail - 1 + removed]!)) tail--;
+      first = Math.min(head, tail);
+    }
+    const moves = Array.from({ length: Math.max(rows.length, seen.moves.length) }, (_, i) => (seen.moves[i] ?? 0) + (i >= first ? 1 : 0));
+    setSeen({ rows, moves });
+  }
+  return seen.moves;
+}
+
 /** An edge's arrow-key step: 5 Hz below 1 kHz, 50 Hz from there up. */
 const bandStep = (hz: number) => (hz < 1000 ? 5 : 50);
 
@@ -665,6 +689,7 @@ type ShownRejection = { place: RejectionPlace; text: string };
 function ExtraBands({ settings, primaryHi, rejection, rejectionToken, change }: { settings: CalibrationSettings; primaryHi: number; rejection: ShownRejection | null; rejectionToken?: unknown; change: CalibrateActions["changeSetting"] }) {
   const t = useT();
   const bands = settings.rc_bands;
+  const moves = useRowMoves(bands.map((band) => [band.lo_hz, band.hi_hz]));
   const root = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState<RcBand | "add" | null>(null);
   useEffect(() => {
@@ -708,6 +733,7 @@ function ExtraBands({ settings, primaryHi, rejection, rejectionToken, change }: 
                     id={`${id}.${edge}`}
                     label={t(edge === "lower" ? "calibrate.range.lower" : "calibrate.range.upper")}
                     value={hz}
+                    subject={moves[index] ?? 0}
                     min={LIMITS.rc_band[0]}
                     max={LIMITS.rc_band[1]}
                     step={bandStep(hz)}
@@ -1014,6 +1040,7 @@ export function XoSection({ view, actions, onSampleRateSettings, advancedOpen = 
           id="calibrate.xo.hz"
           label={t("calibrate.xo.hz")}
           value={hz}
+          subject={group}
           min={LIMITS.xo[0]}
           max={LIMITS.xo[1]}
           step={5}
@@ -1118,6 +1145,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
   const t = useT();
   const s = view.settings;
   const e = subOf(s, role);
+  const moves = { allpass: useRowMoves(e.allpass), peq: useRowMoves(e.peq) };
   const change = (patch: Extract<SettingEdit, { kind: "sub" }>["patch"]) => actions.changeSetting({ kind: "sub", role, patch });
   const bandOptions: Option<BandTypeChoice>[] = [{ value: "off", label: t("calibrate.ba.filter.off") }, ...BAND_TYPES.map((type) => ({ value: type, label: bandTypeText(type) }))];
   const layout = e.mode === "bundle" ? layoutOf(s, e.bundle) : "values";
@@ -1183,6 +1211,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
                 id="calibrate.ba.rear_trim"
                 label={t("calibrate.ba.rear_trim")}
                 value={s.bundle_layouts[e.bundle]?.rear_trim_ms ?? 0}
+                subject={e.bundle}
                 min={LIMITS.rear_trim[0]}
                 max={LIMITS.rear_trim[1]}
                 step={0.1}
@@ -1218,6 +1247,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
                 id={`calibrate.ba.allpass.${k + 1}.hz`}
                 label={t("calibrate.ba.allpass", { n: k + 1 })}
                 value={hz}
+                subject={moves.allpass[k] ?? 0}
                 min={0}
                 max={SUB_LIMITS.apHz[1]}
                 step={1}
@@ -1226,7 +1256,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
                 hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
                 onChange={(value) => changeFilter(k, { filter: "allpass", field: "hz", value })}
               />
-              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "allpass", field: "q", value })} />
+              <NumberField id={`calibrate.ba.allpass.${k + 1}.q`} label="Q" value={q} subject={moves.allpass[k] ?? 0} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "allpass", field: "q", value })} />
             </div>
           ))}
         </fieldset>
@@ -1270,6 +1300,7 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               id={`calibrate.ba.peq.${k + 1}.hz`}
               label={t("calibrate.ba.peq", { n: k + 1 })}
               value={hz}
+              subject={moves.peq[k] ?? 0}
               min={0}
               max={SUB_LIMITS.apHz[1]}
               step={1}
@@ -1278,11 +1309,12 @@ function SubEditor({ view, actions, role, singleSub = false }: Props & { role: s
               hint={k === 0 ? t("calibrate.ba.zero_none") : undefined}
               onChange={(value) => changeFilter(k, { filter: "peq", field: "hz", value })}
             />
-            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "peq", field: "q", value })} />
+            <NumberField id={`calibrate.ba.peq.${k + 1}.q`} label="Q" value={q} subject={moves.peq[k] ?? 0} min={SUB_LIMITS.apQ[0]} max={SUB_LIMITS.apQ[1]} step={0.01} digits={2} size={5} onChange={(value) => changeFilter(k, { filter: "peq", field: "q", value })} />
             <NumberField
               id={`calibrate.ba.peq.${k + 1}.gain`}
               label={t("calibrate.ba.peq.gain")}
               value={gain ?? 0}
+              subject={moves.peq[k] ?? 0}
               min={SUB_LIMITS.peqGain[0]}
               max={SUB_LIMITS.peqGain[1]}
               step={0.5}
@@ -1385,6 +1417,7 @@ export function BaSection({ view, actions, onSampleRateSettings, editSub, advanc
               id="calibrate.ba.infra_hz"
               label={t("calibrate.ba.infra_hz")}
               value={infra.hz}
+              subject={infra.role}
               min={LIMITS.infra_hz[0]}
               max={LIMITS.infra_hz[1]}
               step={1}

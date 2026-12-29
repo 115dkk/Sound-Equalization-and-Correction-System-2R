@@ -60,8 +60,10 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
   // One boolean, so a progress event does not run the hook again (TD-176).
   const deviceBusy = useSyncExternalStore(session.jobs.subscribe, () => session.jobs.getSnapshot().jobs
     .some((job) => MEASURING_KINDS.includes(job.kind) && !isMonitorJob(job.kind) && isActiveJob(job.status)));
+  // The new project's settings can arrive before the replacement has settled, and a monitor asked for until then is refused.
+  const replacing = useSyncExternalStore(session.replacing.subscribe, session.replacing.getSnapshot);
   useEffect(() => {
-    if (!active || !ready || deviceBusy) return;
+    if (!active || !ready || deviceBusy || replacing) return;
     session.run(() => session.monitor(true));
     return () => {
       queue.current++;
@@ -73,7 +75,7 @@ export function useConnectScreen(active: boolean): { view: ConnectState | null; 
         session.monitor(false),
       ]));
     };
-  }, [active, ready, deviceBusy, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
+  }, [active, ready, deviceBusy, replacing, host.path, settings?.input_device, settings?.input_channel, settings?.output_device, settings?.share_mode, session]);
   useEffect(() => {
     if (methods?.rew.reachable && host.rewLaunch !== "idle") session.host.set({ rewLaunch: "idle", rewProblem: null, rewProblemDetail: null });
   }, [methods?.rew.reachable, host.rewLaunch, session]);

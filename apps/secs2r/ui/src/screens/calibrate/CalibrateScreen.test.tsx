@@ -662,6 +662,62 @@ describe("보정 screen", () => {
     expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "sub", role: "SW1", patch: { mimo_support: false } });
   });
 
+  /** The screen with replies the test publishes itself: an edit is only recorded. */
+  function renderLagging(initial: CalibrateView, options: { editSub?: string } = {}) {
+    const actions = mockActions();
+    let setView!: (value: CalibrateView) => void;
+    function Harness() {
+      const [view, set] = useState(initial);
+      setView = set;
+      return <CalibrateScreen view={view} actions={actions} initial={options} />;
+    }
+    renderWith(<Harness />);
+    return { actions, show: (value: CalibrateView) => act(() => setView(value)) };
+  }
+
+  it("drops a crossover step not stored yet when another group is chosen", () => {
+    const settings = { ...fx.splView.settings, xo: { ...fx.splView.settings.xo, 프론트: 80, 센터: 80 } };
+    const front = { ...fx.splView, settings, xoGroup: "프론트" };
+    const { actions, show } = renderLagging(front);
+    const input = must("calibrate.xo.hz") as HTMLInputElement;
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "xo", group: "프론트", hz: 90 });
+    show({ ...front, xoGroup: "센터" });
+    expect((must("calibrate.xo.hz") as HTMLInputElement).value).toBe("80");
+    fireEvent.keyDown(must("calibrate.xo.hz"), { key: "ArrowUp" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith({ kind: "xo", group: "센터", hz: 85 });
+  });
+
+  const withPeq = (peq: [number, number, number][]): CalibrateView => ({
+    ...fx.baView, settings: { ...fx.baView.settings, subs_manual: { ...fx.baView.settings.subs_manual, SW2: normalizeSub({ ...fx.baView.settings.subs_manual.SW2, peq }) } },
+  });
+
+  it("keeps the typed text and the step not stored yet in the filter rows above a removed one", () => {
+    const { actions, show } = renderLagging(withPeq([[30, 1, 0], [40, 1, 0], [50, 1, 0]]), { editSub: "SW2" });
+    commitNumber("calibrate.ba.peq.3.hz", "0");
+    const typed = must("calibrate.ba.peq.1.q") as HTMLInputElement;
+    fireEvent.change(typed, { target: { value: "2.5" } });
+    fireEvent.keyDown(must("calibrate.ba.peq.2.q"), { key: "ArrowUp" });
+    show(withPeq([[30, 1, 0], [40, 1, 0]]));
+    expect(typed.value).toBe("2.5");
+    expect((must("calibrate.ba.peq.2.q") as HTMLInputElement).value).toBe("1.01");
+    fireEvent.keyDown(typed, { key: "Enter" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "sub_filter", field: "q", value: 2.5, row: expect.objectContaining({ index: 0 }) }));
+    fireEvent.keyDown(must("calibrate.ba.peq.2.q"), { key: "ArrowUp" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "sub_filter", field: "q", value: 1.02, row: expect.objectContaining({ index: 1 }) }));
+  });
+
+  it("drops a filter step not stored yet when a removal moves an equal row into its field", () => {
+    const { actions, show } = renderLagging(withPeq([[30, 1, 0], [40, 1, 0], [50, 1, 0]]), { editSub: "SW2" });
+    fireEvent.keyDown(must("calibrate.ba.peq.2.q"), { key: "ArrowUp" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "sub_filter", field: "q", value: 1.01 }));
+    show(withPeq([[40, 1, 0], [50, 1, 0]]));
+    expect((must("calibrate.ba.peq.2.q") as HTMLInputElement).value).toBe("1.00");
+    fireEvent.keyDown(must("calibrate.ba.peq.2.q"), { key: "ArrowUp" });
+    expect(actions.changeSetting).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "sub_filter", field: "q", value: 1.01 }));
+  });
+
   it("edits a fixed sub's values and a group's layout", () => {
     const actions = setup(fx.baView, { initial: { editSub: "SW2" } });
     // The sub asked for is chosen first, its editor and the main delay in the card's body; 고급 stays folded (ADR 0038).

@@ -271,6 +271,12 @@ export function createSession(ipc: Ipc) {
     if (job.epoch === jobs.epoch && ["calibrate", "mimo", "recommend_xo"].includes(job.kind) && !request?.followsFailure) host.set({ failure: null });
   } });
   let pendingProjectEdits = 0;
+  /** An edit is waiting for its answer, which the project's `dirty` does not show yet. */
+  const editsPending = createStore(false);
+  function countProjectEdit(by: 1 | -1) {
+    pendingProjectEdits += by;
+    editsPending.set(pendingProjectEdits > 0);
+  }
   const projectWork = new Map<Promise<boolean>, number>();
   /** An edit refused while the save question is open stops that save; an earlier refusal was already shown. */
   const projectFailures = new Set<number>();
@@ -288,7 +294,8 @@ export function createSession(ipc: Ipc) {
   // can already describe B before A has received the external notification.
   let projectGeneration = 0;
   let projectVersion = 0;
-  let pendingProjectReplacement = false;
+  /** Another client replaced the project and its state is still being read: requests bound to the project are refused. */
+  const replacing = createStore(false);
   let replacementsAnnounced = 0;
   function onProjectReplacement(listener: () => void) {
     projectReplacements.add(listener);
@@ -301,10 +308,10 @@ export function createSession(ipc: Ipc) {
   function projectGuard() {
     const epoch = jobs.epoch;
     const version = projectVersion;
-    const pending = pendingProjectReplacement;
+    const pending = replacing.getSnapshot();
     return {
-      alive: () => !pending && !pendingProjectReplacement && epoch === jobs.epoch && version === projectVersion,
-      replacedOnce: () => !pending && !pendingProjectReplacement && epoch + 1 === jobs.epoch && version + 1 === projectVersion,
+      alive: () => !pending && !replacing.getSnapshot() && epoch === jobs.epoch && version === projectVersion,
+      replacedOnce: () => !pending && !replacing.getSnapshot() && epoch + 1 === jobs.epoch && version + 1 === projectVersion,
     };
   }
   async function projectEditsSettled(): Promise<boolean> {
@@ -338,7 +345,7 @@ export function createSession(ipc: Ipc) {
       const saveDialog = request.method === "dialog_save_project" || request.method === "dialog_save_file";
       if (saveDialog) saveDialogs++;
       const projectEdit = request.method !== "project_save" && projectEdits.includes(request.method);
-      if (projectEdit) pendingProjectEdits++;
+      if (projectEdit) countProjectEdit(1);
       const pendingStart = jobs.begin(request);
       if (pendingStart?.context.method === "recommend_xo") {
         pendingStart.context.mimo = calibrationMimo(stores);
@@ -449,7 +456,7 @@ export function createSession(ipc: Ipc) {
         throw error;
       } finally {
         opened();
-        if (projectEdit) pendingProjectEdits--;
+        if (projectEdit) countProjectEdit(-1);
         if (saveDialog) saveDialogs--;
         jobs.settle(pendingStart);
       }
@@ -498,14 +505,14 @@ export function createSession(ipc: Ipc) {
       edit(patch, context) {
         const epoch = jobs.epoch;
         const guard = projectBundle ? projectGuard() : null;
-        if (projectBundle) pendingProjectEdits++;
+        if (projectBundle) countProjectEdit(1);
         const work = track(async () => {
           try {
             return await ordered.edit((latest) => {
               if (guard && !guard.alive()) throw new Error("the project was replaced before this edit was sent");
               return typeof patch === "function" ? patch(latest) : patch;
             }, context);
-          } finally { if (projectBundle) pendingProjectEdits--; }
+          } finally { if (projectBundle) countProjectEdit(-1); }
         });
         return projectBundle ? trackProjectEdit(work, epoch) : work;
       },
@@ -596,7 +603,7 @@ export function createSession(ipc: Ipc) {
       subFilterTargets = createSubFilterTargets();
     }
     const filterTarget = change.kind === "sub_filter" ? subFilterTargets.get(change) : undefined;
-    pendingProjectEdits++;
+    countProjectEdit(1);
     const work = track(async () => {
       try {
         return await settingsQueue.enqueue(async () => {
@@ -633,7 +640,7 @@ export function createSession(ipc: Ipc) {
             return false;
           }
         });
-      } finally { pendingProjectEdits--; }
+      } finally { countProjectEdit(-1); }
     });
     return trackProjectEdit(work, epoch);
   };
@@ -876,7 +883,8 @@ export function createSession(ipc: Ipc) {
   let externalBatch: ReturnType<typeof coalesceExternalChanges> | null = null;
   let offExternal: (() => void) | null = null;
   let externalPoll: ReturnType<typeof setTimeout> | undefined;
-  const hasExternalJobs = () => jobs.getSnapshot().jobs.some((job) => job.epoch === jobs.epoch && !job.request && isActiveJob(job.status) && !isMonitorJob(job.kind));
+  // A replaced project's job counts too: it holds the device until it ends, and nothing else reports that end.
+  const hasExternalJobs = () => jobs.getSnapshot().jobs.some((job) => !job.request && isActiveJob(job.status) && !isMonitorJob(job.kind));
   async function refreshExternal(methods: readonly string[]) {
     clearTimeout(externalPoll);
     const plans = methods.map(externalRefresh);
@@ -896,7 +904,7 @@ export function createSession(ipc: Ipc) {
     // A project opened here meanwhile moves projectVersion too, and nothing else would clear the flag.
     if (replacesProject && announced === replacementsAnnounced) {
       if (version === projectVersion) projectGeneration = stores.project.getSnapshot()?.generation ?? 0;
-      pendingProjectReplacement = false;
+      replacing.set(false);
     }
     // The shell sends external mutations, but external jobs have no UI
     // Channel. Poll only while such jobs run, to recover their final results.
@@ -918,7 +926,7 @@ export function createSession(ipc: Ipc) {
         externalBatch = coalesceExternalChanges((methods) => track(() => refreshExternal(methods)), report);
         try { offExternal = await ipc.externalChanges.subscribe((method) => {
           if (externalRefresh(method).replaceProject) {
-            pendingProjectReplacement = true;
+            replacing.set(true);
             replacementsAnnounced++;
             invalidateProjectFollowUps();
           }
@@ -974,7 +982,7 @@ export function createSession(ipc: Ipc) {
   return { ipc, stores, host, jobs, errors, ready, tutorialReady, call, report, run, settled, writers, configure, startTutorial, refreshCurves, curveParams, curveSources, ensureSaved, monitor, start, dispose, resetProjectRuntime,
     canContinueRefresh, projectEditsSettled, projectGuard, onProjectReplacement, editSetting,
     setSavePromptOpen: (open: boolean) => { if (open !== savePromptOpen) projectFailures.clear(); savePromptOpen = open; autoRefresh?.check(); },
-    hasPendingProjectEdits: () => pendingProjectEdits > 0,
+    replacing, editsPending, hasPendingProjectEdits: editsPending.getSnapshot,
     navigate: (current: StepId) => host.set({ current }) };
 }
 export type Session = ReturnType<typeof createSession>;

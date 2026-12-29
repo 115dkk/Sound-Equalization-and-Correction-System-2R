@@ -28,7 +28,7 @@ export function RailUpdateBadge() {
 export function UpdateBadge({ api }: { api: UpdateApi }) {
   const t = useT();
   const { view, actions } = api;
-  // What a restart loses, as it stood at the press. The question keeps it while it is open.
+  // What a restart lost at the press. The open question follows the current state, and keeps this reason only once nothing is lost any more, so it never stands without one.
   const [confirming, setConfirming] = useState<{ unsaved: boolean; jobs: boolean } | null>(null);
   const [pressed, setPressed] = useState(false);
   const phase = view.status?.phase;
@@ -39,11 +39,12 @@ export function UpdateBadge({ api }: { api: UpdateApi }) {
     setPressed(true);
     void actions.restart().finally(() => setPressed(false));
   };
+  const losing = view.dirty || view.busy ? { unsaved: view.dirty, jobs: view.busy } : null;
   const press = () => {
-    const lost = { unsaved: view.dirty || actions.editsPending(), jobs: view.busy };
-    if (lost.unsaved || lost.jobs) setConfirming(lost);
+    if (losing) setConfirming(losing);
     else restart();
   };
+  const lost = losing ?? confirming;
 
   let row: ReactNode = null;
   if (phase.kind === "available") {
@@ -91,7 +92,7 @@ export function UpdateBadge({ api }: { api: UpdateApi }) {
         onClose={() => setConfirming(null)}
         onConfirm={restart}
         title={label}
-        body={[confirming?.unsaved && t("update.restart.unsaved"), confirming?.jobs && t("update.restart.jobs")].filter(Boolean).join(" ")}
+        body={[lost?.unsaved && t("update.restart.unsaved"), lost?.jobs && t("update.restart.jobs")].filter(Boolean).join(" ")}
         confirmLabel={label}
       />
     </div>

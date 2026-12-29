@@ -53,7 +53,6 @@ const PHASES: Record<string, UpdatePhase> = {
 
 function makeApi(status: Partial<UpdateStatus> = {}, view: Partial<Omit<UpdateView, "status">> = {}) {
   const actions = {
-    editsPending: vi.fn(() => false),
     check: vi.fn(async () => {}),
     download: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
@@ -271,6 +270,30 @@ describe("update badge", () => {
       // The question keeps its reason while it is open.
       expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
     } finally { release(); spy.mockRestore(); }
+  });
+
+  it("says that unsaved work is lost once the calculation it asked about has ended and changed the project", async () => {
+    const { mock, session } = live(updateStates.readyOnExit);
+    renderWith(<UpdateScope><RailUpdateBadge /></UpdateScope>, { session });
+    await act(async () => {
+      await session.start();
+      await session.call({ method: "project_open", params: { path: "/saved.secs" } });
+      await session.call({ method: "calibrate", params: { settings: null, subs_only: false } });
+    });
+    fireEvent.click(need("update.restart"));
+    expect(need("update.restart.confirm").textContent).toContain("진행 중인 작업은 멈춥니다.");
+    expect(need("update.restart.confirm").textContent).not.toContain("저장하지 않은");
+    // The service marks the project changed when the result is stored; the mock does not.
+    const request = mock.request;
+    const spy = vi.spyOn(mock, "request").mockImplementation(async (sent) => {
+      const value = await request(sent);
+      return sent.method === "project_info" ? { ...value as object, dirty: true } as typeof value : value;
+    });
+    await act(async () => { mock.drain(); await session.settled(); });
+    spy.mockRestore();
+    expect(session.stores.project.getSnapshot()?.dirty).toBe(true);
+    expect(need("update.restart.confirm").textContent).toContain("저장하지 않은 변경 사항은 사라집니다.");
+    expect(need("update.restart.confirm").textContent).not.toContain("진행 중인 작업");
   });
 
   it("opens a portable copy's release page through openRelease and draws a plain bar while downloading", () => {

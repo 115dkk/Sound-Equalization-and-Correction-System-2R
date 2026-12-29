@@ -318,6 +318,77 @@ describe("useConnectScreen", () => {
     expect(session.errors.getSnapshot()).toBeNull();
   });
 
+  describe("after another client opens a project", () => {
+    let emit!: (method: string) => void;
+    const refresh = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    /** A session that hears other clients, on the native path (every project's here). */
+    async function listen(dropJobEvents = false) {
+      session.dispose(); await session.settled();
+      vi.useFakeTimers();
+      session = createSession({
+        ...mock, ...(dropJobEvents ? { events: { subscribe: () => () => {} } } : {}),
+        externalChanges: { subscribe: async (next) => { emit = next; return () => {}; } },
+      });
+      await session.start(); await session.settled();
+      await session.configure({ method: "native" });
+      mock.calls.length = 0;
+    }
+    const openElsewhere = async () => {
+      await mock.request({ method: "project_open", params: { path: "/other.secs" } });
+      await mock.request({ method: "measure_configure", params: { method: "native", input_device: null, output_device: null, input_channel: null, output_channels: [], sweep_length: null, repetitions: null, sweep_level_dbfs: null, timing: null, loopback_input_channel: null, timing_ref_output: null, share_mode: null } });
+      mock.calls.length = 0;
+      emit("project_open");
+    };
+    const starts = () => mock.calls.filter((call) => call.method === "level_monitor_start").length;
+
+    it("starts the monitor once the replacement settled, when the settings arrive before the other reads", async () => {
+      await listen();
+      const { result } = renderHook(() => useConnectView(true), { wrapper });
+      await refresh(0);
+      expect(starts()).toBe(1);
+      const request = session.ipc.request;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const spy = vi.spyOn(session.ipc, "request").mockImplementation(async (sent) => {
+        if (sent.method === "results") await held;
+        return request(sent);
+      });
+      try {
+        await openElsewhere();
+        await refresh(25);
+        expect(session.stores.measurementSettings.getSnapshot()?.method).toBe("native");
+        expect(result.current.view?.level.monitor).toBe("off");
+        expect(starts()).toBe(0);
+        release();
+        await refresh(0);
+        expect(starts()).toBe(1);
+        expect(result.current.view?.level.monitor).toBe("starting");
+      } finally { release(); spy.mockRestore(); }
+    });
+
+    it("follows the previous project's external measurement to its end, then starts the monitor", async () => {
+      await listen(true);
+      const started = await mock.request({ method: "measure_position", params: { position: 4 } });
+      emit("measure_position");
+      await refresh(25);
+      const status = () => session.jobs.getSnapshot().jobs.find((job) => job.job === started.job)?.status;
+      expect(status()).toBe("running");
+      const { result } = renderHook(() => useConnectView(true), { wrapper });
+      await openElsewhere();
+      await refresh(3000);
+      expect(status()).toBe("cancel_requested");
+      expect(starts()).toBe(0);
+      mock.drain();
+      await refresh(1100);
+      expect(status()).toBeUndefined();
+      expect(starts()).toBe(1);
+      expect(result.current.view?.level.monitor).toBe("starting");
+      mock.calls.length = 0;
+      await refresh(3000);
+      expect(mock.calls.filter((call) => call.method === "jobs")).toHaveLength(0);
+    });
+  });
+
   it("restarts monitoring on path and device changes", async () => {
     await session.configure({ method: "mock" });
     const { result } = renderHook(() => useConnectView(true), { wrapper });

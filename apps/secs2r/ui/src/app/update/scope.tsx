@@ -5,7 +5,7 @@
 // that follows 지금 다시 시작, only then) and what restarting now costs
 // (unsaved changes and running jobs: `update_restart` installs and
 // relaunches without the close flow's save prompt).
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { UpdatePolicy } from "../../ipc/bindings/UpdatePolicy";
 import type { UpdateStatus } from "../../ipc/bindings/UpdateStatus";
 import { activeJobs, trayJobs } from "../../state/jobLedger";
@@ -18,15 +18,13 @@ export type UpdateView = {
   status: UpdateStatus | null;
   /** The phase answers 지금 확인, 받아서 설치 or 지금 다시 시작 (지금 설치) from this window. */
   userAction: boolean;
-  /** The project has changes that are not saved. */
+  /** The project has changes that are not saved, or an edit waiting for its answer. */
   dirty: boolean;
   /** Work starting or running; background monitors are excluded. */
   busy: boolean;
 };
 
 type UpdateActions = {
-  /** An edit is waiting for its answer, which `view.dirty` does not show yet. Asked when 지금 다시 시작 is pressed. */
-  editsPending: () => boolean;
   check: () => Promise<void>;
   download: () => Promise<void>;
   restart: () => Promise<void>;
@@ -78,7 +76,8 @@ type Mark = "none" | "sent" | "answered";
 const ANSWERS = new Set(["checking", "downloading", "installing", "failed"]);
 
 function LiveScope({ children, userAction }: { children: ReactNode; userAction: boolean }) {
-  const { hasPendingProjectEdits: editsPending } = useSession();
+  const session = useSession();
+  const editsPending = useSyncExternalStore(session.editsPending.subscribe, session.editsPending.getSnapshot);
   const update = useUpdate();
   const ledger = useJobLedger();
   const project = useResource("project");
@@ -106,13 +105,13 @@ function LiveScope({ children, userAction }: { children: ReactNode; userAction: 
     await sendRestart();
   }, [sendRestart]);
   const kind = status?.phase.kind ?? "";
-  const dirty = project?.dirty ?? false;
+  const dirty = editsPending || (project?.dirty ?? false);
   const api = useMemo<UpdateApi>(
     () => ({
       view: { status, userAction: mark !== "none" && ANSWERS.has(kind), dirty, busy },
-      actions: { editsPending, check, download, restart, dismiss, setPolicy, openRelease },
+      actions: { check, download, restart, dismiss, setPolicy, openRelease },
     }),
-    [status, mark, kind, dirty, busy, editsPending, check, download, restart, dismiss, setPolicy, openRelease],
+    [status, mark, kind, dirty, busy, check, download, restart, dismiss, setPolicy, openRelease],
   );
   return <Context.Provider value={api}>{children}</Context.Provider>;
 }
