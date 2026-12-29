@@ -1124,6 +1124,7 @@ mod source_budget_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "uses temporary files")]
     fn a_sidecar_restore_failure_keeps_the_restored_wav_and_entry() {
         let (root, path, sidecar) = sidecar_project("restore-wav", b"{}");
         let wav = ir_file(&path, "L", 1);

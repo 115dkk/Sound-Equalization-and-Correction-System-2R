@@ -1114,6 +1114,16 @@ mod tests {
     fn a_release_that_needs_a_password_is_not_installed_on_exit() {
         let mut fixture = Fixture::new("password");
         fixture.updates.access = Arc::new(|| Access::NeedsPassword);
+        // The plugin's own check sets up TLS for the process, and `release`
+        // skips it. Without it the download panics.
+        let updater = fixture
+            .app
+            .updater_builder()
+            .endpoints(vec!["https://127.0.0.1:1/latest.json".parse().unwrap()])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(tauri::async_runtime::block_on(updater.check()).is_err());
         let generation = fixture.checking();
         fixture
             .updates
