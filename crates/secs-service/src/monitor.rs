@@ -301,7 +301,7 @@ fn monitor_loop(
     rew: &crate::measure::RewLink,
 ) -> Result<JobResult, IpcError> {
     match method(project) {
-        "rew" => rew_loop(monitor, rew),
+        "rew" => rew_loop(monitor, rew, deps.process.as_ref()),
         sampled @ ("native" | "mock") => sampled_loop(deps, sampled, settings, monitor),
         _ => Err(input("method", "unknown measurement method")),
     }
@@ -465,6 +465,8 @@ struct PendingStop {
     since: std::time::Instant,
     /// How the play ends; `None` once that was told.
     finish: Option<(PlayRequest, PlayFinish)>,
+    /// Whether the last Stop got no answer at all.
+    unreachable: bool,
 }
 
 impl PendingStop {
@@ -472,6 +474,7 @@ impl PendingStop {
         Self {
             since: std::time::Instant::now(),
             finish: Some((play, finish)),
+            unreachable: false,
         }
     }
 
@@ -485,6 +488,7 @@ impl PendingStop {
         let Err(error) = rew.stop_generator() else {
             return true;
         };
+        self.unreachable = matches!(error, secs_rew::RewError::Connection { .. });
         if self.since.elapsed() >= STOP_LIMIT {
             // A play asked for since then cannot start either.
             let play = self.finish.take().map(|(play, _)| play);
@@ -507,6 +511,7 @@ impl PendingStop {
 fn rew_loop(
     monitor: &mut Monitor<'_>,
     rew: &crate::measure::RewLink,
+    process: &(dyn secs_rew::launch::ProcessProbe + Send + Sync),
 ) -> Result<JobResult, IpcError> {
     let pending = Arc::new(Mutex::new(Vec::<secs_rew::Level>::new()));
     let callback_pending = pending.clone();
@@ -568,23 +573,25 @@ fn rew_loop(
                 match output {
                     Err(error) => monitor.finish_play(play, PlayFinish::Failed(error))?,
                     Ok(output) => {
-                        let started = secs_rew::LevelMonitor::prepare_pink(
+                        if let Err(error) = secs_rew::LevelMonitor::prepare_pink(
                             &mut rew,
                             &play.role,
                             output,
                             play.master_dbfs,
-                        )
-                        .and_then(|()| {
-                            // The set-up is several requests long; a stop asked
-                            // for meanwhile must not be followed by the sound.
-                            if play.cancel.is_cancelled() {
-                                return Ok(false);
-                            }
-                            secs_rew::LevelMonitor::start_generator(&mut rew).map(|()| true)
-                        });
-                        match started {
-                            Ok(true) => active = Some((play, std::time::Instant::now(), None)),
-                            Ok(false) => monitor.finish_play(play, PlayFinish::Stopped)?,
+                        ) {
+                            // Nothing was asked to sound, so no Stop is owed.
+                            let error = rew_error(error, link);
+                            monitor.finish_play(play, PlayFinish::Failed(error))?;
+                            continue;
+                        }
+                        // The set-up is several requests long; a stop asked
+                        // for meanwhile must not be followed by the sound.
+                        if play.cancel.is_cancelled() {
+                            monitor.finish_play(play, PlayFinish::Stopped)?;
+                            continue;
+                        }
+                        match secs_rew::LevelMonitor::start_generator(&mut rew) {
+                            Ok(()) => active = Some((play, std::time::Instant::now(), None)),
                             Err(error) => {
                                 // REW may have started the generator before the reply
                                 // was lost, so stop it as the other paths do.
@@ -610,8 +617,15 @@ fn rew_loop(
             *finish = PlayFinish::Stopped;
         }
         // Keep the job (and its device group) until REW takes the Stop, even
-        // when the play has already been reported as failed.
+        // when the play has already been reported as failed. A REW that is gone
+        // plays nothing and never answers.
         while !stop.attempt(&mut rew, link, monitor) {
+            if stop.finish.is_none()
+                && stop.unreachable
+                && !secs_rew::launch::rew_process_running(process)
+            {
+                break;
+            }
             std::thread::sleep(MONITOR_TICK);
         }
         stop.notify(monitor)

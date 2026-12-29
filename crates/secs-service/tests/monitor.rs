@@ -1028,12 +1028,27 @@ impl secs_rew::Transport for StubbornStopRew {
     }
 }
 
+/// The process list, with or without REW on it.
+struct RewProcess(bool);
+
+impl secs_rew::launch::ProcessProbe for RewProcess {
+    fn process_names(&self) -> Result<Vec<String>, secs_rew::RewError> {
+        Ok(self
+            .0
+            .then(|| "roomeqwizard.exe".to_owned())
+            .into_iter()
+            .collect())
+    }
+}
+
 fn play_on_rew(
     transport: impl secs_rew::Transport + Clone + 'static,
+    process: RewProcess,
 ) -> (PathBuf, Service, Arc<Events>, JobId) {
     let root = root();
     let service = Service::new(Deps {
         rew_transport: Arc::new(move || Box::new(transport.clone())),
+        process: Arc::new(process),
         ..Default::default()
     });
     configure(&service, &root.join("room.secs"), "rew");
@@ -1069,7 +1084,7 @@ fn rew_level_play_ends_only_after_rew_took_the_stop() {
     for outcome in ["stopped", "done"] {
         let transport = StubbornStopRew::default();
         transport.refusals.store(1, Ordering::SeqCst);
-        let (root, service, events, job) = play_on_rew(transport.clone());
+        let (root, service, events, job) = play_on_rew(transport.clone(), RewProcess(true));
         wait_playing(&transport, true);
         if outcome == "stopped" {
             call(&service, Request::LevelStop, Arc::new(NoEvents));
@@ -1090,7 +1105,7 @@ fn a_stop_rew_never_takes_fails_the_play_and_is_sent_again() {
     for cleanup in [false, true] {
         let transport = StubbornStopRew::default();
         transport.refusals.store(u64::MAX, Ordering::SeqCst);
-        let (root, service, events, job) = play_on_rew(transport.clone());
+        let (root, service, events, job) = play_on_rew(transport.clone(), RewProcess(true));
         wait_playing(&transport, true);
         call(
             &service,
@@ -1176,6 +1191,57 @@ fn a_stop_rew_never_takes_fails_the_play_and_is_sent_again() {
 }
 
 #[test]
+fn a_rew_that_was_closed_does_not_keep_the_devices_busy() {
+    /// Answers until `path` is asked for the first time, then never again.
+    #[derive(Clone)]
+    struct ClosingRew {
+        recording: RecordingRew,
+        path: &'static str,
+        closed: Arc<AtomicBool>,
+    }
+    impl secs_rew::Transport for ClosingRew {
+        fn request(
+            &self,
+            request: &secs_rew::Request,
+        ) -> Result<secs_rew::Response, secs_rew::RewError> {
+            if request.path == self.path {
+                self.closed.store(true, Ordering::SeqCst);
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(secs_rew::RewError::Connection {
+                    path: request.path.clone(),
+                    message: "connection refused".into(),
+                });
+            }
+            self.recording.request(request)
+        }
+    }
+    // A play that failed before its Play command owes no Stop, whatever still
+    // runs; one that was playing does until REW is gone.
+    for (path, running, limit) in [
+        ("/generator/level", true, 1),
+        ("/generator/command", false, 4),
+    ] {
+        let (root, service, events, job) = play_on_rew(
+            ClosingRew {
+                recording: RecordingRew::default(),
+                path,
+                closed: Arc::default(),
+            },
+            RewProcess(running),
+        );
+        events.wait_play_end(job, "L", "failed", Duration::from_secs(4));
+        call(&service, Request::LevelMonitorStop, Arc::new(NoEvents));
+        assert_eq!(
+            events.wait_finished(job, Duration::from_secs(limit)),
+            JobStatus::Cancelled,
+            "{path}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn rew_level_stop_during_setup_never_plays() {
     #[derive(Clone)]
     struct PausedRew {
@@ -1203,11 +1269,14 @@ fn rew_level_stop_during_setup_never_plays() {
         let (arrived, wait) = std::sync::mpsc::channel();
         let (release, paused) = std::sync::mpsc::channel();
         let recording = RecordingRew::default();
-        let (root, service, events, job) = play_on_rew(PausedRew {
-            recording: recording.clone(),
-            arrived,
-            release: Arc::new(Mutex::new(paused)),
-        });
+        let (root, service, events, job) = play_on_rew(
+            PausedRew {
+                recording: recording.clone(),
+                arrived,
+                release: Arc::new(Mutex::new(paused)),
+            },
+            RewProcess(true),
+        );
         wait.recv_timeout(Duration::from_secs(2)).unwrap();
         call(
             &service,
