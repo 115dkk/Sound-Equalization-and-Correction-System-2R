@@ -27,7 +27,7 @@ Download the file for your system from [Releases](https://github.com/115dkk/Soun
 |---|---|---|
 | Windows 10/11 (64-bit) | `SECS2R-<version>-windows-x64-setup.exe` | Installs for the current user only; no administrator rights needed. |
 | Windows 10/11 (64-bit) | `SECS2R-<version>-windows-x64-portable.zip` | Runs from the unpacked folder without installing. |
-| macOS (Apple silicon, Intel) | `SECS2R-<version>-macos-universal.dmg` | One file runs on both kinds of Mac. |
+| macOS (Apple silicon, Intel) | `SECS2R-<version>-macos-universal.dmg` | One file runs on both kinds of Mac. Move the app to the Applications folder before opening it; opened inside the dmg, it does not update itself. |
 | Linux (x86_64) | `SECS2R-<version>-linux-x86_64.AppImage`, `SECS2R-<version>-linux-amd64.deb` | The AppImage carries the libraries it needs; the deb uses the WebKitGTK 4.1 package. |
 | CLI (the command-line tool without a screen) | `SECS2R-<version>-windows-x64-cli.zip`, `SECS2R-<version>-macos-universal-cli.tar.gz`, `SECS2R-<version>-linux-x86_64-cli.tar.gz` | The `secs2r-cli` of the same version as the app. The Windows installer and portable zip also carry it next to `SECS 2R.exe`. |
 

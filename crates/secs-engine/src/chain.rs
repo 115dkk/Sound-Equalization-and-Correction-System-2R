@@ -93,6 +93,40 @@ pub fn sub_sum(terms: &[(&[C], &BaRow)], f: &[f64]) -> Vec<C> {
     sum
 }
 
+/// The first channel `main` plays through that a position lacks: the main
+/// itself and, when it has a crossover (`subs` is then every sub of the bus),
+/// each sub. A main has a response, and enters a calculation, only where
+/// nothing is missing.
+pub(crate) fn missing_channel<'a>(
+    main: &'a str,
+    subs: impl IntoIterator<Item = &'a str>,
+    measured: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    std::iter::once(main)
+        .chain(subs)
+        .find(|role| !measured(role))
+}
+
+/// The first channel of the finished design that keeps `position` from having
+/// a response for every main ([`stage_responses`]).
+pub(crate) fn design_gap(
+    design: &crate::design::Design,
+    measured: impl Fn(&str) -> bool,
+) -> Option<&str> {
+    design.mains.iter().find_map(|main| {
+        let bus = design
+            .subs
+            .as_ref()
+            .filter(|_| main.xo_hz.is_some_and(|xo| xo != 0.0));
+        missing_channel(
+            &main.role,
+            bus.into_iter()
+                .flat_map(|sub| sub.rows.iter().map(|(role, _)| role.as_str())),
+            &measured,
+        )
+    })
+}
+
 #[derive(Debug)]
 pub struct StageResponses {
     pub top_xo: Vec<C>,

@@ -1,8 +1,9 @@
 //! Equalizer APO configuration: channel tables, filter body, `config.txt` and guide.
 
 use crate::{
-    FilterPlan, FilterRun, FiltersError, MimoFeed, Op, Options, SECTION_Q, ensure_safe_component,
-    fir_files, format_rate_khz, utf8_bom, validate_options, validate_run,
+    FilterPlan, FilterRun, FiltersError, HZ_PLACES, MimoFeed, Op, Options, SECTION_Q,
+    check_text_precision, ensure_safe_component, fir_files, format_rate_khz, utf8_bom,
+    validate_options, validate_run,
 };
 use secs_graph::emit::pyfmt::format_fixed;
 use secs_graph::files::PreparedBundle;
@@ -318,6 +319,8 @@ fn map_number(items: &[(String, usize)], role: &str) -> Result<usize, FiltersErr
         .ok_or_else(|| FiltersError::Invalid(format!("unnumbered role {role}")))
 }
 
+const Q_PLACES: usize = 4;
+
 fn eqapo_ops<'a>(
     ops: impl IntoIterator<Item = &'a Op>,
     channel: &str,
@@ -333,9 +336,9 @@ fn eqapo_ops<'a>(
                 ..
             } => lines.push(format!(
                 "Filter: ON PK Fc {} Hz Gain {} dB Q {}",
-                format_fixed(*frequency, 2, false),
+                format_fixed(*frequency, HZ_PLACES, false),
                 format_fixed(*gain_db, 2, false),
-                format_fixed(*q, 4, false)
+                format_fixed(*q, Q_PLACES, false)
             )),
             Op::Fir { name, .. } | Op::FirLowRate { name, .. } => lines.push(format!(
                 "Convolution: {}",
@@ -363,15 +366,15 @@ fn eqapo_ops<'a>(
                 for q in q_values(*kind)? {
                     lines.push(format!(
                         "Filter: ON {prefix} Fc {} Hz Q {}",
-                        format_fixed(*frequency, 2, false),
-                        format_fixed(*q, 4, false)
+                        format_fixed(*frequency, HZ_PLACES, false),
+                        format_fixed(*q, Q_PLACES, false)
                     ));
                 }
             }
             Op::Ap { frequency, q, .. } => lines.push(format!(
                 "Filter: ON AP Fc {} Hz Q {}",
-                format_fixed(*frequency, 2, false),
-                format_fixed(*q, 4, false)
+                format_fixed(*frequency, HZ_PLACES, false),
+                format_fixed(*q, Q_PLACES, false)
             )),
             Op::Delay { ms, .. } if *ms > 0.0 => {
                 lines.push(format!("Delay: {} ms", format_fixed(*ms, 3, false)))
@@ -555,6 +558,31 @@ fn share_delay(
     Ok((true, common_delays))
 }
 
+// Only identical physical filters commute with the support sum. Graphs
+// satisfy this by construction, but writers also accept hand-built plans.
+fn shared_fixed(plan: &FilterPlan, role: &str, ops: &[Op]) -> Vec<Op> {
+    let filters = ops
+        .iter()
+        .filter(|op| op.is_fixed())
+        .cloned()
+        .collect::<Vec<_>>();
+    if plan
+        .mimo
+        .iter()
+        .filter(|path| path.support == role)
+        .all(|path| {
+            path.ops
+                .iter()
+                .filter(|op| op.is_fixed())
+                .eq(filters.iter())
+        })
+    {
+        filters
+    } else {
+        Vec::new()
+    }
+}
+
 fn move_fixed(
     plan: &FilterPlan,
     path: &MimoFeed,
@@ -695,6 +723,15 @@ pub fn eqapo_filters(
     firs: &[(String, String)],
     note: &str,
 ) -> Result<String, FiltersError> {
+    check_text_precision(plan, SAMPLE_RATE, Q_PLACES)?;
+    eqapo_body(plan, firs, note)
+}
+
+fn eqapo_body(
+    plan: &FilterPlan,
+    firs: &[(String, String)],
+    note: &str,
+) -> Result<String, FiltersError> {
     plan.check_structure()?;
     let mut lines = vec![
         "# SECS 2 calibration filters for Equalizer APO (generated - do not edit).".into(),
@@ -739,20 +776,16 @@ pub fn eqapo_filters(
     let main_fixed = plan
         .main_ops
         .iter()
-        .map(|(role, ops)| {
-            (
-                role.as_str(),
-                ops.iter()
-                    .filter(|op| op.is_fixed())
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        })
+        .map(|(role, ops)| (role.as_str(), shared_fixed(plan, role, ops)))
         .collect::<Vec<_>>();
     lines.extend([String::new(), "# 3) main output paths".into()]);
-    for (role, ops) in &plan.main_ops {
+    for ((role, ops), (_, hoisted)) in plan.main_ops.iter().zip(&main_fixed) {
         let channel = virtual_channel("main", role);
-        let body = eqapo_ops(ops.iter().filter(|op| !op.is_fixed()), &channel, firs)?;
+        let body = eqapo_ops(
+            ops.iter().filter(|op| hoisted.is_empty() || !op.is_fixed()),
+            &channel,
+            firs,
+        )?;
         if !body.is_empty() {
             lines.push(format!("Channel: {channel}"));
             lines.extend(body);
@@ -767,35 +800,10 @@ pub fn eqapo_filters(
         lines.extend(eqapo_ops(&plan.lfe_ops, "VLFE", firs)?);
     }
 
-    // Fixed sub filters can move past the final sum only if every contributing
-    // support uses the same filters. make_plan establishes this invariant;
-    // the check keeps the public writer safe for independently built plans.
     let fixed: Vec<Vec<Op>> = plan
         .subs
         .iter()
-        .map(|(role, feed)| {
-            let filters = feed
-                .ops
-                .iter()
-                .filter(|op| op.is_fixed())
-                .cloned()
-                .collect::<Vec<_>>();
-            if plan
-                .mimo
-                .iter()
-                .filter(|path| path.support == *role)
-                .all(|path| {
-                    path.ops
-                        .iter()
-                        .filter(|op| op.is_fixed())
-                        .eq(filters.iter())
-                })
-            {
-                filters
-            } else {
-                Vec::new()
-            }
-        })
+        .map(|(role, feed)| shared_fixed(plan, role, &feed.ops))
         .collect();
     bass_buses(plan, firs, &sends, &fixed, &mut lines)?;
 
@@ -1077,7 +1085,7 @@ fn prepare_eqapo_at(
     let safe = ensure_safe_component(name)?;
     ctx.cancel().check()?;
     let (firs, wavs) = fir_files(plan, &format!("{safe}_"), output_rate, ctx)?;
-    let body = eqapo_filters(plan, &firs, note)?.into_bytes();
+    let body = eqapo_body(plan, &firs, note)?.into_bytes();
     let fallback = device
         .is_none()
         .then(|| windows_channels(plan))
@@ -1144,6 +1152,7 @@ pub fn prepare_eqapo(
     ctx: &secs_compute::Context,
 ) -> Result<PreparedBundle, FiltersError> {
     validate_options(options, false)?;
+    check_text_precision(graph.plan(), options.output_rate, Q_PLACES)?;
     if let Some(block) = filter_export_block(
         ExportKind::EqualizerApo,
         !graph.chain().subs.is_empty(),

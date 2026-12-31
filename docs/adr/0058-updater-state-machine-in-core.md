@@ -69,7 +69,7 @@ impl UpdateMachine {
 
 규칙은 모두 `step` 안에 있고 ADR 0020의 문장 하나가 `match` 가지 하나입니다. 지금 adapter에 흩어진 판정을 그대로 옮깁니다.
 
-- `Start`는 정책이 `off`면 `Off`, 아니면 `Idle`로 시작하고 알림을 싣습니다. `Tick`은 정책이 `off`가 아니고 단계가 `Checking`, `Downloading`, `Ready`, `Installing`이 아닐 때만 `Check`를 냅니다.
+- `Start`는 정책이 `off`면 `Off`, 아니면 `Idle`로 시작하고 알림을 싣습니다. `Tick`은 정책이 `off`가 아니고 단계가 `Checking`, `Downloading`, `Ready`, `Installing`이 아닐 때만 `Check`를 냅니다. 사용자의 확인(`Check`)도 `Ready`에서는 아무 명령도 내지 않습니다. 받아 둔 판을 버리고 다시 받게 되기 때문입니다(2026-12-25에 추가함).
 - `CheckResult`는 `generation`이 다르거나 `stopped`면 버립니다. 찾았으면 포터블은 `Portable { version, url }`, 아니면 `Available`이고 정책이 `auto`면 곧바로 `Downloading`과 `Download` 명령입니다. 못 찾았으면 `UpToDate`, 실패면 `Failed { reason }`와 `Log`(원인 포함)입니다.
 - `DownloadProgress`는 `received`가 `total`을 넘거나 상한 `MAX_DOWNLOAD_BYTES`(512 MiB)를 넘으면 `Cancel`, `Failed { reason: "The update is larger than allowed" }`, `Log`로 끝냅니다(TD-204). 상한은 Windows 설치본(약 30 MiB)과 AppImage(약 120 MiB)의 열 배보다 큽니다.
 - `DownloadResult`의 성공은 `SavePending`(판, 바뀐 점, 건너뛴 판)과 `Ready { install }`이고 실패는 `Failed`와 `Log`입니다. `SavePending`이 실패했다고 adapter가 `DownloadResult`를 다시 보내면 `Failed { reason: "Could not save update details" }`입니다.

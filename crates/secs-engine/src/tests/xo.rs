@@ -259,8 +259,7 @@ fn xo_recommendation_reports_a_position_missing_a_sub() {
         &Context::serial(),
     );
     assert!(
-        matches!(&result, Err(crate::EngineError::Input(message))
-            if message == "position 2 L: missing SW2 for crossover scoring"),
+        matches!(&result, Err(crate::EngineError::MissingSubMeasurement{position:2,role}) if role=="SW2"),
         "{result:?}"
     );
 }

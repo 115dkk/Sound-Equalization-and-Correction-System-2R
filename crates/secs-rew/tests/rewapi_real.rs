@@ -7,7 +7,10 @@ use secs_rew::*;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 fn data(key: &str) -> Value {
@@ -264,6 +267,49 @@ fn test_open_plan_devices_skips_missing_and_current_java_devices() {
     c.open_plan_devices(&plan).unwrap();
     t.assert_finished();
 }
+#[test]
+fn test_open_plan_devices_keeps_the_output_on_asio() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Other ASIO".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"Other ASIO"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get(
+            "/audio/asio/devices",
+            json!(["MOTU Gen 5", "Other ASIO"]),
+            5,
+        ),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/device", json!("MOTU Gen 5"), 5),
+        change,
+        get("/audio/driver", data("asio_driver"), 5),
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
+#[test]
+fn test_open_plan_devices_uses_asio_input_when_output_is_missing() {
+    let mut plan = fake_plan(&["L"], &[1]);
+    plan.output_device = "Old speakers".into();
+    plan.input_device = "MOTU Gen 5".into();
+    let mut change = post("/audio/asio/device", json!({"device":"MOTU Gen 5"}));
+    change.request.timeout = Duration::from_secs(30);
+    let (mut c, t) = client(vec![
+        get("/audio/driver", data("asio_driver"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/outputs", data("asio_outputs"), 5),
+        get("/audio/asio/devices", json!(["MOTU Gen 5"]), 5),
+        get("/audio/asio/inputs", data("inputs"), 5),
+        get("/audio/asio/device", json!("Other ASIO"), 5),
+        change,
+    ]);
+    c.open_plan_devices(&plan).unwrap();
+    t.assert_finished();
+}
+
 #[test]
 fn test_open_plan_devices_sets_asio_device_once() {
     let mut plan = fake_plan(&["L"], &[1]);
@@ -678,12 +724,220 @@ fn test_record_role_cancelled_before_start_reports_without_requests() {
     );
     assert_eq!(outcome.result, Ok(None));
     assert_eq!(outcome.subscribe_error, None);
+    assert_eq!(outcome.cancel_error, None);
     assert_eq!(*current_role.lock().unwrap(), None);
     assert_eq!(
         *events.lock().unwrap(),
         [progress("L", 2, "cancelled", 0.0, "측정을 취소했습니다")]
     );
     t.assert_finished();
+}
+
+fn is_cancel_request(request: &Request) -> bool {
+    request.path == "/measure/command"
+        && request
+            .body
+            .as_ref()
+            .is_some_and(|body| body["command"] == "Cancel")
+}
+
+struct CancelAtRequest {
+    recorded: RecordedTransport,
+    cancel: CancelToken,
+    cancels: Arc<AtomicUsize>,
+    trigger: usize,
+    wait_for_stop: Option<Mutex<std::sync::mpsc::Receiver<()>>>,
+    stop_seen: std::sync::mpsc::Sender<()>,
+}
+
+impl Transport for CancelAtRequest {
+    fn request(&self, request: &Request) -> Result<Response, RewError> {
+        let stopping = is_cancel_request(request);
+        if stopping && self.cancels.fetch_add(1, Ordering::Relaxed) > 0 {
+            return Ok(Response::ok(data("ok")));
+        }
+        let response = self.recorded.request(request);
+        if stopping {
+            self.stop_seen.send(()).unwrap();
+        } else if self.recorded.calls().len() == self.trigger {
+            self.cancel.cancel();
+            if let Some(stop) = &self.wait_for_stop {
+                // Release the in-flight response only after a concurrent Cancel.
+                stop.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("Cancel must reach REW before the response is released");
+            }
+        }
+        response
+    }
+}
+
+#[test]
+fn test_record_role_skips_spl_when_cancelled_during_baseline_list() {
+    let baseline = role_script("L", 1, 1, true)
+        .into_iter()
+        .take_while(|exchange| exchange.request.path != "/measure/command")
+        .collect::<Vec<_>>();
+    let trigger = baseline.len();
+    let recorded = RecordedTransport::new(baseline);
+    let cancel = CancelToken::default();
+    let (stop_seen, _stop) = std::sync::mpsc::channel();
+    let mut c = RewClient::new(CancelAtRequest {
+        recorded: recorded.clone(),
+        cancel: cancel.clone(),
+        cancels: Default::default(),
+        trigger,
+        wait_for_stop: None,
+        stop_seen,
+    });
+
+    let current = Arc::new(Mutex::new(None));
+    let outcome = c.record_role(&test_plan(&["L"], &[1]), "L", 1, None, &current, &cancel);
+    assert_eq!(outcome.result, Ok(None));
+    assert_eq!(outcome.cancel_error, None);
+    assert_eq!(*current.lock().unwrap(), None);
+    recorded.assert_finished();
+}
+
+#[test]
+fn test_record_role_sends_cancel_while_sweep_request_is_in_flight() {
+    for cancel_during_poll in [false, true] {
+        let mut script = role_script("L", 1, 1, true);
+        let start = script
+            .iter()
+            .position(|exchange| exchange.request.path == "/measure/command")
+            .unwrap();
+        let trigger = start + 1 + usize::from(cancel_during_poll);
+        script.truncate(trigger);
+        script.push(post("/measure/command", json!({"command":"Cancel"})));
+        script.push(RecordedExchange::new(
+            Request::new(
+                "POST",
+                "/audio/driver",
+                Some(json!({"driver":"Java"})),
+                Duration::from_secs(30),
+            ),
+            data("ok"),
+        ));
+        script.extend(role_script("R", 2, 1, true));
+
+        let recorded = RecordedTransport::new(script);
+        let cancel = CancelToken::default();
+        let (stop_seen, stop) = std::sync::mpsc::channel();
+        let cancels = Arc::new(AtomicUsize::new(0));
+        let mut c = RewClient::new(CancelAtRequest {
+            recorded: recorded.clone(),
+            cancel: cancel.clone(),
+            cancels: cancels.clone(),
+            trigger,
+            wait_for_stop: Some(Mutex::new(stop)),
+            stop_seen,
+        });
+        c.poll_interval = Duration::ZERO;
+        let plan = test_plan(&["L", "R"], &[1]);
+        let current = Arc::new(Mutex::new(None));
+        let cancelled = c.record_role(&plan, "L", 1, None, &current, &cancel);
+        assert_eq!(cancelled.result, Ok(None));
+        assert_eq!(cancelled.cancel_error, None);
+        assert_eq!(*current.lock().unwrap(), None);
+        let completed_cancels = cancels.load(Ordering::Relaxed);
+        if cancel_during_poll {
+            assert_eq!(completed_cancels, 1);
+        } else {
+            assert!(completed_cancels >= 2);
+        }
+
+        // Clear the timed channel cache so the replay does not depend on
+        // how long the worker took to receive Cancel.
+        c.set_driver("Java").unwrap();
+        // The next role must see only its own requests, with no leftover Cancel.
+        let next = c.record_role(&plan, "R", 1, None, &current, &CancelToken::default());
+        assert_eq!(next.result.unwrap().unwrap().role, "R");
+        assert_eq!(next.cancel_error, None);
+        assert_eq!(*current.lock().unwrap(), None);
+        assert_eq!(cancels.load(Ordering::Relaxed), completed_cancels);
+        recorded.assert_finished();
+    }
+}
+
+#[test]
+fn test_record_role_stops_spl_when_rew_processes_cancel_before_start() {
+    use std::sync::Condvar;
+
+    struct ReorderedStart {
+        recorded: RecordedTransport,
+        cancel: CancelToken,
+        commands: Arc<(Mutex<Vec<&'static str>>, Condvar)>,
+        blocking: bool,
+    }
+
+    impl Transport for ReorderedStart {
+        fn request(&self, request: &Request) -> Result<Response, RewError> {
+            if request.path != "/measure/command" {
+                return self.recorded.request(request);
+            }
+            let (commands, changed) = &*self.commands;
+            match request
+                .body
+                .as_ref()
+                .and_then(|body| body["command"].as_str())
+            {
+                Some("Cancel") => {
+                    commands.lock().unwrap().push("Cancel");
+                    changed.notify_all();
+                }
+                Some("SPL") => {
+                    // The client has dispatched SPL, but REW processes Cancel first.
+                    self.cancel.cancel();
+                    let (mut commands, _) = changed
+                        .wait_timeout_while(
+                            commands.lock().unwrap(),
+                            Duration::from_secs(5),
+                            |commands| commands.is_empty(),
+                        )
+                        .unwrap();
+                    assert_eq!(commands.first(), Some(&"Cancel"));
+                    commands.push("SPL");
+                    if self.blocking {
+                        // The blocking SPL reply is withheld until REW stops the sweep.
+                        let (commands, _) = changed
+                            .wait_timeout_while(commands, Duration::from_secs(5), |commands| {
+                                commands.last() == Some(&"SPL")
+                            })
+                            .unwrap();
+                        assert_eq!(commands.last(), Some(&"Cancel"));
+                    }
+                }
+                other => panic!("unexpected measurement command {other:?}"),
+            }
+            Ok(Response::ok(data("ok")))
+        }
+    }
+
+    for blocking in [false, true] {
+        let baseline = role_script("L", 1, 1, true)
+            .into_iter()
+            .take_while(|exchange| exchange.request.path != "/measure/command");
+        let recorded = RecordedTransport::new(baseline);
+        let cancel = CancelToken::default();
+        let commands = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let mut client = RewClient::new(ReorderedStart {
+            recorded: recorded.clone(),
+            cancel: cancel.clone(),
+            commands: commands.clone(),
+            blocking,
+        });
+        let current = Arc::new(Mutex::new(None));
+        let outcome = client.record_role(&test_plan(&["L"], &[1]), "L", 1, None, &current, &cancel);
+        assert_eq!(outcome.result, Ok(None));
+        assert_eq!(outcome.cancel_error, None);
+        assert_eq!(*current.lock().unwrap(), None);
+        let commands = commands.0.lock().unwrap();
+        assert_eq!(commands.first(), Some(&"Cancel"));
+        assert_eq!(commands.last(), Some(&"Cancel"), "{commands:?}");
+        recorded.assert_finished();
+    }
 }
 
 #[test]
@@ -722,6 +976,96 @@ fn test_run_position_keeps_completed_roles_on_cancel() {
         events.lock().unwrap().last(),
         Some(&progress("R", 1, "cancelled", 0.0, "측정을 취소했습니다"))
     );
+    t.assert_finished();
+}
+
+#[test]
+fn test_record_role_stops_the_sweep_when_polling_fails() {
+    for lost_start in [false, true] {
+        let (mut c, t) = client(configure(1, "Acoustic", json!(1)));
+        let url = callback("measure-progress");
+        t.push(post(
+            "/measure/subscribe",
+            json!({"url":url,"parameters":{}}),
+        ));
+        let mut started = false;
+        let failure = RewError::Connection {
+            path: if lost_start {
+                "/measure/command"
+            } else {
+                "/measurements"
+            }
+            .into(),
+            message: "reply lost".into(),
+        };
+        for mut exchange in role_script("L", 1, 1, true) {
+            if started || (lost_start && exchange.request.path == "/measure/command") {
+                exchange.response = Err(failure.clone());
+                t.push(exchange);
+                break;
+            }
+            started = exchange.request.path == "/measure/command";
+            t.push(exchange);
+        }
+        t.push(post("/measure/command", json!({"command":"Cancel"})));
+        t.push(post("/measure/unsubscribe", json!({"url":url})));
+        let result = c.run_position(
+            &test_plan(&["L"], &[1]),
+            1,
+            Some(Arc::new(|_| {})),
+            &CancelToken::default(),
+        );
+        assert_eq!(result.unwrap_err(), failure);
+        t.assert_finished();
+    }
+}
+
+#[test]
+fn test_record_role_keeps_its_error_when_rew_takes_no_cancel() {
+    #[derive(Debug, Default)]
+    struct HangingRew {
+        sweeping: std::sync::atomic::AtomicBool,
+    }
+    impl Transport for HangingRew {
+        fn request(&self, request: &Request) -> Result<Response, RewError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.sweeping.load(SeqCst) {
+                return Err(RewError::Connection {
+                    path: request.path.clone(),
+                    message: "no answer".into(),
+                });
+            }
+            self.sweeping
+                .store(request.path == "/measure/command", SeqCst);
+            Ok(Response::ok(json!({})))
+        }
+    }
+    let outcome = RewClient::new(HangingRew::default()).record_role(
+        &test_plan(&["L"], &[1]),
+        "L",
+        1,
+        None,
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    let error = outcome.result.unwrap_err();
+    assert!(
+        matches!(&error, RewError::Connection { path, .. } if path == "/measurements"),
+        "{error:?}"
+    );
+    assert!(outcome.cancel_error.unwrap().contains("/measure/command"));
+}
+
+#[test]
+fn test_abort_retries_a_lost_cancel() {
+    let cancel = post("/measure/command", json!({"command":"Cancel"}));
+    let mut lost = cancel.clone();
+    lost.response = Err(RewError::Connection {
+        path: "/measure/command".into(),
+        message: "lost".into(),
+    });
+    let (mut c, t) = client(vec![lost, cancel]);
+    c.abort().unwrap();
     t.assert_finished();
 }
 
@@ -803,7 +1147,7 @@ fn test_run_position_respects_cancel() {
 #[test]
 fn test_abort_uses_the_cancel_command() {
     let (mut c, t) = client(vec![post("/measure/command", json!({"command":"Cancel"}))]);
-    c.abort();
+    c.abort().unwrap();
     assert!(MEASURE_COMMANDS.contains(&"Cancel"));
     assert!(MEASURE_COMMANDS.contains(&"Check levels"));
     t.assert_finished();
@@ -895,7 +1239,7 @@ fn test_play_pink_uses_sine_for_subs() {
     let (mut c, t) = client(s);
     c.play_pink("L", 1, -20.0).unwrap();
     c.play_pink("SW1", 3, -24.0).unwrap();
-    c.stop_generator();
+    c.stop_generator().unwrap();
     t.assert_finished();
 }
 #[test]
@@ -962,11 +1306,15 @@ fn test_recorded_transport_rejects_wrong_json() {
 #[derive(Debug)]
 struct CallingTransport {
     recorded: StableCallbacks,
+    cancels: AtomicUsize,
     subscriber: Mutex<Option<String>>,
     delivered: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 impl Transport for CallingTransport {
     fn request(&self, request: &Request) -> Result<Response, RewError> {
+        if is_cancel_request(request) && self.cancels.fetch_add(1, Ordering::Relaxed) > 0 {
+            return Ok(Response::ok(data("ok")));
+        }
         let response = self.recorded.request(request)?;
         if request.path == "/measure/subscribe" {
             *self.subscriber.lock().unwrap() = request
@@ -1012,6 +1360,7 @@ fn test_rew_progress_strings_reach_the_progress_callback() {
     let (sent, delivered) = std::sync::mpsc::channel();
     let mut c = RewClient::new(CallingTransport {
         recorded: StableCallbacks::new(recorded.clone()),
+        cancels: AtomicUsize::new(0),
         subscriber: Mutex::new(None),
         delivered: Mutex::new(delivered),
     });
@@ -1138,6 +1487,35 @@ fn test_record_role_drops_rew_progress_that_arrives_after_the_measurement() {
     recorded.assert_finished();
 }
 #[test]
+fn test_r2_record_role_ignores_and_restores_offline_hold() {
+    let mut script = configure(1, "Acoustic", json!(1));
+    script.push(RecordedExchange {
+        request: Request::new("GET", "/audio/input-cal", None, Duration::from_secs(3)),
+        response: Err(RewError::Connection {
+            path: "/audio/input-cal".into(),
+            message: "timeout".into(),
+        }),
+    });
+    script.extend(role_script("L", 1, 1, true));
+    let (mut c, t) = client(script);
+    let plan = test_plan(&["L"], &[1]);
+    c.configure(&plan).unwrap();
+    c.poll_interval = Duration::ZERO;
+    assert_eq!(c.input_calibration_file(), None);
+    let result = c.record_role(
+        &plan,
+        "L",
+        1,
+        None,
+        &Arc::new(Mutex::new(None)),
+        &CancelToken::default(),
+    );
+    assert!(result.result.unwrap().is_some());
+    assert!(!c.is_running());
+    t.assert_finished();
+}
+
+#[test]
 fn test_r2_full_position_ignores_offline_hold_including_device_lookups() {
     let mut script = vec![RecordedExchange {
         request: Request::new("GET", "/version", None, Duration::from_secs(2)),
@@ -1174,6 +1552,7 @@ fn cancel_during_running(per_role: bool) {
     let (sent, delivered) = std::sync::mpsc::channel();
     let mut c = RewClient::new(CallingTransport {
         recorded: StableCallbacks::new(recorded.clone()),
+        cancels: AtomicUsize::new(0),
         subscriber: Mutex::new(None),
         delivered: Mutex::new(delivered),
     });

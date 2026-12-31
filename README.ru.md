@@ -27,7 +27,7 @@ SECS 2R — программа, которая измеряет АЧХ дина�
 |---|---|---|
 | Windows 10/11 (64-бит) | `SECS2R-<версия>-windows-x64-setup.exe` | Устанавливается только для текущего пользователя, права администратора не требуются. |
 | Windows 10/11 (64-бит) | `SECS2R-<версия>-windows-x64-portable.zip` | Запускается из распакованной папки без установки. |
-| macOS (Apple Silicon, Intel) | `SECS2R-<версия>-macos-universal.dmg` | Один файл работает на обоих типах Mac. |
+| macOS (Apple Silicon, Intel) | `SECS2R-<версия>-macos-universal.dmg` | Один файл работает на обоих типах Mac. Перед запуском переместите приложение в папку «Программы»: при запуске прямо из dmg оно не обновляется автоматически. |
 | Linux (x86_64) | `SECS2R-<версия>-linux-x86_64.AppImage`, `SECS2R-<версия>-linux-amd64.deb` | AppImage содержит все необходимые библиотеки, deb использует пакет WebKitGTK 4.1. |
 | CLI (консольный инструмент без интерфейса) | `SECS2R-<версия>-windows-x64-cli.zip`, `SECS2R-<версия>-macos-universal-cli.tar.gz`, `SECS2R-<версия>-linux-x86_64-cli.tar.gz` | `secs2r-cli` той же версии, что и приложение. Также входит в установщик Windows и портативный zip рядом с `SECS 2R.exe`. |
 

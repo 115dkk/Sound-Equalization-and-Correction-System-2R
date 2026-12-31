@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use secs_compute::{Context, FixedMemory, MemoryBudget};
 use secs_engine::{
@@ -15,7 +15,8 @@ use secs_types::ipc::{
 
 use crate::jobs::JobContext;
 use crate::results::{CacheOwner, CalibrationRun, MimoResult, ProjectKeys, calibration_stale};
-use crate::session::{self, ProjectSnapshot, ProjectTicket};
+use crate::session::{self, ProjectSnapshot, ProjectTicket, Session};
+use crate::settings_edit::received_settings;
 use crate::{EventSink, Service, lock};
 
 /// What loading the measurements needs, taken under the session lock
@@ -73,7 +74,7 @@ impl Service {
         self.start_job(JobKind::Calibrate, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
-            let prepared = snapshot.load(&job, ctx.budget())?;
+            let prepared = snapshot.load(&session, &job, ctx.budget())?;
             let groups = project_groups(&prepared.project);
             let inverted = prepared.project.config.inverted_mains();
             let view = ProjectView {
@@ -98,6 +99,11 @@ impl Service {
             let late_energy = design.late_energy_until(&ctx).map_err(engine_error)?;
             let mut summary = summarize(&design, &prepared.settings, &late_energy);
             summary.notices = prepared.measurement_notices;
+            summary.notices.extend(
+                secs_export::sub_gain_warnings(&design)
+                    .into_iter()
+                    .map(crate::curves::warning),
+            );
             if calibration.resampled > 0 {
                 summary.notices.push(Notice {
                     code: "measurement_resampled".into(),
@@ -174,7 +180,7 @@ impl Service {
         self.start_job(JobKind::RecommendXo, events, move |job| {
             job.log(settings_notice(&snapshot.settings, background));
             let ctx = compute_context(&job, background);
-            let prepared = snapshot.load(&job, ctx.budget())?;
+            let prepared = snapshot.load(&session, &job, ctx.budget())?;
             let groups = project_groups(&prepared.project);
             let inverted = prepared.project.config.inverted_mains();
             let view = ProjectView {
@@ -250,9 +256,8 @@ impl Service {
         let session_guard = lock(&self.session);
         let open = session_guard.require().map_err(IpcError::from)?;
         let ticket = session_guard.ticket()?;
-        let settings = params
-            .settings
-            .unwrap_or_else(|| calibration_from_project(open.project()));
+        let project_settings = calibration_from_project(open.project());
+        let settings = resolve_run_settings(open.project(), &project_settings, params.settings)?;
         check_mimo_preconditions(open.project(), &settings)?;
         let calibration = open.results.live_calibration().ok_or_else(|| {
             IpcError::new(ErrorCode::EngineInput, "calibration must run before MIMO")
@@ -307,20 +312,44 @@ impl Service {
         let session = lock(&self.session);
         let project = session.snapshot().map_err(IpcError::from)?;
         let project_settings = calibration_from_project(&project.project);
-        let is_override = override_settings.is_some();
-        let mut settings = override_settings.unwrap_or_else(|| project_settings.clone());
-        // A request may carry settings the edit checks never saw; the run, its
-        // notes and its export use the bands the engine uses (ADR 0024).
-        settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
-        if is_override {
-            settings = settings.checked()?;
-        }
+        let settings =
+            resolve_run_settings(&project.project, &project_settings, override_settings)?;
         Ok(Snapshot {
             project,
             project_settings,
             settings,
         })
     }
+}
+
+fn resolve_run_settings(
+    project: &Project,
+    project_settings: &CalibrationSettings,
+    override_settings: Option<CalibrationSettings>,
+) -> Result<CalibrationSettings, IpcError> {
+    let is_override = override_settings.is_some();
+    let mut settings = override_settings.map_or_else(
+        || project_settings.clone(),
+        |settings| received_settings(project, settings),
+    );
+    // A request may carry settings the edit checks never saw; the run, its
+    // notes and its export use the bands the engine uses (ADR 0024).
+    settings.rc_bands = secs_types::calibration::valid_rc_bands(&settings.rc_bands);
+    if is_override {
+        let subs = crate::results::active_subs(project, &crate::results::measured_roles(project));
+        settings = settings.checked_for_subs(|role| subs.contains(&role))?;
+        // The project stores these three within limits `checked` does not
+        // cover. Its own reader cuts them, so that the run uses what is
+        // read back and its result is not stale at once.
+        let mut stored = Project::default();
+        store_calibration(&mut stored, &settings);
+        let stored = calibration_from_project(&stored);
+        settings.subs_manual = stored.subs_manual;
+        settings.room_volume_m3 = stored.room_volume_m3;
+        settings.bundle_layouts = stored.bundle_layouts;
+        settings.keep_sent_xo(project_settings);
+    }
+    Ok(settings)
 }
 
 fn check_mimo_preconditions(
@@ -448,13 +477,14 @@ fn summarize_mimo(run: &secs_engine::MimoRun) -> MimoSummary {
 
 impl Snapshot {
     /// Reads every IR of the snapshot without the session lock, checking for
-    /// cancellation between files. The commit checks the ticket.
+    /// cancellation between files and for replacement after reading.
     pub(crate) fn load(
         self,
+        session: &Mutex<Session>,
         job: &JobContext,
         budget: &secs_compute::MemoryBudget,
     ) -> Result<Prepared, IpcError> {
-        let loaded = self.project.load_measurements(job, budget)?;
+        let loaded = self.project.load_measurements(session, job, budget)?;
         check_rc_agreement(&loaded.project, &self.settings, &loaded.values)?;
         let project = loaded.project;
         let keys = ProjectKeys::of(&project);
@@ -621,8 +651,8 @@ fn summarize(
             low_band_time_spread_after_ms: average(|value| value.gd_20, true),
             added_delay_ms: design.latency_ms(),
             position_spread_db: secs_engine::preview::sub_combine(design)
-                .and_then(|view| view.seat.map(|(_, after)| after))
-                .unwrap_or(0.0),
+                .and_then(|view| view.seat)
+                .map(|(_, after)| after),
         },
         scorecard,
         late_energy,
@@ -711,6 +741,22 @@ pub(crate) fn engine_error(error: secs_engine::EngineError) -> IpcError {
             .with_param("reason", "missing_sub_measurement")
             .with_param("position", position.to_string())
             .with_param("role", role),
+        EngineError::SubFilterOrder { role, hp_hz, lp_hz } => failure
+            .with_param("reason", "sub_filter_order")
+            .with_param("role", role)
+            .with_param("hp_hz", hp_hz.to_string())
+            .with_param("lp_hz", lp_hz.to_string()),
+        EngineError::IncompletePositions {
+            usable,
+            required,
+            position,
+            role,
+        } => failure
+            .with_param("reason", "incomplete_positions")
+            .with_param("usable", usable.to_string())
+            .with_param("required", required.to_string())
+            .with_param("position", position.to_string())
+            .with_param("role", role),
         EngineError::Input(_) => failure,
     }
 }
@@ -752,6 +798,87 @@ mod tests {
                 .settings
                 .boost_max_db,
             10.0
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn run_override_checks_only_subs_present_in_the_design() {
+        let mut project = Project {
+            config: secs_project::SpeakerConfig::from_preset("2.2", "", false).unwrap(),
+            measurements: secs_project::loads(
+                r#"[{"pos":2,"ir":{"L":"l","SW1":"s1","SW2":"s2"}}]"#,
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let settings = CalibrationSettings {
+            subs_manual: vec![(
+                "SW2".into(),
+                secs_types::calibration::SubEntry {
+                    hp_hz: 90.0,
+                    lp_hz: 80.0,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let resolve = |project: &Project| {
+            resolve_run_settings(
+                project,
+                &CalibrationSettings::default(),
+                Some(settings.clone()),
+            )
+        };
+        // An IR can remain on disk after removing the speaker. Do not drop
+        // the saved entry or alter its key while ignoring it for this run.
+        project.config.set_sub_count(1);
+        let resolved = resolve(&project).unwrap();
+        assert_eq!(resolved.subs_manual, settings.subs_manual);
+        assert_eq!(resolved.engine_key(), settings.engine_key());
+        project.config.set_sub_count(2);
+        let error = resolve(&project).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.params["field"], "subs_manual.SW2.hp_hz");
+        assert_eq!(error.params["reason"], "sub_filter_order");
+        // A configured sub measured only away from the reference is inactive too.
+        project.measurements = secs_project::loads(
+            r#"[{"pos":2,"ir":{"L":"l","SW1":"s1","SW2":"s2"}},
+                {"pos":1,"ir":{"L":"l","SW1":"s1"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(resolve(&project).unwrap().subs_manual, settings.subs_manual);
+        assert_eq!(settings.checked().unwrap_err().reason, "sub_filter_order");
+    }
+
+    #[test]
+    fn calibration_snapshot_clamps_manual_subs_like_the_project_reader() {
+        let (service, root) = snapshot_service();
+        let settings = CalibrationSettings {
+            room_volume_m3: Some(3.0),
+            subs_manual: vec![(
+                "SW1".into(),
+                secs_types::calibration::SubEntry {
+                    mode: "fixed".into(),
+                    gain_db: 30.0,
+                    delay_ms: 600.0,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        };
+        let mut project = Project::default();
+        store_calibration(&mut project, &settings);
+        let actual = service.snapshot(Some(settings)).unwrap().settings;
+        let sub = &actual.subs_manual[0].1;
+        assert_eq!(
+            (sub.gain_db, sub.delay_ms, actual.room_volume_m3),
+            (20.0, 500.0, Some(5.0))
+        );
+        assert_eq!(
+            actual.engine_key(),
+            calibration_from_project(&project).engine_key()
         );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
@@ -871,7 +998,7 @@ mod tests {
                     role: "SW1".into(),
                 },
                 json!({"reason":"invalid_measurement","position":"2","role":"SW1"}),
-                "invalid input: position 2 SW1: empty or nonfinite IR",
+                "invalid input: position 2 SW1: empty, silent or nonfinite IR",
             ),
             (
                 EngineError::DuplicateMeasurement {
@@ -893,6 +1020,25 @@ mod tests {
                 },
                 json!({"reason":"missing_sub_measurement","position":"7","role":"SW2"}),
                 "invalid input: position 7: missing sub measurement SW2",
+            ),
+            (
+                EngineError::SubFilterOrder {
+                    role: "SW2".into(),
+                    hp_hz: 90.5,
+                    lp_hz: 80.0,
+                },
+                json!({"reason":"sub_filter_order","role":"SW2","hp_hz":"90.5","lp_hz":"80"}),
+                "invalid input: sub_manual.SW2.hp_hz 90.5 Hz must be below lp_hz 80 Hz",
+            ),
+            (
+                EngineError::IncompletePositions {
+                    usable: 1,
+                    required: 3,
+                    position: 4,
+                    role: "SW2".into(),
+                },
+                json!({"reason":"incomplete_positions","usable":"1","required":"3","position":"4","role":"SW2"}),
+                "invalid input: 1 positions have every needed channel (need 3); position 4 has no SW2",
             ),
             (
                 EngineError::MissingMainMeasurement { position: 5 },
@@ -1016,5 +1162,26 @@ mod tests {
             error.detail,
             "invalid input: position 3 L: sample rate 44100 (expected 48000)"
         );
+    }
+
+    #[test]
+    fn calculation_cleans_extra_bands_that_a_settings_edit_refuses() {
+        use secs_types::calibration::RcBand;
+        let band = |lo_hz| RcBand {
+            lo_hz,
+            hi_hz: 2000.0,
+        };
+        let settings = CalibrationSettings {
+            rc_bands: [800.0, 9.0, 700.0, 300.0, 600.0, 400.0].map(band).to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(settings.clone().checked().unwrap_err().field, "rc_bands");
+        let run = resolve_run_settings(
+            &Project::default(),
+            &CalibrationSettings::default(),
+            Some(settings),
+        )
+        .unwrap();
+        assert_eq!(run.rc_bands, [300.0, 400.0, 600.0, 700.0].map(band));
     }
 }

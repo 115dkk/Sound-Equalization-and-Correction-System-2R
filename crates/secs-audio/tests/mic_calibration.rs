@@ -552,3 +552,51 @@ fn real_umik1_file() {
     assert!(mic.usb_sens_factor_db().is_some());
     assert!(mic.points().len() > 100);
 }
+
+#[test]
+fn decimal_commas_are_refused() {
+    for (text, line) in [
+        ("20 -1,25\n1000 0,50", 1),
+        ("20\t-1,25\n1000\t0,50", 1),
+        ("20,5 -1\n1000 0", 1),
+        ("20 ,5 -1\n1000 0", 1),
+        ("20, 0, 0\n1000,5\t-1 ; comment", 2),
+        ("20 0\n1000 -1,25e-2", 2),
+    ] {
+        assert_eq!(
+            MicCalibration::parse_checked(text).unwrap_err(),
+            CalibrationError {
+                issue: CalibrationIssue::Row,
+                line: Some(line)
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn unambiguous_delimiters_preserve_calibration_points() {
+    for row in [
+        "20, -.5, 10",
+        "20,-.5,10",
+        "20 , -.5,10",
+        "20 -.5, 10",
+        "20 -.5 10",
+    ] {
+        let mic = MicCalibration::parse_checked(&format!("{row}\n1000 0")).unwrap();
+        assert_eq!(
+            mic.points(),
+            &[point(20.0, -0.5, Some(10.0)), point(1000.0, 0.0, None)]
+        );
+    }
+    let mic = MicCalibration::parse_checked("20,5\n1000,0").unwrap();
+    assert_eq!(
+        mic.points(),
+        &[point(20.0, 5.0, None), point(1000.0, 0.0, None)]
+    );
+    let mic = MicCalibration::parse_checked("20.0,5 -1\n1000,1.5 -2").unwrap();
+    assert_eq!(
+        mic.points(),
+        &[point(20.0, 5.0, Some(-1.0)), point(1000.0, 1.5, Some(-2.0))]
+    );
+}

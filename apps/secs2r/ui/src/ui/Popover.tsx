@@ -20,7 +20,13 @@ function useFloating(open: boolean, anchor: RefObject<HTMLElement | null>, panel
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    // The panel can grow while it is open (another language, an update's message).
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    if (panel.current) observer?.observe(panel.current);
+    return () => {
+      window.removeEventListener("resize", place);
+      observer?.disconnect();
+    };
   }, [open, anchor, panel, placement]);
   return pos;
 }
@@ -33,8 +39,18 @@ function useDismiss(open: boolean, onClose: () => void, anchor: RefObject<HTMLEl
       if (panel.current?.contains(target) || anchor.current?.contains(target) || isOwnedTooltipTarget(target, [panel.current, anchor.current])) return;
       onClose();
     };
+    // A click on the panel's own text leaves the focus on the page, where the panel's Escape does not hear.
+    const onPageKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || document.activeElement !== document.body || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.stopPropagation();
+      onClose();
+    };
     document.addEventListener("pointerdown", onPointer, true);
-    return () => document.removeEventListener("pointerdown", onPointer, true);
+    document.addEventListener("keydown", onPageKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("keydown", onPageKey);
+    };
   }, [open, onClose, anchor, panel]);
 }
 

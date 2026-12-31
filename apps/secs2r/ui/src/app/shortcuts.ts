@@ -74,6 +74,11 @@ export function shortcutText(id: ShortcutId, mac = isMac()): string {
   return [shortcut.mod && "Ctrl", shortcut.alt && "Alt", shortcut.shift && "Shift", key].filter(Boolean).join("+");
 }
 
+/** On macOS Option+arrow moves the caret by a word, so in a text field it is the field's key and not a step. */
+const movesCaret = (id: ShortcutId, target: EventTarget | null): boolean =>
+  (id === "step.prev" || id === "step.next") && isMac() && target instanceof HTMLElement
+  && (target.isContentEditable || target.matches('textarea, input:not([type="radio"], [type="checkbox"], [type="range"], [type="button"])'));
+
 /** Installs one window listener for the handlers given; later handlers replace earlier ones. */
 export function useShortcuts(handlers: Partial<Record<ShortcutId, () => void>>, enabled = true): void {
   const current = useRef(handlers);
@@ -86,7 +91,7 @@ export function useShortcuts(handlers: Partial<Record<ShortcutId, () => void>>, 
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const id = matchShortcut(event);
       const handler = id ? current.current[id] : undefined;
-      if (id && handler) {
+      if (id && handler && !movesCaret(id, event.target)) {
         event.preventDefault();
         handler();
       }

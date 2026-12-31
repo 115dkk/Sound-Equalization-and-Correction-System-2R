@@ -56,6 +56,17 @@ fn audio_error(error: CalibrationError) -> AudioError {
     }
 }
 
+fn has_decimal_comma(field: &str) -> bool {
+    let Some((whole, fraction)) = field.trim_end_matches(',').split_once(',') else {
+        return false;
+    };
+    let whole = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    whole.bytes().all(|c| c.is_ascii_digit())
+        && fraction.starts_with(|c: char| c.is_ascii_digit())
+        && !fraction.contains('.')
+        && fraction.parse::<f64>().is_ok()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicCalibration {
     points: Vec<CalibrationPoint>,
@@ -171,6 +182,16 @@ impl MicCalibration {
                 continue;
             }
             let line = line.split(['#', ';']).next().unwrap_or_default();
+            // Whitespace next to a comma is padding. If whitespace also
+            // separates columns, a compact comma such as in `20,5 -1` or
+            // `20 -1,25` could be a decimal mark that shifts the columns.
+            if line
+                .split(',')
+                .any(|field| field.trim().contains(char::is_whitespace))
+                && line.split_whitespace().any(has_decimal_comma)
+            {
+                return Err(error(CalibrationIssue::Row));
+            }
             let columns: Vec<_> = line
                 .split(|c: char| c.is_whitespace() || c == ',')
                 .filter(|s| !s.is_empty())

@@ -34,7 +34,7 @@ export function tutorialQuests(host: TutorialHost): Entry[] {
   return [
     look("system.presets", 304, ["system.preset", "system.subs"], { terms: ["preset"] }),
     look("system.patch", 306, ["system.patch"], { terms: ["polarity"] }),
-    look("system.dsp", 307, ["system.dsp"], { terms: ["dsp", "fir", "iir"] }),
+    look("system.dsp", 307, ["system.dsp"], { terms: ["dsp", "fir"] }),
     act("system.output", 308, ["system.patch.SW3.out"], (v) => { const out = v.system.config.speakers.find((s) => s.role === "SW3")?.bands[0]?.out; return out !== undefined && out !== 16; },
       (v) => {
         const index = v.system.config.speakers.findIndex((s) => s.role === "SW3");

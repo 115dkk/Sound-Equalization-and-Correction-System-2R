@@ -28,7 +28,6 @@ pub(crate) struct ExportDescription {
     rc_hi_hz: f64,
     rc_bands: Vec<RcBand>,
     rc_pieces: Vec<String>,
-    max_supports: usize,
     mimo: Option<MimoDescription>,
     stamp: String,
 }
@@ -50,9 +49,14 @@ pub(crate) fn describe(
     now: LocalTime,
 ) -> Result<ExportDescription, IpcError> {
     let settings = secs_project::calibration_from_project(project);
-    let mut description = match book.calibration(project).ok_or_else(|| {
+    let calibration = book.calibration(project).ok_or_else(|| {
         IpcError::new(ErrorCode::EngineInput, "calibration must run before export")
-    })? {
+    })?;
+    let notes = match calibration {
+        RunView::Live { run, .. } => &run.design().notes,
+        RunView::Cached { cache, .. } => &cache.calibration.notes,
+    };
+    let mut description = match calibration {
         RunView::Live { run, .. } => {
             let design = run.design();
             ExportDescription {
@@ -69,13 +73,12 @@ pub(crate) fn describe(
                     design,
                     settings: &run.settings,
                 }),
-                max_supports: run.settings.mimo_max_supports.max(0) as usize,
                 mimo: None,
                 stamp: now.minute_stamp(),
             }
         }
         RunView::Cached { cache, .. } => {
-            let rc_values = cache.calibration.notes.iter().find_map(|note| match note {
+            let rc_values = notes.iter().find_map(|note| match note {
                 secs_types::notes::Note::RcLimit {
                     hz,
                     auto,
@@ -101,13 +104,14 @@ pub(crate) fn describe(
                 rc_pieces: {
                     // The run's optional correction switches come from the cache labels:
                     // the stored settings may have changed since the run.
-                    let mut pieces = secs_export::rc_pieces_from_values(
+                    let mut pieces = secs_export::rc_pieces_with_evidence(
                         rc_hi_hz,
                         rc_auto,
                         schroeder_hz,
                         settings.room_volume_m3,
                         legacy_fallback,
                         &cache.labels.rc_bands,
+                        notes,
                     );
                     pieces.extend(secs_export::lf_correction_pieces(&CalibrationSettings {
                         mode: cache.calibration.mode,
@@ -118,7 +122,6 @@ pub(crate) fn describe(
                     }));
                     pieces
                 },
-                max_supports: cache.labels.mimo_max_supports,
                 mimo: None,
                 stamp: now.minute_stamp(),
             }
@@ -153,18 +156,19 @@ pub(crate) fn describe(
             fsiso: paths.fsiso,
             supports: paths.paths.len(),
             cap_text: secs_engine::mimo_cap_text(max_supports),
-            note: MimoNote::for_paths(paths, description.max_supports)
+            note: MimoNote::for_paths(paths, max_supports)
                 .expect("an exported MIMO has support paths"),
         }
     });
     description.mode_name = note::mode_name(description.mode, description.ultra_ms);
     let mimo_note = description.mimo.as_ref().map(|mimo| &mimo.note);
-    description.camilla_note = note::camilla_note(
+    description.camilla_note = note::camilla_note_with_evidence(
         description.mode,
         description.latency_ms,
         description.rc_hi_hz,
         &description.rc_bands,
         mimo_note,
+        notes,
     );
     description.filter_note = note::eqapo_note(
         &description.mode_name,

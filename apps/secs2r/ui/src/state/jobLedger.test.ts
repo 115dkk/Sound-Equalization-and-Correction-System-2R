@@ -225,6 +225,14 @@ describe("job ledger", () => {
     expect(activeJobs(state()).map((job) => job.job)).toEqual([1]);
   });
 
+  it("names the request of a job that ended before its start was answered", () => {
+    const { ledger, started } = setup();
+    const pending = ledger.begin(request)!;
+    ledger.event({ event: "started", job: 1, kind: "calibrate" }); ledger.event(finished(1));
+    ledger.reply(pending, { job: 1, kind: "calibrate" }); ledger.settle(pending);
+    expect(started).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ job: 1 }), pending.context);
+  });
+
   it("does not keep external completions waiting for unrelated future requests", () => {
     const { ledger, complete, state } = setup();
     for (let id = 1; id <= 100; id++) { ledger.event({ event: "started", job: id, kind: "calibrate" }); ledger.event(finished(id)); }

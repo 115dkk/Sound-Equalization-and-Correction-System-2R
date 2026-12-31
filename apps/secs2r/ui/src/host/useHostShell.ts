@@ -47,6 +47,12 @@ const INITIAL: State = { service: null, host: null, log: [], readError: null, bu
 export function useHostShell(api: HostShellApi, { intervalMs = POLL_MS }: { intervalMs?: number } = {}): { view: HostShellView; actions: HostShellActions } {
   const [state, setState] = useState<State>(INITIAL);
   const t = useT();
+  useEffect(() => {
+    const listener = api.onTrayOpenError?.((error) => {
+      setState((latest) => ({ ...latest, failure: { action: "open", error } }));
+    }).catch(() => undefined);
+    return () => { void listener?.then((off) => off?.()); };
+  }, [api]);
   const trayReady = useRef<HostShellApi | null>(null);
   useEffect(() => {
     // Startup only, even while hidden or when StrictMode repeats setup.

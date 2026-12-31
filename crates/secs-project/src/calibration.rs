@@ -209,6 +209,8 @@ fn calibration_json(settings: &CalibrationSettings) -> PyJson {
                         })
                         .collect(),
                 ),
+                // On is what a missing key means, except where it reads as off.
+                "xo_rec_include" if !settings.infers_xo_rec_include() => PyJson::Bool(true),
                 "rc_bands" if !settings.rc_bands.is_empty() => PyJson::Array(
                     settings
                         .rc_bands

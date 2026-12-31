@@ -518,7 +518,6 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             effects.push(Effect::ReplaceWatcher(next.managed.eqapo.clone()));
             if previous_camilla.is_some() && next.managed.camilla.is_none() {
                 next.restart.on_stable();
-                effects.push(Effect::ClearCamillaStatus);
             }
             if previous_eqapo.is_some() && next.managed.eqapo.is_none() {
                 next.eqapo_include = IncludeState::Absent;
@@ -526,16 +525,25 @@ pub fn decide(state: &State, input: Input) -> (State, Vec<Effect>) {
             if managing_session == Some(requester_session) {
                 schedule_repair(&mut next, &mut effects, requester_session);
             }
-            if previous_camilla != next.managed.camilla
-                && (next.running_child_session.is_some() || next.pending_takeover.is_some())
+            let replaced = previous_camilla != next.managed.camilla;
+            if replaced && (next.running_child_session.is_some() || next.pending_takeover.is_some())
             {
                 effects.push(Effect::StopChild);
                 next.pending_takeover = None;
             }
+            // The old process has ended, or its failure is being tried again:
+            // until the takeover reports, neither describes this design.
+            if replaced
+                || (managing_session == Some(requester_session)
+                    && next.managed.camilla.is_some()
+                    && next.running_child_session.is_none()
+                    && next.pending_takeover.is_none())
+            {
+                effects.push(Effect::ClearCamillaStatus);
+            }
             if managing_session == Some(requester_session)
                 && let Some(target) = next.managed.camilla.clone()
-                && (next.running_child_session.is_none()
-                    || previous_camilla != next.managed.camilla)
+                && (next.running_child_session.is_none() || replaced)
             {
                 // The user looked at the cause and asked again: earlier exits
                 // must not make the first new one give up at once.
@@ -1417,6 +1425,42 @@ mod tests {
 
         assert_eq!(next.managed.camilla, Some(target));
         assert_eq!(next.managed.eqapo, Some(eqapo()));
+    }
+
+    #[test]
+    fn set_managed_clears_stale_status_before_takeover() {
+        // A running design replaced, one that gave up replaced, and one that
+        // gave up asked for again; then a running one asked for again.
+        for (session, exe, clears) in [
+            (Some(7), "new.exe", 1),
+            (None, "new.exe", 1),
+            (None, "camilladsp.exe", 1),
+            (Some(7), "camilladsp.exe", 0),
+        ] {
+            let mut platform = FakePlatform::default();
+            let (mut next, effects) = decide(
+                &State::new(managed_camilla(), session),
+                Input::SetManaged {
+                    update: HostManaged {
+                        camilla: Some(camilla(exe)),
+                        ..HostManaged::default()
+                    },
+                    requester_session: 7,
+                    requester_sid: "sid-a".into(),
+                    managing_session: Some(7),
+                },
+            );
+            drive(&mut next, effects.clone(), &mut platform).unwrap();
+            assert_eq!(platform.camilla_status_clears, clears, "{session:?} {exe}");
+            assert_eq!(platform.launches.len(), clears);
+            assert_eq!(
+                effects.windows(2).any(|pair| matches!(
+                    pair,
+                    [Effect::ClearCamillaStatus, Effect::LaunchChild { .. }]
+                )),
+                clears == 1
+            );
+        }
     }
 
     #[test]

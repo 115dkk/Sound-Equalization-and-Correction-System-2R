@@ -252,9 +252,14 @@ impl<S: IrSource> FakeRew<S> {
         }
     }
     pub fn play_pink(&mut self, role: &str, output: u32, level_db: f64) {
-        let mut g = self.generator.lock().unwrap();
-        g.running = true;
-        g.level_db = level_db;
+        self.prepare_pink(role, output, level_db);
+        self.start_generator();
+    }
+    pub(crate) fn start_generator(&mut self) {
+        self.generator.lock().unwrap().running = true;
+    }
+    pub(crate) fn prepare_pink(&mut self, role: &str, output: u32, level_db: f64) {
+        self.generator.lock().unwrap().level_db = level_db;
         self.calls.push((
             "play_pink".into(),
             json!({"role":role,"output":output,"level_db":level_db}),

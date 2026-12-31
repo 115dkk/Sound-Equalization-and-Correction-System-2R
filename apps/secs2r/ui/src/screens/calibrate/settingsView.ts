@@ -51,6 +51,16 @@ export const xoRecInclude = (settings: Pick<CalibrationSettings, "xo_rec_include
 export const XO_DEFAULT_HZ = 80;
 export const xoCurrent = (settings: Pick<CalibrationSettings, "xo">, group: string) => settings.xo[group] ?? XO_DEFAULT_HZ;
 
+/**
+ * The band the crossover PEQ of a group works in, as the engine reads the two
+ * limits (secs-engine design.rs): 0 is half and four times the crossover. The
+ * engine leaves the PEQ out where the upper edge is not above the lower one.
+ */
+export function xoPeqBand(settings: Pick<CalibrationSettings, "xo" | "xo_peq_lo" | "xo_peq_hi">, group: string): [number, number] {
+  const xo = xoCurrent(settings, group);
+  return [settings.xo_peq_lo || xo / 2, settings.xo_peq_hi || xo * 4];
+}
+
 /** The groups, in the order given, that have a recommendation and a crossover set to something else. */
 export const xoDiffering = (settings: Pick<CalibrationSettings, "xo" | "xo_rec">, groups: readonly string[]) =>
   groups.filter((group) => settings.xo_rec[group] !== undefined && xoCurrent(settings, group) !== settings.xo_rec[group]);

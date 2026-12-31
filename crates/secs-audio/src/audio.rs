@@ -116,6 +116,10 @@ pub enum RecordingIssue {
     Gap,
     Underrun,
     NonFinite,
+    /// The microphone delivered nothing but zeros.
+    Silent,
+    /// The sound came so late that its response does not fit into the slot.
+    Late,
 }
 
 impl std::fmt::Display for RecordingIssue {
@@ -124,6 +128,8 @@ impl std::fmt::Display for RecordingIssue {
             Self::Gap => "gap",
             Self::Underrun => "underrun",
             Self::NonFinite => "nonfinite",
+            Self::Silent => "silent",
+            Self::Late => "late",
         })
     }
 }

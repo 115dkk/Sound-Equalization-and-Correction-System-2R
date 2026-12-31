@@ -88,6 +88,12 @@ An app that is not running is `Error::Transport`. A request the app refuses befo
 
 This public crate follows its own 0.x release line. A minor release in the 0.x line may contain incompatible public API changes. The internal `secs-*` crates are pinned to exactly the same library version and carry no compatibility promise; depend on this crate instead.
 
+Version 0.32 changes these types of `secs::types::ipc`:
+
+- `VerdictSummary::position_spread_db` is an `Option<f64>`, `null` in JSON when the spread was not calculated. `Some(0.0)` is a measured zero.
+- `Request` has the variant `ForProject`, which carries the optional top-level `project_generation` of a request. A `match` without a wildcard arm needs one more arm.
+- `ProjectInfo::generation`, `ApplyResult::notes`, `AppSettings::rew_executable`, and `MeasureConfigResult::rew_executable_local` are new public fields. A struct literal has to set them.
+
 ## Licence and repository
 
 This crate is licensed under AGPL-3.0-only (GNU Affero General Public License v3), as are the internal `secs-*` crates it depends on. Programs that link it form a combined work and must use AGPL-3.0-only-compatible terms when conveyed to others, and a modified version that users interact with over a network must offer those users its source code (AGPL section 13). The SECS 2R desktop app itself remains GPL-3.0-only.

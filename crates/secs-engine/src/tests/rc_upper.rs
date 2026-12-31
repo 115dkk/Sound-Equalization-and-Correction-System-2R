@@ -461,3 +461,39 @@ fn an_automatic_limit_far_below_the_low_limit_is_a_warning() {
     assert_eq!(crossed(far, &[(far, 2000.0)]), []);
     assert_eq!(crossed(far, &[(5000.0, 8000.0)]), [(far, hi)]);
 }
+
+#[test]
+fn agreement_counts_only_positions_with_a_usable_main() {
+    let mut case = super::cases::load(&crate::tests::Oracle, "room");
+    case.measurements.positions.truncate(3);
+    case.measurements.positions[1].1.retain(|(r, _)| r != "SW2");
+    let gap = Some((case.measurements.positions[1].0, "SW2".to_owned()));
+    assert_eq!(
+        crate::design::agreement_positions(&case.measurements, &case.config),
+        (2, gap)
+    );
+    case.config.rc_range.1 = None;
+    case.config.rc_hi_basis = RcHiBasis::Agreement;
+    let ctx = secs_compute::Context::serial();
+    let result = crate::design(
+        &crate::DesignRequest {
+            measurements: &case.measurements,
+            config: &case.config,
+            tuning: &case.tuning,
+            subs_only: false,
+            adapter_notes: &[],
+        },
+        &ctx,
+        &*crate::design::production_fitters(&ctx),
+    );
+    assert!(
+        matches!(&result, Err(crate::EngineError::IncompletePositions { usable: 2, required: 3, role, .. }) if role == "SW2"),
+        "{:?}",
+        result.err()
+    );
+    case.config.xo.clear();
+    assert_eq!(
+        crate::design::agreement_positions(&case.measurements, &case.config),
+        (3, None)
+    );
+}

@@ -51,7 +51,7 @@ fn test_r2_probe_circuit_breaker_does_not_block_measurement_requests() {
     assert!(!c.is_running());
     assert!(!c.is_running());
     c.start_sweep().unwrap();
-    c.abort();
+    c.abort().unwrap();
     t.assert_finished();
 }
 #[test]

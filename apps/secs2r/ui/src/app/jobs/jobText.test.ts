@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isMessageKey, translate, type Locale } from "../../i18n";
 import ko from "../../i18n/ko.json";
@@ -14,15 +15,34 @@ it("excludes calibration settings diagnostics without hiding unknown user notice
   expect(isVisibleLog("measurement_low_snr")).toBe(true);
 });
 
+it.each(["late", "silent"])("explains a %s recording in both languages", (reason) => {
+  for (const locale of ["ko", "en"] as const) {
+    const text = errorText((key, params) => translate(locale, key, params), ipcError("recording_failed", "raw", { reason }));
+    expect(text.cause).toBe(translate(locale, `error.recording_failed.${reason}` as Parameters<typeof translate>[1]));
+    if (reason === "silent") expect(text.next).toContain("macOS");
+  }
+});
+
 const cases = [
   { reason: "measurement_sample_rate", params: { position: "3", role: "Tfl", actual_hz: "44100", expected_hz: "48000" }, required: ["position", "role", "actual_hz", "expected_hz"], shown: ["3", "Ltf", "44,100", "48,000"] },
   { reason: "unsupported_resampling_rate", params: { position: "3", role: "Tfl", actual_hz: "4000", min_hz: "8000", max_hz: "384000" }, required: ["position", "role", "actual_hz", "min_hz", "max_hz"], shown: ["3", "Ltf", "4,000", "8,000", "384,000"] },
+  { reason: "incomplete_positions", params: { position: "4", role: "SW2", usable: "1", required: "3" }, required: ["position", "role", "usable", "required"], shown: ["4", "SW2", "1", "3"] },
   { reason: "invalid_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "duplicate_measurement", params: { position: "3", role: "Tfl" }, required: ["position", "role"], shown: ["3", "Ltf"] },
   { reason: "missing_reference_position", params: { position: "3" }, required: ["position"], shown: ["3"] },
   { reason: "missing_main_measurement", params: { position: "3" }, required: ["position"], shown: ["3"] },
+  { reason: "missing_sub_measurement", params: { position: "3", role: "SW2" }, required: ["position", "role"], shown: ["3", "SW2"] },
+  { reason: "sub_filter_order", params: { role: "SW2", hp_hz: "90.5", lp_hz: "80" }, required: ["role", "hp_hz", "lp_hz"], shown: ["SW2", "90.5", "80"] },
   { reason: "rc_agreement_positions", params: { measured: "2", required: "3" }, required: ["measured", "required"], shown: ["2", "3"] },
 ] satisfies { reason: string; params: Record<string, string>; required: string[]; shown: string[] }[];
+
+it("has a sentence for every engine_input reason the calculation reports (lead-01)", () => {
+  const source = readFileSync(new URL("../../../../../../crates/secs-service/src/calibration.rs", import.meta.url), "utf8").split("#[cfg(test)]")[0]!;
+  const reasons = [...source.matchAll(/failure\s*\.with_param\("reason", "(\w+)"\)/g)].map((match) => match[1]!);
+  expect(reasons.length).toBeGreaterThan(5);
+  // memory_budget has its own amounts and test below.
+  expect(reasons.filter((reason) => reason !== "memory_budget" && !cases.some((known) => known.reason === reason))).toEqual([]);
+});
 
 const words = (locale: Locale, params: Record<string, string>, code: ErrorCode = "engine_input") => errorText((key, values) => translate(locale, key, values), ipcError(code, "private diagnostic: SW3 44100", params));
 
@@ -46,6 +66,12 @@ describe.each(["ko", "en"] as const)("structured calculation errors (%s)", (loca
       });
       expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
     }
+  });
+
+  // The XO recommendation names a sub missing at any position, not only the reference (secs-engine `check_scored_positions`).
+  it("does not call the position of a missing sub the reference (engine_ba_xo-06)", () => {
+    const text = words(locale, { reason: "missing_sub_measurement", position: "2", role: "SW2" });
+    expect(`${text.cause} ${text.next}`).not.toMatch(/기준 위치|reference position/);
   });
 
   it("does not infer a measurement cause from diagnostic text or malformed metadata", () => {
@@ -141,14 +167,48 @@ describe.each(["ko", "en"] as const)("적용's job and error codes (%s)", (local
 describe.each(["ko", "en"] as const)("reasons, logs and stages the service names (%s)", (locale) => {
   const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
 
+  it("explains why an update cannot restart with another copy open", () => {
+    const text = errorText(t, ipcError("invalid_request", "", { reason: "other_copy_running" }));
+    expect(text.cause).not.toBe(t("error.invalid_request"));
+    expect(text.next).not.toBe(t("error.invalid_request.next"));
+  });
+
+  it("distinguishes output frequency and design errors from folder errors", () => {
+    const rate = words(locale, { reason: "above_nyquist", hz: "22300", rate: "44100" }, "export_failed");
+    expect(rate.cause).toContain("22300");
+    expect(rate.cause).toContain("44100");
+    expect(rate.next).toContain("48 kHz");
+    const design = words(locale, { reason: "invalid_design" }, "export_failed");
+    expect(design.next).not.toBe(t("error.export_failed.next"));
+    expect(design.cause).not.toBe(rate.cause);
+    expect(words(locale, {}, "export_failed").next).toBe(t("error.export_failed.next"));
+  });
+
   it("gives a reason with its params its own sentence, and its code's sentence without them", () => {
+    const path = "C:/prefs/settings.json";
+    expect(errorText(t, ipcError("unsupported", "", { reason: "app_settings_newer", path })).cause).toBe(t("error.unsupported.newer_version", { path }));
+    expect(errorText(t, ipcError("unsupported", "", { reason: "settings_unreadable", path })).cause).toBe(t("error.unsupported.settings_unreadable", { path }));
     const missing = errorText(t, ipcError("project_io", "No such file", { reason: "not_found", path: "C:/rooms/a.secs" }));
     expect(missing.cause).toBe(t("error.project_io.not_found", { path: "C:/rooms/a.secs" }));
     expect(missing.next).toBe(t("error.project_io.not_found.next"));
     expect(missing.cause).not.toContain("No such file");
     expect(errorText(t, ipcError("project_io", "", { reason: "not_found" })).cause).toBe(t("error.project_io"));
     expect(errorText(t, ipcError("invalid_request", "", { reason: "relative_folder", field: "folder" })).cause).toBe(t("error.invalid_request.relative_folder"));
+    const crossed = { reason: "sub_filter_order", role: "SW2", hp_hz: "90.5", lp_hz: "80" };
+    expect(errorText(t, ipcError("engine_input", "", crossed))).toMatchObject({ cause: t("error.engine_input.sub_filter_order", crossed), generic: false });
     expect(errorText(t, ipcError("measurement_input", "", { reason: "non_finite", row: "L P1" })).cause).toBe(t("error.measurement_input.non_finite", { row: "L P1" }));
+  });
+
+  it("tells a file problem from an input setting and names the file (import-06)", () => {
+    for (const reason of ["file_format", "file_too_large", "file_unreadable", "no_measurements"]) {
+      const { cause } = errorText(t, ipcError("measurement_input", "", { reason, path: "room.mdat" }));
+      expect(cause).toContain("room.mdat");
+      expect(errorText(t, ipcError("measurement_input", "", { reason })).cause).toBe(t("error.measurement_input"));
+    }
+  });
+
+  it("asks for a shorter sweep when the sweep is too long (native_measure-04)", () => {
+    expect(errorText(t, ipcError("measurement_input", "", { reason: "sweep_too_long" })).cause).toBe(t("error.measurement_input.sweep_too_long"));
   });
 
   it("says where the previous project is when a failed save could not put it back (TD-410)", () => {
@@ -158,10 +218,32 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(`${text.cause} ${text.next}`).not.toMatch(/[{}]|private diagnostic/);
   });
 
+  it("does not speak of the project file when another file could not be read or saved", () => {
+    const path = "C:/rooms/other.json";
+    for (const [code, reason] of [
+      ["project_io", "target_file"],
+      ["project_io", "file_write"],
+      ["permission_denied", "file_write"],
+      ["project_io", "measurement_folder_exists"],
+    ] as const) {
+      const text = errorText(t, ipcError(code, "", { reason, path }));
+      expect(text.cause, reason).toContain(path);
+      expect(text.cause, reason).not.toBe(t("error.project_io"));
+      expect(text.next, reason).not.toBe(t(code === "project_io" ? "error.project_io.next" : "error.permission_denied.next"));
+    }
+  });
+
   it("adds the lost REW subscription after a REW failure's cause", () => {
     const text = errorText(t, ipcError("rew_failed", "", { subscribe_error: "websocket closed" }));
     expect(text.cause).toBe(`${t("error.rew_failed")} ${t("error.rew.subscribe_error")}`);
     expect(text.cause).not.toContain("websocket closed");
+  });
+
+  it("points to the REW Generator when Stop failed", () => {
+    const params = { role: "Tfl", reason: "stop", outcome: "failed" };
+    const text = errorText(t, ipcError("rew_failed", "", params));
+    expect(text.next).toContain("Generator");
+    expect(logText(t, "level_play_end", params).text).toContain("Generator");
   });
 
   it("writes a failed level check burst with its error code's sentence, never the raw detail", () => {
@@ -171,11 +253,23 @@ describe.each(["ko", "en"] as const)("reasons, logs and stages the service names
     expect(logText(t, "level_play_end", { role: "L", outcome: "done" }).text).toBe(t("jobs.log.level_play_end"));
   });
 
+  it.each(["measurement_clock_unreliable", "measurement_clipped"])("recognises %s as a warning", (code) => {
+    expect(logText(t, code, { role: "Tfl" }).known).toBe(true);
+    expect(WARNING_LOGS.has(code)).toBe(true);
+  });
+
   it("knows the measurement and sidecar logs and counts them as warnings", () => {
-    for (const code of ["measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing", "measurement.source.skipped", "measurement.source.budget"]) {
+    for (const code of ["measurement_cancel_failed", "measurement_calibration_too_large", "measurement_calibration_unreadable", "measurement_subscribe_failed", "measurement_source_missing", "measurement.source.skipped", "measurement.source.budget"]) {
       expect(logText(t, code, { role: "L", position: "2", path: "C:/mic.txt", entry: "pos1/L.mdat.json", detail: "x" }).known, code).toBe(true);
       expect(WARNING_LOGS.has(code), code).toBe(true);
     }
+  });
+
+  it("gives the signal-to-noise ratio one decimal in the history", () => {
+    const text = (snr_db: string) => logText(t, "measurement_low_snr", { role: "SW2", snr_db, threshold_db: "20" }).text;
+    expect(text("17.233837037231073")).toContain(" 17.2 dB");
+    // What is not a number stays as sent.
+    expect(text("?")).toContain("? dB");
   });
 
   it("warns with the number of inputs a GPU failure sent back to the CPU", () => {

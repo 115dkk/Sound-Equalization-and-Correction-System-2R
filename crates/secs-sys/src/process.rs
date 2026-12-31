@@ -11,19 +11,35 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsProcessProbe;
 
+#[cfg(any(target_os = "macos", test))]
+fn bundle_name(exe: &Path) -> Option<String> {
+    let bundle = exe.ancestors().skip(1).find(|p| {
+        p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    })?;
+    Some(bundle.file_name()?.to_string_lossy().into_owned())
+}
+
 impl ProcessProbe for OsProcessProbe {
     fn process_names(&self) -> Result<Vec<String>, RewError> {
         let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        Ok(system
+        let refresh = ProcessRefreshKind::nothing().without_tasks();
+        #[cfg(target_os = "macos")]
+        let refresh = refresh.with_exe(sysinfo::UpdateKind::OnlyIfNotSet);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
+        let names = system
             .processes()
             .values()
-            .map(|process| process.name().to_string_lossy().into_owned())
-            .collect())
+            .map(|process| process.name().to_string_lossy().into_owned());
+        // REW uses the generic JavaApplicationStub executable on macOS.
+        #[cfg(target_os = "macos")]
+        let names = names.chain(
+            system
+                .processes()
+                .values()
+                .filter_map(|p| p.exe().and_then(bundle_name)),
+        );
+        Ok(names.collect())
     }
 }
 
@@ -43,9 +59,44 @@ pub(crate) fn hidden_command(program: &Path) -> Command {
     command
 }
 
+/// Spawns `command`, notifies `on_started` once the child exists, and waits for
+/// it to exit successfully.
+#[doc(hidden)]
+pub fn run_and_wait(command: &mut Command, on_started: impl FnOnce()) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    on_started();
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "installer exited with {status}"
+        )));
+    }
+    Ok(())
+}
+
+/// Runs a hidden executable with `args` and null stdout, notifies `on_started`
+/// once spawned, and waits for it to exit successfully.
+#[cfg(windows)]
+pub(crate) fn run_hidden_and_wait(
+    program: &Path,
+    args: &[&str],
+    on_started: impl FnOnce(),
+) -> std::io::Result<()> {
+    let mut command = hidden_command(program);
+    command.args(args).stdout(std::process::Stdio::null());
+    run_and_wait(&mut command, on_started)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_name_uses_the_enclosing_application() {
+        let exe = Path::new("/Applications/REW/REW.app/Contents/MacOS/JavaApplicationStub");
+        assert_eq!(bundle_name(exe).as_deref(), Some("REW.app"));
+        assert_eq!(bundle_name(Path::new("/usr/bin/java")), None);
+    }
 
     #[test]
     fn process_probe_contains_the_test_process() {

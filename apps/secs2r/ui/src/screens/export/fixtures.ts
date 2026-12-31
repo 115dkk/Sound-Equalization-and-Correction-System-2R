@@ -439,7 +439,7 @@ const camillaApply = (apply: Partial<ApplyView>): ExportView => ({
   apply: { ...applyIdle, settings: { ...DEFAULT_APPLY, camilla: { level: "apply", address: "127.0.0.1:1234" } }, status: status(camillaUnreachable), ...apply },
 });
 
-/** CamillaDSP 적용 with file placeholders still on both sides: the row says to choose devices. */
+/** CamillaDSP 적용 with file placeholders still on both sides: the row says to choose devices, its button off. */
 export const applyCamillaPlaceholders: ExportView = { ...camillaApply({}), camillaDevices: FILE_DEVICES };
 
 /** CamillaDSP 적용, nothing answering at 127.0.0.1:1234 (the mock's default). */
@@ -460,7 +460,7 @@ export const applyCamillaApplying: ExportView = camillaApply({ status: status(ca
 /** Applied: CamillaDSP now runs this design. */
 export const applyCamillaApplied: ExportView = camillaApply({
   status: status(camillaRunning({ kind: "this", design_id: MOCK_DESIGN_ID })),
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
 });
 
 /** CamillaDSP refused the new configuration on Reload and went back to the previous one. */
@@ -469,6 +469,7 @@ export const applyCamillaRolledBack: ExportView = camillaApply({
   runs: {
     camilla: {
       status: "rolled_back",
+      notes: [],
       error: { code: "apply_failed", params: {}, retryable: false, detail: "Reload: Playback error: could not open device 'Speakers (Tesira)': the device is in use by another application" },
     },
   },
@@ -567,9 +568,9 @@ export const manageCamillaNotInstalled: ExportView = camillaManage(hostView("not
 /** 서비스 설치 pressed: Windows's administrator approval is open. */
 export const manageCamillaInstalling: ExportView = camillaManage(hostView("not_installed", null, { installing: true }), {}, camillaUnreachable);
 
-/** The approval was declined: the install failed in this row. */
+/** The approval was declined, so Windows never ran the installer (`0xffffffff`): the install failed in this row. */
 export const manageCamillaInstallFailed: ExportView = camillaManage(
-  hostView("not_installed", null, { failure: { action: "install", target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "elevated install: The operation was canceled by the user. (os error 1223)" } } }),
+  hostView("not_installed", null, { failure: { action: "install", target: "camilla", error: { code: "apply_failed", params: {}, retryable: false, detail: "elevated install exited with exit code: 0xffffffff" } } }),
   {},
   camillaUnreachable,
 );
@@ -591,12 +592,12 @@ export const manageCamillaOtherUser: ExportView = camillaManage(hostView("runnin
 
 /** 관리 started from this row: applied and handed to the service. */
 export const manageCamillaApplied: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp" } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", managed: true } },
 });
 
 /** 관리 started while no CamillaDSP ran: the design was handed to the service, which starts CamillaDSP with it. */
 export const manageCamillaHandedOver: ExportView = camillaManage(hostView("running", hostManaging), {
-  runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true } },
+  runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "C:/Users/demo/AppData/Roaming/SECS2R/applied/camilladsp", handedOver: true, managed: true } },
 }, camillaUnreachable);
 
 /** Equalizer APO set to 관리 on the XT install with this design; the service put SECS 2R's line back two minutes ago. */

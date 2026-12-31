@@ -146,9 +146,10 @@ fn check_scored_positions(set: &MeasurementSet, config: &EngineConfig) -> Result
                 continue;
             }
             if let Some(sub) = config.subs.iter().find(|sub| !has(sub)) {
-                return Err(EngineError::Input(format!(
-                    "position {position} {role}: missing {sub} for crossover scoring"
-                )));
+                return Err(EngineError::MissingSubMeasurement {
+                    position: *position,
+                    role: sub.clone(),
+                });
             }
         }
     }

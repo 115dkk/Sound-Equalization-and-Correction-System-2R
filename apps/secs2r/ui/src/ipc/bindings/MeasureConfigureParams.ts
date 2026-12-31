@@ -54,6 +54,8 @@ timing_ref_output: number | null,
 share_mode: string | null, 
 /**
  * Optional absolute path of the REW executable to start instead of the
- * installed one; an empty string clears it (audit #186 TD-221).
+ * installed one; an empty string clears it (audit #186 TD-221). It is
+ * stored in this computer's app settings, which alone decide what starts,
+ * and noted in the project.
  */
 rew_executable?: string, };

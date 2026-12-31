@@ -227,7 +227,7 @@
 .plot-target__line {
   position: absolute;
   inset: 0;
-  overflow: visible;
+  overflow: hidden;
 }
 
 .plot-target__line path {

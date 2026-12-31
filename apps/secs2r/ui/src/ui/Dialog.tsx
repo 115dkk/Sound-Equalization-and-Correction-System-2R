@@ -8,6 +8,7 @@
 // confirms, the action runs, and a toast offers 되돌리기 with the undo token
 // the service returned.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { IpcFailure } from "../ipc/client";
 import { useT } from "../i18n/react";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
@@ -50,6 +51,13 @@ function useRegisterConfirm(open: boolean) {
       announceConfirms();
     };
   }, [open]);
+}
+
+/** Whether `panel` is the dialog drawn over the others: an `above` one, else the last opened. */
+function onTop(panel: HTMLElement | null): boolean {
+  const above = document.querySelectorAll(".ui-dialog-backdrop--above > .ui-dialog");
+  const open = above.length > 0 ? above : document.querySelectorAll(".ui-dialog-backdrop > .ui-dialog");
+  return panel !== null && open[open.length - 1] === panel;
 }
 
 export function Dialog({
@@ -111,9 +119,7 @@ export function Dialog({
     return () => observer.disconnect();
   }, [open, children]);
 
-  if (!open) return null;
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const onKeyDown = (event: Pick<KeyboardEvent, "key" | "shiftKey" | "preventDefault" | "stopPropagation">) => {
     if (event.key === "Escape") {
       event.stopPropagation();
       onClose();
@@ -124,14 +130,30 @@ export function Dialog({
     const first = items[0];
     const last = items[items.length - 1];
     if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
+    const outside = document.activeElement === document.body;
+    if (event.shiftKey && (outside || document.activeElement === first)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && (outside || document.activeElement === last)) {
       event.preventDefault();
       first.focus();
     }
   };
+
+  // The focus falls to the page when the dialog's own text is clicked or its
+  // focused button turns off (busy). The keys stay the top dialog's then.
+  const keys = useRef(onKeyDown);
+  keys.current = onKeyDown;
+  useEffect(() => {
+    if (!open || inline) return;
+    const onPageKey = (event: globalThis.KeyboardEvent) => {
+      if (document.activeElement === document.body && onTop(panel.current)) keys.current(event);
+    };
+    document.addEventListener("keydown", onPageKey);
+    return () => document.removeEventListener("keydown", onPageKey);
+  }, [open, inline]);
+
+  if (!open) return null;
 
   const box = (
     <div
@@ -226,6 +248,9 @@ export function ConfirmDialog({
   );
 }
 
+/** An undo that failed with one of these changed nothing and can be tried again with the same token. */
+const TOKEN_KEPT: ReadonlySet<string> = new Set(["project_io", "permission_denied", "job_busy"]);
+
 /**
  * Confirm, run, then offer undo (U5). `run` returns the undo token from the
  * service (`position_clear` → `UndoResult.token`); `undo` hands it back.
@@ -263,15 +288,19 @@ export function useConfirmAndUndo({
       body={body}
       confirmLabel={confirmLabel}
       onConfirm={() => {
-        run()
-          .then((token) =>
-            toast.show({
-              message: done,
-              tone: "neutral",
-              action: { label: t("ui.toast.undo"), id: `${id}.undo`, onAction: () => void undo(token).catch(onError) },
-            }),
-          )
-          .catch(onError);
+        const offer = (token: string) => {
+          const undone = () =>
+            undo(token).catch((error: unknown) => {
+              onError?.(error);
+              if (error instanceof IpcFailure && TOKEN_KEPT.has(error.error.code)) offer(token);
+            });
+          toast.show({
+            message: done,
+            tone: "neutral",
+            action: { label: t("ui.toast.undo"), id: `${id}.undo`, onAction: () => void undone() },
+          });
+        };
+        run().then(offer).catch(onError);
       }}
     />
   );

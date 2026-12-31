@@ -1179,3 +1179,18 @@ fn a_retired_calibration_setting_is_refused_with_its_replacement_td276() {
     drop(engine);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The service refuses a relative export folder, and a `no_run` example is only compiled.
+#[test]
+fn the_embedded_example_names_an_absolute_export_folder() {
+    let example: Vec<_> = include_str!("../src/lib.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("//!"))
+        .map(str::trim)
+        .filter(|line| line.starts_with("folder:"))
+        .collect();
+    assert!(!example.is_empty(), "the example exports nothing");
+    for line in example {
+        assert!(!line.starts_with("folder: \""), "relative folder: {line}");
+    }
+}

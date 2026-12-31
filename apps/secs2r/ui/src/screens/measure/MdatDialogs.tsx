@@ -52,6 +52,12 @@ export function assignmentProblems(
   return { notice: null, invalid: new Set() };
 }
 
+/** The rows whose channel the scan guessed from the file order or the band, by their index in the file (`mdat_guessed_roles`). */
+function guessedRows(problems: readonly Notice[]): ReadonlySet<number> {
+  const rows: unknown = JSON.parse(problems.find((problem) => problem.code === "mdat_guessed_roles")?.params.rows ?? "[]");
+  return new Set(Array.isArray(rows) ? rows : []);
+}
+
 export function MdatAssignDialog({
   pending,
   roles,
@@ -83,13 +89,16 @@ export function MdatAssignDialog({
     [pending],
   );
   const readable = useMemo(() => measurements.map((m) => m.looks_like_sub !== null), [measurements]);
+  // The scan answers position 1 for a title that names none. That is its place when other titles of the file name theirs (L, L_P2);
+  // when none does, the rows go where the hint says (the screen's current position).
+  const tagged = pending.scan.measurements.some((m) => m.position_tagged);
   const [rows, setRows] = useState<Row[]>(() =>
     measurements.map((m) => ({
       role: m.looks_like_sub !== null && m.role && roles.includes(m.role) ? m.role : SKIP,
-      // The scan guesses position 1 for a title that names none; those rows go where the hint says (the screen's current position).
-      position: pending.position ?? (m.position_tagged ? m.position : fallbackPosition),
+      position: pending.position ?? (tagged ? m.position : fallbackPosition),
     })),
   );
+  const guessed = useMemo(() => guessedRows(pending.scan.problems), [pending]);
   const showPositions = count > 1 || pending.position !== null || measurements.some((m) => m.position !== 1);
   const { notice, invalid } = assignmentProblems(rows, readable, count);
   const assignments: MdatAssignment[] = rows.flatMap((row, index) => {
@@ -105,8 +114,10 @@ export function MdatAssignDialog({
     ...(current > count ? [{ value: String(current), label: t("measure.mdat.position.outside", { n: current }) }] : []),
   ];
   const detail = (index: number) => {
-    const flag = measurements[index]?.looks_like_sub;
-    return flag === null || flag === undefined ? t("measure.mdat.detail.unreadable") : flag ? t("measure.mdat.detail.sub") : t("measure.mdat.detail.full");
+    const m = measurements[index];
+    if (!m || m.looks_like_sub === null) return t("measure.mdat.detail.unreadable");
+    const content = t(m.looks_like_sub ? "measure.mdat.detail.sub" : "measure.mdat.detail.full");
+    return guessed.has(m.index) && rows[index]!.role === m.role ? t("measure.mdat.detail.guessed", { content }) : content;
   };
 
   type Item = { index: number };

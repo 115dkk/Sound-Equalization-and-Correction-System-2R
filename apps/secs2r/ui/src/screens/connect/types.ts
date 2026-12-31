@@ -31,6 +31,8 @@ export type RewDetails = {
   version?: string | null | undefined;
   /** REW's audio driver (`GET /audio/driver`: ASIO, Java or another name); null = unreadable. */
   driver?: string | null | undefined;
+  /** The drivers REW offers on this system (ASIO exists on Windows only); undefined = not known, so both are offered. */
+  drivers?: readonly string[] | undefined;
   /** Whether REW's API blocking mode is on. */
   blocking?: boolean | null | undefined;
   /** Mic calibration file REW has loaded (`GET /audio/input-cal`): "" = none loaded, null = unknown. */
@@ -74,6 +76,8 @@ export type ConnectView = {
   config: ConfigResult;
   /** Sample rate in Hz from MeasureConfigResult.sample_rate, shown read-only. */
   sampleRate: number;
+  /** Whether the sharing mode does anything on this system: only WASAPI (Windows) has one. */
+  shareModes: boolean;
   rew: {
     /** checking: rew_launch is asking REW; launching: REW was started and is not answering yet. */
     launch: "idle" | "checking" | "launching";
@@ -101,7 +105,9 @@ export type ConnectView = {
     playing: string | null;
     /** Playing every channel in turn. */
     playingAll: boolean;
-    /** Master output for level_play, −40…0 dBFS (the level monitor store; −20 by default). */
+    /** Why the last burst could not play: the params of its `level_play_end` with outcome `failed`; null until one fails, and from the next play on. */
+    playFailure: Readonly<Record<string, string>> | null;
+    /** Master output for level_play, −40 dBFS to the path's `masterLevelMax` (the level monitor store; −20 by default). */
     masterDbfs: number;
   };
 };

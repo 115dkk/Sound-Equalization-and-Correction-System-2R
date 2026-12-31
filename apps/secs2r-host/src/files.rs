@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use secs_types::ipc::{ErrorCode, HostLogLine, HostManaged, IpcError};
 
-use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject};
+use crate::rules::{HostInstallPaths, HostUpdatePaths, UpdateReject, local_drive_path};
 
 pub const LOG_LIMIT: u64 = 256 * 1024;
 
@@ -29,12 +29,7 @@ fn metadata_is_link_or_reparse(metadata: &fs::Metadata) -> bool {
 /// (SYSTEM) would otherwise open on the caller's behalf.
 pub fn validate_update_source(from_dir: &Path) -> Result<(), UpdateReject> {
     let text = from_dir.to_string_lossy();
-    let bytes = text.as_bytes();
-    let drive_absolute = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/');
-    if !drive_absolute {
+    if !local_drive_path(&text) {
         return Err(UpdateReject::Io(format!(
             "the update folder must be a local absolute path: {text}"
         )));
@@ -271,6 +266,70 @@ pub fn save_state(path: &Path, managed: &HostManaged) -> Result<(), IpcError> {
             format!("write {}: {error}", path.display()),
         )
     })
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Forgets what the service managed, so that a later installation does not go
+/// on with it. An update keeps the file.
+pub fn remove_state(path: &Path) -> std::io::Result<()> {
+    remove_if_present(path)
+}
+
+/// A missing Equalizer APO configuration has no includes. Other read errors
+/// leave its contents unknown.
+pub fn read_eqapo_config(path: &Path) -> Result<Option<String>, IpcError> {
+    let result = fs::symlink_metadata(path).and_then(|metadata| {
+        if metadata_is_link_or_reparse(&metadata) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the file must not be a link or reparse point",
+            ));
+        }
+        fs::read_to_string(path)
+    });
+    match result {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                ErrorCode::PermissionDenied
+            } else {
+                ErrorCode::ApplyFailed
+            };
+            Err(IpcError::new(
+                code,
+                format!("read {}: {error}", path.display()),
+            ))
+        }
+    }
+}
+
+pub fn repair_eqapo_config(path: &Path) -> Result<(), IpcError> {
+    let text = read_eqapo_config(path)?.unwrap_or_default();
+    let Some(repaired) = crate::rules::repair_text(&text) else {
+        return Ok(());
+    };
+    secs_types::fs::write_atomic_bytes(path, repaired.as_bytes()).map_err(|error| {
+        IpcError::new(
+            ErrorCode::ApplyFailed,
+            format!("repair {}: {error}", path.display()),
+        )
+    })
+}
+
+/// Removes everything the service reads from a state folder that others could
+/// write to.
+pub fn discard_state_directory(directory: &Path) -> std::io::Result<()> {
+    for name in ["host.json", "host.log", "host.log.1"] {
+        remove_if_present(&directory.join(name))?;
+    }
+    Ok(())
 }
 
 pub fn load_logs(path: &Path, maximum: usize) -> Vec<HostLogLine> {
@@ -594,6 +653,39 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_state_leaves_nothing_to_resume() {
+        let root = root("remove-state");
+        let path = root.join("host.json");
+        save_state(&path, &managed()).unwrap();
+        fs::write(root.join("host.log"), b"{}\n").unwrap();
+        remove_state(&path).unwrap();
+        assert_eq!(load_state(&path).unwrap(), HostManaged::default());
+        assert!(root.join("host.log").exists());
+        remove_state(&path).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_state_folder_keeps_nothing_the_service_reads() {
+        let root = root("discard-state");
+        discard_state_directory(&root).unwrap();
+        for name in ["host.json", "host.log", "host.log.1", "other.txt"] {
+            fs::write(root.join(name), b"planted").unwrap();
+        }
+        discard_state_directory(&root).unwrap();
+        assert_eq!(
+            load_state(&root.join("host.json")).unwrap(),
+            HostManaged::default()
+        );
+        assert!(load_logs(&root.join("host.log"), 10).is_empty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        // What cannot be removed is an error, not a trusted state.
+        fs::create_dir(root.join("host.json")).unwrap();
+        assert!(discard_state_directory(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn state_file_round_trip_missing_and_corrupt_handling() {
         let root = root("state");
         let path = root.join("host.json");
@@ -602,6 +694,51 @@ mod tests {
         assert_eq!(load_state(&path).unwrap(), managed());
         fs::write(&path, b"{not json").unwrap();
         assert_eq!(load_state(&path).unwrap_err().code, ErrorCode::ApplyFailed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn eqapo_repair_recreates_only_a_missing_config() {
+        use secs_apply::eqapo::{IncludeState, include_state};
+
+        let root = root("eqapo-repair");
+        let config = root.join("config.txt");
+        assert_eq!(read_eqapo_config(&config).unwrap(), None);
+        repair_eqapo_config(&config).unwrap();
+        let repaired = read_eqapo_config(&config).unwrap().unwrap();
+        assert_eq!(include_state(&repaired), IncludeState::Present);
+        repair_eqapo_config(&config).unwrap();
+        assert_eq!(read_eqapo_config(&config).unwrap(), Some(repaired));
+
+        let original = "Preamp: -3 dB\r\n";
+        fs::write(&config, original).unwrap();
+        repair_eqapo_config(&config).unwrap();
+        let repaired = read_eqapo_config(&config).unwrap().unwrap();
+        assert!(repaired.starts_with(original));
+        assert_eq!(include_state(&repaired), IncludeState::Present);
+
+        fs::write(&config, [0xff, 0xfe]).unwrap();
+        assert!(repair_eqapo_config(&config).is_err());
+        assert_eq!(fs::read(&config).unwrap(), [0xff, 0xfe]);
+
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&config).unwrap();
+        assert!(repair_eqapo_config(&config).is_err());
+        assert!(config.is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eqapo_repair_rejects_a_dangling_link() {
+        let root = root("eqapo-link");
+        let config = root.join("config.txt");
+        let missing = root.join("missing.txt");
+        std::os::unix::fs::symlink(&missing, &config).unwrap();
+        let error = repair_eqapo_config(&config).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(fs::read_link(&config).unwrap(), missing);
+        assert!(!missing.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -23,8 +23,8 @@ const POLICY_LABEL = {
   off: "settings.updates.off",
 } as const satisfies Record<UpdatePolicy, string>;
 
-/** 지금 확인 is off while the updater is checking, downloading or installing (the state line says which). */
-const CHECK_BUSY: ReadonlySet<UpdatePhase["kind"]> = new Set(["checking", "downloading", "installing"]);
+/** 지금 확인 is off while checking, downloading, waiting to install or installing. */
+const CHECK_BUSY: ReadonlySet<UpdatePhase["kind"]> = new Set(["checking", "downloading", "ready", "installing"]);
 
 export function UpdateSettings({ api }: { api: UpdateApi }) {
   const t = useT();

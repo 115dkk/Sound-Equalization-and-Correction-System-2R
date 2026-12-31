@@ -592,6 +592,8 @@ pub(crate) enum ServiceError {
         #[source]
         source: std::io::Error,
     },
+    #[error("the measurement folder already exists: {0:?}")]
+    MeasurementFolderExists(PathBuf),
     /// Saving over an existing project failed after it was set aside, and it
     /// could not be put back.
     #[error(
@@ -657,6 +659,10 @@ impl From<ServiceError> for IpcError {
             // No `reason`: the reasons' sentences are about opening a file, and
             // the codes' own sentences about writing one.
             ServiceError::ProjectWrite { path, source } => project_file_ipc(&path, source),
+            ServiceError::MeasurementFolderExists(path) => {
+                fs::bad_file(&path, "the measurement folder already exists")
+                    .with_param("reason", "measurement_folder_exists")
+            }
             ServiceError::ProjectRead { path, source } => fs::read_failed(&path, source),
             ServiceError::SaveRollback {
                 ref path,
@@ -873,12 +879,19 @@ impl Service {
 
     /// Cancels every cancellable job except a side mdat save and waits at most
     /// `timeout` for device access and side mdat saves to stop. The service
-    /// still answers: the app also calls this before an update, which can fail
-    /// and leave the app running.
+    /// still answers.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
         self.jobs.cancel_all();
         // A side mdat still running at the deadline is abandoned when the process
         // exits. `write_atomic_bytes` keeps the destination whole either way.
+        self.jobs.wait_for_device_and_side_mdat(timeout)
+    }
+
+    /// [`Self::shutdown`] for an update that restarts the app. The install can
+    /// fail and leave the app running, so the status watch goes on: the screen
+    /// starts it once and learns from it that REW or a microphone appeared.
+    pub fn stop_work(&self, timeout: std::time::Duration) -> bool {
+        self.jobs.cancel_work();
         self.jobs.wait_for_device_and_side_mdat(timeout)
     }
 

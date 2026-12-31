@@ -15,6 +15,7 @@ import {
   applyCamillaBadAddress,
   applyCamillaOther,
   applyCamillaRolledBack,
+  applyCamillaPlaceholders,
   applyCamillaThis,
   applyEqapoAbsent,
   applyEqapoMissing,
@@ -30,6 +31,7 @@ import {
 } from "./fixtures";
 import {
   APPLY_LEVELS,
+  runsAfterStatus,
   EXPORT_KINDS,
   FILTER_KINDS,
   MDAT_SCOPES,
@@ -222,6 +224,20 @@ describe("적용 (ADR 0018)", () => {
     for (const [address, problem] of problems) expect(addressProblem(address), address).toBe(problem);
   });
 
+  it("distinguishes loopback addresses from the exact listener used by the managed host", () => {
+    for (const address of ["[0::1]:9000", "[0000:0:0:0:0:0:0:0001]:9000", "127.255.255.255:9000"]) {
+      expect(isLoopback(address), address).toBe(true);
+    }
+    for (const address of ["127.999.0.1:9000", "127.0.0.256:9000", "127.00.0.1:9000", "[0:::1]:9000", "127.1:9000"]) {
+      expect(isLoopback(address), address).toBe(false);
+    }
+    const managed = (addressDraft: string) => applyProblem({ ...manageCamillaRunning, apply: { ...manageCamillaRunning.apply, addressDraft } }, "camilla");
+    for (const address of ["127.0.0.1:1", "127.0.0.1:65535", " 127.0.0.1:+9000 "]) expect(managed(address), address).toBeNull();
+    for (const address of ["127.999.0.1:9000", "127.0.0.10:9000", "127.2.3.4:9000", "[::1]:9000", "[0::1]:9000", "localhost:9000", "LOCALHOST:9000"]) {
+      expect(managed(address), address).toEqual({ field: "address", problem: "remote" });
+    }
+  });
+
   it("says which addresses stay on this computer", () => {
     for (const address of ["127.0.0.1:1234", "127.10.0.3:1", "localhost:1234", "LOCALHOST:1", "[::1]:1234"]) expect(isLoopback(address), address).toBe(true);
     for (const address of ["192.168.0.40:1234", "camilla.local:1234", "0.0.0.0:1234", "[fe80::1]:1234", "128.0.0.1:1234"]) expect(isLoopback(address), address).toBe(false);
@@ -248,6 +264,12 @@ describe("적용 (ADR 0018)", () => {
     expect(applyProblem(applyCamillaBadAddress, "camilla")).toEqual({ field: "address", problem: "format" });
     expect(canApply(applyCamillaBadAddress, "camilla")).toBe(false);
     expect(applyProblem({ ...applyCamillaThis, camillaDevices: exportDevicesAsioUnnamed.camillaDevices }, "camilla")).toEqual({ field: "capture", problem: "asio_device" });
+    // File placeholders are for an exported file: CamillaDSP has nothing to open there, on either side.
+    expect(applyProblem(applyCamillaPlaceholders, "camilla")).toEqual({ field: "capture", problem: "file" });
+    expect(canApply(applyCamillaPlaceholders, "camilla")).toBe(false);
+    expect(applyProblem({ ...applyCamillaThis, camillaDevices: { ...applyCamillaThis.camillaDevices, playback: { type: "file" } } }, "camilla")).toEqual({ field: "playback", problem: "file" });
+    expect(applyProblem({ ...manageCamillaRunning, camillaDevices: applyCamillaPlaceholders.camillaDevices }, "camilla")).toEqual({ field: "capture", problem: "file" });
+    expect(inputProblem(applyCamillaPlaceholders, "camilla_dsp")).toBeNull();
     // The design name is the export's business, not 적용's.
     expect(canApply({ ...applyCamillaThis, designName: "CON" }, "camilla")).toBe(true);
     expect(applyProblem(applyEqapoNotWindows, "eqapo")).toEqual({ field: "eqapo", problem: "windows" });
@@ -264,6 +286,13 @@ describe("적용 (ADR 0018)", () => {
     expect(exportGroupBusy({ ...exportReady, apply: { ...exportReady.apply, applying: "eqapo" } })).toBe(true);
     // An apply job holds every export off, as another export does.
     expect(canExport({ ...exportReady, apply: { ...exportReady.apply, applying: "eqapo" } }, "convolution")).toBe(false);
+  });
+
+  it("keeps the PEQ notes when the host releases a managed Equalizer APO apply", () => {
+    const notes = [{ code: "output_rate_peq", params: { role: "R", rate: "192000" } }];
+    const run = { status: "applied" as const, designId: MOCK_DESIGN_ID, folder: "/eqapo", notes };
+    const status = { ...applyEqapoPresent.apply.status!, host: "not_installed" as const };
+    expect(runsAfterStatus({ eqapo: { ...run, managed: true } }, status)).toEqual({ eqapo: run });
   });
 
   it("compares Equalizer APO's design from apply_status without an apply in this session", () => {
@@ -285,7 +314,7 @@ describe("적용 (ADR 0018)", () => {
       apply: {
         ...applyEqapoPresent.apply,
         status: { ...applyEqapoPresent.apply.status!, camilla: applyCamillaThis.apply.status!.camilla, current_design_id: "new-design" },
-        runs: { camilla: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/camilla" }, eqapo: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/eqapo" } },
+        runs: { camilla: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/camilla" }, eqapo: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/eqapo" } },
       },
     };
     expect(currentDesignId(view)).toBe("new-design");
@@ -297,7 +326,7 @@ describe("적용 (ADR 0018)", () => {
     expect(currentDesignId(view)).toBeNull();
     expect(eqapoDesign(view)).toBe("unknown");
     for (const target of ["camilla", "eqapo"] as const) {
-      const applied: ExportView = { ...view, apply: { ...view.apply, runs: { [target]: { status: "applied", designId: MOCK_DESIGN_ID, folder: "/applied" } } } };
+      const applied: ExportView = { ...view, apply: { ...view.apply, runs: { [target]: { status: "applied", notes: [], designId: MOCK_DESIGN_ID, folder: "/applied" } } } };
       expect(currentDesignId(applied)).toBe(MOCK_DESIGN_ID);
       expect(eqapoDesign(applied)).toBe("this");
     }
@@ -317,6 +346,9 @@ describe("적용 (ADR 0018)", () => {
 
 describe("관리 (ADR 0018)", () => {
   it("holds 관리 for Windows, camilladsp.exe and the service, after what holds 적용", () => {
+    const remote = { ...manageCamillaRunning.apply, addressDraft: "192.0.2.1:9000" };
+    expect(applyProblem({ ...manageCamillaRunning, apply: remote }, "camilla")).toEqual({ field: "address", problem: "remote" });
+    expect(applyProblem({ ...applyCamillaThis, apply: { ...applyCamillaThis.apply, addressDraft: remote.addressDraft } }, "camilla")).toBeNull();
     expect(applyProblem(manageCamillaRunning, "camilla")).toBeNull();
     expect(canApply(manageCamillaRunning, "camilla")).toBe(true);
     expect(applyProblem(manageCamillaNoExe, "camilla")).toEqual({ field: "exe_path", problem: "missing" });

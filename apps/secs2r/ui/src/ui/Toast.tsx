@@ -1,7 +1,7 @@
 // Toasts: short results ("위치 3 측정 지움") with at most one action, most
-// often 되돌리기. They stack at the bottom right above the job tray, leave on
-// their own after a while (paused while hovered or focused) and never carry
-// the only copy of an error: errors also go to the job tray's history.
+// often 되돌리기. They stack at the bottom right above the job tray. Timed
+// toasts expire (paused while hovered or focused) and keep the newest three.
+// Persistent notices stay until dismissed. Errors also go to the job tray's history.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n/react";
 import { Icon, type IconName } from "./Icon";
@@ -38,7 +38,11 @@ export function ToastProvider({ children, initial = [] }: { children: ReactNode;
   const dismiss = useCallback((id: number) => setItems((list) => list.filter((item) => item.key !== id)), []);
   const show = useCallback((toast: ToastInput) => {
     const key = next.current++;
-    setItems((list) => [...list.slice(-2), { ...toast, key }]);
+    setItems((list) => {
+      const items = [...list, { ...toast, key }];
+      const latestTimed = new Set(items.filter((item) => item.duration !== 0).slice(-3));
+      return items.filter((item) => item.duration === 0 || latestTimed.has(item));
+    });
     return key;
   }, []);
   const api = useMemo(() => ({ show, dismiss }), [show, dismiss]);

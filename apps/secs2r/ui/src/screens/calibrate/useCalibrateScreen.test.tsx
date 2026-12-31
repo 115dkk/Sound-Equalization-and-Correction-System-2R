@@ -16,6 +16,7 @@ import { renderWith } from "../../test/render";
 import { CalibrateScreen } from "./CalibrateScreen";
 import * as fx from "./fixtures";
 import { useCalibrateScreen } from "./useCalibrateScreen";
+import type { SettingEdit } from "./types";
 import { xoGroups } from "./text";
 
 let mock: ReturnType<typeof createMockService>;
@@ -235,6 +236,158 @@ describe("useCalibrateScreen", () => {
       expect((await mock.request({ method: "calibration_settings_get" })).rc_bands).toEqual(expected);
     } finally { release(); await session.settled(); rendered.unmount(); }
   });
+  it.each(["peq", "allpass", "remove duplicate", "add drafts", "refused add", "external refresh", "shared peq"] as const)(
+    "merges delayed sub filter edits through the screen: %s",
+    async (scenario) => {
+      installFakeCanvas();
+      const role = "SW1";
+      const filter = scenario === "allpass" || scenario === "remove duplicate" ? "allpass" : "peq";
+      const peq: [number, number, number][] = scenario === "add drafts" || scenario === "refused add" ? [] : [[35, 1, -1], [70, 2, -3]];
+      const allpass: [number, number][] = scenario === "remove duplicate" ? [[45, 1], [45, 1]] : [[40, 1], [65, 2]];
+      const apply = (edit: SettingEdit) => perform(() => session.call({ method: "calibration_settings_edit", params: { edit } }));
+      if (scenario === "shared peq") {
+        await apply({ kind: "sub_mode", role, mode: "bundle:A" });
+        await apply({ kind: "sub_mode", role: "SW2", mode: "bundle:A" });
+        await apply({ kind: "sub_layout", bundle: "A", layout: "dba" });
+      } else {
+        await apply({ kind: "sub_mode", role, mode: "fixed" });
+      }
+      await apply({ kind: "sub", role, patch: { peq, allpass } });
+      function Live() {
+        const { view, actions } = useCalibrateScreen();
+        return view ? <CalibrateScreen view={view} actions={actions} /> : null;
+      }
+      const rendered = renderWith(<Live />, { session });
+      const input = (row: number, field: string) => rendered.container.querySelector<HTMLInputElement>(`[data-ui="calibrate.ba.${filter}.${row}.${field}"]`)!;
+      const commit = (row: number, field: string, value: string) => {
+        const control = input(row, field);
+        fireEvent.change(control, { target: { value } });
+        fireEvent.keyDown(control, { key: "Enter" });
+      };
+      if (scenario === "add drafts" || scenario === "refused add") {
+        commit(3, "gain", "-6");
+        commit(3, "q", "2");
+      }
+      const wait = () => {
+        let resolve!: () => void;
+        const promise = new Promise<void>((done) => { resolve = done; });
+        return { promise, resolve };
+      };
+      const firstWrite = wait();
+      const release = wait();
+      const followup = wait();
+      const finish = wait();
+      const original = mock.request;
+      let writes = 0;
+      let delayedRead = false;
+      mock.calls.length = 0;
+      if (scenario === "refused add") mock.failNext("calibration_settings_edit", "project_io");
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "calibration_settings_edit" && request.params.edit.kind === "sub" && ++writes === 1) {
+          if (scenario === "refused add") {
+            firstWrite.resolve();
+            await release.promise;
+            return original(request);
+          }
+          const response = await original(request);
+          firstWrite.resolve();
+          await release.promise;
+          return response;
+        }
+        if (scenario === "remove duplicate" && writes === 1 && request.method === "results" && !delayedRead) {
+          delayedRead = true;
+          followup.resolve();
+          await finish.promise;
+        }
+        return original(request);
+      });
+      try {
+        await act(async () => {
+          if (scenario === "remove duplicate") commit(1, "hz", "0");
+          else if (scenario === "add drafts" || scenario === "refused add") commit(3, "hz", "45");
+          else if (filter === "peq") commit(1, "hz", "43");
+          else commit(1, "q", "1.5");
+          await firstWrite.promise;
+        });
+        if (scenario === "shared peq") {
+          const otherSub = rendered.container.querySelector('[data-ui="calibrate.ba.edit.SW2"]')!;
+          fireEvent.click(otherSub);
+          expect(otherSub.getAttribute("aria-checked")).toBe("true");
+        }
+        act(() => {
+          if (scenario === "remove duplicate") {
+            // Both visible rows still have the original frequency and identical values.
+            commit(1, "q", "8");
+            commit(2, "q", "3");
+          } else if (scenario === "add drafts") {
+            commit(3, "q", "4");
+            commit(2, "hz", "82");
+            commit(2, "gain", "1.5");
+          } else if (scenario === "refused add") {
+            commit(3, "q", "4");
+          } else if (scenario === "peq") {
+            commit(1, "q", "4");
+            commit(1, "gain", "-5");
+            commit(2, "q", "3");
+          } else if (scenario === "shared peq") {
+            commit(1, "q", "4");
+          } else if (scenario === "allpass") {
+            commit(1, "hz", "53");
+            commit(2, "q", "4");
+          }
+        });
+        expect(writes).toBe(1);
+        if (scenario === "remove duplicate") {
+          await act(async () => { release.resolve(); await followup.promise; });
+          // A new edit during the follow-up reads sees the already compacted row.
+          expect(input(2, "hz").getAttribute("aria-valuenow")).toBe("0");
+          commit(1, "hz", "54");
+        }
+        if (scenario === "external refresh") {
+          await act(async () => {
+            await session.call({ method: "calibration_settings_edit", params: { edit: { kind: "room_volume", m3: 88 } } });
+          });
+          expect(input(1, "hz").getAttribute("aria-valuenow")).toBe("43");
+          commit(1, "q", "4");
+          const seenVolumes: (number | null | undefined)[] = [];
+          const unsubscribe = session.stores.settings.subscribe(() => seenVolumes.push(session.stores.settings.getSnapshot()?.room_volume_m3));
+          try {
+            await perform(release.resolve);
+            expect(seenVolumes.length).toBeGreaterThan(0);
+            expect(seenVolumes.every((volume) => volume === 88)).toBe(true);
+          } finally { unsubscribe(); }
+        }
+        await perform(() => { release.resolve(); finish.resolve(); });
+        if (scenario === "refused add") {
+          expect((await mock.request({ method: "calibration_settings_get" })).subs_manual[role]?.peq).toEqual([]);
+          expect(input(3, "q").getAttribute("aria-valuenow")).toBe("4");
+          expect(writes).toBe(1);
+          await perform(() => commit(3, "hz", "48"));
+        }
+        const expected = {
+          peq: [[43, 4, -5], [70, 3, -3]],
+          allpass: [[53, 1.5], [65, 4]],
+          "remove duplicate": [[54, 3]],
+          "add drafts": [[45, 4, -6], [82, 1, 1.5]],
+          "refused add": [[48, 4, -6]],
+          "external refresh": [[43, 4, -1], [70, 2, -3]],
+          "shared peq": [[43, 4, -1], [70, 2, -3]],
+        }[scenario];
+        expect(session.stores.settings.getSnapshot()?.subs_manual[role]?.[filter]).toEqual(expected);
+        const stored = await mock.request({ method: "calibration_settings_get" });
+        expect(stored.subs_manual[role]?.[filter]).toEqual(expected);
+        if (scenario === "shared peq") {
+          expect(stored.subs_manual.SW2?.peq).toEqual(expected);
+          expect(mock.calls).toContainEqual({ method: "calibration_settings_edit", params: { edit: { kind: "sub", role: "SW2", patch: { peq: expected } } } });
+        }
+      } finally {
+        release.resolve();
+        finish.resolve();
+        await session.settled();
+        rendered.unmount();
+      }
+    },
+  );
   it("reads the DSP's taps, budget and output rate, counting 자동 as 48 kHz", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     expect(result.current.view).toMatchObject({ firTaps: 65536, firBudget: 2097152, outputRate: 48000 });
@@ -682,6 +835,65 @@ describe("useCalibrateScreen", () => {
     expect(result.current.view?.curves).not.toBeNull();
   });
 
+  it("asks for a channel the result has after a run that followed a sub's preview (numbers-02)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    const a = result.current.actions;
+    await perform(() => a.selectChannel("SW1", null));
+    expect(result.current.view).toMatchObject({ channel: "SW1", results: { calibration: null } });
+    mock.calls.length = 0;
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const asked = mock.calls.flatMap((call) => (call.method === "result_curves" ? [call.params.channel] : []));
+    expect(asked).toEqual([null]);
+    expect(result.current.view?.channel).toBeNull();
+    expect(result.current.view?.curves?.curves.map((curve) => curve.kind)).toEqual(["before", "after", "target"]);
+  });
+
+  it("asks for the SPL tab while the project has no BA tab (numbers-04)", async () => {
+    const { result } = renderHook(useCalibrateScreen, { wrapper });
+    await perform(() => result.current.actions.selectTab("ba"));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+    await perform(() => session.call({ method: "project_new", params: { path: "/stereo.secs", preset: "2.0", sub_count: 0, sample: false, tutorial: false } }));
+    expect(result.current.view).toMatchObject({ tab: "spl", curves: { tab: "spl" }, curvesLoading: false });
+    // The window keeps the tab for the next project that has it.
+    await perform(() => session.call({ method: "project_open", params: { path: "/subs.secs" } }));
+    expect(result.current.view).toMatchObject({ tab: "ba", curves: { tab: "ba" } });
+  });
+
+  it("shows a reopened result's scorecard, and says what brings its graphs and MIMO back (ui_calibrate-01, mimo-03)", async () => {
+    installFakeCanvas();
+    let actions!: ReturnType<typeof useCalibrateScreen>["actions"];
+    function Live() {
+      const screen = useCalibrateScreen();
+      actions = screen.actions;
+      return screen.view ? <CalibrateScreen view={screen.view} actions={actions} /> : null;
+    }
+    renderWith(<Live />, { session });
+    const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui="${id}"]`);
+    await perform(() => session.call({ method: "calibration_settings_edit", params: { edit: { kind: "mimo_on", on: true } } }));
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    const rows = at("calibrate.scorecard")!.querySelectorAll("tbody tr").length;
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+    await perform(() => session.call({ method: "project_save", params: { path: "/projects/reopened.secs" } }));
+    await perform(() => session.call({ method: "project_open", params: { path: "/projects/reopened.secs" } }));
+    expect(session.stores.results.getSnapshot()?.calibration).toMatchObject({ cached: true, stale: false });
+    expect(at("calibrate.scorecard")!.querySelectorAll("tbody tr")).toHaveLength(rows);
+    const hint = "저장된 결과에는 보정 후 그래프가 들어 있지 않습니다. '다시 보정하기'를 누르면 다시 나옵니다.";
+    for (const tab of ["spl", "gd", "xo", "ba"] as const) {
+      await perform(() => actions.selectTab(tab));
+      expect(at("calibrate.plot.preview")?.textContent, tab).toBe(hint);
+    }
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(true);
+    expect(at("calibrate.mimo.state")?.textContent).toContain("'다시 보정하기'를 누르면 MIMO도 함께 계산합니다.");
+    // A new run brings all of it back.
+    await perform(() => session.call({ method: "calibrate", params: { settings: null, subs_only: false } }));
+    await perform(mock.drain);
+    expect(at("calibrate.plot.preview")).toBeNull();
+    expect((at("calibrate.mimo.compute") as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("refreshes exact curve selections and keeps preview out of persisted settings", async () => {
     const { result } = renderHook(useCalibrateScreen, { wrapper });
     const a = result.current.actions;
@@ -768,7 +980,7 @@ describe("useCalibrateScreen", () => {
     mock.queueDialog("dialog_save_file", null); mock.queueDialog("dialog_open_file", null);
     await perform(a.saveTarget); await perform(a.loadTarget);
     expect(mock.calls.some((call) => call.method === "target_save" || call.method === "target_load")).toBe(false);
-    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "타겟.json" } });
+    expect(mock.calls).toContainEqual({ method: "dialog_save_file", params: { kind: "target", suggested: "target.json" } });
     expect(mock.calls).toContainEqual({ method: "dialog_open_file", params: { kind: "target" } });
     mock.queueDialog("dialog_save_file", "/target.json"); mock.queueDialog("dialog_open_file", "/target.json");
     await perform(a.saveTarget); await perform(a.loadTarget);
@@ -945,5 +1157,93 @@ describe("useCalibrateScreen", () => {
     await perform(result.current.actions.calibrate);
     expect(mock.calls).toContainEqual({ method: "calibrate", params: { settings: null, subs_only: false, mimo: false } });
     await perform(mock.drain);
+  });
+
+  it("coalesces rapid previewXo drags across inline callback rerenders, recovers after failure, and isolates project switches", async () => {
+    // Inline callbacks recreate actions on every host.set rerender; coalescing must survive in a ref.
+    const { result } = renderHook(() => useCalibrateScreen(() => {}, () => {}), { wrapper });
+    const group = xoGroups(session.stores.config.getSnapshot()!)[0]!;
+    const original = mock.request;
+    const requestedHz: (number | null)[] = [];
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const firstReached = new Promise<void>((resolve) => { firstEntered = resolve; });
+    const blockFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let count = 0;
+    vi.spyOn(mock, "request").mockImplementation(async (request) => {
+      if (request.method === "result_curves") {
+        requestedHz.push(request.params.xo_hz);
+        if (++count === 1) { firstEntered(); await blockFirst; throw new Error("transient preview error"); }
+      }
+      return original(request);
+    });
+    let releaseSecond: (() => void) | undefined;
+    let releaseThird: (() => void) | undefined;
+    try {
+      await act(async () => {
+        result.current.actions.previewXo(group, 85);
+        await firstReached;
+        // Rapid intermediate drags while 85 Hz is still in flight (and will fail).
+        result.current.actions.previewXo(group, 90);
+        result.current.actions.previewXo(group, 95);
+        result.current.actions.previewXo(group, 100);
+      });
+      expect(requestedHz).toEqual([85]);
+      await act(async () => { releaseFirst(); await session.settled(); });
+      expect(requestedHz).toEqual([85, 100]);
+      expect(session.stores.resultCurves.getSnapshot()?.params.xo_hz).toBe(100);
+
+      // If the user leaves the XO tab while a drag preview is in flight, the queued drag is dropped.
+      requestedHz.length = 0;
+      count = 0;
+      let secondEntered!: () => void;
+      const secondReached = new Promise<void>((resolve) => { secondEntered = resolve; });
+      const blockSecond = new Promise<void>((resolve) => { releaseSecond = resolve; });
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "result_curves") {
+          requestedHz.push(request.params.xo_hz);
+          if (++count === 1) { secondEntered(); await blockSecond; }
+        }
+        return original(request);
+      });
+      await act(async () => {
+        result.current.actions.previewXo(group, 105);
+        await secondReached;
+        result.current.actions.previewXo(group, 110);
+        result.current.actions.selectTab("spl");
+      });
+      await act(async () => { releaseSecond?.(); await session.settled(); });
+      expect(requestedHz).toEqual([105, null]);
+      expect(session.stores.resultCurves.getSnapshot()?.params.tab).toBe("spl");
+
+      // Switching projects does not make the new project's previewXo wait on the old project's stalled preview.
+      requestedHz.length = 0;
+      count = 0;
+      let thirdEntered!: () => void;
+      const thirdReached = new Promise<void>((resolve) => { thirdEntered = resolve; });
+      const blockThird = new Promise<void>((resolve) => { releaseThird = resolve; });
+      vi.spyOn(mock, "request").mockImplementation(async (request) => {
+        if (request.method === "result_curves") {
+          requestedHz.push(request.params.xo_hz);
+          if (++count === 1) { thirdEntered(); await blockThird; }
+        }
+        return original(request);
+      });
+      await act(async () => {
+        result.current.actions.previewXo(group, 115);
+        await thirdReached;
+        await session.call({ method: "project_open", params: { path: "/replacement.secs" } });
+        result.current.actions.previewXo(group, 120);
+      });
+      // 120 Hz from the new project fired immediately without waiting for releaseThird.
+      expect(requestedHz).toContain(120);
+      await act(async () => { releaseThird?.(); await session.settled(); });
+      expect(session.stores.resultCurves.getSnapshot()?.params.xo_hz).toBe(120);
+    } finally {
+      releaseFirst?.();
+      releaseSecond?.();
+      releaseThird?.();
+      await session.settled();
+    }
   });
 });

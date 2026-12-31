@@ -20,7 +20,7 @@ beforeEach(async () => {
 afterEach(async () => { cleanup(); await session.monitor(false); session.dispose(); mock.dispose(); vi.restoreAllMocks(); });
 
 describe("useSystemScreen", () => {
-  it("resolves REW output names by ID or name and preserves unknown IDs", async () => {
+  it("resolves the currently open REW output by ID or name and preserves unknown IDs", async () => {
     const { result } = renderHook(useSystemScreen, { wrapper });
     await perform(() => session.configure({ method: "rew", output_device: "hdmi" }));
     await perform(() => session.stores.rew.set({ ...session.stores.rew.getSnapshot()!, reachable: true, output_device: "hdmi", output_devices: [{ id: "hdmi", name: "AVR (HDMI)", channels: 8 }] }));
@@ -28,6 +28,8 @@ describe("useSystemScreen", () => {
     expect(result.current.view?.outputChannels).toBe(8);
     await perform(() => session.stores.rew.set({ ...session.stores.rew.getSnapshot()!, output_device: "AVR (HDMI)" }));
     expect(result.current.view?.outputDeviceName).toBe("AVR (HDMI)");
+    // With no device stored, the one REW has open is shown, also when REW does not list it.
+    await perform(() => session.configure({ output_device: "" }));
     await perform(() => session.stores.rew.set({ ...session.stores.rew.getSnapshot()!, output_device: "missing-device" }));
     expect(result.current.view?.outputDeviceName).toBe("missing-device");
     expect(result.current.actions.configureMeasurement).toBeNull();
@@ -35,6 +37,46 @@ describe("useSystemScreen", () => {
     expect(result.current.view?.outputDeviceState).toBe("rew_unknown");
     expect(result.current.view?.outputDeviceName).toBe("");
     expect(result.current.view?.outputChannels).toBeNull();
+  });
+
+  it("shows the stored REW output, which REW opens before each sweep, and no count for one it has not opened (ui_flow-13)", async () => {
+    const { result } = renderHook(useSystemScreen, { wrapper });
+    await perform(() => session.configure({ method: "rew", output_device: "Stored 16ch" }));
+    const open = (channels: number) => session.stores.rew.set({ ...session.stores.rew.getSnapshot()!, reachable: true, output_device: "Open in REW 2ch", output_devices: [
+      { id: "Open in REW 2ch", name: "Open in REW 2ch", channels: 2 }, { id: "Stored 16ch", name: "Stored 16ch", channels },
+    ] });
+    await perform(() => open(16));
+    expect(result.current.view).toMatchObject({ outputDeviceState: "selected", outputDeviceName: "Stored 16ch", outputChannels: 16 });
+    // REW reports 0 channels for a Java device it has not opened yet: not known, not none.
+    await perform(() => open(0));
+    expect(result.current.view).toMatchObject({ outputDeviceState: "selected", outputDeviceName: "Stored 16ch", outputChannels: null });
+    // A stored name REW does not list: the device REW has open plays.
+    await perform(() => session.configure({ output_device: "gone" }));
+    expect(result.current.view).toMatchObject({ outputDeviceName: "Open in REW 2ch", outputChannels: 2 });
+  });
+
+  it.each([
+    ["ASIO", "", "Interface", "Interface", 8],
+    [" asio ", "output-id", "Interface", "Interface", 8],
+    ["ASIO", "Explicit output", "Interface", "Explicit output", 12],
+    ["ASIO", "", "interface-id", "Open in REW", 2],
+    ["Java", "", "Interface", "Open in REW", 2],
+  ] as const)("resolves REW %s with stored output %j and input %j", async (driver, output_device, input_device, outputDeviceName, outputChannels) => {
+    const { result } = renderHook(useSystemScreen, { wrapper });
+    await perform(() => session.configure({ method: "rew", input_device, output_device }));
+    await perform(() => session.stores.rew.set({
+      ...session.stores.rew.getSnapshot()!,
+      driver,
+      reachable: true,
+      output_device: "Open in REW",
+      input_devices: [{ id: "interface-id", name: "Interface", channels: 4 }],
+      output_devices: [
+        { id: "interface-id", name: "Interface", channels: 8 },
+        { id: "output-id", name: "Explicit output", channels: 12 },
+        { id: "current-id", name: "Open in REW", channels: 2 },
+      ],
+    }));
+    expect(result.current.view).toMatchObject({ outputDeviceState: "selected", outputDeviceName, outputChannels });
   });
 
   it("keeps a native default distinct from an old explicit device and never infers its channel count", async () => {

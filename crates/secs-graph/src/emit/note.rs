@@ -3,8 +3,9 @@
 //! #92 C2). Upstream builds them in `calibration.py` (`export_camilladsp`,
 //! `_filter_plan`, `export_eqapo`).
 
-use secs_types::calibration::{Mode, RcBand, mode_tag};
+use secs_types::calibration::{Mode, RcBand, RcHiBasis, mode_tag};
 use secs_types::chain::MimoPaths;
+use secs_types::notes::Note;
 
 use super::pyfmt::{format_fixed, format_g};
 
@@ -68,13 +69,64 @@ pub fn camilla_note(
     rc_bands: &[RcBand],
     mimo: Option<&MimoNote>,
 ) -> String {
+    camilla_note_with_evidence(mode, latency_ms, rc_hi_hz, rc_bands, mimo, &[])
+}
+
+/// As [`camilla_note`], with the actual RC basis and multiplier from the run.
+/// An old cache without a limit note keeps the original header.
+pub fn camilla_note_with_evidence(
+    mode: Mode,
+    latency_ms: f64,
+    rc_hi_hz: f64,
+    rc_bands: &[RcBand],
+    mimo: Option<&MimoNote>,
+    notes: &[Note],
+) -> String {
     note(
         mode_tag(mode),
         latency_ms,
         rc_hi_hz,
         rc_bands,
         mimo.map(|mimo| mimo.text(true)),
+        notes.iter().find_map(rc_evidence),
     )
+}
+
+// Only a measured Schroeder limit uses the transition multiplier (ADR 0021).
+fn rc_evidence(note: &Note) -> Option<String> {
+    let Note::RcLimit {
+        auto,
+        basis,
+        factor,
+        schroeder_hz,
+        band_hz,
+        positions,
+        ..
+    } = *note
+    else {
+        return None;
+    };
+    if !auto {
+        return Some("manual".into());
+    }
+    if basis == RcHiBasis::Agreement {
+        return Some(positions.map_or_else(
+            || "position agreement".into(),
+            |n| format!("agreement across {n} positions"),
+        ));
+    }
+    let (source, value) = match (basis, schroeder_hz, band_hz) {
+        (RcHiBasis::Lenient, strict, Some(band)) if strict.is_none_or(|s| band >= s) => {
+            ("lenient Schroeder, band", band)
+        }
+        (RcHiBasis::Lenient, Some(strict), _) => ("lenient Schroeder, strict", strict),
+        (_, Some(strict), _) => ("strict Schroeder", strict),
+        _ => return Some("default".into()),
+    };
+    Some(format!(
+        "{source} {} Hz x {factor}",
+        format_fixed(value, 0, false)
+    ))
 }
 
 /// Equalizer APO's note names the mode name (with the ultra budget) and no
@@ -92,6 +144,7 @@ pub fn eqapo_note(
         rc_hi_hz,
         rc_bands,
         mimo.map(|mimo| mimo.text(false)),
+        None,
     )
 }
 
@@ -103,13 +156,20 @@ fn note(
     rc_hi_hz: f64,
     rc_bands: &[RcBand],
     mimo: Option<String>,
+    evidence: Option<String>,
 ) -> String {
     let mut text = format!(
-        "mode {mode}, total latency {} ms, RC upper {} Hz; {}",
+        "mode {mode}, total latency {} ms, RC upper {} Hz",
         format_fixed(latency_ms, 1, false),
         format_fixed(rc_hi_hz, 0, false),
-        mimo.as_deref().unwrap_or("no MIMO")
     );
+    if let Some(reason) = evidence {
+        text.push_str(" (");
+        text.push_str(&reason);
+        text.push(')');
+    }
+    text.push_str("; ");
+    text.push_str(mimo.as_deref().unwrap_or("no MIMO"));
     if !rc_bands.is_empty() {
         text.push_str("; RC extra bands ");
         text.push_str(
@@ -132,6 +192,37 @@ fn note(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camilla_rc_evidence_names_only_the_basis_and_factor_used() {
+        let reason = |auto, basis, schroeder_hz, band_hz| {
+            rc_evidence(&Note::RcLimit {
+                hz: 630.,
+                auto,
+                schroeder_hz,
+                basis,
+                factor: 2,
+                band_hz,
+                band_t60_s: None,
+                positions: (basis == RcHiBasis::Agreement).then_some(3),
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            reason(true, RcHiBasis::Lenient, Some(200.), Some(315.)),
+            "lenient Schroeder, band 315 Hz x 2"
+        );
+        assert_eq!(
+            reason(true, RcHiBasis::Lenient, Some(315.), Some(250.)),
+            "lenient Schroeder, strict 315 Hz x 2"
+        );
+        assert_eq!(
+            reason(true, RcHiBasis::Agreement, Some(200.), None),
+            "agreement across 3 positions"
+        );
+        assert_eq!(reason(true, RcHiBasis::Strict, None, None), "default");
+        assert_eq!(reason(false, RcHiBasis::Strict, None, None), "manual");
+    }
 
     #[test]
     fn extra_rc_bands_join_the_note_line_in_ascii_only_when_present() {

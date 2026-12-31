@@ -189,7 +189,7 @@ function reply<M extends Request["method"]>(mock: MockService, method: M, data: 
   };
 }
 
-/** An REW .mdat with three mains named for position 3 and two subs named for none (they go to the current position). */
+/** An REW .mdat with three mains named for position 3 and two subs named for none (they go to position 1). */
 const MIXED_MDAT: MdatScanResult = {
   measurements: [
     { index: 0, title: "L P3", role: "L", position: 3, position_tagged: true, looks_like_sub: false },
@@ -360,8 +360,8 @@ export const TOUR_SCENES: TourScene[] = [
   {
     id: "connect.monitor-failed",
     step: "connect",
-    title: { ko: "레벨 모니터 실패", en: "Level monitor failed" },
-    note: { ko: "L을 재생하려다 출력을 열지 못해 모니터가 멈췄습니다.", en: "The monitor stopped when L's output could not open." },
+    title: { ko: "점검 소리 재생 실패", en: "Check sound failed" },
+    note: { ko: "L을 재생하려다 출력을 열지 못했습니다. 모니터는 계속 돕니다.", en: "L's output could not open. The monitor keeps running." },
     setup: async (mock) => {
       await devices(mock);
       mock.failLevelPlay("measurement_input", "format not supported: native Output 48000 Hz / 16 channels unavailable", { field: "level" });
@@ -438,8 +438,8 @@ export const TOUR_SCENES: TourScene[] = [
     step: "measure",
     title: { ko: "mdat 가져오기 대화상자", en: "mdat import dialog" },
     note: {
-      ko: "위치가 이름에 적힌 측정은 그 위치로, 적히지 않은 측정은 지금 위치(2)로 갑니다.",
-      en: "Measurements named with a position go there; the others go to the current position (2).",
+      ko: "위치가 이름에 적힌 측정은 그 위치로, 적히지 않은 측정은 위치 1로 갑니다.",
+      en: "Measurements named with a position go there; the others go to position 1.",
     },
     setup: async (mock) => {
       await devices(mock);
