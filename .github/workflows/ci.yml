@@ -1209,7 +1209,9 @@ jobs:
 
   bundle:
     name: &bundle-name installers (${{ matrix.name }})
-    needs: [lint, scope]
+    # The installers build the screen too: one that does not compile would
+    # still take a scarce macOS runner here.
+    needs: [lint, scope, frontend]
     if: needs.scope.outputs.heavy == 'true'
     strategy: &bundle-strategy
       fail-fast: false
