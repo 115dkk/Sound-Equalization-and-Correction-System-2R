@@ -5,6 +5,7 @@ import { initialLedger } from "../../state/jobLedger";
 import { FrameBox } from "../../gallery/frameSpecimens";
 import type { SpecimenDef } from "../../gallery/Specimen";
 import { useLocale, useT } from "../../i18n/react";
+import type { Locale } from "../../i18n";
 import { EmptyState } from "../../ui";
 import { ExportScreen, exportHeader } from "../export/ExportScreen";
 import { exportFrame, exportReady } from "../export/fixtures";
@@ -44,7 +45,7 @@ function Behind({ step }: { step: StepId }) {
   return <EmptyState title={t("frame.placeholder.title")} description={t("frame.placeholder.body")} />;
 }
 
-function HelpSpecimen({ step, tab, search }: { step: StepId; tab?: HelpTabId; search?: { ko: string; en: string; match?: number } }) {
+function HelpSpecimen({ step, tab, search }: { step: StepId; tab?: HelpTabId; search?: Record<Locale, string> & { match?: number } }) {
   const locale = useLocale();
   const t = useT();
   const panel = (
@@ -74,7 +75,7 @@ export const helpSpecimens: SpecimenDef[] = [
     id: "screen.help.search",
     title: "Help · search hit (second of several, other tabs counted)",
     ...size,
-    render: () => <HelpSpecimen step="system" tab="steps" search={{ ko: "극성", en: "polarity", match: 1 }} />,
+    render: () => <HelpSpecimen step="system" tab="steps" search={{ ko: "극성", en: "polarity", ru: "полярность", match: 1 }} />,
   },
   { id: "screen.help.export.min", title: "Help · 내보내기, 따라 하기, smallest window (1024 × 700)", width: 1024, height: 700, render: () => <HelpSpecimen step="export" tab="steps" /> },
 ];

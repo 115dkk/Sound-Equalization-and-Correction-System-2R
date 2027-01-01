@@ -536,6 +536,14 @@
   outline-offset: calc(-1 * var(--border-w));
 }
 
+/* The settings panel is wider than the plain popover: the Russian labels of
+   its one-line rows (skins, updates) do not fit the 320 px token, and a
+   squeezed row scrolled the panel sideways. The width follows the window so
+   a narrow window never loses a row's tail. */
+.ui-popover[data-ui="frame.settings.panel"] {
+  width: min(var(--popover-w-settings), calc(100vw - 2 * var(--space-2)));
+}
+
 /* With 낡은 결과 자동 갱신 and the log folder the popover is taller than
    the smallest window (700 px): it scrolls inside the window instead of
    running past its bottom edge. It is as wide as its widest row, which in
@@ -546,6 +554,13 @@
   max-height: calc(100dvh - 2 * var(--space-2));
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* A one-line row wider than the panel wraps to a second line instead of
+   spilling out of the panel: sideways scrolling has no row to blame. */
+.ui-popover[data-ui="frame.settings.panel"] .ui-segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 /* 낡은 결과 자동 갱신 and the log folder (AppOptionsRows.tsx) are sections of

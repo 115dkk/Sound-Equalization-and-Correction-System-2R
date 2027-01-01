@@ -12,7 +12,7 @@ const I18nContext = createContext<I18nValue | null>(null);
 export function I18nProvider({ locale, children }: { locale: Locale; children: ReactNode }) {
   const value = useMemo<I18nValue>(() => {
     const formats = new Map<number, Intl.NumberFormat>();
-    const tag = locale === "ko" ? "ko-KR" : "en-US";
+    const tag = locale === "ko" ? "ko-KR" : locale === "en" ? "en-US" : "ru-RU";
     return {
       locale,
       t: (key, params) => translate(locale, key, params),

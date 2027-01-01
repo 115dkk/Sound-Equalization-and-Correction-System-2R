@@ -1,5 +1,7 @@
 # CONTEXT
 
+> Русская версия этого файла: [CONTEXT.ru.md](CONTEXT.ru.md).
+
 SECS 2R이 쓰는 낱말의 목록입니다. 도메인 용어는 이 앱이 다루는 대상의 이름이고, 설계 용어는 모듈을 평가할 때 쓰는 말입니다. 코드, 문서, 커밋, PR은 이 이름을 씁니다. 구조는 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)에, 결정의 근거는 [`docs/adr/`](docs/adr)에 있습니다.
 
 ## 도메인 용어

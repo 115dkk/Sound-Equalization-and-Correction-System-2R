@@ -539,7 +539,7 @@ mod tests {
         release.1.notify_all();
         first.join().unwrap();
         second.join().unwrap();
-        let expected = vec![("ko".into(), "en".into()), ("en".into(), "fr".into())];
+        let expected = vec![("en".into(), "en".into()), ("en".into(), "fr".into())];
         assert_eq!(*calls_a.lock().unwrap(), expected);
         assert_eq!(*calls_b.lock().unwrap(), expected);
     }
@@ -601,7 +601,7 @@ mod tests {
             .expect("re-entrant settings set timed out");
         assert_eq!(result.unwrap().revision, 2);
 
-        let expected = vec![("ko".into(), "en".into()), ("en".into(), "fr".into())];
+        let expected = vec![("en".into(), "en".into()), ("en".into(), "fr".into())];
         assert_eq!(*reentrant_calls.lock().unwrap(), expected);
         assert_eq!(*recording_calls.lock().unwrap(), expected);
         assert_eq!(store.revised().revision, 3);

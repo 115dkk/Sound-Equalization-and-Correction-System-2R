@@ -94,7 +94,7 @@ export function restartLabel(phase: UpdatePhase): MessageKey {
   return phase.kind === "ready" && phase.install === "on_request" ? "update.install_now" : "update.restart";
 }
 
-const LOCALE_TAG: Record<Locale, string> = { ko: "ko-KR", en: "en-US" };
+const LOCALE_TAG: Record<Locale, string> = { ko: "ko-KR", en: "en-US", ru: "ru-RU" };
 
 /** When the last check finished (RFC 3339, UTC) in local time, to the minute. Text that is not a time is shown as it came. */
 export function checkedText(iso: string, locale: Locale): string {

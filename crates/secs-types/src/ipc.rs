@@ -3741,7 +3741,7 @@ pub struct AppSettings {
     /// Application-local compute preference; never stored in an upstream project.
     #[serde(default)]
     pub compute: ComputePreference,
-    /// Screen language: `ko` or `en`.
+    /// Screen language: `ko`, `en` or `ru`.
     pub language: String,
     /// Application theme preference.
     #[serde(default)]
@@ -3777,7 +3777,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: "ko".into(),
+            language: "en".into(),
             compute: ComputePreference::Auto,
             theme: AppTheme::System,
             icon: AppIcon::Expert,

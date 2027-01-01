@@ -122,7 +122,7 @@ export function shortId(id: string): string {
   return id.slice(0, 8);
 }
 
-const LOCALE_TAG: Record<Locale, string> = { ko: "ko-KR", en: "en-US" };
+const LOCALE_TAG: Record<Locale, string> = { ko: "ko-KR", en: "en-US", ru: "ru-RU" };
 
 /**
  * A time the service reports (RFC 3339, UTC) in local time: the clock time

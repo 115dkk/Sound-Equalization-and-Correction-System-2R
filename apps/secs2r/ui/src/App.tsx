@@ -271,7 +271,7 @@ function Preferences({ root, initialPrefs, tutorialStart }: { root: boolean; ini
   }
   if (state.status !== "ready") return null;
   const settings = state.value;
-  const initial: Prefs = initialPrefs ?? { locale: settings.language === "en" ? "en" : settings.language === "ko" ? "ko" : pickLocale(navigator.languages), theme: settings.theme, icon: settings.icon, skin: settings.skin, accent: "default" };
+  const initial: Prefs = initialPrefs ?? { locale: settings.language === "en" || settings.language === "ru" ? settings.language : settings.language === "ko" ? "ko" : pickLocale(navigator.languages), theme: settings.theme, icon: settings.icon, skin: settings.skin, accent: "default" };
   return <PrefsScope key="settings" initial={initial} root={root} onChange={(patch) => {
     // Only the changed display fields go to the app settings writer, which
     // builds them on the latest settings (TD-68); the scope shows them once

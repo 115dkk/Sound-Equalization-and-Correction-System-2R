@@ -65,6 +65,7 @@
   --rail-w: 252px;
   --tooltip-max-w: 420px;
   --popover-w: 320px;
+  --popover-w-settings: 440px;
   --dialog-w: 480px;
 
   /* Radius. Nested surfaces closer than 24 px follow outer = inner + gap. */

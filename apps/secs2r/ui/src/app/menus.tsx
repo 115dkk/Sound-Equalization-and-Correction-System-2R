@@ -135,6 +135,7 @@ export function SettingsButton({
           options={[
             { value: "ko", label: t("frame.settings.language.ko") },
             { value: "en", label: t("frame.settings.language.en") },
+            { value: "ru", label: t("frame.settings.language.ru") },
           ]}
           onChange={(locale) => prefs.set({ locale })}
         />

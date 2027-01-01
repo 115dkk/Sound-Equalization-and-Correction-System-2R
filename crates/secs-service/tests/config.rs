@@ -1045,7 +1045,7 @@ fn app_settings_are_versioned_bounded_and_capped() {
         ..Deps::default()
     });
     assert!(
-        matches!(call(&broken, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "ko")
+        matches!(call(&broken, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "en")
     );
 
     fs::write(&path, br#"{"version":99,"settings":{"language":"en","expert_display":true,"recent_projects":[],"last_window_size":null}}"#).unwrap();
@@ -1054,7 +1054,7 @@ fn app_settings_are_versioned_bounded_and_capped() {
         ..Deps::default()
     });
     assert!(
-        matches!(call(&unknown, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "ko")
+        matches!(call(&unknown, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "en")
     );
 
     fs::write(&path, vec![b' '; 1024 * 1024 + 1]).unwrap();
@@ -1063,7 +1063,7 @@ fn app_settings_are_versioned_bounded_and_capped() {
         ..Deps::default()
     });
     assert!(
-        matches!(call(&oversized, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "ko")
+        matches!(call(&oversized, Request::AppSettingsGet), Response::AppSettingsGet(AppSettings { language, .. }) if language == "en")
     );
 
     assert_eq!(

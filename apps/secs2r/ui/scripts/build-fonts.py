@@ -36,6 +36,7 @@ from fontTools.ttLib import TTFont
 # jamo, every Hangul syllable (user-entered names are not limited to KS X 1001).
 UNICODES = (
     "U+0020-007E,U+00A0-00FF,U+0100-017F,U+02C6-02DC,"
+    "U+0400-04FF,"
     "U+2000-206F,U+2070-209F,U+20A0-20CF,U+2100-214F,U+2190-21FF,U+2200-22FF,"
     "U+2300-23FF,U+25A0-25FF,U+2600-26FF,U+2700-27BF,U+3000-303F,U+3130-318F,"
     "U+AC00-D7A3,U+FEFF,U+FFFD"

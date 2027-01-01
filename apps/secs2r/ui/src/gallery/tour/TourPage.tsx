@@ -7,6 +7,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../App";
 import { SKINS, type Prefs, type SkinChoice } from "../../app/prefs";
+import type { Locale } from "../../i18n";
 import { makeClient } from "../../ipc/client";
 import type { Ipc } from "../../ipc/context";
 import { createMockService, type MockService } from "../../ipc/mock";
@@ -159,7 +160,7 @@ export function mountTour(container: HTMLElement, params: URLSearchParams) {
     const ipc: Ipc = { request: makeClient((command, args) => mock.invoke(command, args)), events: mock.events };
     const prefs: Prefs = {
       theme: params.get("theme") === "dark" ? "dark" : "light",
-      locale: params.get("lang") === "en" ? "en" : "ko",
+      locale: params.get("lang") === "en" || params.get("lang") === "ru" ? (params.get("lang") as Locale) : "ko",
       accent: "default",
       skin: (SKINS as readonly string[]).includes(params.get("skin") ?? "") ? (params.get("skin") as SkinChoice) : "default",
     };

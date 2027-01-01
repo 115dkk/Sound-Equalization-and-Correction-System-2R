@@ -204,9 +204,10 @@ html[data-gallery-page] body {
   border-right: 0;
 }
 
-/* The settings popover drawn in place is wider than the rail. */
+/* The settings popover drawn in place is wider than the rail, and as wide
+   as the panel the app draws (--popover-w-settings with its padding). */
 .gal-rail-sample--popover {
-  width: 352px;
+  width: 456px;
 }
 
 /* A popover and the dialog it opens, side by side. */
