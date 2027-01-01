@@ -198,6 +198,15 @@
             // A failed monitor has already ended; the next attempt starts a new one.
             throw jobError(`level_play: ${role} monitor ended without a stored level: ${JSON.stringify(state)}`, state.error);
           }
+          // A failed burst leaves the monitor running and is told only by this
+          // event. It carries no `retryable`, but the service marks every
+          // recording_failed as retryable.
+          const end = monitorEvents.find(({ message }) => message?.event === "log" && message.job === id &&
+            message.code === "level_play_end" && message.params.outcome === "failed")?.message.params;
+          if (end) {
+            await stopMonitor(id);
+            throw jobError(`level_play: ${role} failed: ${JSON.stringify(end)}`, { code: end.error_code, retryable: true });
+          }
           if (Date.now() - played > 30000) throw new Error(`level_play: ${role} did not finish in 30 s`);
           await sleep(200);
         }

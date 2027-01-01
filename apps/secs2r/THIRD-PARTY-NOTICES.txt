@@ -9633,8 +9633,8 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-zbus 5.19.2 (MIT) https://github.com/z-galaxy/zbus/
-zbus_macros 5.19.2 (MIT) https://github.com/z-galaxy/zbus/
+zbus 5.19.3 (MIT) https://github.com/z-galaxy/zbus/
+zbus_macros 5.19.3 (MIT) https://github.com/z-galaxy/zbus/
 zbus_names 4.3.4 (MIT) https://github.com/z-galaxy/zbus/
 zvariant 5.15.2 (MIT) https://github.com/z-galaxy/zbus/
 zvariant_derive 5.15.0 (MIT) https://github.com/z-galaxy/zbus/
